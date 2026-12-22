@@ -37,7 +37,7 @@ import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import {
@@ -671,6 +671,7 @@ export async function runCliAccountServiceSetupEntry(
           { service, method, ...(key ? { key } : {}), signal: authSignal, timeoutMs },
           {
             request: async (path, init) => await fetchWithCredentialRedirectRefusal(endpointUrl(requestOrigin, path), init, accountServiceFetch),
+            readPriorCredential: async () => storedCredential,
             write: announce,
           },
         );
@@ -692,7 +693,7 @@ export async function runCliAccountServiceSetupEntry(
     if (auth.kind !== 'authenticated') {
       if (auth.kind === 'timed_out') return { kind: 'timed_out' };
       if (auth.kind === 'cancelled') return { kind: 'cancelled' };
-      if (auth.error instanceof CredentialRequestRedirectError) throw auth.error;
+      if (auth.error instanceof CredentialRequestRedirectError || auth.error instanceof CliAccountModeDowngradeUnverifiedError) throw auth.error;
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;

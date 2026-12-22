@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
+import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -59,6 +60,10 @@ const selection = {
   },
 } as const;
 
+function directoryAccount(accountId = 'directory-e2ee', encryptionMode: 'plain' | 'e2ee' = 'e2ee') {
+  return { v: 1, accountId, encryptionMode, displayName: null, avatar: null, linkedAuthenticationMethods: [] };
+}
+
 describe('CLI Account Service recovery-key representation', () => {
   it('accepts canonical display and raw forms without lossy cleanup', () => {
     const bytes = Uint8Array.from({ length: 32 }, (_, index) => index);
@@ -103,6 +108,10 @@ describe('CLI Account Service authentication', () => {
       issuedAt: new Date(0).toISOString(), expiresAt: new Date(60_000).toISOString(),
     });
     const request = async (path: string, init?: RequestInit) => {
+      if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) {
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${directoryToken}`);
+        return Response.json(directoryAccount(accountId));
+      }
       const directory = path.includes('account-directory');
       const body = JSON.parse(String(init?.body));
       if (path.endsWith('/challenge')) {
@@ -155,6 +164,11 @@ describe('CLI Account Service authentication', () => {
     let proofReceived = false;
     let endpoint = '';
     const server = createServer(async (request, response) => {
+      if (request.url === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify(directoryAccount()));
+        return;
+      }
       if (request.url === '/redirected') {
         secondHopRequests += 1;
         for await (const chunk of request) secondHopBodyPresent ||= chunk.length > 0;
@@ -229,6 +243,7 @@ describe('CLI Account Service authentication', () => {
   it('uses the dedicated V2 Account Directory challenge and retains the derived Account content key with its restricted token', async () => {
     let issuedCount = 0;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
       if (path.endsWith('/challenge')) return new Response(JSON.stringify({
         challengeId: `directory-challenge-${++issuedCount}`,
         nonce: 'bm9uY2U',
@@ -263,12 +278,41 @@ describe('CLI Account Service authentication', () => {
       '/v1/auth/account-directory',
       '/v1/auth/account-directory/challenge',
       '/v1/auth/account-directory',
+      ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
     ]);
+  });
+
+  it.each([null, 'different-account', 'directory-plain'])('preserves verified Plain custody with prior Account %s', async (priorAccountId) => {
+    const token = 'restricted-plain-directory-token';
+    const request = async (path: string, init?: RequestInit) => {
+      if (path === '/v1/auth/account-directory/challenge') return Response.json({
+        challengeId: 'challenge_plain_account', nonce: 'bm9uY2U',
+        audience: { origin: selection.canonicalServerUrl, serverIdentityId: selection.serverIdentityId },
+        issuedAt: new Date(0).toISOString(), expiresAt: new Date(60_000).toISOString(),
+      });
+      if (path === '/v1/auth/account-directory') return Response.json({ token });
+      expect(path).toBe(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1);
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+      return Response.json(directoryAccount('directory-plain', 'plain'));
+    };
+
+    const outcome = authenticateCliAccountService({
+      service: selection, method: { kind: 'key' }, key: new Uint8Array(32).fill(7),
+    }, { request, readPriorCredential: async () => priorAccountId ? {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: priorAccountId })).toString('base64url')}.signature`,
+      accountContentPrivateKey: new Uint8Array(32).fill(8),
+    } : null });
+    if (priorAccountId === 'directory-plain') {
+      await expect(outcome).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    } else {
+      await expect(outcome).resolves.toEqual({ kind: 'authenticated', credential: { token } });
+    }
   });
 
   it('provisions a new key Account through the exact Directory purpose and returns generated recovery material', async () => {
     const generatedRecoveryKey = new Uint8Array(32).fill(13);
     const request = vi.fn(async (path: string) => {
+      if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
       if (path.endsWith('/challenge')) return new Response(JSON.stringify({
         challengeId: 'challenge_new_account',
         nonce: 'bm9uY2U',
@@ -343,6 +387,7 @@ describe('CLI Account Service authentication', () => {
     };
     let issued = false;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) return Response.json(directoryAccount());
       if (path.includes('/params?')) {
         const query = new URL(path, selection.endpoint).searchParams;
         expect(query.get('mode')).toBe('keyed');

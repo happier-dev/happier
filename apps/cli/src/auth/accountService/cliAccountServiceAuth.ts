@@ -1,5 +1,6 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
+import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryMeResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthSuccessResponseSchema, ExternalOAuthParamsResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -16,6 +17,7 @@ import { assertRecoveryKeySignInAllowed, RestrictedMachineRecoveryKeySignInError
 import { configuration } from '@/configuration';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { CliAccountServiceRestrictedCredential, CliAccountServiceSelection } from './cliAccountServiceSession';
 
 type RequestedMethod = Readonly<{
@@ -48,6 +50,7 @@ type CallbackBinding = Readonly<{
 
 type AuthDependencies = Readonly<{
   request?: (path: string, init?: RequestInit) => Promise<Response>;
+  readPriorCredential?: () => Promise<CliAccountServiceRestrictedCredential | null>;
   randomBytes?: (size: number) => Uint8Array;
   /**
    * Terminal writer for the headless browser handoff. The composing coordinator
@@ -93,7 +96,7 @@ function expectedBinding(service: CliAccountServiceSelection): Omit<CallbackBind
 }
 
 function mapError(error: unknown): CliAccountServiceAuthOutcome {
-  if (error instanceof CredentialRequestRedirectError) throw error;
+  if (error instanceof CredentialRequestRedirectError || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
   if (error instanceof RestrictedMachineRecoveryKeySignInError) return { kind: error.code };
   if (error instanceof Error && error.name === 'AbortError') return { kind: 'cancelled' };
   if (error instanceof Error && /timeout/iu.test(error.message)) return { kind: 'timed_out' };
@@ -211,6 +214,23 @@ export async function authenticateCliAccountService(
       // redirect owner the absolute URL of every actual HTTP hop.
       return await transport(url.startsWith(`${endpoint}/`) ? url.slice(endpoint.length) : url, requestInit);
     });
+  const keyedCredential = async (
+    token: string,
+    acquireContentKeys: () => ReturnType<typeof deriveDirectoryContentKeys> | ReturnType<typeof recoverDirectoryContentKeys>,
+  ): Promise<CliAccountServiceRestrictedCredential | null> => {
+    const account = AccountDirectoryMeResponseV1Schema.parse(await readJson(await request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, {
+      headers: { Authorization: `Bearer ${token}` }, signal: input.signal,
+    })));
+    if (account.encryptionMode === 'plain') {
+      const prior = await deps.readPriorCredential?.();
+      const priorAccountId = prior && readAccountIdFromToken(prior.token);
+      const encryption = priorAccountId && priorAccountId !== account.accountId ? null : prior?.accountContentPrivateKey ?? null;
+      await admitCliReportedAccountMode(account.encryptionMode, { encryption });
+      return { token };
+    }
+    const contentKeys = await acquireContentKeys();
+    return contentKeys && { token, ...contentKeys };
+  };
 
   try {
     if (input.method.kind === 'key') {
@@ -269,11 +289,11 @@ export async function authenticateCliAccountService(
         ? (authPayload as { token: string }).token.trim()
         : '';
       if (!token) return { kind: 'failed' };
-      const contentKeys = rotatedKey
-        ? await recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token, signal: input.signal })
-        : deriveDirectoryContentKeys(key);
-      if (!contentKeys) return { kind: 'failed' };
-      return { kind: 'authenticated', credential: { token, ...contentKeys },
+      const credential = await keyedCredential(token, () => rotatedKey
+        ? recoverDirectoryContentKeys({ service: input.service, request, key: rotatedKey, directoryToken: token, signal: input.signal })
+        : deriveDirectoryContentKeys(key));
+      if (!credential) return { kind: 'failed' };
+      return { kind: 'authenticated', credential,
         ...(generatedKey ? { recoveryKey: generatedKey } : {}) };
     }
 
@@ -396,16 +416,10 @@ export async function authenticateCliAccountService(
         : { kind: 'account_service_unavailable' };
     }
     const finalized = ExternalOAuthFinalizeAuthSuccessResponseSchema.safeParse(await finalizeResponse.json());
-    return finalized.success
-      ? {
-          kind: 'authenticated',
-          credential: {
-            token: finalized.data.token,
-            ...(recoveryKey ? deriveDirectoryContentKeys(recoveryKey) : {}),
-          },
-          ...(recoveryKey ? { recoveryKey } : {}),
-        }
-      : { kind: 'key_required' };
+    if (!finalized.success) return { kind: 'key_required' };
+    const { token } = finalized.data;
+    const credential = recoveryKey ? await keyedCredential(token, () => deriveDirectoryContentKeys(recoveryKey)) : { token };
+    return credential ? { kind: 'authenticated', credential, ...(recoveryKey ? { recoveryKey } : {}) } : { kind: 'failed' };
   } catch (error) {
     return mapError(error);
   }
