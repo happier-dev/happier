@@ -579,9 +579,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         try {
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const response = await observeTransactions(tx => {
-                    const find = tx.pluginCollectionContract.findFirst.bind(tx.pluginCollectionContract);
+                    const find = tx.pluginCollectionContract.findMany.bind(tx.pluginCollectionContract);
                     let observed = false;
-                    tx.pluginCollectionContract.findFirst = (async (args: Parameters<typeof find>[0]) => {
+                    tx.pluginCollectionContract.findMany = (async (args: Parameters<typeof find>[0]) => {
                         const row = await find(args);
                         if (!observed) {
                             observed = true;
@@ -596,7 +596,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
                             cursorCommittedDuringMaterialization = committed;
                         }
                         return row;
-                    }) as unknown as typeof tx.pluginCollectionContract.findFirst;
+                    }) as unknown as typeof tx.pluginCollectionContract.findMany;
                 }, () => app.inject({ method: "POST", url: route, headers, payload: { manifest } }));
                 expect(response.statusCode, `${response.body}; observed attempts=${interleavings}`).toBe(200);
                 const output = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(response.json());
@@ -836,10 +836,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         try {
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const first = await observeTransactions(tx => {
-                    const find = tx.pluginCollectionContract.findFirst.bind(tx.pluginCollectionContract);
-                    tx.pluginCollectionContract.findFirst = (async (args: Parameters<typeof find>[0]) => {
+                    const find = tx.pluginCollectionContract.findMany.bind(tx.pluginCollectionContract);
+                    tx.pluginCollectionContract.findMany = (async (args: Parameters<typeof find>[0]) => {
                         const current = await find(args);
-                        if (!observed && current === null) {
+                        if (!observed && current.length === 0) {
                             observed = true;
                             await commitOrBlock(tx, async () => {
                                 const peer = await app.inject({ method: "POST", url: route,
@@ -848,7 +848,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
                             }, pending);
                         }
                         return current;
-                    }) as unknown as typeof tx.pluginCollectionContract.findFirst;
+                    }) as unknown as typeof tx.pluginCollectionContract.findMany;
                 }, () => app.inject({ method: "POST", url: route, headers, payload: { manifest } }));
                 expect(first.statusCode, first.body).toBe(200);
                 PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(first.json());
