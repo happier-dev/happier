@@ -185,8 +185,12 @@ export async function prepareInactiveSessionControlLaunchScope(
     const exactPurposeBindingSubjectId = auth?.materializationPurposeLease?.subjectId;
     if (purposes?.purposes.length) {
       const lease = auth?.materializationPurposeLease;
-      if (!lease) unavailable();
-      if (purposes.requestAuthUses?.length) {
+      if (!lease) {
+        // The snapshot lists every purpose the Agent declares. A native login selects none, so it has no
+        // lease to hold; any other saved selection without one must not fall back to the Machine's login.
+        const saved = ConnectedServiceBindingsV2IngressSchema.safeParse(connected.effectiveBindings);
+        if (!saved.success || Object.values(saved.data.bindingsByServiceId).some(selection => selection.source !== 'native')) unavailable();
+      } else if (purposes.requestAuthUses?.length) {
         const root = auth?.requestAuthMaterializedRoot;
         const port = admission.connectedAccountRequestAuthHttpPort;
         if (!root || !port || !admission.connectedAccountRequestAuthRegistry) unavailable();

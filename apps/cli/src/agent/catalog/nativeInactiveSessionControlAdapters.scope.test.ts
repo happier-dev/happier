@@ -43,12 +43,15 @@ import { rawSession, metadata, commonRouteParams } from './nativeInactiveSession
 // Keep the daemon's HTTP host and SDK services real. Replace only the network.
 vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
 
+/** What a started native-login Session stores: the selection record, with nothing selected. */
+const NATIVE_LOGIN_BINDINGS = { v: 2, bindingsByServiceId: {} } as const;
+
 type ScopedInactiveFixture = Readonly<{
   goal: ReturnType<typeof createNativeInactiveGoalAdapter>;
   catalog: ReturnType<typeof createNativeInactiveCatalogAdapter>;
   usage: ReturnType<typeof createNativeInactiveUsageAdapter>;
   inputFor(profile: string): import('@/session/goalControls/sessionGoalControlTypes').SessionGoalControlAdapterParams & Readonly<{ rawSession: RawSessionRecord }>;
-  consumeNativeResetCredit(scenario?: 'retirement' | 'stopped_replay' | 'stopped_wrong_session'): Promise<unknown>;
+  consumeNativeResetCredit(scenario?: 'retirement' | 'stopped_replay' | 'stopped_wrong_session' | 'team_brokered'): Promise<unknown>;
   quotaProbeCount(): Promise<number>;
   set(profile: string, reportScopeError?: boolean): Promise<unknown>;
   resumeGoal(profile: string): Promise<unknown>;
@@ -291,7 +294,8 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
             const exhausted = { ...intent, status: 'exhausted' as const, nextCheckAtMs: null };
             const stopped = createSessionRecordFixture({ id: sessionId, active: false, machineId,
               encryptionMode: 'plain', latestTurnId: issue.agentTurnId, latestTurnStatus: 'failed', lastRuntimeIssue: issue,
-              metadata: JSON.stringify({ ...metadata(), path: root, sessionUsageLimitRecoveryV1: exhausted }), share: null });
+              metadata: JSON.stringify({ ...metadata(), path: root, connectedServices: NATIVE_LOGIN_BINDINGS,
+                sessionUsageLimitRecoveryV1: exhausted }), share: null });
             const sessionActionOrigin = { v: 1, requestId: 'fixture-request', sourceTurnId: 'source-turn',
               callerPermissionMode: 'default',
               caller: { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },
@@ -360,7 +364,10 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           const sessionId = 'native-credit';
           return await usage.consumeResetCredit!({ ...commonRouteParams(sessionId), cwd: root, sessionMachineId: 'machine-local',
             token: account.credentials.token, credentials: account.credentials, rawSession: { ...rawSession(sessionId), path: root },
-            metadata: { ...metadata(), path: root }, issueFingerprint: 'stopped-limit' });
+            metadata: { ...metadata(), path: root, connectedServices: scenario === 'team_brokered'
+              ? { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'brokered' } } }
+              : NATIVE_LOGIN_BINDINGS }, issueFingerprint: 'stopped-limit' });
         },
         async set(profile, reportScopeError = true) {
           admissionError = undefined;
@@ -448,6 +455,14 @@ describe('admitted inactive daemon launch scope', () => {
     await expect(fixture.consumeNativeResetCredit()).resolves.toMatchObject({ status: 'ready' });
     expect(await fixture.quotaProbeCount()).toBe(2);
     expect(vi.mocked(providerFetch).mock.calls.map(([, request]) => request?.method)).toEqual(['GET', 'POST']);
+  });
+
+  it('never spends the Machine login credit for a stopped Session that selected a Team credential', async () => {
+    if (!fixture) throw new Error('Scope fixture unavailable');
+    vi.mocked(providerFetch).mockReset();
+    await expect(fixture.consumeNativeResetCredit('team_brokered')).resolves.toMatchObject({ ok: false });
+    expect(await fixture.quotaProbeCount()).toBe(0);
+    expect(providerFetch).not.toHaveBeenCalled();
   });
 
   it('retains the confirmed stopped reset spend when the plugin generation retires during the provider call', async () => {
