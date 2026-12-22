@@ -1,0 +1,120 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { renderHook, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import type { HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+const account = createProviderSettingsAccountHarness();
+const serverUrl = 'https://provider-settings-account.test';
+const settingsPath = '/v2/account/settings';
+await loadSyncSingletonForTests();
+await import('@/sync/ops/actions/defaultActionExecutor');
+const { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } =
+    await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { SubAgentSettingsView } = await import('../subAgent/SubAgentSettingsView');
+const { CoordinationSettingsView } = await import('../coordination/CoordinationSettingsView');
+const { Switch } = await import('@/components/ui/forms/Switch');
+
+afterEach(async () => {
+    standardCleanup();
+    await account.reset();
+});
+
+async function renderView(view: React.ReactElement) {
+    const serverId = account.serverId;
+    const owner = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+    await vi.waitFor(() => expect(owner.getCurrent().binding).not.toBeNull());
+    return renderSettingsView(view, { wrapper: ({ children }) => (
+        <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={owner.getCurrent()}>
+            {children}
+        </ServerCredentialAccountScopeBindingProvider>
+    ) });
+}
+
+async function installSettingsBoundary(settings: Record<string, unknown>) {
+    const http = createAccountSettingsHttpBoundary({ serverUrl, initialAccounts: [{
+        accountId: 'account-a', snapshot: { version: 1, content: { t: 'plain', v: settings } },
+    }] });
+    const answer: HomeDomainAnswer = { select: async (_input, request) => {
+        const response = http.handle(request.url, request.init);
+        if (!response) throw new Error('Missing Account Settings HTTP response');
+        return { status: response.status, body: await response.json() };
+    } };
+    const restore = () => account.restore({ machines: [], httpAnswers: { [settingsPath]: answer } });
+    await restore();
+    return {
+        restore,
+        async expectPersisted(delta: Record<string, unknown>) {
+            const token = account.home.findByServerUrl(serverUrl)?.token;
+            if (!token) throw new Error('Expected the mounted Account to be signed in');
+            await vi.waitFor(async () => {
+                const response = http.handle(new URL(settingsPath, serverUrl), { headers: { Authorization: `Bearer ${token}` } });
+                expect(await response?.json()).toMatchObject({ content: { t: 'plain', v: delta } });
+            });
+        },
+    };
+}
+
+function findSwitch(screen: Awaited<ReturnType<typeof renderView>>, testId: string) {
+    const node = screen.findRow(testId);
+    if (!node) throw new Error(`Missing Settings control: ${testId}`);
+    return node.findByType(Switch);
+}
+
+it('restores a changed Sub-agent work depth and report and review choices from Account Settings', async () => {
+    const settings = await installSettingsBoundary({
+        workDepthLimit: 4, executionRunsNotifyParentOnCompletionDefault: false, approvalReviewerEnabled: false,
+    });
+    const screen = await renderView(<SubAgentSettingsView />);
+    const reportId = 'settings.subAgent.notifyParentOnCompletion';
+    const reviewerId = 'settings.subAgent.approvalReviewerEnabled';
+    expect(findSwitch(screen, reportId).props.value).toBe(false);
+    expect(findSwitch(screen, reviewerId).props.value).toBe(false);
+    await screen.pressByTestIdAsync('settings.subAgent.workDepthLimit:2');
+    await screen.pressByTestIdAsync(reportId);
+    await screen.pressByTestIdAsync(reviewerId);
+    await settings.expectPersisted({
+        workDepthLimit: 2, executionRunsNotifyParentOnCompletionDefault: true, approvalReviewerEnabled: true,
+    });
+
+    standardCleanup();
+    await settings.restore();
+    const reopened = await renderView(<SubAgentSettingsView />);
+    expect(reopened.findByTestId('settings.subAgent.ladder-node-level.2')).not.toBeNull();
+    expect(reopened.findByTestId('settings.subAgent.ladder-node-level.3')).toBeNull();
+    expect(findSwitch(reopened, reportId).props.value).toBe(true);
+    expect(findSwitch(reopened, reviewerId).props.value).toBe(true);
+});
+
+it('restores independent Coordination defaults after changing a mounted switch', async () => {
+    const settings = await installSettingsBoundary({
+        coordinationCoordinatorSuggestProjectRule: true, coordinationCoordinatorSuggestHomeRule: true,
+        coordinationCoordinatorAnswersWorkerQuestions: false,
+    });
+    const screen = await renderView(<CoordinationSettingsView />);
+    const projectRule = 'settings-coordination-suggest-project-rule';
+    const homeRule = 'settings-coordination-suggest-home-rule';
+    const answersWorkerQuestions = 'settings-coordination-answers-worker-questions';
+    expect(findSwitch(screen, projectRule).props.value).toBe(true);
+    await act(async () => { findSwitch(screen, projectRule).props.onValueChange(false); });
+    await act(async () => { findSwitch(screen, answersWorkerQuestions).props.onValueChange(true); });
+    await settings.expectPersisted({ coordinationCoordinatorSuggestProjectRule: false,
+        coordinationCoordinatorSuggestHomeRule: true, coordinationCoordinatorAnswersWorkerQuestions: true });
+
+    standardCleanup();
+    await settings.restore();
+    const reopened = await renderView(<CoordinationSettingsView />);
+    expect(findSwitch(reopened, projectRule).props.value).toBe(false);
+    expect(findSwitch(reopened, homeRule).props.value).toBe(true);
+    expect(findSwitch(reopened, answersWorkerQuestions).props.value).toBe(true);
+});
