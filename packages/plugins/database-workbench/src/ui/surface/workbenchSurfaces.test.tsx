@@ -4617,6 +4617,94 @@ describe('Database workbench surfaces', () => {
       expect({ unchanged, changed: renderParameters.mock.calls.length - unchanged }).toEqual({ unchanged: 0, changed: 1 });
     } finally { await fixture.dispose(); }
   });
+  it.each([390, 1440])('discloses and copies only the selected returned Console value at %d px', async width => {
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+    const sql = 'SELECT row_id, payload FROM invoices';
+    const prefix = 'Console value starts here ';
+    const suffix = 'stored Console value ends here  ';
+    const otherSuffix = 'other Console row ends here';
+    const value = prefix + 'x'.repeat(1024 * 1024) + suffix;
+    const other = prefix + 'y'.repeat(1024) + otherSuffix;
+    const copied: string[] = [];
+    const actions = createPluginUiActionControlTestHost(async request => {
+      expect(request.input).toMatchObject({ operation: 'statement.run', mode: 'read', statement: { sql } });
+      return { ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [
+          { name: 'row_id', nativeType: 'int8', semanticType: 'integer' },
+          { name: 'payload', nativeType: 'text', semanticType: 'text' },
+        ],
+        rows: [
+          { cells: [{ type: 'integer', value: '173' }, { type: 'text', value }] },
+          { cells: [{ type: 'integer', value: '249' }, { type: 'text', value: other }] },
+        ],
+        command: 'SELECT',
+        durationMs: 42,
+        completeness: { complete: true },
+      }] } };
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'wide-console-result', mountNonce: 'wide-console-result' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: ({ code }) => <span>{code}</span>,
+          renderIcon: () => null,
+          renderMarkdown: () => null,
+          renderPopover: () => null,
+          renderActionControl: ({ control, presentation }) =>
+            <Button title={presentation.title} disabled={!control || presentation.disabled}
+              onPress={() => actions.press(presentation.title)} />,
+        }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        executeAction: daemonAnswers([descriptor]),
+        replacePageLocation: async ({ subPath }) => subPath,
+        actionControl: actions.handler,
+        deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql, history: [] } : null }),
+        writeClipboard: ({ value }) => { copied.push(value); },
+      },
+    });
+    const hasText = (text: string) => document.body.textContent?.includes(text) === true;
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'Run' }));
+      await vi.waitFor(() => expect(hasText(prefix)).toBe(true));
+      expect(hasText(suffix.trimEnd())).toBe(false);
+      expect(hasText(otherSuffix)).toBe(false);
+
+      const row = await fixture.queryByRole('button', { name: '173' });
+      expect(row, 'a clipped Console result row can be opened').toBeDefined();
+      await fixture.press(row!);
+      expect(hasText(suffix.trimEnd())).toBe(false);
+      expect(hasText(otherSuffix)).toBe(false);
+
+      const disclose = await vi.waitFor(async () => {
+        const target = await fixture.queryByRole('button', { name: 'Show full value for payload' });
+        expect(target, 'the selected result offers the shared full-value disclosure').toBeDefined();
+        return target!;
+      });
+      await fixture.press(disclose);
+      await vi.waitFor(() => expect(hasText(suffix.trimEnd())).toBe(true));
+      expect(hasText(otherSuffix)).toBe(false);
+      await fixture.press(await fixture.findByRole('button', { name: 'Copy value' }));
+      await vi.waitFor(() => expect(copied.length).toBe(1));
+      expect(copied[0] === value, 'Copy preserves the exact returned value and trailing spaces').toBe(true);
+
+      await fixture.press(await fixture.findByRole('button', { name: 'Hide full value for payload' }));
+      expect(hasText(suffix.trimEnd())).toBe(false);
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
   it('lets the Console run bar wrap so Run and Explain stay reachable at large text', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'console-run-bar', mountNonce: 'console-run-bar' },
@@ -4974,8 +5062,13 @@ describe('Database workbench surfaces', () => {
       // One duration format: no decimals that come and go between runs (DESIGN-ACCEPT-DBW-1214 round 4, 16).
       expect(await fixture.queryByText('1 row · 301 ms')).toBeDefined();
       expect(renderResult).toHaveBeenCalled();
-      // The perf journey dbw-console-run waits on a result row.
-      expect(document.querySelector('[data-testid^="database-result-row:"]')).not.toBeNull();
+      // An ordinary result retains its resting grid and does not announce a selection when focused by a press.
+      const ordinaryResult = await fixture.getByRole('button', { name: '1001' });
+      const row = Array.from(document.querySelectorAll<HTMLElement>('[role="row"]'))
+        .find(node => node.textContent?.includes('2002 · 3003 · 4,004'));
+      expect(row?.getAttribute('aria-selected')).toBe('false');
+      await fixture.press(ordinaryResult);
+      expect(row?.getAttribute('aria-selected'), 'ordinary Console results stay unselected when pressed').toBe('false');
       renderResult.mockClear();
       renderHeader.mockClear();
       deviceState.mockClear();
@@ -5713,6 +5806,54 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('INV-2026-04812 · open')).toBeUndefined();
     } finally {
       await fixture.dispose();
+    }
+  });
+  it.each([390, 1440])('projects large database text only as a Browse preview at %d px', async width => {
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+    const daemon = daemonAnswers([descriptor], false, true);
+    const prefix = 'large row value ';
+    const suffix = 'stored value ends here';
+    const value = prefix + 'x'.repeat(1024 * 1024) + suffix;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'wide-browse-row', mountNonce: 'wide-browse-row' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        async executeAction(request) {
+          const answer = await daemon(request);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+          const result = DatabaseOperationResultV1Schema.parse(answer);
+          if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected Browse rows');
+          const row = result.result.rows[0]!;
+          const { cells } = row;
+          return projectNativeJsonValueForTransport({
+            ...result, result: { ...result.result, rows: [{ ...row, cells: [cells[0]!, { type: 'text', value }, cells[2]!] }] },
+          });
+        },
+      },
+    });
+    try {
+      const row = await vi.waitFor(() => {
+        const element = document.querySelector<HTMLElement>('[data-testid^="database-data-row:"]:not([data-testid$=":cell"])');
+        expect(element).not.toBeNull();
+        return element!;
+      });
+      const shown = row.textContent ?? '';
+      const name = row.getAttribute('aria-label') ?? '';
+      expect(shown.includes(prefix)).toBe(true);
+      expect(name.includes(prefix)).toBe(true);
+      expect(shown.includes(suffix), 'Browse text should end at the preview').toBe(false);
+      expect(name.includes(suffix), 'Spoken row name should end at the preview').toBe(false);
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
     }
   });
   it.each([

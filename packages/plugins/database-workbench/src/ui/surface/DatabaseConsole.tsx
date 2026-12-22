@@ -10,7 +10,9 @@ import {
   List,
   Menu,
   PageHeader,
+  PropertyListRow,
   Row,
+  ScrollArea,
   Select,
   Stack,
   Text,
@@ -36,7 +38,8 @@ import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.j
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
 import { projectColumn } from '../projections.js';
-import { CellText } from './cells.js';
+import { CellText, presentCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
+import { InspectedValue } from './InspectedValue.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
@@ -46,8 +49,40 @@ import { useWorkbenchReadRecovery } from './readRecovery.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
-const NOOP = () => {};
 const historyClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+function ResultRowDetail(props: Readonly<{
+  row: GridRow;
+  columns: readonly GridColumn[];
+  translate: PluginTranslate;
+}>) {
+  return (
+    <ScrollArea>
+      <Stack gap="small">
+        {props.columns.map((column, index) => {
+          const cell = props.row.cells[index];
+          const identifier = isIdentifierColumn(column);
+          const display = presentCell(cell, props.translate, { identifier });
+          const preview = previewCellText(display.text);
+          const clipped = preview !== display.text;
+          return (
+            <PropertyListRow key={index} label={column.name} typeLabel={column.typeLabel} valueBelow={clipped}>
+              {clipped ? <InspectedValue
+                rowKey={props.row.rowKey}
+                column={column.name}
+                loaded={display.text}
+                preview={preview}
+                translate={props.translate}
+                json={display.code}
+                {...(cell?.type === 'partial' ? { range: cell.range } : {})}
+              /> : <CellText cell={cell} translate={props.translate} identifier={identifier} />}
+            </PropertyListRow>
+          );
+        })}
+      </Stack>
+    </ScrollArea>
+  );
+}
 
 const ResultRows = React.memo(function ResultRows(
   props: Readonly<{
@@ -75,27 +110,47 @@ const ResultRows = React.memo(function ResultRows(
   );
   const widthSource = React.useMemo(() => ({ rows }), [rows]);
   const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, widthSource, 'database-result-row');
+  const [selection, setSelection] = React.useState<Readonly<{ result: DatabaseStatementResultV1; key: string | null }>>({
+    result: props.result,
+    key: null,
+  });
+  // A later Run or Next page can reuse row positions, but it never reuses their open state.
+  if (selection.result !== props.result) setSelection({ result: props.result, key: null });
+  const result = props.result;
+  const hasClippedValues = React.useMemo(() => rows.some(row => row.cells.some(cell =>
+    cell.type !== 'null' && typeof cell.value === 'string' && cell.value.length > RESTING_CELL_PREVIEW_CHARACTERS
+    && presentCell(cell, props.translate).text.length > RESTING_CELL_PREVIEW_CHARACTERS)), [rows, props.translate]);
+  const openRow = React.useCallback((key: string | null) => {
+    if (hasClippedValues) setSelection({ result, key });
+  }, [hasClippedValues, result]);
   const model = useHappierCollection({
     items: rows,
     keyOf: gridRowKey,
-    openKey: null,
-    onOpenChange: NOOP,
+    openKey: selection.result === result ? selection.key : null,
+    onOpenChange: openRow,
   });
+  const resultLabel = props.translate('plugins.database.console.result', 'Result');
   return (
     <Collection
       testID="database-result"
-      accessibilityLabel={props.translate(
-        'plugins.database.console.result',
-        'Result',
-      )}
+      accessibilityLabel={resultLabel}
       model={model}
       anatomy={anatomy}
       presentation="table"
-      detail="none"
+      detail={hasClippedValues ? 'auto' : 'none'}
+      detailOpenIntent="explicit"
+      detailBackLabel={resultLabel}
+      detailHeader={key => ({
+        title: props.translate('plugins.database.console.resultRow', 'Result row {number}', { number: String(Number(key) + 1) }),
+      })}
+      renderDetail={key => {
+        const row = rows[Number(key)];
+        return row ? <ResultRowDetail key={key} row={row} columns={columns} translate={props.translate} /> : null;
+      }}
       collapsedGroups={EMPTY_SET}
       minListWidth={GRID_MIN_TABLE_WIDTH}
       minDetailWidth={320}
-      preferredListRatio={1}
+      preferredListRatio={0.66}
       empty={
         <ContentInset>
           <Text

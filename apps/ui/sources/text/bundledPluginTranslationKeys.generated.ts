@@ -1945,6 +1945,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.read'
     | 'plugins.database.console.readModeRefusal'
     | 'plugins.database.console.result'
+    | 'plugins.database.console.resultRow'
     | 'plugins.database.console.rowCount'
     | 'plugins.database.console.run'
     | 'plugins.database.console.runsOn'
@@ -2226,6 +2227,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.default'
     | 'plugins.database.row.delete'
     | 'plugins.database.row.hideFullValue'
+    | 'plugins.database.row.hideReturnedPreview'
     | 'plugins.database.row.invalidValue'
     | 'plugins.database.row.jsonIncomplete'
     | 'plugins.database.row.jsonInvalid'
@@ -2246,6 +2248,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.setNull'
     | 'plugins.database.row.setNullNamed'
     | 'plugins.database.row.showFullValue'
+    | 'plugins.database.row.showReturnedPreview'
     | 'plugins.database.row.stage'
     | 'plugins.database.row.value'
     | 'plugins.database.row.valueIncomplete'
@@ -7950,6 +7953,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.read",
   "plugins.database.console.readModeRefusal",
   "plugins.database.console.result",
+  "plugins.database.console.resultRow",
   "plugins.database.console.rowCount",
   "plugins.database.console.run",
   "plugins.database.console.runsOn",
@@ -8231,6 +8235,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.default",
   "plugins.database.row.delete",
   "plugins.database.row.hideFullValue",
+  "plugins.database.row.hideReturnedPreview",
   "plugins.database.row.invalidValue",
   "plugins.database.row.jsonIncomplete",
   "plugins.database.row.jsonInvalid",
@@ -8251,6 +8256,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.setNull",
   "plugins.database.row.setNullNamed",
   "plugins.database.row.showFullValue",
+  "plugins.database.row.showReturnedPreview",
   "plugins.database.row.stage",
   "plugins.database.row.value",
   "plugins.database.row.valueIncomplete",

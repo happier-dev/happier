@@ -6,14 +6,12 @@ import type {
     DatabaseIncomingForeignKeyV1,
     DatabaseNamedCellV1,
     DatabaseRelationV1,
-    DatabaseValueRangeV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
   Action,
   Button,
-  CodeBlock,
   ContentInset,
   EmptyState,
   ErrorState,
@@ -37,14 +35,10 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   Collection,
-  formatHappierDataBytes,
-  HappierChevron,
-  HappierDisclosureToggle,
   useHappierCollection,
   useListMultiSelectionController,
   useHappierPageChrome,
   usePluginUiFocusTarget,
-  usePluginTheme,
   type CollectionTableCell,
   type CollectionTableColumnResize,
 } from '@happier-dev/plugin-ui/components';
@@ -61,9 +55,10 @@ import {
 import { parameterInput, readColumnValue } from '../consoleParameters.js';
 import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
-import { CellText, presentCell, previewCellText } from './cells.js';
+import { CellText, presentCell, presentGridCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
+import { FullValueDisclosure, InspectedValue, type CellInspector } from './InspectedValue.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
@@ -116,7 +111,7 @@ const StagedCell = React.memo(function StagedCell(
     return (
       <ValueChangeMark change="removed" align={align}>
         <Text
-          value={presentCell(cell, props.translate).text}
+          value={presentGridCell(cell, props.translate).text}
           tone="danger"
           numberOfLines={1}
         />
@@ -321,92 +316,11 @@ const RowDetail = React.memo(function RowDetail(
 type ForeignKey = NonNullable<PageColumn['foreignKey']>;
 /** What the row pane can do with a loaded value: the page's own producers (D27 #3, #7). */
 type ValueTools = Readonly<{
-  inspectCell: (rowKey: string, column: string) => Promise<CellInspection>;
+  inspectCell: CellInspector;
   openReference: (rowKey: string, constraintName: string) => void;
   /** The rows of another table that point at this row (D41): opened through the same location and Back. */
   openIncoming: (rowKey: string, reference: DatabaseIncomingForeignKeyV1) => void;
 }>;
-type CellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectCell']>>>;
-
-/** A partial cell keeps its Browse preview until the person opens this value. */
-// The measured Chromium control laid out six 1,024-character values in 3 ms. Keep that much
-// text in each resting field. Disclosure and editing still use the full value.
-const ROW_DETAIL_PREVIEW_CHARACTERS = 1024;
-
-function FullValueDisclosure(props: Readonly<{
-  column: string;
-  translate: PluginTranslate;
-  open: boolean;
-  onPress: () => void;
-}>) {
-  const theme = usePluginTheme();
-  return <HappierDisclosureToggle
-    label={props.open ? props.translate('plugins.database.row.hideFullValue', 'Hide full value for {column}', { column: props.column })
-      : props.translate('plugins.database.row.showFullValue', 'Show full value for {column}', { column: props.column })}
-    open={props.open}
-    caret={<HappierChevron direction={props.open ? 'up' : 'down'} color={theme.colors.secondaryText} />}
-    onPress={props.onPress}
-  />;
-}
-
-function InspectedValue(
-  props: Readonly<{
-    rowKey: string;
-    column: string;
-    loaded: string;
-    preview?: string;
-    tools: ValueTools;
-    translate: PluginTranslate;
-    json: boolean;
-    range?: DatabaseValueRangeV1;
-    canInspect: boolean;
-  }>,
-) {
-  const { inspectCell } = props.tools;
-  const [open, setOpen] = React.useState(false);
-  const [shown, setShown] = React.useState<CellInspection | null>(null);
-  const partial = props.range !== undefined;
-  const disclosed = partial || props.preview !== undefined;
-  const inspect = props.canInspect && (partial || props.json) && (!disclosed || open);
-  React.useEffect(() => {
-    if (!inspect) return;
-    let live = true;
-    inspectCell(props.rowKey, props.column).then(
-      (result) => { if (live) setShown(result); },
-      () => { if (live) setShown({ status: 'unavailable', reason: 'not_json' }); },
-    );
-    return () => { live = false; };
-  }, [inspect, inspectCell, props.rowKey, props.column]);
-  const complete = inspect && shown?.status === 'complete' ? shown : null;
-  const note = !inspect || shown === null || shown.status === 'complete' ? null
-    : shown.status === 'unavailable' && shown.reason === 'invalid_json'
-      ? props.translate('plugins.database.row.jsonInvalid', 'This value isn’t valid JSON.')
-      : props.json
-        ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
-        : props.translate('plugins.database.row.valueIncomplete', 'The whole value couldn’t be read.');
-  const total = props.range?.total;
-  const previewOnly = !complete && (partial || (!open && props.preview !== undefined));
-  const code = complete?.formatted ?? (previewOnly ? props.preview ?? props.loaded : props.loaded);
-  return (
-    <Stack gap="xsmall">
-      {partial && !complete ? <Text tone="secondary" variant="meta" value={total !== undefined
-        ? props.translate('plugins.database.row.partialSize', 'Partial · {size}', { size: formatHappierDataBytes(total, { kind: 'memory' }) })
-        : props.translate('plugins.database.row.partial', 'Partial')} /> : null}
-      {disclosed && props.canInspect ? <FullValueDisclosure column={props.column} translate={props.translate}
-        open={open} onPress={() => { setShown(null); setOpen(!open); }} /> : null}
-      {partial && !props.canInspect ? <Text value={code} /> : <CodeBlock
-        code={code}
-        {...(props.json && !previewOnly ? { language: 'json' } : {})}
-        copyLabel={previewOnly ? props.translate('plugins.database.row.copyPreview', 'Copy preview')
-          : props.translate('plugins.database.row.copyValue', 'Copy value')}
-      />}
-      {partial && open && shown === null ? <Text tone="secondary" variant="meta"
-        value={props.translate('plugins.database.row.loadingValue', 'Loading full value…')} /> : null}
-      {note ? <Text tone="secondary" variant="meta" value={note} /> : null}
-    </Stack>
-  );
-}
-
 /** One reference per pointing table, the first in catalogue order. */
 function firstPerTable(incoming: readonly DatabaseIncomingForeignKeyV1[]): readonly DatabaseIncomingForeignKeyV1[] {
   const seen = new Set<string>();
@@ -473,7 +387,7 @@ function rowIdentity(
 ): Readonly<{ title: string; subtitle: string; reviewLabel: string }> {
   // A key names its row: digits ungrouped, as the table shows it.
   const name = (cell: DatabaseCellV1 | undefined, identifier?: boolean) => previewCellText(
-    presentCell(cell, translate, { identifier: identifier === true }).text, ROW_DETAIL_PREVIEW_CHARACTERS,
+    presentCell(cell, translate, { identifier: identifier === true }).text,
   );
   const key = row.identity?.key.map((cell) => `${cell.column} ${name(cell.value, true)}`).join(' · ');
   const naming = namingColumnIndex(columns, uniqueColumns);
@@ -532,8 +446,7 @@ const RowField = React.memo(function RowField(
   const current = state.kind === 'edited' && staged?.kind === 'value' ? staged.cell : props.cell;
   const isNull = current?.type === 'null';
   const display = editable ? current?.type === 'text' && !props.column.allowedValues ? current.value : '' : shown.text;
-  const preview = display.length > ROW_DETAIL_PREVIEW_CHARACTERS
-    ? previewCellText(display, ROW_DETAIL_PREVIEW_CHARACTERS) : undefined;
+  const preview = display.length > RESTING_CELL_PREVIEW_CHARACTERS ? previewCellText(display) : undefined;
   const editorOpen = editorDisclosure?.request === props.editRequest ? editorDisclosure.open : props.editRequest !== null;
   const editorHidden = editable && preview !== undefined && !editorOpen;
   const focusTarget = usePluginUiFocusTarget();
@@ -561,7 +474,7 @@ const RowField = React.memo(function RowField(
     const inspectedValue = range || json || preview !== undefined ? <InspectedValue
       key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
       loaded={preview === undefined ? text : shown.text} {...(preview === undefined ? {} : { preview })}
-      tools={props.tools} translate={props.translate} json={json}
+      inspectCell={props.tools.inspectCell} translate={props.translate} json={json}
       {...(range ? { range } : {})} canInspect={!range || props.hasIdentity} /> : null;
     if (reference) {
       return (

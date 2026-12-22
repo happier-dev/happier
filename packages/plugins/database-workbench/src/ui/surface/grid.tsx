@@ -3,7 +3,7 @@ import type { DatabaseCellV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { CollectionAnatomy, CollectionField } from '@happier-dev/plugin-ui/components';
 import type { projectColumn } from '../projections.js';
-import { presentCell } from './cells.js';
+import { presentCell, presentGridCell } from './cells.js';
 import { countLabel } from './sizes.js';
 
 export type GridColumn = Pick<ReturnType<typeof projectColumn>, 'name' | 'typeLabel' | 'kind'>
@@ -174,8 +174,8 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
         const named = namingColumnIndex(columns, uniqueColumns);
         const leadIsIdentifier = isIdentifierColumn(lead);
         const restIsIdentifier = rest.map((column) => isIdentifierColumn(column));
-        const leadTitle = (row: Row) => presentCell(row.cells[0], translate, { identifier: leadIsIdentifier }).text;
-        const namedTitle = (row: Row) => named > 0 && row.cells[named]?.type === 'text' ? presentCell(row.cells[named], translate).text : null;
+        const leadTitle = (row: Row) => presentGridCell(row.cells[0], translate, { identifier: leadIsIdentifier }).text;
+        const namedTitle = (row: Row) => named > 0 && row.cells[named]?.type === 'text' ? presentGridCell(row.cells[named], translate).text : null;
         const fields: CollectionField<Row>[] = rest.map((column, index) => ({
             key: column.name, title: column.name, subtitle: column.typeLabel, minWidth: columnWidths[index + 1] ?? gridColumnWidth(column, 0), priority: rest.length - index,
             align: column.kind === 'number' ? 'end' as const : 'start' as const, sortable,
@@ -214,7 +214,7 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
                     }
                     const cell = row.cells[at];
                     if (cell === undefined || cell.type === 'null' || cell.type === 'partial') continue;
-                    const text = presentCell(cell, translate, { identifier: isId, brief: true }).text;
+                    const text = presentGridCell(cell, translate, { identifier: isId, brief: true }).text;
                     out = count === 0 ? text : `${out} · ${text}`;
                     count += 1;
                     if (count >= BYLINE_VALUES) break;

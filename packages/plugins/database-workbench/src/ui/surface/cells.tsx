@@ -15,6 +15,13 @@ function byteCount(base64: string): number {
   return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
+type CellPresentationOptions = Readonly<{
+  /** A key or a reference names a row: its digits are an identity, never a grouped quantity (48212, not 48,212). */
+  identifier?: boolean;
+  /** One value among others on a list row's second line: JSON is named by its type, never spelled out. */
+  brief?: boolean;
+}>;
+
 /**
  * One reading of a cell: NULL, an empty string, binary and a cut value never look alike.
  * The text is a display projection only; the cell itself stays the staged/compared value.
@@ -22,12 +29,7 @@ function byteCount(base64: string): number {
 export function presentCell(
   cell: DatabaseCellV1 | undefined,
   translate: PluginTranslate,
-  /** A key or a reference names a row: its digits are an identity, never a grouped quantity (48212, not 48,212). */
-  options?: Readonly<{
-    identifier?: boolean;
-    /** One value among others on a list row's second line: JSON is named by its type, never spelled out. */
-    brief?: boolean;
-  }>,
+  options?: CellPresentationOptions,
 ): CellPresentation {
   if (!cell) return { text: '', tone: 'muted', code: false, incomplete: false };
   switch (cell.type) {
@@ -112,12 +114,29 @@ export function presentCell(
   }
 }
 
-/** Slice only the resting display. Keep the underlying value, including any continuation, unchanged. */
-export function previewCellText(text: string, characters: number): string {
-  if (text.length <= characters) return text;
-  const last = text.charCodeAt(characters - 1);
-  const end = last >= 0xd800 && last <= 0xdbff ? characters - 1 : characters;
+// The Chromium control laid out six previews at this size in 3 ms. Grid cells can also be resized far beyond
+// their default width. Keep a useful preview while leaving the complete value in the underlying cell.
+export const RESTING_CELL_PREVIEW_CHARACTERS = 1024;
+
+/** Slice only the resting display. Keep the underlying value, including any continuation, available on intent. */
+export function previewCellText(text: string): string {
+  if (text.length <= RESTING_CELL_PREVIEW_CHARACTERS) return text;
+  const last = text.charCodeAt(RESTING_CELL_PREVIEW_CHARACTERS - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? RESTING_CELL_PREVIEW_CHARACTERS - 1 : RESTING_CELL_PREVIEW_CHARACTERS;
   return text.slice(0, end) + '…';
+}
+
+/** The same bounded cell text for visible values, narrow titles and accessible row names. */
+export function presentGridCell(
+  cell: DatabaseCellV1 | undefined,
+  translate: PluginTranslate,
+  options?: CellPresentationOptions,
+): CellPresentation {
+  const shown = presentCell(cell, translate, options);
+  const preview = previewCellText(shown.text);
+  if (preview !== shown.text) return { ...shown, text: preview };
+  if (shown.incomplete) return { ...shown, text: `${preview}…` };
+  return shown;
 }
 
 export function CellText(
@@ -128,11 +147,10 @@ export function CellText(
     identifier?: boolean;
   }>,
 ) {
-  const shown = presentCell(props.cell, props.translate, { identifier: props.identifier === true });
-  const value = shown.incomplete ? `${shown.text}…` : shown.text;
+  const shown = presentGridCell(props.cell, props.translate, { identifier: props.identifier === true });
   return (
     <Text
-      value={value}
+      value={shown.text}
       tone={shown.tone}
       variant={shown.code ? 'code' : 'body'}
       numberOfLines={props.numberOfLines ?? 1}
