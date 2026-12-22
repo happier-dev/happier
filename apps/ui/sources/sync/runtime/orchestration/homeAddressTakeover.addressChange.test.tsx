@@ -19,6 +19,7 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { captureAccountSettingsRequest } = await import('@/sync/api/account/accountSettingsRequest');
 const { useWorkspaceState } = await import('@/components/appShell/workspace/useWorkspaceState');
 const { useWorkspaceTabSync } = await import('@/components/appShell/workspace/useWorkspaceTabSync');
@@ -98,6 +99,16 @@ describe('the saved address of the focused Home changes while its Account is ope
         const captured = await captureAccountSettingsRequest({ credentials, settingsScope });
         await captured?.request('/v2/account/settings', { method: 'GET' }).catch(() => undefined);
         captured?.dispose();
+        expect(signedAtUncheckedAddress()).toEqual([]);
+
+        // The next check admits the address this device keeps, and the reader works again.
+        await switchConnectionToActiveServer();
+        await vi.waitFor(async () => {
+            const again = await captureAccountSettingsRequest({ credentials, settingsScope });
+            expect(again).not.toBeNull();
+            expect((await again!.request('/v2/account/settings', { method: 'GET' })).status).toBe(200);
+            again!.dispose();
+        }, { timeout: 10_000 });
         expect(signedAtUncheckedAddress()).toEqual([]);
     });
 
