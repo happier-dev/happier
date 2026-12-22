@@ -3688,6 +3688,59 @@ describe('Board task controls through the contributed Action front door', () => 
 });
 
 describe('Account Action placement through the executable dispatcher', () => {
+    it('opens an exact Triage pull request and can retain and remove its Session link with zero Machines', async () => {
+        const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const { TRIAGE_PLUGIN } = await import('../../../../../../packages/plugins/triage/src/definition');
+        const { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionResultV1Schema } =
+            await import('../../../../../../packages/plugins/triage/src/actions/resolveResourceProtocol');
+        const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
+            TriageReadSourceSessionLinksResultV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+        const { TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/entrySessionProtocol');
+        const { createTriagePullRequestReviewActionTestkit } = await import('../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const normalized = ingestPluginManifestV2(JSON.parse(JSON.stringify(TRIAGE_PLUGIN.manifest)));
+        if (!normalized.ok) throw new Error(JSON.stringify(normalized.diagnostics));
+        const source = await createTriagePullRequestReviewActionTestkit({ manualCheckout: {} });
+        const lifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        const signal = new AbortController().signal;
+        const context = { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+            surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const dispatch = async (localId: string, input: JsonValue): Promise<unknown> => {
+            const declaration = normalized.manifest.contributes.actions.find(action => action.id === localId);
+            if (declaration?.execution.target !== 'account') throw new Error('Expected the Triage Account Action');
+            return await executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope,
+                action: { pluginId: normalized.manifest.id, localId }, execution: declaration.execution, input, context, signal,
+                executeLocal: () => source.invoke(localId, input, { surface: 'ui', signal }),
+            });
+        };
+        accountBrowserRelay.enabled = true;
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, []);
+            const opened = dispatch(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+                v: 1, resource: { kind: 'pullRequest', url: 'https://github.com/example/repository/pull/17' },
+            });
+            await expect(opened).resolves.toMatchObject({ kind: 'resolved', entryRef: { entryId: '17' } });
+            const resolved = TriageResolveResourceActionResultV1Schema.parse(await opened);
+            if (resolved.kind !== 'resolved') throw new Error('Expected the exact pull request');
+            const sessionId = source.savedInput.sessionId;
+            const link = { v: 1, sessionId, entryRef: resolved.entryRef, sourceInstanceId: resolved.sourceInstance.sourceInstanceId };
+            await expect(dispatch(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, {
+                ...link, display: { locator: resolved.locator, scopeLabel: 'example/repository' },
+            })).resolves.toMatchObject({ status: 'linked' });
+            const readLinks = async () => TriageReadSourceSessionLinksResultV1Schema.parse(
+                await dispatch(TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, { v: 1, sessionId }));
+            expect((await readLinks()).links).toMatchObject([{ entryRef: resolved.entryRef, sessionId }]);
+            await expect(dispatch(TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1, link)).resolves.toMatchObject({ status: 'unlinked' });
+            expect((await readLinks()).links).toEqual([]);
+        } finally {
+            accountBrowserRelay.enabled = false;
+            lifetime.retire();
+            getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+                machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+
     it('lists the selected GitHub Account repositories in a browser with zero Machines', async () => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');

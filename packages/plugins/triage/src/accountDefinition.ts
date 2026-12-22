@@ -495,7 +495,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         // The one Collection it touches is `session-links`, and it is the sole
         // writer of it.
         hostAccess: ['account-storage'],
-        execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
+        execution: TRIAGE_ACTION_CATALOG_EXECUTION_V1,
         run: createTriageLinkEntryToSessionActionHandler(),
       },
 [TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1]: {
@@ -537,7 +537,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         inputSchema: TriageUnlinkEntryFromSessionActionInputV1Schema,
         resultSchema: TriageUnlinkEntryFromSessionActionResultV1Schema,
         hostAccess: ['account-storage'],
-        execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
+        execution: TRIAGE_ACTION_CATALOG_EXECUTION_V1,
         run: createTriageUnlinkEntryFromSessionActionHandler(),
       },
 [TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1]: {
@@ -606,7 +606,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         inputSchema: TriageResolveResourceActionInputV1Schema,
         resultSchema: TriageResolveResourceActionResultV1Schema,
         hostAccess: ['account-storage'],
-        execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
+        execution: TRIAGE_ACTION_CATALOG_EXECUTION_V1,
         run: createTriageResolveResourceActionHandler(),
       },
 [TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1]: {
