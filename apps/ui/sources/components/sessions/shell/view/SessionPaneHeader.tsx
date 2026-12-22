@@ -187,9 +187,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                     {props.lineage}
                     {props.taskSession ? <SessionHeaderTaskLinks folded={tasksFolded} onWidth={reportTaskChips} /> : null}
                     {props.titleAccessory ? <SessionHeaderRoleSlot>{props.titleAccessory}</SessionHeaderRoleSlot> : null}
-                    {props.badges?.map((badge, index) => (
-                        <SessionHeaderBadge key={`${badge}:${index}`} label={badge} index={index} />
-                    ))}
+                    {props.badges?.length ? <SessionHeaderBadges labels={props.badges} /> : null}
                 </SessionScreenTestIdView>
             ) : undefined}
             actions={editing.draft === null ? actions : undefined}
@@ -216,11 +214,19 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     );
 });
 
+/** The storage fact keeps its full name. The lower-priority Agent fact folds with the band's controls. */
+function SessionHeaderBadges({ labels }: Readonly<{ labels: readonly string[] }>) {
+    const compact = useDetailsTabHeaderActionsCompact();
+    return (compact ? labels.slice(0, 1) : labels).map((label, index) => (
+        <SessionHeaderBadge key={`${label}:${index}`} label={label} index={index} />
+    ));
+}
+
 /** A header badge; its test ID follows screen focus here, so the header does not render for it. */
 function SessionHeaderBadge(props: Readonly<{ label: string; index: number }>) {
     const { theme } = useUnistyles();
     return <StatusPill variant="neutral" chrome="plain" hideDot foregroundColor={theme.colors.text.secondary}
-        label={props.label} labelVariant="phrase" labelNumberOfLines={1}
+        label={props.label} labelVariant="phrase" labelNumberOfLines={1} style={styles.wholeBadge}
         testID={useOptionalSessionScreenTestId(`session-header-badge:${props.index}`)} />;
 }
 
@@ -434,6 +440,9 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
         flexShrink: 1,
         minWidth: 0,
+    },
+    wholeBadge: {
+        flexShrink: 0,
     },
     subtitle: {
         ...HEADER_BAND_SUBTITLE_TEXT,
