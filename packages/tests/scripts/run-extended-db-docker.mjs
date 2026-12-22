@@ -57,7 +57,7 @@ function runOrThrow(cmd, args, opts = {}) {
     }
     throw res.error;
   }
-  if (res.signal === 'SIGTERM' && res.status == null) {
+  if (timeoutMs > 0 && res.signal === 'SIGTERM' && res.status == null) {
     throw new Error(`Command timed out after ${timeoutMs}ms: ${formatCommand(cmd, args)}`);
   }
   if (res.status !== 0) {
@@ -186,7 +186,12 @@ export async function main(argv = process.argv) {
     console.log(`[extended-db] Containers left by exited harness runs: ${orphaned.join(', ')}`);
     const options = { env: dockerEnv(), timeoutMs: dockerCommandTimeoutMs };
     try {
-      runOrThrow('docker', ['rm', '-f', '-v', ...orphaned], { ...options, stdio: 'ignore' });
+      // Docker can still be removing volumes after the probe budget expires.
+      // Let the removal finish unless the operator supplied a command deadline.
+      runOrThrow('docker', ['rm', '-f', '-v', ...orphaned], {
+        env: options.env, stdio: 'ignore',
+        timeoutMs: resolveExtendedDbCommandTimeoutMs(process.env.HAPPIER_E2E_EXTENDED_DB_DOCKER_TIMEOUT_MS, 0),
+      });
     } catch (removalError) {
       // Another harness may have removed the same containers after the first snapshot.
       let remaining;
