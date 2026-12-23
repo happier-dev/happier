@@ -248,26 +248,11 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                             if (imported.status !== 'complete') throw new ConnectedAccountCatalogOperationError('source-transfer-unavailable');
                             source = await readSource();
                         }
-                        const machineId = sourceAdmission?.sourceMachineId?.trim();
-                        if (key === 'purposes' && machineId) {
-                            const [{ loadDaemonMergedProjectionCacheEntry, readReusableDaemonMergedProjectionCacheEntry },
-                                { getResolvedAgentCatalogEntries }, { DAEMON_AGENT_CATALOG_SECTIONS }] = await Promise.all([
-                                    import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
-                                    import('@/agents/backendCatalog/agentCatalogProjection'),
-                                    import('@/agents/backendCatalog/agentCatalogSections'),
-                                ]);
-                            // Purpose defaults read only the Agent catalog.
-                            const projectionTarget = { machineId, serverId: context.serverId, accountLifetime: context.accountLifetime,
-                                sections: DAEMON_AGENT_CATALOG_SECTIONS };
-                            await loadDaemonMergedProjectionCacheEntry({ ...projectionTarget, reuseFreshReady: true, signal });
-                            context.assertCurrent();
-                            const projection = readReusableDaemonMergedProjectionCacheEntry(projectionTarget);
-                            const purposeDefaultAgents = projection?.kind === 'ready' ? getResolvedAgentCatalogEntries({
-                                enabledAgentIds: Object.keys(projection.inputs.mergedProviderProjectionById),
-                                mergedProviderProjectionById: projection.inputs.mergedProviderProjectionById,
-                                mergedBackendProjectionById: projection.inputs.mergedBackendProjectionById,
-                            }) : null;
-                            return { ...source, purposeDefaultAgents };
+                        if (key === 'purposes') {
+                            // Predecessor defaults only ever named built-in Agents, whose declarations ship with the App.
+                            const [{ getResolvedAgentCatalogEntries }, { AGENT_IDS }] = await Promise.all([
+                                import('@/agents/backendCatalog/agentCatalogProjection'), import('@/agents/catalog/catalog')]);
+                            return { ...source, purposeDefaultAgents: getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS }) };
                         }
                         return source;
                     },

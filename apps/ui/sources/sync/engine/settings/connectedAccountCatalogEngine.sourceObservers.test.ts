@@ -17,7 +17,6 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit';
 import { disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -32,10 +31,7 @@ import {
   emptyConnectedAccountCatalogRecordV1,
 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import {
   observeConnectedAccountCatalog,
@@ -126,46 +122,15 @@ const settle = async () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
-describe('source-bearing Connected catalog observers', () => {
-  it('reuses a held purposes row read when a selected Machine joins before a present row returns', async () => {
-    const { reads, scope, hold } = await restoreAccount(
-      'catalog-source-observers-present',
-    );
-    const open = hold();
-    const releaseGeneric = observeConnectedAccountCatalog(scope, 'purposes');
-    let releaseSelectedMachine: (() => void) | undefined;
-    try {
-      await vi.waitFor(() => expect(reads.purposes).toBe(1));
-      releaseSelectedMachine = observeConnectedAccountCatalog(scope, 'purposes', {
-        sourceMachineId: 'machine-1',
-      });
-      open();
-      await vi.waitFor(() =>
-        expect(
-          getConnectedAccountCatalogValue(scope, 'purposes'),
-        ).toMatchObject({ status: 'ready', revision: 1 }),
-      );
-      await settle();
-      expect(reads.purposes).toBe(1);
-    } finally {
-      open();
-      releaseSelectedMachine?.();
-      releaseGeneric();
-    }
-  });
-
-  it('reads the new revision when the purposes row changes while a selected Machine is joining', async () => {
+describe('Connected catalog observers', () => {
+  it('reads the new revision when the purposes row changes while a read is held', async () => {
     const { reads, scope, hold, revisePurposes } = await restoreAccount(
       'catalog-source-observers-invalidation',
     );
     const open = hold();
     const releaseGeneric = observeConnectedAccountCatalog(scope, 'purposes');
-    let releaseSelectedMachine: (() => void) | undefined;
     try {
       await vi.waitFor(() => expect(reads.purposes).toBe(1));
-      releaseSelectedMachine = observeConnectedAccountCatalog(scope, 'purposes', {
-        sourceMachineId: 'machine-1',
-      });
       revisePurposes();
       open();
       await vi.waitFor(() =>
@@ -177,23 +142,18 @@ describe('source-bearing Connected catalog observers', () => {
       expect(reads.purposes).toBe(2);
     } finally {
       open();
-      releaseSelectedMachine?.();
       releaseGeneric();
     }
   });
 
-  it('discards the held row when the Account retires before a selected Machine can use it', async () => {
+  it('discards the held row when the Account retires before it returns', async () => {
     const { reads, scope, hold } = await restoreAccount(
       'catalog-source-observers-retired',
     );
     const open = hold();
     const releaseGeneric = observeConnectedAccountCatalog(scope, 'purposes');
-    let releaseSelectedMachine: (() => void) | undefined;
     try {
       await vi.waitFor(() => expect(reads.purposes).toBe(1));
-      releaseSelectedMachine = observeConnectedAccountCatalog(scope, 'purposes', {
-        sourceMachineId: 'machine-1',
-      });
       retireActiveServerAccountScopeLifetime();
       open();
       await settle();
@@ -204,31 +164,23 @@ describe('source-bearing Connected catalog observers', () => {
       expect(reads.purposes).toBe(1);
     } finally {
       open();
-      releaseSelectedMachine?.();
       releaseGeneric();
     }
   });
 
   it.each([
-    { scenario: 'activates an absent row after late Machine selection', id: 'late', machineIds: ['machine-1'], publication: 'ready' },
-    { scenario: 'activates an absent row using the new Machine after selection changes', id: 'switch', machineIds: ['machine-1', 'machine-2'], publication: 'ready' },
-    { scenario: 'activates an absent row using the new Settings after a wake', id: 'wake', machineIds: ['machine-1'], publication: 'ready' },
-    { scenario: 'keeps the selected Machine refusal after a Settings wake without another GET', id: 'wake-refused', machineIds: ['machine-1'], publication: 'unavailable' },
-  ])('$scenario', async ({ id, machineIds, publication }) => {
+    { scenario: 'moves the retained defaults without any Machine', id: 'cold', publication: 'ready' },
+    { scenario: 'moves the retained defaults from the Settings a wake brought', id: 'wake', publication: 'ready' },
+    { scenario: 'keeps defaults for an Agent this app does not know in Settings', id: 'unknown-agent', publication: 'unavailable' },
+  ])('$scenario', async ({ id, publication }) => {
       const accountId = `catalog-source-observers-absent-${id}`;
-      const selectedMachine = machineIds[machineIds.length - 1];
-      const settingsWake = id === 'wake' || id === 'wake-refused';
+      const settingsWake = id === 'wake';
       const sourceAgentId = publication === 'unavailable' ? 'retired-agent' : 'codex';
       const http = createHomeHubArtifactHttpBoundary(accountId);
       const firstRead = createDeferred<void>();
       const releaseFirstRead = createDeferred<void>();
       const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
       const identity = { pluginId: service.pluginId, localId: 'codex' };
-      const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
-        agentsById: { codex: { id: 'codex', title: 'Codex', identity,
-          connectedAccounts: [{ purpose: 'primary', service, credentialKinds: ['oauth'] }],
-          capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
-        actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] });
       let raw: Record<string, unknown> = { connectedServicesDefaultAuthByAgentIdV1: { v: 1,
         bindingsByAgentId: { [sourceAgentId]: { v: 1, bindingsByServiceId: {
           'openai-codex': { source: 'connected', profileId: 'work' },
@@ -237,7 +189,6 @@ describe('source-bearing Connected catalog observers', () => {
       let rowReads = 0;
       const socketUpdates = new Set<(update: unknown) => void>();
       const mutations: Array<ReturnType<typeof ConnectedAccountCatalogRowMutationV1Schema.parse>> = [];
-      const projections: unknown[] = [];
       const restored = await restoreServerAccountForTest({
         serverUrl: `https://${accountId}.example.test`,
         accountId,
@@ -247,11 +198,6 @@ describe('source-bearing Connected catalog observers', () => {
             for (const listener of socket.listeners('update')) listener(update);
           });
           configureConnectedServerSocketBoundary(socket);
-          socket.emitWithAck = vi.fn(async (event, payload) => {
-            if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
-            projections.push(payload);
-            return { ok: true, result: { protocolVersion: 1, projection } };
-          });
         },
         request: async (input, init) => {
           const path = new URL(String(input)).pathname;
@@ -264,8 +210,6 @@ describe('source-bearing Connected catalog observers', () => {
           }
           if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
           if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-          if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-            id => createPlainMachineRowFixture({ id, accountId }));
           if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
           if (path !== PURPOSES_ROW) return http.request(input, init);
           if (init?.method === 'POST') {
@@ -281,19 +225,11 @@ describe('source-bearing Connected catalog observers', () => {
           return Response.json(row ? { status: 'present', revision: 1, content: row.content } : { status: 'absent' });
         },
       });
-      const { storage } = await import('@/sync/domains/state/storageStore');
       const scope = { serverId: restored.serverId, accountId };
-      storage.setState({ machineListByServerId: { [scope.serverId]: machineIds.map(id => createMachineFixture({ id, active: true, activeAt: Date.now() })) } });
       const releases = [observeConnectedAccountCatalog(scope, 'purposes')];
       try {
         await firstRead.promise;
         expect(rowReads).toBe(1);
-        let releaseSelectedMachine: (() => void) | undefined;
-        for (const sourceMachineId of machineIds) {
-          releaseSelectedMachine?.();
-          releaseSelectedMachine = observeConnectedAccountCatalog(scope, 'purposes', { sourceMachineId });
-          releases.push(releaseSelectedMachine);
-        }
         if (settingsWake) {
           settingsVersion++;
           raw = { ...raw, analyticsOptOut: true };
@@ -306,9 +242,6 @@ describe('source-bearing Connected catalog observers', () => {
         }
         releaseFirstRead.resolve();
         await vi.waitFor(() => {
-          expect(projections).toEqual([expect.objectContaining({
-            method: `${selectedMachine}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`,
-          })]);
           expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject(publication === 'ready' ? {
             status: 'ready',
             revision: 1,
@@ -320,7 +253,6 @@ describe('source-bearing Connected catalog observers', () => {
         expect(mutations).toEqual(publication === 'ready'
           ? [expect.objectContaining({ expectedRevision: 'absent', sourceSettingsVersion: settingsWake ? 8 : 7 })]
           : []);
-        expect(rowReads).toBe(2);
       } finally {
         releaseFirstRead.resolve();
         for (const release of releases.reverse()) release();
@@ -329,46 +261,15 @@ describe('source-bearing Connected catalog observers', () => {
     },
   );
 
-  it('reads the catalog once when two surfaces observe it for the same selected Machine', async () => {
+  it('reads the catalog once when two surfaces observe it', async () => {
     const { reads, scope, hold } = await restoreAccount(
       'catalog-source-observers-same',
     );
     const open = hold();
-    const releaseA = observeConnectedAccountCatalog(scope, 'purposes', {
-      sourceMachineId: 'machine-1',
-    });
-    const releaseB = observeConnectedAccountCatalog(scope, 'purposes', {
-      sourceMachineId: 'machine-1',
-    });
+    const releaseA = observeConnectedAccountCatalog(scope, 'purposes');
+    const releaseB = observeConnectedAccountCatalog(scope, 'purposes');
     try {
       open();
-      await vi.waitFor(() =>
-        expect(
-          getConnectedAccountCatalogValue(scope, 'purposes'),
-        ).toMatchObject({ status: 'ready' }),
-      );
-      await settle();
-      expect(reads.purposes).toBe(1);
-    } finally {
-      releaseA();
-      releaseB();
-    }
-  });
-
-  it('reads once when a second observer selects a different Machine before the first acquisition', async () => {
-    const { reads, scope, hold } = await restoreAccount(
-      'catalog-source-observers-changed',
-    );
-    const open = hold();
-    const releaseA = observeConnectedAccountCatalog(scope, 'purposes', {
-      sourceMachineId: 'machine-1',
-    });
-    const releaseB = observeConnectedAccountCatalog(scope, 'purposes', {
-      sourceMachineId: 'machine-2',
-    });
-    try {
-      open();
-      await vi.waitFor(() => expect(reads.purposes).toBe(1));
       await vi.waitFor(() =>
         expect(
           getConnectedAccountCatalogValue(scope, 'purposes'),

@@ -8,10 +8,6 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createDeferred } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createMachineFixture } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 installDisconnectedServerSocketBoundary();
@@ -22,14 +18,8 @@ const { readConnectedAccountCatalog } = await import('@/sync/api/account/apiConn
 it('activates released Agent defaults through the current reader and publishes before retained history settles', async () => {
     const bridge = await loadSyncSingletonForTests();
     const accountId = 'purpose-auxiliary';
-    const machineId = 'purpose-source-machine';
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const identity = { pluginId: service.pluginId, localId: 'codex' };
-    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
-        agentsById: { codex: { id: 'codex', title: 'Codex', identity,
-            connectedAccounts: [{ purpose: 'primary', service, credentialKinds: ['oauth'] }],
-            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
-        actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] });
     const http = createHomeHubArtifactHttpBoundary(accountId);
     const history = createDeferred<void>();
     let historyReads = 0;
@@ -40,14 +30,7 @@ it('activates released Agent defaults through the current reader and publishes b
     let raw: Record<string, unknown> = { connectedServicesDefaultAuthByAgentIdV1: { v: 1,
         bindingsByAgentId: { codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } } } } };
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://purpose-auxiliary.test', accountId,
-        configureSocket: socket => {
-            configureConnectedServerSocketBoundary(socket);
-            // Only the external daemon ACK is substituted; projection admission,
-            // Account custody and source-only Agent resolution remain real.
-            socket.emitWithAck = vi.fn(async (event, _payload) => event === SOCKET_RPC_EVENTS.CALL
-                ? { ok: true, result: { protocolVersion: 1, projection } }
-                : { v: 1, ok: true, admittedSessionIds: [] });
-        }, request: async (input, init) => {
+        configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v2/account/settings') {
                 if (init?.method === 'POST') {
@@ -61,8 +44,6 @@ it('activates released Agent defaults through the current reader and publishes b
             }
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
             if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-                id => createPlainMachineRowFixture({ id, accountId }));
             if (path === '/v2/account/settings/history') {
                 historyReads++;
                 await history.promise;
@@ -77,9 +58,7 @@ it('activates released Agent defaults through the current reader and publishes b
         } });
     let pending: ReturnType<typeof readConnectedAccountCatalog> | undefined;
     try {
-        const { storage } = await import('@/sync/domains/state/storageStore');
         const scope = { serverId: connection.home.id, accountId };
-        storage.setState({ machineListByServerId: { [scope.serverId]: [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })] } });
         pending = readConnectedAccountCatalog(scope, 'purposes', undefined, undefined, {
             onReady: snapshot => {
                 expect(snapshot).toMatchObject({ status: 'ready', record: { key: 'purposes', value: { bindings: [{
@@ -87,7 +66,7 @@ it('activates released Agent defaults through the current reader and publishes b
                 }] } } });
                 readyBeforeHistory = historyReads === 0;
             },
-        }, { sourceMachineId: machineId });
+        });
         await waitForHomeGovernance(() => expect(historyReads).toBeGreaterThan(0));
         expect(readyBeforeHistory).toBe(true);
         history.resolve();
