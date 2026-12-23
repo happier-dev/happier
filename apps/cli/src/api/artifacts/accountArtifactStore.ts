@@ -75,7 +75,7 @@ import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-d
 import { listArtifactHeadersV1, requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, tryDeriveArtifactStoredKindV1, isDesignArtifactKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
-  writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+  isArtifactKindAlwaysStoredV1, writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -721,7 +721,7 @@ export function createAccountArtifactStore(params: Readonly<{
   // Other kinds are optional index hints, except for an existing Design's unchanged classification.
   const writeKind = async (header: Readonly<Record<string, unknown>>, storedKindHint?: string) =>
     ((isDesignArtifactKindV1(storedKindHint) && header.kind === storedKindHint)
-      || homeReadKinds.has(header.kind) || resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice'
+      || homeReadKinds.has(header.kind) || isArtifactKindAlwaysStoredV1(header.kind) || resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice'
       || isWorkflowPublicationHeaderV1(header) || await supportsQueryHints())
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private

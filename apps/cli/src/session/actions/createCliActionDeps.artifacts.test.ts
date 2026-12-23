@@ -1,3 +1,6 @@
+import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
+import type { CrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -65,7 +68,7 @@ import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey,
   libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -1148,6 +1151,96 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(await executor.execute('prompt_doc.create', { title: 'Forged', markdown: 'Caller content', origin: 'built_in' }, context))
       .toMatchObject({ ok: false });
     expect(rows).toHaveLength(1);
+  });
+  it('signs every Artifact call of a token’s Crew Action as a child that Action declares', async () => {
+    const accountId = 'crew-token-owner';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const machineId = 'crew-machine';
+    const target = { kind: 'machine' as const, machineId };
+    const crew = CrewArtifactV1Schema.parse({ name: 'Shop', description: '', lead: { rowId: 'lead', label: 'Lead', as: 'session', job: 'Lead the shop' }, members: [] });
+    const rows = new Map<string, Record<string, unknown> & { id: string }>();
+    const calls: Array<Readonly<{ effect: string | undefined; method: string; path: string }>> = [];
+    const record = (method: string, url: string, config?: { headers?: Record<string, string> }) => {
+      const { pathname } = new URL(url);
+      if (pathname.startsWith('/v1/artifacts')) calls.push({ method, path: pathname,
+        effect: config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ? config.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] : undefined });
+      return pathname;
+    };
+    http.get.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const path = record('GET', url, config);
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+      const row = rows.get(path.split('/')[3] ?? '');
+      return row ? { status: 200, data: row } : { status: 404, data: {} };
+    });
+    http.post.mockImplementation(async (url: string, wire: unknown, config?: { headers?: Record<string, string> }) => {
+      const path = record('POST', url, config);
+      if (path === '/v1/artifacts/read') return artifactReadResponse(wire, id => {
+        const row = rows.get(id);
+        return row ? { ...row, kind: 'other', kindHint: 'crew.v1' } : null;
+      });
+      const input = readCarrierMutation(wire);
+      const id = path === '/v1/artifacts' ? String(input.id) : path.split('/')[3]!;
+      const version = path === '/v1/artifacts' ? 1 : 2;
+      const { header, body, kind, dataEncryptionKey } = { ...rows.get(id), ...input };
+      rows.set(id, { id, header, body, kind, dataEncryptionKey, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
+      return { status: 200, data: { ...rows.get(id), success: true } };
+    });
+    http.delete.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const path = record('DELETE', url, config);
+      return rows.delete(path.split('/')[3]!) ? { status: 200, data: { success: true } } : { status: 404, data: {} };
+    });
+    const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain',
+      ctx: null, serverId: 'crew-home', serverIdentityId: 'srv_crew-home', serverHttpBaseUrl: 'https://crew-token.test',
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' }));
+    const run = async (actionId: CrewActionIdV1, input: unknown) => {
+      calls.length = 0;
+      const requestId = `token-${actionId}`;
+      const result = await executor.execute(actionId, input, { surface: 'rpc', authority: 'account_automation', bypassApprovals: true,
+        actionRequestId: requestId, externalActionTarget: target, externalActionExecutionAuthorization: { v: 1, token: `root-${actionId}`, binding: {
+          accountId, principalId: 'token-principal', credentialId: 'token-credential', grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: accountId,
+          serverIdentityId: 'srv_crew-home', machineId, installationId: 'installation', actionId, requestId,
+          requestEnvelopeDigest: 'd'.repeat(43), accountEncryptionMode: 'plain', target } } });
+      expect(result, `${actionId}: ${JSON.stringify({ result, calls })}`).toMatchObject({ ok: true });
+      expect([...new Set(calls.map(call => call.effect))].sort(), `${actionId}: ${JSON.stringify(calls)}`)
+        .toEqual([...getActionSpec(actionId).executionChildEffects ?? []].sort());
+      return result.ok ? result.result : null;
+    };
+    const { crewId, revision } = CrewActionOutputSchemasV1['crews.create'].parse(await run('crews.create', { crew }));
+    expect(rows.get(crewId)?.kind).toBe('v1:other:crew.v1');
+    await run('crews.list', {});
+    await run('crews.get', { crewId });
+    const updated = CrewActionOutputSchemasV1['crews.update'].parse(await run('crews.update', { crewId, expectedRevision: revision, crew: { ...crew, name: 'Shop two' } }));
+    await run('crews.delete', { crewId, expectedRevision: updated.revision });
+    expect(rows.size).toBe(0);
+  });
+  it('gives a token no Crew content of an encrypted Account and says why', async () => {
+    const accountId = 'encrypted-crew-owner';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const crewId = '6b0c2c40-6f0e-4a53-9f5b-0c1a4f5f2f11';
+    const recipient = await createArtifactOwnerRecipientFixture({
+      homeId: 'srv_crew-home', accountId, accountSecret: new Uint8Array(32).fill(43) });
+    const sealed = Buffer.from(new Uint8Array(96).fill(7)).toString('base64');
+    const row = { id: crewId, kind: 'other', kindHint: 'crew.v1', header: sealed, body: sealed, dataEncryptionKey: sealed, ownerAccountId: accountId,
+      access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    http.get.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', ...recipient }) };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [row]) };
+      return path === `/v1/artifacts/${crewId}` ? { status: 200, data: row } : { status: 404, data: {} };
+    });
+    const executor = createActionExecutor(createCliActionDeps({ token, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      credentials: { token, encryption: null, encryptionUnavailable: apiTokenEncryptionAccessRequired() },
+      serverId: 'crew-home', serverIdentityId: 'srv_crew-home', serverHttpBaseUrl: 'https://crew-token.test' }));
+    for (const [actionId, input] of [['crews.list', {}], ['crews.get', { crewId }], ['crews.create', { crew: { name: 'Shop', members: [] } }]] as const) {
+      const result = await executor.execute(actionId, input, { surface: 'rpc', authority: 'account_automation', bypassApprovals: true });
+      expect.soft(result, `${actionId}: ${JSON.stringify(result)}`).toMatchObject({ ok: false, errorCode: 'client_required' });
+    }
+    expect(http.post).not.toHaveBeenCalled();
   });
   it('deletes a foreign requester’s ordinary Role without reading the installed Account’s guidance', async () => {
     const accountId = 'role-requester';

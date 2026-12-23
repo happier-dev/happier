@@ -36,7 +36,8 @@ import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/re
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
-import { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { CREW_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
+import { CREW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -566,6 +567,135 @@ describe('signed Account Action transport purpose', () => {
       const foreignSigned = document();
       expect((await post(foreignSigned, signedHeaders(createRoot, 'artifact.create', foreignSigned, foreign))).statusCode).toBe(401);
       expect(await db.artifact.count({ where: { id: { in: [unadmitted.id, forgedAsk.id, foreignSigned.id] } } })).toBe(0);
+    } finally { await app.close(); }
+  });
+
+  // A Crew is stored as an Artifact. Each Crew root names the Artifact calls it makes, and reaches only stored Crews.
+  it('spends an admitted Crew root only on its own Artifact calls, and only on stored Crews', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const encodedTarget = encodeExternalActionResolvedTargetV1(target);
+    const minter = async (actionIds: readonly string[], machineScoped = false) => {
+      const token = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: plainPrivateLabel('Crews'),
+        grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [...actionIds] },
+          ...(machineScoped ? { targets: { sessions: [], machines: [machine.id] } } : {}) } });
+      const principal = await auth.verifyPat(token.token);
+      if (!principal.ok) throw new Error('Expected admitted token');
+      return async (actionId: string, input: unknown = {}) => auth.mintExternalActionExecutionAuthorization({
+        accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+        principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+        actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+      }, { input });
+    };
+    const mint = await minter(CREW_ACTION_IDS_V1);
+    const listOnly = await minter(['crews.list']);
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    artifactsRoutes(app);
+    type Root = Awaited<ReturnType<typeof mint>>;
+    const send = async (root: Root, effectActionId: string, method: 'GET' | 'POST' | 'DELETE', path: string, body?: Record<string, unknown>) =>
+      await app.inject({ method, url: path, ...(body === undefined ? {} : { payload: body }), headers: {
+        ...currentAccountStoredContentCompatibilityHeaders,
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodedTarget,
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId, target, installationId, requestId: root.binding.requestId, method, path, body, privateKey: keys.secretKey }),
+      } });
+    const record = (kind: string) => ({ id: crypto.randomUUID(), kind: deriveArtifactStoredKindV1({ kind }),
+      header: encodePlainArtifactStoredContent({ kind, title: 'Shop' }), body: encodePlainArtifactStoredContent({ body: '{}' }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+    const store = async (kind: string, accountId = account.id) => {
+      const { id, header, body, dataEncryptionKey, kind: storedKind } = record(kind);
+      await db.artifact.create({ data: { id, accountId, kind: storedKind, header: decodeBase64(header, 'base64'), headerVersion: 1,
+        body: decodeBase64(body, 'base64'), bodyVersion: 1, dataEncryptionKey: decodeBase64(dataEncryptionKey, 'base64') } });
+      return id;
+    };
+    const update = (kind: string = CREW_ARTIFACT_KIND_V1) => ({ header: encodePlainArtifactStoredContent({ kind: CREW_ARTIFACT_KIND_V1, title: 'Shop two' }),
+      expectedHeaderVersion: 1, kind: deriveArtifactStoredKindV1({ kind }) });
+    const { kind: _kind, ...unclassified } = record(CREW_ARTIFACT_KIND_V1);
+    const { kind: _updateKind, ...withoutKind } = update();
+    const crewsPage = `/v1/artifacts?limit=500&kinds=${encodeURIComponent(JSON.stringify([CREW_ARTIFACT_KIND_V1]))}&includeStoredSize=true`;
+    const headers = (artifactIds: readonly string[]) => ({ artifactIds, projection: 'headers' });
+    try {
+      const doc = await store('doc');
+      const foreignCrew = await store(CREW_ARTIFACT_KIND_V1, other.id);
+      const list = await mint('crews.list'), get = await mint('crews.get'), create = await mint('crews.create');
+      const edit = await mint('crews.update'), remove = await mint('crews.delete');
+
+      // The five Actions, each through the calls its executor makes.
+      const crew = record(CREW_ARTIFACT_KIND_V1);
+      expect.soft((await send(create, 'artifact.create', 'GET', '/v1/account/encryption/currentness')).statusCode).not.toBe(401);
+      const created = await send(create, 'artifact.create', 'POST', '/v1/artifacts', crew);
+      expect.soft(created.statusCode, created.body).toBe(200);
+      const crewId = created.statusCode === 200 ? crew.id : await store(CREW_ARTIFACT_KIND_V1);
+      expect.soft((await send(create, 'artifact.create', 'POST', '/v1/artifacts', crew)).statusCode, 'a retried create').toBe(200);
+      const listed = await send(list, 'artifact.list', 'GET', crewsPage);
+      expect.soft(listed.statusCode, listed.body).toBe(200);
+      expect.soft(listed.json().items?.map((item: { id: string }) => item.id)).toEqual([crewId]);
+      expect.soft((await send(get, 'artifact.get', 'GET', `/v1/artifacts/${crewId}`)).statusCode).toBe(200);
+      expect.soft((await send(edit, 'artifact.get', 'GET', `/v1/artifacts/${crewId}`)).statusCode).toBe(200);
+      const saved = await send(edit, 'artifact.update', 'POST', `/v1/artifacts/${crewId}`, update());
+      expect.soft(saved.json(), saved.body).toMatchObject({ success: true });
+      expect.soft((await send(remove, 'artifact.list', 'POST', '/v1/artifacts/read', headers([crewId]))).statusCode).toBe(200);
+
+      // A Crew root names a Crew: another kind of Artifact stays closed.
+      for (const [root, effect, method, path, body] of [
+        [get, 'artifact.get', 'GET', `/v1/artifacts/${doc}`, undefined],
+        [edit, 'artifact.get', 'GET', `/v1/artifacts/${doc}`, undefined],
+        [edit, 'artifact.update', 'POST', `/v1/artifacts/${doc}`, update()],
+        [edit, 'artifact.update', 'GET', `/v1/artifacts/${doc}/access/recipients`, undefined],
+        [edit, 'artifact.update', 'POST', `/v1/artifacts/${crewId}`, update('doc')],
+        [edit, 'artifact.update', 'POST', `/v1/artifacts/${crewId}`, withoutKind],
+        [remove, 'artifact.list', 'POST', '/v1/artifacts/read', headers([doc])],
+        [remove, 'artifact.list', 'POST', '/v1/artifacts/read', headers([crewId, doc])],
+        [remove, 'artifact.delete', 'DELETE', `/v1/artifacts/${doc}/revision/1/1`, undefined],
+        [create, 'artifact.create', 'POST', '/v1/artifacts', record('doc')],
+        [create, 'artifact.create', 'POST', '/v1/artifacts', { ...record(CREW_ARTIFACT_KIND_V1), id: doc }],
+        [create, 'artifact.create', 'POST', '/v1/artifacts', unclassified],
+        [list, 'artifact.list', 'GET', '/v1/artifacts?limit=500', undefined],
+        [list, 'artifact.list', 'GET', '/v1/artifacts?limit=500&unclassified=true', undefined],
+        [list, 'artifact.list', 'GET', `/v1/artifacts?kinds=${encodeURIComponent(JSON.stringify([CREW_ARTIFACT_KIND_V1, 'doc']))}`, undefined],
+        [list, 'artifact.list', 'GET', `${crewsPage}&includeBody=true`, undefined],
+        // Each Action spends only the calls it makes.
+        [list, 'artifact.get', 'GET', `/v1/artifacts/${crewId}`, undefined],
+        [list, 'artifact.update', 'POST', `/v1/artifacts/${crewId}`, update()],
+        [get, 'artifact.update', 'POST', `/v1/artifacts/${crewId}`, update()],
+        [get, 'artifact.get', 'POST', `/v1/artifacts/${crewId}`, update()],
+        [get, 'artifact.delete', 'DELETE', `/v1/artifacts/${crewId}/revision/1/1`, undefined],
+        [edit, 'artifact.delete', 'DELETE', `/v1/artifacts/${crewId}/revision/1/1`, undefined],
+        // A delete names the revision the person reviewed.
+        [remove, 'artifact.delete', 'DELETE', `/v1/artifacts/${crewId}`, undefined],
+      ] as const) {
+        expect.soft((await send(root, effect, method, path, body)).statusCode, `${root.binding.actionId} ${effect} ${method} ${path}`).toBe(401);
+      }
+      expect(await db.artifact.findUnique({ where: { id: doc }, select: { headerVersion: true, deletedAt: true } }))
+        .toEqual({ headerVersion: 1, deletedAt: null });
+
+      // The token's own Action list and target scope still decide first.
+      await expect(listOnly('crews.update')).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      const scopedMint = await minter(CREW_ACTION_IDS_V1, true);
+      const scopedRead = await send(await scopedMint('crews.list'), 'artifact.list', 'GET', crewsPage);
+      expect(scopedRead.statusCode, scopedRead.body).toBe(403);
+
+      // The Artifact routes still decide whose Crew it is.
+      expect.soft((await send(get, 'artifact.get', 'GET', `/v1/artifacts/${foreignCrew}`)).statusCode).toBe(404);
+      expect.soft((await send(edit, 'artifact.update', 'POST', `/v1/artifacts/${foreignCrew}`, update())).statusCode).toBe(404);
+      expect.soft((await send(remove, 'artifact.delete', 'DELETE', `/v1/artifacts/${foreignCrew}/revision/1/1`)).statusCode).toBe(404);
+
+      const removed = await send(remove, 'artifact.delete', 'DELETE', `/v1/artifacts/${crewId}/revision/2/1`);
+      expect.soft(removed.statusCode, removed.body).toBe(200);
     } finally { await app.close(); }
   });
 

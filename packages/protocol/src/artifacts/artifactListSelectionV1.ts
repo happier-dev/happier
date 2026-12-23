@@ -1,4 +1,4 @@
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactCoarseKindV1, deriveArtifactKindV1, doesArtifactIndexedKindMatchV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1,
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactCoarseKindV1, deriveArtifactKindV1, doesArtifactIndexedKindMatchV1, isArtifactKindAlwaysStoredV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1,
   type ArtifactTeamResourceKindV1 } from './artifactKindV1.js';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '../approvals/approvalArtifactKindV1.js';
 import { throwIfAborted } from '../abortSignal.js';
@@ -291,7 +291,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   } while (true);
   // Legacy membership is resolved only under the server's current typed witness.
   // This same header reader never repairs hints or opens unrelated bodies.
-  if (!received && (kinds !== undefined || approvalSelection || coarseSelection) && (options.indexedKinds === undefined || approvalSelection)
+  if (!received && kinds?.every(isArtifactKindAlwaysStoredV1) !== true && (kinds !== undefined || approvalSelection || coarseSelection) && (options.indexedKinds === undefined || approvalSelection)
     && (kindCoverage?.status === 'partial' || hasUnclassifiedCoarseRows)) {
     let legacyCursor = updatedOrder ? options.cursor : undefined;
     const selectedIds = new Set(all.map(item => item.artifactId));

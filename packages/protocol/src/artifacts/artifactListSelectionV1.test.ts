@@ -389,6 +389,21 @@ describe('Artifact coarse selection', () => {
     expect(queries).toBe(1);
   });
 
+  it('leaves rows without a stored kind out of a Crew list, and still reads them for a list that also asks for Roles', async () => {
+    const crew = { artifactId: 'crew', header: { kind: 'crew.v1' }, createdAt: 1, updatedAt: 2 };
+    const legacyRole = { artifactId: 'legacy-role', header: { kind: 'role.v1' }, createdAt: 1, updatedAt: 1 };
+    const kindCoverage = { status: 'partial', unclassifiedCount: 1, reason: 'unclassified_legacy_rows' } as const;
+    const list = async (kinds: readonly string[]) => {
+      const requests: unknown[] = [];
+      const result = await listArtifactHeadersV1({ options: { kinds }, encodeCursor,
+        readPage: async options => { requests.push(options); return { items: options?.unclassified ? [legacyRole] : [crew], hasUnclassified: true, kindCoverage }; } });
+      return { requests, coverage: result.coverage, ids: result.items.map(row => row.artifactId) };
+    };
+    expect(await list(['crew.v1'])).toEqual({ requests: [{ limit: 500, kinds: ['crew.v1'] }], coverage: 'complete', ids: ['crew'] });
+    expect(await list(['crew.v1', 'role.v1'])).toEqual({ requests: [{ limit: 500, kinds: ['crew.v1', 'role.v1'] }, { limit: 500, unclassified: true }],
+      coverage: 'complete', ids: ['crew', 'legacy-role'] });
+  });
+
   it('does not confuse complete kind classification with readable content coverage', async () => {
     const kindCoverage = { status: 'complete' as const, unclassifiedCount: 0 as const };
     const result = await listArtifactHeadersV1({ options: { kinds: ['account_notice.v1'] }, encodeCursor,

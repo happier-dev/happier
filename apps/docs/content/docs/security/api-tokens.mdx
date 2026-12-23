@@ -64,7 +64,8 @@ by Actions keeps Account-wide scope, so its allowed Actions can read that data.
 In 0.3 development builds, a token limited to a computer can use the computer
 form of a write Action that supports both Account and computer placement.
 Choosing the Account form returns `credential_scope_denied` with reason
-`target_not_granted`.
+`target_not_granted`. Crews belong to the whole Account, so a token
+limited to a computer or a Session can't use the Crew Actions (`crews.*`).
 
 If a token's grant names specific Environments, Usage queries, accounting exports
 and private recaps default to the app sources in those Environments. When you

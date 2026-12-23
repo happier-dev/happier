@@ -121,6 +121,11 @@ function fitsArtifactKindStorage(value: string): boolean {
   return Array.from(value).length <= 191;
 }
 
+/** Every Crew writer sends the stored kind, and no release stored a Crew before that: a row without a kind is never a Crew. */
+export function isArtifactKindAlwaysStoredV1(kind: unknown): boolean {
+  return kind === CREW_ARTIFACT_KIND_V1;
+}
+
 /** Legacy coarse/null values remain unclassified. Exact kinds preserve the complete suffix. */
 export function decodeArtifactKindV1(value: unknown): Readonly<{
   kind: ArtifactCoarseKindV1 | null; kindHint: string | null; classified: boolean;

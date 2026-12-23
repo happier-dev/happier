@@ -204,7 +204,8 @@ import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/pr
 import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { CREW_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { CREW_DELETE_ACTION_ID_V1, isCrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderRequestV1Schema } from '@happier-dev/protocol/reports/reportRenderV1';
@@ -3374,6 +3375,58 @@ async function isStoredBotTemplateArtifact(artifactId: string): Promise<boolean>
     return artifact !== null && decodeArtifactKindV1(artifact.kind).kindHint === 'bot_template.v1';
 }
 
+/** A Crew root names Crews only. The Artifact routes still answer for an unknown id and for whose Crew it is. */
+async function namesOnlyStoredCrews(artifactIds: readonly string[]): Promise<boolean> {
+    const stored = await db.artifact.findMany({ where: { id: { in: [...artifactIds] } }, select: { kind: true } });
+    return stored.every(artifact => decodeArtifactKindV1(artifact.kind).kindHint === CREW_ARTIFACT_KIND_V1);
+}
+
+/** The Artifact calls a Crew Action's spec declares, each on its own transport and on Crews alone. */
+async function readCrewHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): Promise<boolean | null> {
+    if (!isCrewActionIdV1(verified.binding.actionId) || !verified.signedChildPurpose.sibling.declaredEffect) return null;
+    if (!verified.boundMachineSigned) return false;
+    if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    const isCrewKind = (kind: unknown) => decodeArtifactKindV1(kind).kindHint === CREW_ARTIFACT_KIND_V1;
+    const url = new URL(proof.path, 'http://home.invalid');
+    const [, encodedId, leaf = ''] = /^\/v1\/artifacts\/([^/]+)(\/.*)?$/u.exec(url.pathname) ?? [];
+    const namesStoredCrew = async () => {
+        try { return encodedId !== undefined && await namesOnlyStoredCrews([decodeURIComponent(encodedId)]); }
+        catch (error) { if (error instanceof URIError) return false; throw error; }
+    };
+    switch (verified.effectActionId) {
+        case 'artifact.list': {
+            // Delete reads the header of the Crew it removes; List reads the Crew page.
+            if (verified.binding.actionId === CREW_DELETE_ACTION_ID_V1) {
+                const headers = isArtifactHeadersBatchHttpPurpose(proof) ? ArtifactReadHeadersBatchInputV1Schema.parse(proof.body) : null;
+                return headers !== null && await namesOnlyStoredCrews(headers.artifactIds);
+            }
+            const kinds = url.searchParams.getAll('kinds');
+            return proof.method.toUpperCase() === 'GET' && isArtifactListHttpPurpose(proof)
+                && kinds.length === 1 && kinds[0] === JSON.stringify([CREW_ARTIFACT_KIND_V1]);
+        }
+        case 'artifact.get':
+            return (readArtifactGetHttpPurpose(proof) !== null || isArtifactRecipientKeyPreparationHttpPurpose(proof)) && await namesStoredCrew();
+        case 'artifact.create': {
+            if (!isOrdinaryArtifactCreateHttpPurpose(proof)) return false;
+            if (proof.method.toUpperCase() === 'GET') return true;
+            // The caller chooses the id, and a create on a stored id answers as a retry with that Artifact's revision.
+            const create = ArtifactJsonCreateHttpInputV1Schema.parse(proof.body);
+            return isCrewKind(create.kind) && await namesOnlyStoredCrews([create.id]);
+        }
+        case 'artifact.update': {
+            if (isArtifactRecipientKeyPreparationHttpPurpose(proof)) return await namesStoredCrew();
+            // An update without a kind can clear the stored one.
+            return isArtifactJsonUpdateHttpPurpose(proof, true)
+                && isCrewKind(ArtifactJsonUpdateHttpInputV1Schema.parse(proof.body).kind) && await namesStoredCrew();
+        }
+        case 'artifact.delete':
+            return proof.method.toUpperCase() === 'DELETE' && proof.body === undefined && url.search === ''
+                && /^\/revision\/[0-9]+\/[0-9]+$/u.test(leaf) && await namesStoredCrew();
+        default: return false;
+    }
+}
+
 /** The text Artifact writer signs its revision CAS and resulting recipient-envelope commit. */
 function isArtifactJsonUpdateHttpPurpose(proof: ExternalActionExecutionRequestProof, ordinaryContentOnly = false): boolean {
     if (proof.method.toUpperCase() !== 'POST') return false;
@@ -5336,6 +5389,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
         return isOrdinaryArtifactCreateHttpPurpose(proof);
     }
+    const crewPurpose = await readCrewHttpPurpose(verified, proof);
+    if (crewPurpose !== null) return crewPurpose;
     if (root === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
         // The keyholding host follows the admitted Board operand and captures its Widgets.
         // Home restricts the signed purpose to these Artifact kinds. The existing routes

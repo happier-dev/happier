@@ -1,6 +1,7 @@
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -239,7 +240,10 @@ export function createCliArtifactActions(params: Readonly<{
           const admittedArtifactKind = 'admittedDeleteKind' in args ? args.admittedDeleteKind : undefined;
           await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision,
             admittedArtifactKind: admittedArtifactKind ?? undefined, ...(signal ? { signal } : {}) });
-          const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
+          const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}),
+            // Home checks that a Crew root deletes a stored Crew.
+            ...(effectAuthorization && args.context.externalActionExecutionAuthorization?.binding.actionId === CREW_DELETE_ACTION_ID_V1
+              ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
           return result.ok ? { artifactId: input.artifactId, deleted: true } : result;
         }
         case 'artifact.publish_from_file': {

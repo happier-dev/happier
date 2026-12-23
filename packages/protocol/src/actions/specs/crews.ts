@@ -1,3 +1,4 @@
+import type { ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { CREW_ACTION_IDS_V1, type CrewActionIdV1 } from '../../sessions/crews/crewActionIdsV1.js';
 import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
 import type { ActionInputFieldHint } from '../actionInputHints.js';
@@ -12,6 +13,15 @@ const copy = {
   'crews.update': ['Update Crew', 'Save the Crew against the revision you opened.'],
   'crews.delete': ['Delete Crew', 'Remove a Crew. Sessions already started with it keep their roster.'],
 } as const satisfies Record<CrewActionIdV1, readonly [title: string, description: string]>;
+
+/** A Crew is stored as an Artifact: the Artifact calls `executeCrewActionV1` makes for each Action. */
+const artifactCalls = {
+  'crews.list': ['artifact.list'],
+  'crews.get': ['artifact.get'],
+  'crews.create': ['artifact.create'],
+  'crews.update': ['artifact.get', 'artifact.update'],
+  'crews.delete': ['artifact.list', 'artifact.delete'],
+} as const satisfies Record<CrewActionIdV1, readonly ArtifactActionIdV1[]>;
 
 export const CREW_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze(CREW_ACTION_IDS_V1.map(id => {
   const [title, description] = copy[id];
@@ -34,7 +44,7 @@ export const CREW_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze(CREW
     );
   }
   return {
-    id, title, description, executionPlacement: 'account',
+    id, title, description, executionPlacement: 'account', executionChildEffects: artifactCalls[id],
     ...(id === 'crews.update' ? {
       executionPlacements: ['account', 'session'] as const,
       executionPlacementForInput: (input: unknown) =>
