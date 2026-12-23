@@ -1622,13 +1622,14 @@ export function useCreateNewSession(params: Readonly<{
                             attemptId: launchUserAttemptIdForCurrentIntentRef.current,
                             configurationUpdatedAtMs: homeCloudDraft.permissionModeUpdatedAt ?? nowServerMs(),
                         });
+                    const creationKey = buildManualSessionCreationKey(attempt.attemptId);
                     const input = (resolvedInitialMessage === null || resolvedInitialMessage.kind === 'send')
                         && !current.authoringOrigin && !current.continuationSourceSessionId && !embeddedHost?.sideChatUiRouteV1
                         ? buildHomeCloudSessionSpawnFromAuthoringDraft({
                             draft: { ...homeCloudDraft, sessionName: submittedSessionName ?? undefined },
                             permissionMode: current.permissionMode,
                             configurationUpdatedAtMs: attempt.configurationUpdatedAtMs,
-                            creationKey: buildManualSessionCreationKey(attempt.attemptId),
+                            creationKey,
                             initialMessage,
                             initialStructuredInput: opts?.initialInputStructuredInput,
                             initialReviewComments: opts?.initialInputReviewComments,
@@ -1686,7 +1687,7 @@ export function useCreateNewSession(params: Readonly<{
                     const admittedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
                     const firstTurnLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
-                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: input.creationKey,
+                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
                     }) });
                     const createdAttempt = markNewSessionLaunchAttemptCreated(attempt, { createdSessionId: sessionId });
                     submittedLaunch.attempt(createdAttempt);
