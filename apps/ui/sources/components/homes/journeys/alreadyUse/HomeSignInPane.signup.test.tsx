@@ -193,8 +193,11 @@ it('keeps the entered recovery key when the last-used way moves to the first row
         // The device remembers a successful Recovery sign-in while this Home is still answering.
         React.act(() => { lastSignInMethodState.set('method', 'key_challenge'); });
         expect(screen.findByTestId(keyInput)?.props.value, 'the admitted Recovery form keeps the entered key').toBe(recoveryKey);
+        // The Home answers that the key's Account isn't encrypted: the person says to go on.
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         await React.act(async () => { redeem.resolve(Response.json({ token })); });
         await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(Modal.confirm).toHaveBeenCalledOnce();
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         expect(await TokenStorage.getCredentialsForServerUrl(origin, { serverId: identity })).toMatchObject({ token });
     } finally {

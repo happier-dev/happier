@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 // The harness installs the server socket boundary as it loads: import it before any runtime module.
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -107,17 +108,22 @@ function setCatalog(input: Readonly<{
             navigationSurfacePlacementsV1: NavigationSurfacePlacementsV1Schema.parse(input.navigationPlacements ?? {}) },
     });
 }
-function Wrapper({ children }: React.PropsWithChildren) {
-    return <runtime.Wrapper><AppShellPluginUiProjectionValueProvider value={{
+function PluginPages({ children }: React.PropsWithChildren) {
+    // The shell follows the Account it shows; one captured before the Home settles lists nothing.
+    const accountLifetime = useActiveServerAccountScopeLifetime();
+    return <AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current',
         interactionEnabled: true, machineId: null, serverId: runtime.serverId, platform: surfaceState.platformOS,
-        accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        accountLifetime, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
         reloadConnectedAccountProjection: () => {},
     }}><PluginPageLaunchInputScope target={{ kind: 'app' }} pluginUiProjection={projection}>
         <InboxSummaryProvider><UniversalSearchRuntimeProvider value={{ open: openUniversalSearch, buildCommands: () => [] }}>
             {children}
         </UniversalSearchRuntimeProvider></InboxSummaryProvider>
-    </PluginPageLaunchInputScope></AppShellPluginUiProjectionValueProvider></runtime.Wrapper>;
+    </PluginPageLaunchInputScope></AppShellPluginUiProjectionValueProvider>;
+}
+function Wrapper({ children }: React.PropsWithChildren) {
+    return <runtime.Wrapper><PluginPages>{children}</PluginPages></runtime.Wrapper>;
 }
 async function render(element: React.ReactElement) {
     const screen = await renderScreen(element, { wrapper: Wrapper });
@@ -362,16 +368,19 @@ describe('PhoneDestinationsMenu', () => {
             tabs: [reviewTab],
             navigationPlacements: preferences,
         });
-        const { PluginAppPagesMenu } = await import('./PluginAppPagesMenu');
-        const menu = surface === 'phone' ? await renderMenu() : await render(<PluginAppPagesMenu />);
+        const { PluginsNavigationColumn } = await import('@/components/settings/plugins/PluginsNavigationColumn');
+        const menu = surface === 'phone' ? await renderMenu() : await render(<PluginsNavigationColumn />);
+        const recoveryMenu = () => surface === 'phone' ? menuOf(menu)
+            : menu.findAllByType(DropdownMenu).find(node => node.props.testID === 'plugins-column:pages')!;
         if (surface === 'phone') expect(itemFor(menu, 'compact-app-destination:plugin:acme.notes:notes')).toBeUndefined();
-        const recoveryItems = surface === 'phone' ? itemFor(menu, 'plugin-app-pages-menu')?.submenu?.items : items(menu);
+        const recoveryItems = surface === 'phone' ? itemFor(menu, 'plugin-app-pages-menu')?.submenu?.items
+            : recoveryMenu().props.items as readonly DropdownMenuItem[];
         expect(recoveryItems?.map(item => item.id)).toEqual([
             'plugin:acme.notes:notes', 'plugin:acme.offline:offline',
         ]);
         expect(recoveryItems?.find(item => item.id === 'plugin:acme.offline:offline')?.disabled).not.toBe(true);
-        await act(async () => { menuOf(menu).props.onSelect('plugin:acme.offline:offline'); });
-        await act(async () => { menuOf(menu).props.onSelect('plugin:acme.notes:notes'); });
+        await act(async () => { recoveryMenu().props.onSelect('plugin:acme.offline:offline'); });
+        await act(async () => { recoveryMenu().props.onSelect('plugin:acme.notes:notes'); });
         expect(routeState.push.mock.calls.map(([href]) => href)).toEqual([
             '/plugins/acme.offline/offline', '/plugins/acme.notes/notes',
         ]);
