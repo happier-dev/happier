@@ -2860,6 +2860,7 @@ describe('createActionExecutor (approvals)', () => {
     ['account.apiTokens.revoke', { tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' }],
     ['account.apiTokens.revokeAll', {}],
     ['account.apiTokens.approvalProfile.bind', { tokenId: securityTokenSummary.tokenId, profileId: 'builtin:read_only' }],
+    ['account.apiTokens.approvalProfile.retry', { tokenId: securityTokenSummary.tokenId, profileId: 'builtin:read_only' }],
     ['account.sessions.signOutEverywhere', {}],
   ] as const)('asks by default for an agent request for %s, runs a waived one, then executes the approved request once', async (actionId, input) => {
     let request: ApprovalRequest | null = null;

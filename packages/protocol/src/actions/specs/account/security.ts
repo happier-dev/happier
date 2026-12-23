@@ -1,4 +1,4 @@
-import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   AccountIdentityConnectActionInputV1Schema,
   AccountIdentityConnectActionOutputV1Schema,
@@ -503,6 +503,28 @@ function createAccountSecurityActionSpecs() {
     inputHints: { title: 'Choose a saved approval profile', fields: [
       { path: 'tokenId', title: 'Token id', widget: 'text', required: true },
       { path: 'profileId', title: 'Saved approval profile id', widget: 'text', required: true },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1,
+    requesterAccountContentDemandForInput: () => true,
+    title: 'Retry an approval profile update',
+    description: 'Apply the current rules of the approval profile this API token already uses.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    permissionChanging: true,
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    bindings: { mcpToolName: 'account_api_tokens_approval_profile_retry' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: accountApiTokenApprovalProfileHttpInputSchemaV1('retry') },
+    inputSchema: AccountApiTokenApprovalProfileActionInputV1Schema,
+    outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
+    inputHints: { title: 'Retry an approval profile update', fields: [
+      { path: 'tokenId', title: 'Token id', widget: 'text', required: true },
+      { path: 'profileId', title: 'Current approval profile id', widget: 'text', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
   {

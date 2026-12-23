@@ -3776,7 +3776,7 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<AccountApiTokensCreateActionOutputV1 | ActionExecuteFailure>;
   accountApiTokenApprovalProfileAction?: (args: Readonly<{
-    kind: 'bind';
+    kind: 'bind' | 'retry';
     input: AccountApiTokenApprovalProfileActionInputV1;
     context: ActionExecutorContext;
     signal?: AbortSignal;

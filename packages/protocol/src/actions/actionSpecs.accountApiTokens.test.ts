@@ -42,6 +42,7 @@ describe('Account API-token Action admission', () => {
 
   it.each([
     ['account.apiTokens.approvalProfile.bind', 'account_api_tokens_approval_profile_bind', 'bind', 'retry'],
+    ['account.apiTokens.approvalProfile.retry', 'account_api_tokens_approval_profile_retry', 'retry', 'bind'],
   ] as const)('exposes %s for signed profile management with a default approval', (id, mcpToolName, kind, otherKind) => {
     const spec = findActionSpec(id);
     expect(spec).toBeDefined();

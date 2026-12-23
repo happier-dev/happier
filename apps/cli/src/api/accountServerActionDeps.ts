@@ -28,7 +28,7 @@ import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRespon
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema, readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -753,7 +753,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     return { ok: true as const, credentials: requester.credentials, endpoint: requester.serverHttpBaseUrl };
   };
   const dispatchAccountApiTokenUpdate = async (
-    effectActionId: typeof ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 | 'account.apiTokens.update',
+    effectActionId: typeof ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1
+      | typeof ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 | 'account.apiTokens.update',
     body: AccountApiTokensUpdateHttpInputV1,
     context: ActionExecutorContext,
     signal: AbortSignal | undefined,
@@ -2516,7 +2517,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       const prepared = prepareApiTokenApprovalProfileUpdateV1(kind, profileId, profile);
       if (!prepared.ok) return prepared;
       return dispatchAccountApiTokenUpdate(
-        ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1,
+        kind === 'bind' ? ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 : ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1,
         { tokenId, profileUpdate: prepared.update }, context, signal, async () => {
           signal?.throwIfAborted();
           if (custody.isCurrent && !await custody.isCurrent()) {

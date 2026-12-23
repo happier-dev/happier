@@ -47,6 +47,21 @@ Bundled and externally installed plugins reach these Actions through the same `a
 - `tokenId` (text, required): Token id
 - `profileId` (text, required): Saved approval profile id
 
+## `account.apiTokens.approvalProfile.retry`
+
+**Retry an approval profile update** — Apply the current rules of the approval profile this API token already uses.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `tokenId` (text, required): Token id
+- `profileId` (text, required): Current approval profile id
+
 ## `account.apiTokens.create`
 
 **Create API token** — Create a named API token for the current Account, optionally with trusted-device-prepared encryption access. The token secret is shown once.

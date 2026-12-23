@@ -1067,24 +1067,30 @@ describe('signed Account Action transport purpose', () => {
     return { app, owner, guest, ownerToken, makeToken, signedPost };
   }
 
-  it('binds an approval profile for the Session requester on a foreign Machine', async () => {
+  it('applies signed approval profile changes to the Session requester on a foreign Machine', async () => {
     const { app, guest, ownerToken, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
       const guestToken = await makeToken(guest.id);
       const bindActionId = 'account.apiTokens.approvalProfile.bind';
+      const retryActionId = 'account.apiTokens.approvalProfile.retry';
       const binding = { profileId: READ_ONLY_APPROVAL_PROFILE_ID };
       const bind = { tokenId: guestToken.tokenId, profileUpdate: { kind: 'bind', binding, actions: null } };
       const retry = { ...bind, profileUpdate: { ...bind.profileUpdate, kind: 'retry' } };
       const update = (actionId: string, body: typeof bind) => signedPost(actionId, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, body);
-      const mismatched = await update(bindActionId, retry);
+      const mismatched = await update(retryActionId, bind);
       expect(mismatched.statusCode, mismatched.body).toBe(401);
       expect(mismatched.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
       const otherAccount = await update(bindActionId, { ...bind, tokenId: ownerToken.tokenId });
       expect(otherAccount.statusCode, otherAccount.body).toBe(403);
       expect(otherAccount.json()).toEqual({ error: 'api_token_required' });
-      const response = await update(bindActionId, bind);
-      expect(response.statusCode, response.body).toBe(200);
-      expect(response.json()).toMatchObject({ apiToken: { tokenId: guestToken.tokenId, grant: { approvalProfile: binding } } });
+      for (const [actionId, body] of [
+        [bindActionId, bind],
+        [retryActionId, retry],
+      ] as const) {
+        const response = await update(actionId, body);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ apiToken: { tokenId: guestToken.tokenId, grant: { approvalProfile: binding } } });
+      }
     } finally { await app.close(); }
   });
 
