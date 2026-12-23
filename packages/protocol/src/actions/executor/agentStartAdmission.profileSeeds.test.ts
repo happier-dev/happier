@@ -15,7 +15,7 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { buildSessionSpawnNewArgs } from './sessionSpawn.js';
 import { DiscussionInviteInputV1Schema } from '../../discussions/actions.js';
-import { DiscussionModelParticipantLaunchV1Schema, modelParticipantLaunchesEqual } from '../../discussions/modelParticipantLaunch.js';
+import { modelParticipantLaunchesEqual, type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 
 it.each([
   { admitted: 'builtin:external_restricted', requested: undefined, expected: 'builtin:external_restricted' },
@@ -315,8 +315,8 @@ describe('Preset capabilities at new Session admission', () => {
     // The Account Artifact store persists JSON, so absent optional fields never survive a read.
     const storeApproval = (request: unknown) => ApprovalRequestSchema.parse(JSON.parse(JSON.stringify(request)));
     const starts: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
-    // The slot already exists with the original authored launch and no bound Session.
-    const retainedLaunch = DiscussionModelParticipantLaunchV1Schema.parse(launch);
+    // The slot keeps the launch of its first reservation, the Preset's choices included.
+    let retainedLaunch: DiscussionModelParticipantLaunchV1 | undefined;
     let homeReservations = 0;
     const executor = createActionExecutor({ profileActionExecute,
       // Session input transport returns the delivery receipt after replay.
@@ -349,6 +349,7 @@ describe('Preset capabilities at new Session admission', () => {
         const { discussionId, participant } = DiscussionInviteInputV1Schema.parse(input);
         if (participant.kind !== 'model') throw new Error('Expected model reservation');
         homeReservations += 1;
+        retainedLaunch ??= participant.launch;
         if (!modelParticipantLaunchesEqual(retainedLaunch, participant.launch)) {
           return { ok: false, errorCode: 'discussion_idempotency_conflict', error: 'discussion_idempotency_conflict' };
         }
