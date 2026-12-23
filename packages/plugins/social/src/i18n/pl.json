@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "Śledź linki dla witryny",
+  "plugins.social.compose.site.none": "Brak witryny",
+  "plugins.social.compose.previewLinks": "Podgląd śledzonych linków",
+  "plugins.social.metric.conversions": "Konwersje",
+  "plugins.social.metric.site.coverage": "Zarejestrowano {count} wejść do witryny · {date}",
   "plugins.social.detail.scheduledPost": "Zaplanowany post",
   "plugins.social.action.edit": "Edytuj post…",
   "plugins.social.edit.undoAgentEdit": "Cofnij edycję agenta",

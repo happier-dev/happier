@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "跟踪网站链接",
+  "plugins.social.compose.site.none": "无网站",
+  "plugins.social.compose.previewLinks": "预览跟踪链接",
+  "plugins.social.metric.conversions": "转化次数",
+  "plugins.social.metric.site.coverage": "观测到 {count} 次网站访问入口 · {date}",
   "plugins.social.detail.scheduledPost": "定时帖子",
   "plugins.social.action.edit": "编辑帖子…",
   "plugins.social.edit.undoAgentEdit": "撤销代理的编辑",

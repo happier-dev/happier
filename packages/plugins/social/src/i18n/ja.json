@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "サイトのリンクを追跡する",
+  "plugins.social.compose.site.none": "サイトなし",
+  "plugins.social.compose.previewLinks": "追跡リンクをプレビュー",
+  "plugins.social.metric.conversions": "コンバージョン",
+  "plugins.social.metric.site.coverage": "サイトへの流入を{count}件確認 · {date}",
   "plugins.social.detail.scheduledPost": "予約投稿",
   "plugins.social.action.edit": "投稿を編集…",
   "plugins.social.edit.undoAgentEdit": "エージェントの編集を元に戻す",

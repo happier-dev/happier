@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "Monitora i link per un sito web",
+  "plugins.social.compose.site.none": "Nessun sito web",
+  "plugins.social.compose.previewLinks": "Anteprima dei link monitorati",
+  "plugins.social.metric.conversions": "Conversioni",
+  "plugins.social.metric.site.coverage": "{count} accessi al sito osservati · {date}",
   "plugins.social.detail.scheduledPost": "Post pianificato",
   "plugins.social.action.edit": "Modifica post…",
   "plugins.social.edit.undoAgentEdit": "Annulla la modifica dell’agente",

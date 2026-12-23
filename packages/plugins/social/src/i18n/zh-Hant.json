@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "追蹤網站連結",
+  "plugins.social.compose.site.none": "無網站",
+  "plugins.social.compose.previewLinks": "預覽追蹤連結",
+  "plugins.social.metric.conversions": "轉換次數",
+  "plugins.social.metric.site.coverage": "觀測到 {count} 次網站訪問入口 · {date}",
   "plugins.social.detail.scheduledPost": "已排程的貼文",
   "plugins.social.action.edit": "編輯貼文…",
   "plugins.social.edit.undoAgentEdit": "復原代理程式的編輯",

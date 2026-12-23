@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "Fes el seguiment dels enllaços d’un lloc web",
+  "plugins.social.compose.site.none": "Cap lloc web",
+  "plugins.social.compose.previewLinks": "Previsualitza els enllaços amb seguiment",
+  "plugins.social.metric.conversions": "Conversions",
+  "plugins.social.metric.site.coverage": "{count} entrades al lloc web observades · {date}",
   "plugins.social.detail.scheduledPost": "Publicació programada",
   "plugins.social.action.edit": "Edita la publicació…",
   "plugins.social.edit.undoAgentEdit": "Desfés l’edició de l’agent",

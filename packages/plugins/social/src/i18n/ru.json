@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "Отслеживать ссылки для сайта",
+  "plugins.social.compose.site.none": "Без сайта",
+  "plugins.social.compose.previewLinks": "Предпросмотр отслеживаемых ссылок",
+  "plugins.social.metric.conversions": "Конверсии",
+  "plugins.social.metric.site.coverage": "Зафиксировано входов на сайт: {count} · {date}",
   "plugins.social.detail.scheduledPost": "Запланированная публикация",
   "plugins.social.action.edit": "Изменить публикацию…",
   "plugins.social.edit.undoAgentEdit": "Отменить правку агента",

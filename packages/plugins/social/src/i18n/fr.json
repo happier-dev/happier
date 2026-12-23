@@ -1,4 +1,9 @@
 {
+  "plugins.social.compose.trackLinks": "Suivre les liens pour un site web",
+  "plugins.social.compose.site.none": "Aucun site web",
+  "plugins.social.compose.previewLinks": "Prévisualiser les liens suivis",
+  "plugins.social.metric.conversions": "Conversions",
+  "plugins.social.metric.site.coverage": "{count} entrées sur le site observées · {date}",
   "plugins.social.detail.scheduledPost": "Publication programmée",
   "plugins.social.action.edit": "Modifier la publication…",
   "plugins.social.edit.undoAgentEdit": "Annuler la modification de l’agent",
