@@ -22,6 +22,13 @@ import { resourceStateLabel } from '@/components/settings/teams/credentials/read
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
 
+it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the provider wants credit for an HTTP 402 of %s', async (code) => {
+    await useLanguage('en');
+    const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1,
+        sanitizedPreview: 'Provider session failed', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 402 } });
+    expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
+});
+
 it('explains the settled Run’s typed Team credential policy refusal', async () => {
     await useLanguage('en');
     const error: ExecutionRunError = {

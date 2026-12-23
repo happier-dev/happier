@@ -62,7 +62,7 @@ async function waitForInitialTurn(params: Readonly<{
       return {
         ok: false,
         errorCode: 'session_input_turn_failed',
-        errorMessage: observed.result.message,
+        errorMessage: observed.result.runtimeIssueV1?.sanitizedPreview ?? observed.result.message,
         ...(observed.result.runtimeIssueV1 ? { details: { runtimeIssueV1: observed.result.runtimeIssueV1 } } : {}),
       };
     case 'cancelled':
