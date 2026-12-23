@@ -13,7 +13,7 @@ import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 afterEach(() => vi.restoreAllMocks());
 
 describe('cold bundled enablement', () => {
-    it('prunes only a dependent contribution and reacquires the disabled producer once on re-enable', () => {
+    it('prunes only a dependent contribution and reads the producer once while disabled and once on re-enable', () => {
         const producerId = 'happier.agent.codex';
         const consumerId = 'happier.language.markdown';
         const root = fs.mkdtempSync(join(tmpdir(), 'happier-cold-enablement-'));
@@ -51,12 +51,13 @@ describe('cold bundled enablement', () => {
             expect(disabled.loadedPlugins[0]?.manifest.contributes.browserTargets).toHaveLength(1);
             expect(disabled.loadedPlugins[0]?.manifest.contributes.browserActions).toEqual([]);
             const producerReads = () => reads.mock.calls.filter(([path]) => String(path).endsWith('codex.json')).length;
-            expect(producerReads()).toBe(0);
+            // Its Actions stay known so a caller hears `plugin_disabled`; nothing of it is loaded.
+            expect(producerReads()).toBe(1);
             const restored = load(true);
             expect(restored.pluginFailures).toEqual([]);
             expect(restored.admittedGraph.diagnosticsByPluginId).toEqual({});
             expect(restored.loadedPlugins.find(plugin => plugin.pluginId === consumerId)?.manifest.contributes.browserActions).toHaveLength(1);
-            expect(producerReads()).toBe(1);
+            expect(producerReads()).toBe(2);
             const exact = load(true, [consumerId]);
             expect(exact.loadedPlugins.map(plugin => plugin.pluginId)).toEqual([consumerId]);
             expect(exact.loadedPlugins[0]?.manifest.contributes.browserActions).toHaveLength(1);
@@ -76,17 +77,17 @@ describe('cold bundled enablement', () => {
         expect(manifests.map(([path]) => String(path).split(/[\\/]/).at(-1))).toEqual(['lang-typescript.json']);
     });
 
-    it('never loads a disabled Agent to build its typed unavailable row, and restores it on re-enable', async () => {
+    it('keeps a disabled Agent out of the registry with its typed unavailable row, and restores it on re-enable', async () => {
         const reads = vi.spyOn(fs, 'openSync');
         const facts = resolveBundledPluginEnablement({ pluginIds: ['happier.agent.pi'],
             accountEnabledById: new Map([['happier.agent.pi', false]]) });
         const disabled = getResolvedContributionRegistry({ pluginEnablementById: facts });
         const piLoads = () => reads.mock.calls.filter(([path]) => /bundled-plugin-manifests[\\/]pi\.json$/.test(String(path))).length;
-        expect(piLoads()).toBe(0);
+        expect(piLoads()).toBe(1);
         expect(disabled.agents.some(agent => agent.pluginId === 'happier.agent.pi')).toBe(false);
         expect(disabled.unavailableAgentPluginsByBackendId?.pi).toMatchObject({ pluginId: 'happier.agent.pi', code: 'plugin_disabled' });
         const enabled = getResolvedContributionRegistry({ pluginEnablementById: resolveBundledPluginEnablement({ pluginIds: ['happier.agent.pi'] }) });
-        expect(piLoads()).toBe(1);
+        expect(piLoads()).toBe(2);
         expect(enabled.agents.some(agent => agent.pluginId === 'happier.agent.pi')).toBe(true);
     });
 });

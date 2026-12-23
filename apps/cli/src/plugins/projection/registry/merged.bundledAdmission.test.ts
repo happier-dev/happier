@@ -46,7 +46,8 @@ describe('merged bundled catalog admission cost', () => {
                 const cold = await read();
                 const coldReads = manifestReads.length;
                 expect(cold.pluginDeclarations?.some(plugin => plugin.pluginId === pluginId)).toBe(false);
-                expect(coldReads).toBe(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.length - 1);
+                // The disabled plugin's declaration is read too: its Actions answer `plugin_disabled`.
+                expect(coldReads).toBe(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.length);
                 const repeated = await read();
                 const selected = await resolveMergedContributionRegistry({ happyHomeDir,
                     agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' },
