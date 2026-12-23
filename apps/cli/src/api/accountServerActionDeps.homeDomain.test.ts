@@ -249,9 +249,9 @@ describe('Home family CLI adapter', () => {
           return { artifactId: 'secret-approval' };
         },
         approvalsGet: async () => stored,
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) return { ok: false, errorCode: 'not_found', error: 'not_found' };
-          const transition = decideApprovalRequestTransition(stored, request);
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
           if (!transition.ok) return transition;
           stored = ApprovalRequestV2Schema.parse(request);
           return { ok: true };
@@ -324,9 +324,9 @@ describe('Home family CLI adapter', () => {
         return { artifactId: 'session-delete-approval' };
       },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) return { ok: false, errorCode: 'not_found', error: 'not_found' };
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
@@ -451,9 +451,9 @@ describe('Home family CLI adapter', () => {
         return { artifactId: 'account-erasure-approval' };
       },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) return { ok: false, errorCode: 'not_found', error: 'not_found' };
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         return { ok: true };
