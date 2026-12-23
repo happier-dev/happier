@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,9 @@ import { useApprovalArtifact } from './useApprovalArtifact';
 // so the real library (its NavigationContext and useIsFocused) is the boundary here.
 vi.unmock('expo-router/build/react-navigation/native/index');
 const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+// The library doesn't export its focus context; `require` reaches the same module instance the library reads.
+const { IsFocusedContext }: typeof import('expo-router/build/react-navigation/core/useIsFocused') =
+    createRequire(import.meta.url)('expo-router/build/react-navigation/core/useIsFocused');
 
 /**
  * Every mounted Action writer (a row's clipboard or reminder action, a settings writer) holds an approval
@@ -29,9 +33,20 @@ function createScreen() {
         getState: () => undefined,
     };
     return {
-        Screen: (props: React.PropsWithChildren) => (
-            <NavigationContext.Provider value={navigation as never}>{props.children}</NavigationContext.Provider>
-        ),
+        // The navigator publishes a screen's focus through both its navigation object and the focus context.
+        Screen: (props: React.PropsWithChildren) => {
+            const [isFocused, setIsFocused] = React.useState(focused);
+            React.useEffect(() => {
+                const offFocus = navigation.addListener('focus', () => setIsFocused(true));
+                const offBlur = navigation.addListener('blur', () => setIsFocused(false));
+                return () => { offFocus(); offBlur(); };
+            }, []);
+            return (
+                <NavigationContext.Provider value={navigation as never}>
+                    <IsFocusedContext.Provider value={isFocused}>{props.children}</IsFocusedContext.Provider>
+                </NavigationContext.Provider>
+            );
+        },
         setFocused: (next: boolean) => {
             focused = next;
             for (const listener of [...listeners[next ? 'focus' : 'blur']]) listener();
