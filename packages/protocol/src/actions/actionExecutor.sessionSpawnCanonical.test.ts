@@ -17,7 +17,7 @@ import { compileActionInputJsonSchema } from './actionInputJsonSchemaValidation.
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
 import { allowsApiTokenContentDelegation } from '../auth/accountApiTokenCredentialV1.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
-import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
@@ -30,6 +30,9 @@ import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { openPersonSessionStartV1 } from './executor/agentStartAdmission.js';
+import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
+import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '../sessions/crews/crewArtifactV1.js';
 import { projectSessionSpawnStartV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 
 const canonicalInput = {
@@ -146,6 +149,47 @@ describe('session.spawn_new canonical execution', () => {
       });
     },
   );
+
+  it('starts a Crew that its own host already opened, without opening it again', async () => {
+    const crewId = 'c0d044df-63f7-453d-9337-a2899949eddb';
+    const target = canonicalInput.agentTarget;
+    const key = buildBackendTargetKeyV2(target);
+    const crew: CrewArtifactV1 = { name: 'Release crew', members: [
+      { rowId: 'check', as: 'session', label: 'Release check', job: 'Read the release notes' },
+    ], lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Coordinate the release',
+      setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: key }) } } };
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    // The saved Crew and the Session host are the boundaries.
+    const deps = {
+      artifactAction: vi.fn<NonNullable<ActionExecutorDeps['artifactAction']>>(async () => ({ artifact: { artifactId: crewId, ownerAccountId: 'account',
+        access: 'admin', publicAudience: 'none', header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
+        revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } })),
+      roleActionExecute: async () => ({ roleId: 'orchestrator', role: BUILT_IN_ROLES_V1.orchestrator, shared: false, viewOnly: false,
+        migratedFromV0_2: false }),
+      readSessionStartAgentRouting,
+      sessionSpawnNew,
+    };
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'server-1',
+      runtimeAccountId: 'account', actionCaller: { kind: 'host' as const } };
+    const { agentTarget: _lead, ...authored } = canonicalInput;
+    const input = SessionSpawnNewMachineActionInputV2Schema.parse({ ...authored, crewId });
+    const opened = await openPersonSessionStartV1(input, deps, context);
+    if (!opened.ok) throw new Error(opened.errorCode);
+    const prepared = projectSessionSpawnStartV1(input, { documents: opened.documents, routingFor: readSessionStartAgentRouting, managed: {} });
+    if (!prepared.ok) throw new Error(prepared.refusal.code);
+    expect(prepared.input).toMatchObject({ crewId, roleId: 'orchestrator' });
+    deps.artifactAction.mockClear();
+
+    const result = await createActionExecutor(deps).execute('session.spawn_new', prepared.input, { ...opened.context,
+      sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+    expect(deps.artifactAction).not.toHaveBeenCalled();
+    expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({ agentTarget: target,
+      initialSessionRolesV1: { crew: { rows: [expect.objectContaining({ rowId: 'check' })] } } });
+  });
 
   it.each([
     { managed: 'read-only', ceiling: 'default' },

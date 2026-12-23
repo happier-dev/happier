@@ -3414,11 +3414,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const carriesReviewedPresetStart = profileId !== undefined && ctx.approvedLaunchProfile?.profileId === profileId
       && (approvalReplay || directSessionStart && hostInternal);
     const carriesReviewedCrewStart = ctx.admittedSessionRolesV1 !== undefined && (approvalReplay || hostInternal);
-    // The signed origin already opened this Crew row. Target preparation still owns the Machine launch.
-    const carriesSignedCrewStart = directSessionStart && ctx.externalActionExecutionAuthorization?.binding.actionId === actionId
-      && ctx.sessionCreationDefaults !== undefined && ctx.admittedSessionRolesV1?.startedCrewRow !== undefined;
+    // The person's own host already opened this Crew and wrote its Role into the start: before it signs, or as the signed
+    // origin of a row. Target preparation still owns the Machine launch.
+    const carriesOpenedCrewStart = directSessionStart && ctx.sessionCreationDefaults !== undefined
+      && (ctx.externalActionExecutionAuthorization
+        ? ctx.externalActionExecutionAuthorization.binding.actionId === actionId && ctx.admittedSessionRolesV1?.startedCrewRow !== undefined
+        : ctx.admittedSessionRolesV1 !== undefined
+          && (parsedStart.crewId !== undefined || ctx.admittedSessionRolesV1.startedCrewRow !== undefined));
     const needsSessionStart = includesSessionStart && !approvalReplay && !carriesReviewedPresetStart && !carriesReviewedCrewStart
-      && !carriesSignedCrewStart && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && !admittedAgentStart;
+      && !carriesOpenedCrewStart && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && !admittedAgentStart;
     const sessionStartCaller = needsSessionStart && isAgentCaller(ctx) ? resolveAgentEffectivePermission(ctx) : undefined;
     if (sessionStartCaller && !sessionStartCaller.ok) return sessionStartCaller.error;
     let preparedSessionStart: ActionExecutorContext['agentStartContext'];
