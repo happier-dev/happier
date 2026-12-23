@@ -16,6 +16,8 @@ export type OpenCodePermissionAsk = Readonly<{
   providerSessionId: string | null;
   permission: string;
   patterns: readonly string[];
+  /** What OpenCode itself would keep for an "always" reply. */
+  sessionPatterns?: readonly string[];
   metadata?: Readonly<Record<string, unknown>>;
   /** The tool call the request is about, when OpenCode names it. */
   toolCallId?: string;
@@ -111,12 +113,16 @@ export function readOpenCodePermissionAsk(
   if (properties.metadata !== undefined && !metadata) return null;
   const tool = asRecord(properties.tool);
   const toolCallId = readNonBlankOpaqueIdentifier(tool?.callID);
+  const kept = properties.save ?? properties.always;
+  const sessionPatterns = Array.isArray(kept) && kept.length > 0
+    && kept.every((value): value is string => readNonBlankOpaqueIdentifier(value) !== null) ? kept : undefined;
 
   return {
     requestId,
     providerSessionId,
     permission,
     patterns,
+    ...(sessionPatterns ? { sessionPatterns } : {}),
     ...(metadata ? { metadata } : {}),
     ...(toolCallId ? { toolCallId } : {}),
   };
@@ -126,6 +132,12 @@ function nonEmpty(value: Readonly<Record<string, unknown>> | undefined): Readonl
   return value && Object.keys(value).length > 0 ? value : undefined;
 }
 
+/** OpenCode's own pattern match: `*` is any text, `?` one character, and a final ` *` may be missing. */
+function coversOpenCodeResource(pattern: string, resource: string): boolean {
+  const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/ \.\*$/, '( .*)?');
+  return new RegExp(`^${source}$`, 's').test(resource);
+}
+
 export function buildOpenCodePermissionApprovalRequest(
   ask: OpenCodePermissionAsk,
   mcpProjection?: OpenCodeSessionMcpProjection,
@@ -133,6 +145,12 @@ export function buildOpenCodePermissionApprovalRequest(
   resolvedToolName?: string,
 ): InteractionTransientApprovalAuthorRequestV1 {
   const toolName = resolvedToolName ?? (mcpProjection ? canonicalizeOpenCodeProjectedMcpToolName(ask.permission, mcpProjection, policy) : ask.permission);
+  // An MCP tool is its own extent. Otherwise it is what OpenCode would keep, when that covers this very request;
+  // OpenCode asks again for anything its patterns miss.
+  const kept = ask.sessionPatterns ?? [];
+  const sessionExtent = toolName.startsWith('mcp__') ? [toolName]
+    : kept.length > 0 && ask.patterns.every((resource) => kept.some((pattern) => coversOpenCodeResource(pattern, resource)))
+      ? kept.map((pattern) => `${toolName}(${pattern})`) : undefined;
   return {
     kind: 'approval',
     title: `Allow OpenCode to use ${toolName}?`,
@@ -153,7 +171,7 @@ export function buildOpenCodePermissionApprovalRequest(
       choices: [
         { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
         { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
-          response: { approved: true, decision: 'approved_for_session', allowedTools: [toolName] } },
+          response: { approved: true, decision: 'approved_for_session', ...(sessionExtent ? { allowedTools: sessionExtent } : {}) } },
         { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
         { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
       ],
@@ -163,12 +181,9 @@ export function buildOpenCodePermissionApprovalRequest(
 
 export function mapOpenCodeApprovalResultToReply(
   result: InteractionTransientApprovalResultV1,
-  isMcpTool = false,
 ): OpenCodeServerPermissionReply {
-  if (result.status === 'approved') {
-    return result.persistence === 'session' && !isMcpTool ? 'always' : 'once';
-  }
-  return 'reject';
+  // The host owns the Session answer. OpenCode keeps "always" for the whole project and stops asking.
+  return result.status === 'approved' ? 'once' : 'reject';
 }
 
 export function readOpenCodeApprovalReplyMessage(

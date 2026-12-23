@@ -89,7 +89,7 @@ export type OpenCodeServerPromptModel = Readonly<{
   modelID: string;
 }>;
 
-export type OpenCodeServerPermissionReply = 'once' | 'always' | 'reject';
+export type OpenCodeServerPermissionReply = 'once' | 'reject';
 
 export type OpenCodeMcpStatus = Readonly<
   | { status: 'connected' }

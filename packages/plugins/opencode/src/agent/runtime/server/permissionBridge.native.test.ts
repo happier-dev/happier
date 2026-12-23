@@ -50,7 +50,7 @@ describe('OpenCode native tool approval bridge', () => {
       .toMatchObject({ name: ask.permission });
   });
   it('offers the supported native replies with occurrence-owned canonical payloads', () => {
-    expect(buildOpenCodePermissionApprovalRequest(ASK)).toEqual({
+    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, sessionPatterns: ['git status *'] })).toEqual({
       kind: 'approval',
       title: 'Allow OpenCode to use bash?',
       description: 'OpenCode requested permission to use bash.',
@@ -66,7 +66,7 @@ describe('OpenCode native tool approval bridge', () => {
         choices: [
           { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
           { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
-            response: { approved: true, decision: 'approved_for_session', allowedTools: ['bash'] } },
+            response: { approved: true, decision: 'approved_for_session', allowedTools: ['bash(git status *)'] } },
           { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
           { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
         ],
@@ -75,12 +75,21 @@ describe('OpenCode native tool approval bridge', () => {
   });
 
   it.each([
+    ['nothing to keep', ['git status'], undefined],
+    ['a pattern that misses one of the resources', ['git status', 'npm  publish'], ['git status *', 'npm publish *']],
+  ])('names no extent for a Session answer with %s', (_case, patterns, sessionPatterns) => {
+    const { nativeChoices } = buildOpenCodePermissionApprovalRequest({ ...ASK, patterns, ...(sessionPatterns ? { sessionPatterns } : {}) });
+    expect(nativeChoices?.choices.find(choice => choice.id === 'allow_session')?.response)
+      .toEqual({ approved: true, decision: 'approved_for_session' });
+  });
+
+  it.each([
     [{ requestId: 'approval-1', kind: 'approval', status: 'approved', persistence: 'once' }, 'once'],
-    [{ requestId: 'approval-2', kind: 'approval', status: 'approved', persistence: 'session' }, 'always'],
+    [{ requestId: 'approval-2', kind: 'approval', status: 'approved', persistence: 'session' }, 'once'],
     [{ requestId: 'approval-3', kind: 'approval', status: 'declined' }, 'reject'],
     [{ requestId: 'approval-4', kind: 'approval', status: 'userCancelled' }, 'reject'],
     [{ requestId: 'approval-5', kind: 'approval', status: 'unavailable' }, 'reject'],
-  ] satisfies readonly (readonly [InteractionTransientApprovalResultV1, 'once' | 'always' | 'reject'])[])(
+  ] satisfies readonly (readonly [InteractionTransientApprovalResultV1, 'once' | 'reject'])[])(
     'maps %o to the fail-closed OpenCode reply %s',
     (result, expected) => {
       expect(mapOpenCodeApprovalResultToReply(result)).toBe(expected);

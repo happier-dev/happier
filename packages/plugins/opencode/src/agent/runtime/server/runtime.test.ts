@@ -81,7 +81,7 @@ type TestOpenCodeClient = OpenCodeServerClient & Readonly<{
   globalConfigGet(): Promise<Readonly<Record<string, unknown>>>;
   permissionReply(input: Readonly<{
     requestId: string;
-    reply: 'once' | 'always' | 'reject';
+    reply: 'once' | 'reject';
     message?: string | null;
   }>): Promise<void>;
   subscribeGlobalEvents(input: Readonly<{
@@ -1177,10 +1177,40 @@ describe('createOpenCodeServerRuntime', () => {
     });
   });
 
-  it('refuses a historical fork without an exclusive successor rather than copying future messages', async () => {
+  it('forks the whole conversation when the selected turn is its last one', async () => {
     const client = createClientFixture();
     client.setMessages([
       { info: { id: 'msg-user-selected', role: 'user' }, parts: [] },
+      { info: { id: 'msg-answer-kept', role: 'assistant' }, parts: [] },
+    ]);
+    const runtime = createOpenCodeServerRuntime({
+      ctx: createContextFixture().ctx,
+      directory: '/repo',
+      happierSessionId: 'happy-child',
+      baseUrl: 'http://127.0.0.1:49196',
+      client,
+      mcpRegistration: readyMcpRegistration,
+      mcpProjection: emptyMcpProjection,
+    });
+
+    await expect(runtime.openSession({
+      kind: 'fork',
+      source: {
+        providerSessionId: 'ses-parent',
+        providerCheckpoint: {
+          kind: 'opencode_incoming_message_id',
+          messageId: 'msg-user-selected',
+        },
+      },
+    })).resolves.toBe('ses-forked');
+
+    expect(client.sessionFork).toHaveBeenCalledWith({ sessionId: 'ses-parent' });
+  });
+
+  it('refuses a historical fork whose selected turn is no longer in the conversation', async () => {
+    const client = createClientFixture();
+    client.setMessages([
+      { info: { id: 'msg-user-other', role: 'user' }, parts: [] },
       { info: { id: 'msg-answer-kept', role: 'assistant' }, parts: [] },
     ]);
     const runtime = createOpenCodeServerRuntime({
@@ -3206,7 +3236,7 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each([
-    ['allow', 'once'], ['allow_session', 'always'], ['deny', 'reject'], ['stop', 'reject'], ['mcp_always_allow', 'once'],
+    ['allow', 'once'], ['allow_session', 'once'], ['deny', 'reject'], ['stop', 'reject'], ['mcp_always_allow', 'once'],
   ] as const)('applies the stored OpenCode %s offer through authenticated permission ingress to the native %s reply', async (choiceId, reply) => {
     const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-offered-session');
     const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-offered-session', overrides: {
@@ -3242,6 +3272,53 @@ describe('createOpenCodeServerRuntime', () => {
       expect(await respond({ id, nativeChoice: { requirementId: 'native-permission/opaque', choiceId } })).toBeUndefined();
       await pending;
       expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'native-permission/opaque', reply });
+    } finally {
+      lifetime.abort();
+      await handler.abortPendingRequestsAndFlush('test cleanup');
+      await runtime.resetOrDisposeRuntime();
+      await session.close();
+    }
+  });
+
+  it('answers what OpenCode would repeat from the Session answer, and asks again in Plan', async () => {
+    const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-session-answer');
+    const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-session-answer', overrides: {
+      rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
+    } });
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[OpenCode Session answer]', getWorkspaceWrites: () => 'allow' });
+    const lifetime = new AbortController();
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.opencode', contributionId: 'opencode', runtimeId: 'opencode/runtime',
+      sessionId: session.sessionId, occurrenceId: 'opencode-session-answer', signal: lifetime.signal, isCurrent: () => true });
+    const { ctx } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = services.interactions.requestApproval;
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client });
+    // OpenCode 2.x: `save` is what its own "always" would keep for the whole project; 1.x calls it `always`.
+    const ask = async (id: string, request: Record<string, unknown>, choiceId?: string) => {
+      const event = normalizeOpenCodeV2Event('permission.asked', { id, sessionID: 'ses-1', ...request });
+      const pending = runtime.handleProviderEvent({ payload: { type: event.type, properties: event.properties } });
+      if (choiceId) {
+        await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+        const [requestId] = Object.keys(session.__getAgentState().requests ?? {});
+        await rpc.handlers.get('session.permission.respond')!({ id: requestId, nativeChoice: { requirementId: id, choiceId } });
+      }
+      await pending;
+      expect(client.permissionReply).toHaveBeenLastCalledWith(expect.objectContaining({
+        requestId: id, reply: choiceId === 'deny' ? 'reject' : 'once',
+      }));
+    };
+    const build = { action: 'shell', resources: ['npm run build'], save: ['npm run *'] };
+    const directory = { action: 'external_directory', resources: ['/srv/shared/*'], save: ['/srv/shared/*'] };
+    try {
+      await ask('build', build, 'allow_session');
+      await ask('test', { ...build, resources: ['npm run test'] });
+      await ask('publish', { action: 'shell', resources: ['npm run build', 'npm publish'], save: ['npm run *', 'npm publish *'] }, 'deny');
+      await ask('directory', directory, 'allow_session');
+      await ask('directory-again', directory);
+      await ask('other-directory', { ...directory, resources: ['/etc/*'], save: ['/etc/*'] }, 'deny');
+      handler.setPermissionMode('plan');
+      await ask('plan', build, 'deny');
     } finally {
       lifetime.abort();
       await handler.abortPendingRequestsAndFlush('test cleanup');

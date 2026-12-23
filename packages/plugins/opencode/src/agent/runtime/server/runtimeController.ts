@@ -22,7 +22,7 @@ import {
   publishOpenCodeTurnFailed,
   projectOpenCodeRuntimeScope,
 } from './openCodeRuntimeEvents.js';
-import type { OpenCodeServerClient } from './openCodeServerClient.js';
+import type { OpenCodeServerClient, OpenCodeServerPermissionReply } from './openCodeServerClient.js';
 import { OpenCodeServerHttpError, OpenCodeServerUnsupportedOperationError } from './openCodeServerClient.js';
 import { OpenCodeSkillIdentityError, openCodeV2SelectionEvents, readOpenCodeV2ModelRef } from './openCodeV2Wire.js';
 import { openCodeThinkingOptionId } from '../../config/thinking.js';
@@ -1723,7 +1723,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     if (!rememberPermissionRequest(ask.requestId)) return;
 
-    let reply: 'once' | 'always' | 'reject' = 'reject';
+    let reply: OpenCodeServerPermissionReply = 'reject';
     let decisionStoppedTurn = false;
     let message: string | null = null;
     const requestKey = buildPermissionRequestKey(ask.requestId);
@@ -1775,8 +1775,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             },
           },
         );
-        reply = mapOpenCodeApprovalResultToReply(decision,
-          approvalRequest.subject.kind === 'tool' && approvalRequest.subject.name.startsWith('mcp__'));
+        reply = mapOpenCodeApprovalResultToReply(decision);
         decisionStoppedTurn = decision.status === 'declined' || decision.status === 'userCancelled';
         message = readOpenCodeApprovalReplyMessage(decision);
       } catch (error) {
