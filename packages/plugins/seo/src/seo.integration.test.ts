@@ -1149,7 +1149,7 @@ it('includes a Project-only Keyword List in an ordinary Session with no Sites', 
     await expect(host.invokeAction(SEO_ACTION_IDS.sitesList, {}, placement)).resolves.toMatchObject({ items: [] });
     const saved = await host.invokeAction(SEO_ACTION_IDS.keywordsSave, {
         name: 'Project launch',
-        terms: [{ id: 'target', keyword: 'project-only search phrase', priority: 1, source: 'manual' }],
+        terms: [{ id: 'target', keyword: 'project-only search phrase', cluster: 'enterprise onboarding', priority: 1, source: 'manual' }],
     }, placement) as { list: { id: string } };
     const target = { serverId: 'server', projectKey: 'project' };
     const organizationKey = { kind: 'project-organization' as const, ...target };
@@ -1212,7 +1212,7 @@ it('includes a Project-only Keyword List in an ordinary Session with no Sites', 
     } as unknown as PluginInvocationContext);
 
     await expect(resolveFor('project')).resolves.toMatchObject({
-        additionalInstructions: expect.stringContaining('project-only search phrase'),
+        additionalInstructions: expect.stringContaining('"project-only search phrase" (topic: "enterprise onboarding")'),
     });
     await expect(resolveFor('sibling-checkout')).resolves.toEqual(await resolveFor('project'));
     await expect(resolveFor('other-project')).resolves.toEqual({});

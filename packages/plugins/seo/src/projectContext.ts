@@ -27,12 +27,13 @@ async function learningLines(artifactId: string | undefined, context: PluginInvo
 
 function keywordLines(items: readonly Readonly<{
     name: string;
-    terms: readonly Readonly<{ keyword: string; priority: number; targetUrl?: string | null }>[];
+    terms: readonly Readonly<{ keyword: string; cluster?: string; priority: number; targetUrl?: string | null }>[];
 }>[]) {
     return items.flatMap(list => [`Keyword list: ${JSON.stringify(list.name)}`,
         ...[...list.terms].sort((a, b) => b.priority - a.priority).map(term => {
             const target = term.targetUrl ? ` -> ${JSON.stringify(term.targetUrl)}` : '';
-            return `- ${JSON.stringify(term.keyword)}${target}`;
+            const topic = term.cluster ? ` (topic: ${JSON.stringify(term.cluster)})` : '';
+            return `- ${JSON.stringify(term.keyword)}${topic}${target}`;
         })]);
 }
 
