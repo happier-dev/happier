@@ -61,18 +61,39 @@ function resolveAccountSettingsCacheAccountScope(token: string | null | undefine
   return `token-${hashCacheScopePart(normalizedToken)}`;
 }
 
-export function resolveAccountSettingsCachePath(credentials?: Readonly<{ token?: string | null }>): string {
+export function resolveAccountSettingsCachePath(
+  credentials?: Readonly<{ token?: string | null }>,
+  serverDir: string = configuration.activeServerDir,
+): string {
   const accountScope = resolveAccountSettingsCacheAccountScope(credentials?.token);
   if (!accountScope) {
-    return join(configuration.activeServerDir, 'account.settings.cache.json');
+    return join(serverDir, 'account.settings.cache.json');
   }
   return join(
-    configuration.activeServerDir,
+    serverDir,
     'account-settings-cache',
     'by-account',
     accountScope,
     'account.settings.cache.json',
   );
+}
+
+/**
+ * True when the last settings 0.2 read for this Account on this Home were plain. 0.2 stored its keys beside a
+ * plain Account without recording that; this version never stores plain settings, so such a file is always 0.2's.
+ */
+export async function readReleasedPlainAccountSettings(serverDir: string, token: string): Promise<boolean> {
+  try {
+    const cache = JSON.parse(await readFile(resolveAccountSettingsCachePath({ token }, serverDir), 'utf8')) as Partial<AccountSettingsCacheV2> | null;
+    return cache?.version === 2 && cache.settingsContent?.t === 'plain';
+  } catch {
+    return false;
+  }
+}
+
+/** A key file written by this version states its own custody, so 0.2's plain settings stop deciding it. */
+export async function forgetReleasedPlainAccountSettings(serverDir: string, token: string): Promise<void> {
+  if (await readReleasedPlainAccountSettings(serverDir, token)) await unlink(resolveAccountSettingsCachePath({ token }, serverDir));
 }
 
 export async function readAccountSettingsCache(path: string): Promise<AccountSettingsCache | null> {

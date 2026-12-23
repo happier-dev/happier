@@ -62,6 +62,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ensurePrivateDirectoryPreservingTraversal } from './utils/fs/protectedLocalState';
 import { sameFileRevision } from './utils/fs/sameFileRevision';
 import { writeFileAtomically } from './utils/fs/writeJsonAtomic';
+import { forgetReleasedPlainAccountSettings, readReleasedPlainAccountSettings } from './settings/accountSettings/accountSettingsCache';
 
 async function bestEffortChmod(path: string, mode: number): Promise<void> {
   if (process.platform === 'win32') return;
@@ -728,9 +729,9 @@ export type Credentials = CredentialProvenanceMarker & {
    * spread that replaces `encryption` stays a StoredCredentials. */
   encryptionUnavailable?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure,
   /**
-   * Only this computer's explicit custody write bound to the expected
-   * credential writes `historical`; a Home's reported mode or a keyless
-   * re-auth never does. Absent means active.
+   * `historical` comes only from this computer: its explicit custody write bound to the
+   * expected credential, or keys 0.2 kept beside a plain Account. A Home's reported mode
+   * or a keyless re-auth never sets it. Absent means active.
    */
   accountE2eeCustody?: 'historical',
 }
@@ -1163,6 +1164,20 @@ async function readStoredProfileCredentialFile(
   return null;
 }
 
+function credentialServerDir(path: string): string {
+  return path === configuration.legacyPrivateKeyFile ? join(configuration.serversDir, 'cloud') : dirname(path);
+}
+
+/** Keys 0.2 kept beside a plain Account are history from the first read; a 0.3 key file states its own custody. */
+async function withReleasedCustody(
+  path: string,
+  credentials: z.infer<typeof credentialsSchema>,
+): Promise<z.infer<typeof credentialsSchema>> {
+  if (credentials.custody || !credentials.token || !(credentials.secret || credentials.encryption)) return credentials;
+  return await readReleasedPlainAccountSettings(credentialServerDir(path), credentials.token)
+    ? { ...credentials, custody: 'historical' } : credentials;
+}
+
 async function readValidatedStoredCredentials(path: string): Promise<z.infer<typeof credentialsSchema>> {
   // Open the file even on a hit so revoked filesystem access still reads as signed out.
   const file = await open(path, 'r');
@@ -1178,7 +1193,7 @@ async function readValidatedStoredCredentials(path: string): Promise<z.infer<typ
     if (sameFileRevision(stats, current) && previous?.path === path && sameFileRevision(previous.stats, current)) {
       return previous.credentials;
     }
-    const credentials = credentialsSchema.parse(JSON.parse(content));
+    const credentials = await withReleasedCustody(path, credentialsSchema.parse(JSON.parse(content)));
     if (sameFileRevision(stats, current)) lastStoredCredentialRevision = { path, stats, credentials };
     return credentials;
   } finally {
@@ -1314,7 +1329,7 @@ export async function prepareCredentialsTokenOnlyForServerId(
   try { value = JSON.parse(raw); } catch { return { token, ...refresh, encryption: null }; }
   const parsed = credentialsSchema.safeParse(value);
   if (!parsed.success) return { token, ...refresh, encryption: null };
-  const previous = parsed.data;
+  const previous = await withReleasedCustody(path, parsed.data);
   const retained = decodeStoredCredentials({ ...previous, token });
   if (!retained?.encryption) return { token, ...refresh, encryption: null };
   const encryption = retained.encryption;
@@ -1478,6 +1493,7 @@ async function writeProfileCredentialFile(
   options: Readonly<{ fsync?: boolean }> = {},
 ): Promise<void> {
   const contents = JSON.stringify(encodeStoredCredentials(credentials), null, 2);
+  await forgetReleasedPlainAccountSettings(credentialServerDir(path), credentials.token);
   await writeFileAtomically({
     path,
     fsync: options.fsync,

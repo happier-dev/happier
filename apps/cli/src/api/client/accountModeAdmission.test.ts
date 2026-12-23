@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -121,6 +124,55 @@ describe('CLI Account mode downgrade pin', () => {
       expect(await m.persistence.readStoredCredentialsForServerId(configuration.activeServerId))
         .toMatchObject({ encryption: { type: 'legacy', secret }, accountE2eeCustody: 'historical' });
       await expect(reads(bearer, m).currentness()).resolves.toMatchObject({ mode: 'plain' });
+    });
+  });
+
+  describe('keys left by 0.2, which kept them beside a plain Account without saying so', () => {
+    const secret = new Uint8Array(32).fill(8);
+    /** The two files a computer running 0.2 leaves: its key file and the last settings it read. */
+    async function leaveReleasedFiles(m: Awaited<ReturnType<typeof load>>, bearer: string, settingsContent: unknown, cachedFor = bearer) {
+      await m.persistence.writeCredentialsLegacy({ token: bearer, secret });
+      const { resolveAccountSettingsCachePath } = await import('@/settings/accountSettings/accountSettingsCache');
+      const path = resolveAccountSettingsCachePath({ token: cachedFor });
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify({ version: 2, cachedAt: 1, settingsVersion: 1, settingsContent }));
+      // A fresh process: nothing read before the update is remembered.
+      vi.resetModules();
+      return { m: await load(), path };
+    }
+    const stored = async (m: Awaited<ReturnType<typeof load>>) =>
+      m.persistence.readStoredCredentialsForServerId((await import('@/configuration')).configuration.activeServerId);
+
+    it('keeps them as history when 0.2 last saw the Account plain, also after a new sign-in token', async () => {
+      await withHome(async before => {
+        const { m, path } = await leaveReleasedFiles(before, token('released'), { t: 'plain', v: {} });
+        expect(await stored(m)).toMatchObject({ encryption: { type: 'legacy', secret }, accountE2eeCustody: 'historical' });
+        await expect(reads(token('released'), m).mode()).resolves.toEqual({ kind: 'resolved', mode: 'plain' });
+        await m.persistence.writeCredentialsTokenOnly({ token: token('refreshed') });
+        expect(existsSync(path)).toBe(false);
+        await expect(reads(token('refreshed'), m).currentness()).resolves.toMatchObject({ mode: 'plain' });
+      });
+    });
+
+    it('leaves a new pairing active: what 0.2 saw has no say over keys written afterwards', async () => {
+      await withHome(async before => {
+        const { m } = await leaveReleasedFiles(before, token('released'), { t: 'plain', v: {} });
+        expect(await stored(m)).toMatchObject({ accountE2eeCustody: 'historical' });
+        await m.persistence.writeCredentialsLegacy({ token: token('paired'), secret: new Uint8Array(32).fill(9) });
+        expect(m.persistence.readAccountE2eeCustody((await stored(m))!)).toBe('active');
+        await expect(reads(token('paired'), m).mode()).rejects.toMatchObject(DOWNGRADE);
+      });
+    });
+
+    it.each([
+      ['0.2 last saw it encrypted', { t: 'encrypted', c: 'x' }, 'alice'],
+      ['0.2 never learned the form', null, 'alice'],
+      ['the plain settings belong to another Account', { t: 'plain', v: {} }, 'bob'],
+    ])('keeps refusing a Home-reported plain when %s', async (_name, settingsContent, sub) => {
+      await withHome(async before => {
+        const { m } = await leaveReleasedFiles(before, token('released'), settingsContent, tokenFor(sub, 'cache'));
+        await expect(reads(token('released'), m).mode()).rejects.toMatchObject(DOWNGRADE);
+      });
     });
   });
 });
