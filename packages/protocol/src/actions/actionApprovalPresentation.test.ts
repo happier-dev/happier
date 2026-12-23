@@ -1849,4 +1849,10 @@ describe('workspace sync approval operands', () => {
       ]));
     }
   });
+
+  it.each(['session.pending.markHandled', 'session.pending.dismiss'] as const)('keeps the queued message id of %s under technical details', actionId => {
+    const { rows } = describeApprovalActionFields({ actionId, status: 'open',
+      actionArgs: { sessionId: 'session', serverId: 'home', localId: 'automation:run:1' } });
+    expect(rows.find(row => row.path === 'localId')).toMatchObject({ technical: true });
+  });
 });

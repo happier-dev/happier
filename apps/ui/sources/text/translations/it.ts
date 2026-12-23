@@ -11023,7 +11023,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         },
         markHandledConfirm: {
           title: "Segnare il messaggio in sospeso come gestito?",
-          body: "Questo cancellerà lo stato di consegna bloccata senza inviare il messaggio.",
+          body: "Esce dalla coda e non verrà inviato di nuovo. L’agente potrebbe averlo già ricevuto.",
         },
         discarded: {
           title: "Messaggi scartati",

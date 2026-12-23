@@ -207,6 +207,8 @@ export function readActionApprovalConfirmLabel(actionId: string, preview: unknow
     if (parsed.data === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) return t('common.remove');
     // The same verb as the Devices row and the review's title ("Sign out of …").
     if (parsed.data === ACCOUNT_SIGN_OUT_ACTION_ID_V1) return t('settingsAccount.deviceSignIns.signOut');
+    if (parsed.data === 'session.pending.markHandled') return t('session.pendingMessages.actions.markHandled');
+    if (parsed.data === 'session.pending.dismiss') return t('common.discard');
     const verb = getActionSpec(parsed.data).confirmVerb;
     return verb === undefined ? null : resolveActionConfirmVerb(verb);
 }
@@ -369,6 +371,13 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     if (input.kind === 'confirmation' && spec.id === 'session.draft.delete') {
         return { title: t('sessionDrafts.delete.confirmTitle'), summary: input.subject?.trim() || draftSubject || null,
             confirmLabel, destructive: true };
+    }
+    // What a person decides about a waiting message: whether it still goes to the agent, in the words of its row's menu.
+    if (input.kind === 'confirmation' && spec.id === 'session.pending.markHandled') {
+        return { title: t('session.pendingMessages.markHandledConfirm.title'), summary: t('session.pendingMessages.markHandledConfirm.body'), confirmLabel };
+    }
+    if (input.kind === 'confirmation' && spec.id === 'session.pending.dismiss') {
+        return { title: t('session.pendingMessages.discardConfirm.title'), summary: t('session.pendingMessages.discardConfirm.body'), confirmLabel };
     }
     const botDraftTitle = draft?.isBot ? resolveBotDraftActionTitle(spec.id) : null;
     const pluginUpdateTitle = spec.id === 'plugins.install' && readPluginInstallApprovalChange(input.preview) === 'update'

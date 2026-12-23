@@ -10161,7 +10161,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
               },
               markHandledConfirm: {
                   title: 'Vols marcar el missatge pendent com a gestionat?',
-                  body: 'Això esborrarà l’estat de lliurament bloquejat sense enviar el missatge.',
+                  body: 'Surt de la cua i no es tornarà a enviar. Pot ser que l’agent ja l’hagi rebut.',
               },
               discarded: {
                   title: 'Missatges descartats',

@@ -747,4 +747,14 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'artifact.public_link.create', authoredSummary: 'My own explanation' }).summary)
             .toBe('My own explanation');
     });
+
+    it('asks about a waiting message in the words of its own button', () => {
+        const actionArgs = { sessionId: 'session', serverId: 'home', localId: 'automation:run:1' };
+        expect(presentActionApproval({ actionId: 'session.pending.markHandled', kind: 'confirmation', actionArgs })).toMatchObject({
+            title: t('session.pendingMessages.markHandledConfirm.title'), summary: t('session.pendingMessages.markHandledConfirm.body'),
+            confirmLabel: t('session.pendingMessages.actions.markHandled') });
+        expect(presentActionApproval({ actionId: 'session.pending.dismiss', kind: 'confirmation', actionArgs })).toMatchObject({
+            title: t('session.pendingMessages.discardConfirm.title'), summary: t('session.pendingMessages.discardConfirm.body'),
+            confirmLabel: t('common.discard') });
+    });
 });

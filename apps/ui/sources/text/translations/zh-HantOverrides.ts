@@ -9070,7 +9070,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 },
                 markHandledConfirm: {
                     title: '將待傳送訊息標記為已處理？',
-                    body: '這會清除被封鎖的傳送狀態，但不會傳送訊息。',
+                    body: '它會離開佇列，不會再次傳送。代理可能已經收到。',
                 },
                 discarded: {
                     title: '已丟棄訊息',

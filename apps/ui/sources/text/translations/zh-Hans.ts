@@ -10478,7 +10478,7 @@ export const zhHans: TranslationStructure = {
         },
         markHandledConfirm: {
           title: "将待发送消息标记为已处理？",
-          body: "这会清除被阻止的投递状态，但不会发送消息。",
+          body: "它会离开队列，不会再次发送。智能体可能已经收到了它。",
         },
         discarded: {
           title: "已丢弃消息",

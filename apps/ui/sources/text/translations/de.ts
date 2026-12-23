@@ -10835,7 +10835,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
             markHandledConfirm: {
                 title: 'Offene Nachricht als erledigt markieren?',
-                body: 'Damit wird der blockierte Zustellstatus gelöscht, ohne die Nachricht zu senden.',
+                body: 'Sie verlässt die Warteschlange und wird nicht noch einmal gesendet. Der Agent hat sie vielleicht schon erhalten.',
             },
             discarded: {
                 title: 'Verworfene Nachrichten',

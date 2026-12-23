@@ -11723,7 +11723,7 @@ const enSession = {
       body: 'This will delete the pending message.',
     },
     discardConfirm: {
-      title: 'Discard pending delivery?',
+      title: 'Discard this message?',
       body: 'This will keep the message in the transcript as discarded without sending it to the agent.',
     },
     steerConfirm: {
@@ -11741,8 +11741,8 @@ const enSession = {
         'This will resume the session and send this message immediately.',
     },
     markHandledConfirm: {
-      title: 'Mark pending message handled?',
-      body: 'This will clear the blocked delivery state without sending the message.',
+      title: 'Mark this message as handled?',
+      body: 'It leaves the queue and won’t be sent again. The agent may already have received it.',
     },
     discarded: {
       title: 'Discarded messages',

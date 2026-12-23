@@ -10793,7 +10793,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         },
         markHandledConfirm: {
           title: "¿Marcar mensaje pendiente como gestionado?",
-          body: "Esto borrará el estado de entrega bloqueada sin enviar el mensaje.",
+          body: "Sale de la cola y no se volverá a enviar. Es posible que el agente ya lo haya recibido.",
         },
         discarded: {
           title: "Mensajes descartados",

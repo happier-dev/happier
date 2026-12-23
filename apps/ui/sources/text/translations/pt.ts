@@ -10900,7 +10900,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         },
         markHandledConfirm: {
           title: "Marcar mensagem pendente como resolvida?",
-          body: "Isso limpará o estado de entrega bloqueada sem enviar a mensagem.",
+          body: "Ela sai da fila e não será enviada de novo. O agente talvez já a tenha recebido.",
         },
         discarded: {
           title: "Mensagens descartadas",

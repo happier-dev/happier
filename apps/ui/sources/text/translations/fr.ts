@@ -10633,7 +10633,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         },
         markHandledConfirm: {
           title: "Marquer le message en attente comme traité ?",
-          body: "Cela effacera l’état de livraison bloquée sans envoyer le message.",
+          body: "Il quitte la file d’attente et ne sera pas renvoyé. L’agent l’a peut-être déjà reçu.",
         },
         discarded: {
           title: "Messages abandonnés",

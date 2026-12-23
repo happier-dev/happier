@@ -10634,7 +10634,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         },
         markHandledConfirm: {
           title: "Oznaczyć oczekującą wiadomość jako obsłużoną?",
-          body: "To wyczyści zablokowany stan dostarczenia bez wysyłania wiadomości.",
+          body: "Opuści kolejkę i nie zostanie wysłana ponownie. Agent mógł ją już otrzymać.",
         },
         discarded: {
           title: "Odrzucone wiadomości",
