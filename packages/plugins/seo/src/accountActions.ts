@@ -4,7 +4,7 @@ import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
 import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
-import { listCloudCrawls, readCloudAuditSnapshot, type CloudHistoryReader } from './crawlRepository.js';
+import { listCloudCrawls, readCloudAuditSnapshot } from './crawlRepository.js';
 import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
@@ -47,7 +47,7 @@ async function readSpeedPlacement(siteId: string, context: PluginAccountActionCo
 
 /** Home keeps a Cloud Site's crawls, so reading them needs no Machine. Other crawls stay on the Site's Machine. */
 async function readPlacedCrawls<T>(input: { siteId: string }, localId: string, context: PluginAccountActionContext,
-    readHome: (service: CloudHistoryReader) => Promise<T>) {
+    readHome: (service: NonNullable<PluginAccountActionContext['services']['growthPlacement']>) => Promise<T>) {
     const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return readHome(service);
     const location = placement?.placement;
