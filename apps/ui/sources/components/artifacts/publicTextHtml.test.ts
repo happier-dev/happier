@@ -17,6 +17,11 @@ describe('renderPublicTextHtml', () => {
         expect(renderPublicTextHtml('4. Four\n5. Five', { title: 'Steps.md', mime: undefined })).toBe('<ol start="4"><li>Four</li><li>Five</li></ol>');
     });
 
+    it('reads code and emphasis inside table cells, as a message does in the app', () => {
+        expect(renderPublicTextHtml('| Type | Example |\n| --- | --- |\n| **Fix** | `bugfix/login` |')).toContain(
+            '<td><strong>Fix</strong></td><td><code>bugfix/login</code></td>');
+    });
+
     it('reads a code document as code, as its own page does', () => {
         expect(renderPublicTextHtml('# not a heading', { title: 'setup.py', mime: undefined })).toBe('<pre><code># not a heading</code></pre>');
     });

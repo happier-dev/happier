@@ -1,5 +1,6 @@
 import type { MarkdownBlock, MarkdownSpan } from './markdownTypes';
 import { parseMarkdownBlock } from './parseMarkdownBlockCore';
+import { parseMarkdownSpans } from './parseMarkdownSpansCore';
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -47,8 +48,9 @@ function renderList(items: readonly ListItem[]): string {
 }
 
 function renderTable(block: Extract<MarkdownBlock, { type: 'table' }>): string {
-    const header = block.headers.map((cell) => `<th>${escapeHtml(cell)}</th>`).join('');
-    const rows = block.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('');
+    const renderCell = (cell: string) => renderSpans(parseMarkdownSpans(cell, false));
+    const header = block.headers.map((cell) => `<th>${renderCell(cell)}</th>`).join('');
+    const rows = block.rows.map((row) => `<tr>${row.map((cell) => `<td>${renderCell(cell)}</td>`).join('')}</tr>`).join('');
     return `<table><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 

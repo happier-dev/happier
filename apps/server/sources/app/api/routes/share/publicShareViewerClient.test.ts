@@ -651,6 +651,22 @@ describe("isolated public viewer browser boundary", () => {
             nextBeforeSeq: null, messagesAccessToken: 'grant' });
         expect(elements.some(element => element.attributes['data-message-id'] === 'message')).toBe(true);
     });
+    it('names the product, offers the app and folds thinking away from the reply of a shared Session', () => {
+        const { root, elements } = createBrowserBoundary();
+        const block = (id: string, seq: number, content: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,
+            reference: null, raw: { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: id,
+                message: { role: 'assistant', content: [content] } } } } });
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '', encrypted: true,
+            messages: [block('thought', 1, { type: 'thinking', thinking: 'Drafting the answer' }), block('reply', 2, { type: 'text', text: 'The answer' })],
+            nextBeforeSeq: null, messagesAccessToken: null }, undefined, { appUrl: 'https://app.example.test/' });
+        const attached = attachedElements(elements);
+        expect(attached.find(element => element.attributes['data-public-share-brand'] !== undefined)?.textContent).toBe('Happier');
+        expect(attached.some(element => element.attributes['data-public-share-encryption'] !== undefined)).toBe(true);
+        expect(attached.filter(element => element.tag === 'a').map(element => element.href)).toEqual(['https://app.example.test/']);
+        const folded = attached.filter(element => element.tag === 'details');
+        expect(openedTexts(folded)).toEqual(['Drafting the answer']);
+        expect(openedTexts(elements)).toEqual(['Drafting the answer', 'The answer']);
+    });
     it('retains admitted Session message identity for lazy visual publication without fetching items eagerly', async () => {
         const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify({
             subject: { kind: 'session', id: 'session' }, encryptionMode: 'plain', encryptedDataKey: null,

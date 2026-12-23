@@ -204,6 +204,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
         return {
             status: "ready",
             title: "Shared Session",
+            encrypted: share.encryptionMode === 'e2ee',
             messages,
             get text() { return (cachedText ??= readPublicSessionTranscriptText(messages)); },
             nextBeforeSeq: share.content.hasMore ? share.content.nextBeforeSeq : null,
@@ -280,7 +281,15 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
     element.setAttribute('data-message-id', message.realID ?? message.id);
     element.setAttribute('data-message-kind', message.kind);
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
-        element.append(renderOpenedText(document, projectInlineReferenceLabelsV1(readMessageDisplayText(message)), renderText));
+        const text = renderOpenedText(document, projectInlineReferenceLabelsV1(readMessageDisplayText(message)), renderText);
+        if (message.kind === 'agent-text' && message.isThinking) {
+            // Folded as in the app, so a reader never takes a draft thought for the reply.
+            const thinking = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = 'Thinking';
+            thinking.append(summary, text);
+            element.append(thinking);
+        } else element.append(text);
         return element;
     }
     if (message.kind === 'tool-call') {
@@ -300,7 +309,7 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
     return element;
 }
 
-function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessionOpenedMessage[], title: HTMLElement, action: (() => void) | undefined,
+function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessionOpenedMessage[], head: HTMLElement, action: (() => void) | undefined,
     renderText: PublicShareViewerRenderOptions['renderText']): void {
     const document = root.ownerDocument;
     let presentation = sessionPresentations.get(root);
@@ -440,7 +449,7 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             }
         }
     }
-    const children = [title, ...elements];
+    const children = [head, ...elements];
     if (action) {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = 'Load earlier messages';
@@ -552,7 +561,19 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
     let content: HTMLElement;
     if (result.status === "ready") {
         title.textContent = result.title;
-        if (result.messages) { renderSessionMessages(root, result.messages, title, action, options.renderText); return; }
+        if (result.messages) {
+            const { head, slot } = renderPublicShareHeader(document, title, result);
+            if (options.appUrl) {
+                const open = document.createElement('a');
+                open.href = options.appUrl;
+                open.target = '_blank';
+                open.rel = 'noopener noreferrer';
+                open.textContent = 'Open Happier';
+                slot.append(open);
+            }
+            renderSessionMessages(root, result.messages, head, action, options.renderText);
+            return;
+        }
         // Guest comments sit beside any Artifact surface (a sheet under it on phones) while the owner keeps them on.
         const reviewed = result.review && result.review.open.commentMode !== 'off' && options.review ? result.review : null;
         const mountReviewedSurface = (surface: HTMLElement) => {

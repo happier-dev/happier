@@ -39,6 +39,7 @@ if (root) {
                 current = {
                     status: result.status,
                     title: result.title,
+                    encrypted: result.encrypted,
                     text: "",
                     messages,
                     nextBeforeSeq: result.nextBeforeSeq,
