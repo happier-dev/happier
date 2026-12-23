@@ -30,8 +30,10 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionByIdCompat: mocks.fetchSessionByIdCompat,
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
   fetchAccountEncryptionCurrentness: mocks.fetchAccountEncryptionCurrentness,
+  fetchAccountEncryptionCurrentnessFromServer: mocks.fetchAccountEncryptionCurrentness,
 }));
 
 vi.mock('./ensureSessionDirectory', () => ({
@@ -194,6 +196,7 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         errorMessage: 'Owner session metadata is unavailable for resume.',
+        errorDetail: expect.objectContaining({ kind: 'launch_error', code: 'resume_owner_metadata_unavailable' }),
       });
     },
   );
@@ -333,6 +336,7 @@ describe('prepareExecuteSpawnSessionRequest metadata privacy authority', () => {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       errorMessage: 'Owner session metadata is unavailable for resume.',
+      errorDetail: expect.objectContaining({ kind: 'launch_error', code: 'resume_owner_metadata_unavailable' }),
     });
   });
 });
