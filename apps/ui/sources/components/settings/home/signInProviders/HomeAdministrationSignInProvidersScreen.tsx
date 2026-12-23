@@ -11,7 +11,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
-import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
+import { useHomeSettingsWithCompanion } from '@/hooks/home/useHomeSettingsWithCompanion';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
 import { homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import { t } from '@/text';
@@ -36,7 +36,7 @@ import {
 import { HomeSignInPlatformsSection } from './HomeSignInPlatformsSection';
 import { SignInProvidersRestartBanner } from './SignInProvidersRestartBanner';
 import { useHomeCertificateDraft, useHomeCertificateDraftStore } from './certificate/homeCertificateDraft';
-import { HomeCertificateReachContext } from './certificate/homeCertificateReach';
+import { HomeCertificateReachContext, useHomeCertificateReachOf } from './certificate/homeCertificateReach';
 import { homeSignInPlatformHref, selectHomeSignInPlatforms } from './homeSignInPlatforms';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from './homeSignInProvidersSettings';
 
@@ -106,17 +106,11 @@ function SignInPlatformsWithGatewayReach(props: Readonly<{
     const { context, home } = props;
     const certificateDraft = useHomeCertificateDraftStore(context.scope);
     const gatewayOpen = useHomeCertificateDraft(certificateDraft, (state) => state.open === 'gateway');
-    const { snapshot, refresh, adopt } = useHomeAdministrationRead(
-        homeReachabilityRead,
-        gatewayOpen && context.projection.capabilities.viewAdministration ? context.scope : null,
-    );
-    const { reload } = home;
-    const reach = React.useMemo(() => ({
-        reach: snapshot?.data ?? null,
-        failure: snapshot?.failure ?? null,
-        adoptReach: adopt,
-        reload: () => { refresh(); void reload(); },
-    }), [adopt, refresh, reload, snapshot?.data, snapshot?.failure]);
+    // The page's own settings read, with reachability only while Your gateway is open. It is asked for here so
+    // opening that setting does not render the page's other sections.
+    const reach = useHomeCertificateReachOf(useHomeSettingsWithCompanion(
+        context.scope, context.projection.capabilities.viewAdministration, gatewayOpen ? homeReachabilityRead : null,
+    ));
     return (
         <HomeCertificateReachContext.Provider value={reach}>
             <HomeSignInPlatformsSection context={context} home={home} />
