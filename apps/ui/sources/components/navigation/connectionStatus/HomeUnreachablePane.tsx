@@ -21,6 +21,8 @@ export function HomeUnreachablePane(props: Readonly<{
     home: string;
     onRetry: () => void;
     retrying?: boolean;
+    /** This computer hosts the Home: starting it is the way back, and the page's first answer instead of Retry. */
+    onStartHome?: () => void;
     /** Defaults to the Homes chooser sheet; a caller that must first let go of the Home it was asked for passes its own. */
     onUseAnotherHome?: () => void;
     /** Defaults to a joined Home's promise that its machines and sessions come back; a Home never joined passes its own. */
@@ -30,13 +32,17 @@ export function HomeUnreachablePane(props: Readonly<{
     /** `screen`: drawn before the app's shell exists, so the page brings its own canvas. */
     presentation?: 'pane' | 'screen';
 }>) {
-    const { onRetry, onUseAnotherHome } = props;
-    const retry = React.useMemo(() => ({
+    const { onRetry, onStartHome, onUseAnotherHome } = props;
+    const retry = React.useMemo(() => onStartHome ? {
+        label: t('personalHome.settings.startAction'),
+        testID: 'home-unreachable-start',
+        onPress: onStartHome,
+    } : {
         label: t('common.retry'),
         testID: 'home-unreachable-retry',
         busy: props.retrying === true,
         onPress: onRetry,
-    }), [onRetry, props.retrying]);
+    }, [onRetry, onStartHome, props.retrying]);
     const useAnother = React.useMemo(() => ({
         label: t('sidebarFooter.homeUnreachableUseAnother'),
         testID: 'home-unreachable-use-another',

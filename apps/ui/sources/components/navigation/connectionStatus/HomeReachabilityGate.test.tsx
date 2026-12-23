@@ -6,7 +6,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptPersonalHomeProfileAndComplete, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { buildOrdinarySessionListHomeState } from '@/sync/domains/session/listing/ordinarySessionListHomeState';
 import { createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
@@ -134,6 +134,28 @@ describe('HomeReachabilityGate', () => {
         expect(vi.mocked(Modal.show)).toHaveBeenCalledWith(expect.objectContaining({
             chrome: expect.objectContaining({ testID: 'homes-chooser-sheet' }),
         }));
+    });
+
+    it('offers to start the Home this computer hosts, instead of only asking it again', async () => {
+        const hosted = await adoptPersonalHomeProfileAndComplete({
+            descriptor: {
+                serverUrl: 'http://127.0.0.1:3005', canonicalServerUrl: 'http://127.0.0.1:3005', homeServerIdentityId: 'srv_personal_home_1',
+            },
+            source: 'desktop-personal-home',
+        });
+        await setActiveServerId(hosted.id);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ machineListStatusByServerId: { [hosted.id]: 'idle' } });
+        setHealth('server_unreachable');
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const { Modal } = await import('@/modal');
+        const screen = await renderScreen(<HomeReachabilityGate variant="pane">{null}</HomeReachabilityGate>);
+
+        await screen.pressByTestIdAsync('home-unreachable-start');
+        expect(vi.mocked(Modal.show)).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'personal-home-start-sheet' }),
+        }));
+        expect(screen.findAllByTestId('home-unreachable-use-another').length).toBeGreaterThan(0);
     });
 
     it('titles an unnamed Home by its host, never by a URL or a capitalised "This Home"', async () => {

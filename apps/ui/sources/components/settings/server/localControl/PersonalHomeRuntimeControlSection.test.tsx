@@ -657,6 +657,29 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(screen.findByTestId(errorRow)).toBeNull();
     });
 
+    it('starts a Home that does not answer on opening, and keeps the cause beside Install or update', async () => {
+        const harness = createScriptedRunnerHarness();
+        harness.setStatusResultData({
+            channel: 'stable', mode: 'user', installed: true, dataPresent: true, version: '1',
+            relayUrl: 'http://127.0.0.1:43123', healthy: false,
+            purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+            anonymousSignupEnabled: false, service: { active: false, enabled: true },
+        });
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner, startOnly: true }));
+        const kind = 'relay.runtime.start.v1';
+        await waitForStartedKindCount(harness, kind, 1);
+        const taskId = harness.taskIdByKind(kind)!;
+        await waitForTaskSubscription(harness, taskId);
+        expect(screen.findByTestId('settings.localRelayRuntime.start')?.props.loading).toBe(true);
+        await renderer.act(async () => harness.resolveResult(taskId, false, undefined, 'The Home did not answer.'));
+
+        await vi.waitFor(() => expect(screen.findByTestId('settings.personalHomeRuntime.controlError')?.props.subtitle)
+            .toBe('The Home did not answer.'));
+        await vi.waitFor(() => expect(screen.findByTestId('settings.localRelayRuntime.installOrUpdate')?.props.disabled).toBe(false));
+        // The failed start is not repeated on its own.
+        expect(harness.startedSpecs.filter((spec) => spec.kind === kind)).toHaveLength(1);
+    });
+
     it('does not repeat a failure the running operation already shows, also after it is dismissed', async () => {
         const harness = createScriptedRunnerHarness();
         confirmRef().mockResolvedValueOnce(true);

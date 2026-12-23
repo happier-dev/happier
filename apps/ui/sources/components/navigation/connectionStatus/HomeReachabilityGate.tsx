@@ -16,7 +16,13 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveHomeNameOrHost, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { presentPersonalHomeStartSheet } from '@/components/settings/server/localControl/presentPersonalHomeStartSheet';
+import {
+    areServerProfileIdentifiersEquivalent,
+    getServerProfileById,
+    isServerProfilePersonalHomeBootstrapCompleted,
+    type ServerProfile,
+} from '@/sync/domains/server/serverProfiles';
 import {
     getAppliedActiveServerId,
     getAppliedActiveServerSnapshot,
@@ -195,7 +201,9 @@ export function HomeReachabilityGate(props: Readonly<{
         if (unavailable && relevant) onUnavailable?.();
     }, [onUnavailable, relevant, unavailable]);
     // Named in a sentence: the Home's name, else its host (never "This Home" mid-sentence, never a whole address).
-    const home = React.useMemo(() => resolveHomeNameOrHost(serverId ? getServerProfileById(serverId) : null), [serverId]);
+    const profile = React.useMemo(() => serverId ? getServerProfileById(serverId) : null, [serverId]);
+    const home = resolveHomeNameOrHost(profile);
+    const startHome = React.useMemo(() => resolveStartHostedHome(profile), [profile]);
     const retry = React.useMemo(() => ({
         label: t('common.retry'),
         testID: 'home-unreachable-retry',
@@ -228,7 +236,8 @@ export function HomeReachabilityGate(props: Readonly<{
             />
         );
     }
-    return <HomeUnreachablePane home={home} onRetry={retryHome} {...(answeredAsOther ? { body: line } : {})} />;
+    return <HomeUnreachablePane home={home} onRetry={retryHome}
+        {...(answeredAsOther ? { body: line } : { onStartHome: startHome })} />;
 }
 
 /** The requested Home's admission chooses what can mount before the Account opens. */
@@ -254,6 +263,7 @@ export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnav
             // Named inside the card's sentences ("Sign in again to use this Home").
             home: resolveHomeSentenceLabel(profile, serverId, serverId),
             unreachableHome: resolveHomeNameOrHost(profile),
+            onStartHome: resolveStartHostedHome(profile),
         });
         return stage === 'refused' ? <>{null}{children}<View style={styles.refusedWindow}>{recovery}</View></> : recovery;
     }
@@ -277,6 +287,12 @@ function retryHome(): void {
     fireAndForget(retryActiveServerConnection(), { tag: 'HomeReachabilityGate.retry' });
 }
 
+/** The Home this computer hosts is started here; every other Home can only be asked again. */
+function resolveStartHostedHome(profile: ServerProfile | null): (() => void) | undefined {
+    if (!isServerProfilePersonalHomeBootstrapCompleted(profile)) return undefined;
+    const homeLabel = resolveHomeNameOrHost(profile);
+    return () => { presentPersonalHomeStartSheet({ homeLabel, onRunning: retryHome }); };
+}
 
 function renderHomeAdmissionRecovery(props: Readonly<{
     admission: HomeAdmissionSnapshot;
@@ -284,6 +300,7 @@ function renderHomeAdmissionRecovery(props: Readonly<{
     returnTo: string;
     home: string;
     unreachableHome: string;
+    onStartHome: (() => void) | undefined;
 }>) {
     const { target, verdict } = props.admission;
     if (!('retryable' in verdict)) return null;
@@ -320,6 +337,7 @@ function renderHomeAdmissionRecovery(props: Readonly<{
         case 'unavailable':
         case 'transient':
             return <HomeUnreachablePane home={props.unreachableHome} presentation="screen" onRetry={retryHome}
+                onStartHome={props.onStartHome}
                 startup={{
                     diagnosticCode: copy.diagnosticCode,
                     diagnosticDetail: verdict.kind === 'unavailable' && verdict.carrier === 'iroh'

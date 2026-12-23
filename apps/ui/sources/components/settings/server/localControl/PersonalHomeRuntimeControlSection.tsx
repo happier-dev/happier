@@ -290,11 +290,20 @@ type PersonalHomeRuntimeControlSectionProps = Readonly<{
     restartAction?: Readonly<{ onPress: () => void; loading: boolean; disabled: boolean }>;
     repairSearchPending?: boolean;
     onStatusChange?: (status: ReturnType<typeof useLocalRelayRuntimeControl>['status']) => void;
+    /** The Home does not answer: start it as soon as its state is known, and show only what brings it back. */
+    startOnly?: boolean;
 }>;
 
 function OwnedPersonalHomeRuntimeControlSection(props: PersonalHomeRuntimeControlSectionProps) {
     const router = useRouter();
     const controller = useLocalRelayRuntimeControl({ ...(props.runner ? { runner: props.runner } : {}) });
+    const { startRelay, status } = controller;
+    const startRequestedRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!props.startOnly || startRequestedRef.current || !status) return;
+        startRequestedRef.current = true;
+        if (status.installed && !status.healthy) fireAndForget(startRelay(), { tag: 'PersonalHomeRuntimeControlSection.start' });
+    }, [props.startOnly, startRelay, status]);
     return <>
         <PersonalHomeRuntimeControlSectionContent {...props} controller={controller} />
         {controller.approval.approvalPending && controller.approval.approvalId && controller.actionServerId ? <ItemGroup>
@@ -319,7 +328,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         : 'unknown';
 
     React.useEffect(() => {
-        if (!control.isUnavailable && personalHomeCanonicalServerUrl) void control.refreshInspection();
+        if (!props.startOnly && !control.isUnavailable && personalHomeCanonicalServerUrl) void control.refreshInspection();
         // refreshInspection is stable for the lifetime of the selected runner.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [control.isUnavailable, personalHomeCanonicalServerUrl]);
@@ -589,9 +598,37 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
     const localOnlyIngress = personalHomeCanonicalServerUrl !== null
         && isLoopbackServerUrl(control.status?.relayUrl ?? personalHomeCanonicalServerUrl);
 
+    const runtimeStatus = <Item testID="settings.localRelayRuntime.status" loading={!control.isUnavailable && !control.status} title={t('personalHome.settings.statusTitle')} subtitle={resolveRuntimeStatusSubtitle(control)} showChevron={false} mode="info" />;
+    const versionRow = control.status?.version ? <Item title={t('settings.localRelayRuntime.versionTitle')} subtitle={control.status.version} showChevron={false} mode="info" /> : null;
+    const controlErrorRow = controlErrorMessage ? <Item
+        testID="settings.personalHomeRuntime.controlError"
+        title={controlErrorTitle}
+        subtitle={controlErrorMessage}
+        subtitleLines={0}
+        showChevron={false}
+        mode="info"
+    /> : null;
+    const installRow = <Item testID="settings.localRelayRuntime.installOrUpdate" title={t('personalHome.settings.installOrUpdateAction')} onPress={() => void control.installOrUpdate()} disabled={isBusy || control.isUnavailable} loading={control.runningAction === 'relay.runtime.installOrUpdate.v1'} />;
+    const startRow = <Item testID="settings.localRelayRuntime.start" title={t('personalHome.settings.startAction')} onPress={() => void control.startRelay()} disabled={!canStart} loading={control.runningAction === 'relay.runtime.start.v1'} />;
+    const controlErrorAnnouncement = <PoliteAccessibilityStatus
+        announcement={controlErrorMessage ? `${controlErrorTitle}. ${controlErrorMessage}` : ''}
+        statusTestID="settings.personalHomeRuntime.controlErrorStatus"
+        transitionKey={controlErrorMessage ?? ''}
+    />;
+    if (props.startOnly) return <>
+        <ItemGroup>
+            {runtimeStatus}
+            {versionRow}
+            {controlErrorRow}
+            {startRow}
+            {installRow}
+        </ItemGroup>
+        {controlErrorAnnouncement}
+    </>;
+
     return <>
         <ItemGroup title={t('personalHome.settings.summaryTitle')} description={t('personalHome.settings.footer')}>
-            <Item testID="settings.localRelayRuntime.status" title={t('personalHome.settings.statusTitle')} subtitle={resolveRuntimeStatusSubtitle(control)} showChevron={false} mode="info" />
+            {runtimeStatus}
             <Item testID="settings.personalHomeRuntime.home" title={t('personalHome.settings.homeTitle')} subtitle={homeLabel} showChevron={false} mode="info" />
             {control.inspection ? <PersonalHomeDetailRows
                 testID="settings.personalHomeRuntime.homeDetails"
@@ -753,17 +790,10 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {control.inspection?.restoreRecovery.status === 'finalization_available' ? <Item testID="settings.personalHomeRuntime.restoreRecoveryWarning" title={t('personalHome.settings.restoreCleanupWarningTitle')} subtitle={t('personalHome.settings.restoreCleanupWarningBody')} showChevron={false} mode="info" /> : null}
         </ItemGroup>
         <ItemGroup title={t('personalHome.settings.advancedTitle')} description={t('personalHome.settings.advancedFooter')}>
-            {control.status?.version ? <Item title={t('settings.localRelayRuntime.versionTitle')} subtitle={control.status.version} showChevron={false} mode="info" /> : null}
-            {controlErrorMessage ? <Item
-                testID="settings.personalHomeRuntime.controlError"
-                title={controlErrorTitle}
-                subtitle={controlErrorMessage}
-                subtitleLines={0}
-                showChevron={false}
-                mode="info"
-            /> : null}
-            <Item testID="settings.localRelayRuntime.installOrUpdate" title={t('personalHome.settings.installOrUpdateAction')} onPress={() => void control.installOrUpdate()} disabled={isBusy || control.isUnavailable} loading={control.runningAction === 'relay.runtime.installOrUpdate.v1'} />
-            <Item testID="settings.localRelayRuntime.start" title={t('personalHome.settings.startAction')} onPress={() => void control.startRelay()} disabled={!canStart} loading={control.runningAction === 'relay.runtime.start.v1'} />
+            {versionRow}
+            {controlErrorRow}
+            {installRow}
+            {startRow}
             <Item testID="settings.localRelayRuntime.stop" title={t('personalHome.settings.stopAction')} onPress={() => void control.stopRelay()} disabled={!canStop} loading={control.runningAction === 'relay.runtime.stop.v1'} />
             <Item testID="settings.personalHomeRuntime.restart" title={t('personalHome.settings.restartAction')} onPress={props.restartAction?.onPress ?? (() => { void control.restartRelay(); })} loading={props.restartAction?.loading === true || control.runningAction === 'relay.runtime.restart.v1'} disabled={disabled || props.restartAction?.disabled === true} />
             {operations?.repairSearch ? <Item
@@ -778,11 +808,7 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {operations?.removeProfile ? <Item testID="settings.personalHomeRuntime.removeProfile" title={t('personalHome.settings.removeProfileAction')} subtitle={t('personalHome.settings.removeProfileSubtitle')} onPress={() => void operations.removeProfile?.()} destructive /> : null}
             {operations?.uninstallRuntime ? <Item testID="settings.personalHomeRuntime.uninstallRuntime" title={t('personalHome.settings.uninstallRuntimeAction')} subtitle={t('personalHome.settings.uninstallRuntimeSubtitle')} onPress={() => void runExternalOperation(operations.uninstallRuntime!)} /> : null}
         </ItemGroup>
-        <PoliteAccessibilityStatus
-            announcement={controlErrorMessage ? `${controlErrorTitle}. ${controlErrorMessage}` : ''}
-            statusTestID="settings.personalHomeRuntime.controlErrorStatus"
-            transitionKey={controlErrorMessage ?? ''}
-        />
+        {controlErrorAnnouncement}
         <PoliteAccessibilityStatus
             announcement={operationAnnouncement.text}
             statusTestID="settings.personalHomeRuntime.eraseAccessibilityStatus"
