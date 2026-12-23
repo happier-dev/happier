@@ -1,3 +1,4 @@
+import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -37,7 +38,7 @@ describe('resume native startup observation', () => {
         let settled = false;
         let nativeOpens = 0;
         const observing = operations.observeExecution({ actionId: 'session.spawn_new',
-            input: { creationKey: 'creation' }, execute: async operation => {
+            input: createPreparedSessionStart('creation'), execute: async operation => {
                 const spawn = createSessionStartupProjectSpawn({
                     context: { signal: operation.signal, localActionContext: operation },
                     spawnSession: async options => {
@@ -83,7 +84,7 @@ describe('resume native startup observation', () => {
             expect(admission.dependencies()).toMatchObject([{ operationId: 'startup', state: 'setup' }]);
             if (decision !== 'cancel') {
                 // Exact re-entry resumes the existing review continuation.
-                const replay = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'creation' },
+                const replay = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('creation'),
                     execute: async () => { throw new Error('Must not replay startup'); } });
                 if (decision === 'native-timeout') {
                     await vi.advanceTimersByTimeAsync(timeoutMs - 1);
@@ -124,7 +125,7 @@ describe('resume native startup observation', () => {
         const operations = createHostActionOperationRuntime({ machineId: target.machineId,
             resolveAccountId: async () => 'requester', generateOperationId: () => 'startup-operation' });
         let signedByOriginalRequester = false;
-        await operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'creation' }, execute: async operation => {
+        await operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('creation'), execute: async operation => {
             const lifecycle = createSpawnNewSessionLifecycleActionHandler({
                 stopSession: async () => true,
                 awaitAgentSessionOpen: async () => ({ status: 'opened', request: { kind: 'create', sessionId: 'committed-session', cwd: '/repo' } }),

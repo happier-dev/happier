@@ -1,3 +1,4 @@
+import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -825,7 +826,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const scope = { accountId: 'df38-owner', machineId: 'df38-machine' };
     const coalescer = createSpawnRequestCoalescer();
     let launched: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
-    const request = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'disconnect-cold' },
+    const request = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('disconnect-cold'),
       actionRequestId: 'disconnect-cold', rpcContext: { signal: client.signal },
       execute: async operation => {
         operation.operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
@@ -1025,7 +1026,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         resolveAccountId: async () => requesterAccountId, generateOperationId: () => 'guest-start-operation',
         supportsCoreCancellation: () => true });
       let result: Awaited<ReturnType<typeof runtime.spawnSession>> | undefined;
-      const request = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'held-host-add' },
+      const request = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('held-host-add'),
         actionRequestId: 'guest-start', execute: async operation => {
           operation.operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
           const outcome = await runtime.spawnSession({ ...launch.options, requesterSessionBootstrap: bootstrap,
@@ -1465,7 +1466,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           ...(outcome === 'transport-disconnect' ? { name: 'AbortError' } : {}) });
       };
       let result: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
-      await operations.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'placed-target-request',
+      await operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('placed-target-request'), actionRequestId: 'placed-target-request',
         execute: async operation => {
           result = await executeSpawnSessionRequest({ ...launch, requesterSessionRuntimeContext: requester,
             options: { ...launch.options, requesterSessionBootstrap: prepared.admitted, projectSetupOperation: operation,

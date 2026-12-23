@@ -17,6 +17,7 @@ import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner
 import type { TrackedSession } from '@/daemon/types';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createMachineSessionSpawnRpcHandler } from '../sessionLifecycleActions';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
@@ -82,7 +83,7 @@ describe('Session startup operation custody', () => {
     { code: 'agent_session_error', message: 'Authentication required PRIVATE_DEVICE_CODE', expectedCode: 'provider_endpoint_auth_required', reason: 'authentication_required' },
     { code: 'agent_session_error', message: 'FX requires an access token with a known, current expiry. Refresh the Connected Account and retry. PRIVATE_TOKEN', expectedCode: 'provider_endpoint_auth_required', reason: 'auth_expired' },
     { code: 'model_selection_required', message: 'The selected Muse model is unavailable in the native catalog. PRIVATE_MODEL', expectedCode: 'model_selection_required', reason: 'unclassified_provider_error' },
-    { code: 'agent_session_error', message: 'OpenCode model "PRIVATE_MODEL" is not selectable', expectedCode: 'agent_startup_model_reconciliation_failed', reason: 'model_selection_required' },
+    { code: 'agent_session_error', message: 'OpenCode model "PRIVATE_MODEL" is not selectable', expectedCode: 'agent_startup_model_reconciliation_failed', reason: 'model_selection_invalid' },
   ] as const)(
     'settles and retires rejected construction ($code → $expectedCode/$reason)', async ({ code, message, expectedCode, reason }) => {
     const sessionId = 'construction-failed-child';
@@ -149,7 +150,7 @@ describe('Session startup operation custody', () => {
       getTrackedSessions: () => [tracked], timeoutMs: 0 }) });
     const operations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'account',
       generateOperationId: vi.fn().mockReturnValueOnce('construction-failed').mockReturnValue('unexpected-retry') });
-    const startupInput = { creationKey: 'construction-failed' };
+    const startupInput = createPreparedSessionStart('construction-failed');
     const response = await operations.observeExecution({ actionId: 'session.spawn_new', input: startupInput,
       execute: async operation => {
         const result = await handler({ directory: '/project',
@@ -199,7 +200,7 @@ describe('Session startup operation custody', () => {
       generateOperationId: () => 'environment-startup', supportsCoreCancellation: () => true });
     let spawnResult: SpawnSessionResult | undefined;
     const response = await operations.observeExecution({ actionId: 'session.spawn_new',
-      input: { creationKey: 'environment-startup' }, execute: async operation => {
+      input: createPreparedSessionStart('environment-startup'), execute: async operation => {
         spawnResult = await handler({ directory: '/project',
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }, { signal: operation.signal, localActionContext: operation });
@@ -236,7 +237,7 @@ describe('Session startup operation custody', () => {
       stopSession: async () => { throw new Error('An observation timeout must not stop admitted native startup'); },
     }, awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), ...input, getTrackedSessions: () => [tracked] }) });
     let result: unknown;
-    const response = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'voice-home' },
+    const response = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('voice-home'),
       execute: async operation => ({ ok: true, result: await handler({ directory: '/project',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       }, { signal: operation.signal, localActionContext: operation }) }) });
@@ -321,7 +322,7 @@ describe('Session startup operation custody', () => {
       return rows;
     } }) });
     try {
-      await expect(operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'refused' },
+      await expect(operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('refused'),
         execute: async operation => ({ ok: true, result: await handler({ directory: '/project',
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }, { signal: operation.signal, localActionContext: operation }) }) })).rejects.toBeInstanceOf(SessionStartupInputRefusalError);
@@ -358,7 +359,7 @@ describe('Session startup operation custody', () => {
       },
     }, awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), getTrackedSessions: () => [tracked], ...input }) });
     const scope = { accountId: 'account', machineId: 'machine' };
-    const response = operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'refused' },
+    const response = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('refused'),
       execute: async operation => ({ ok: true, result: await handler({ directory: '/project',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       }, { signal: operation.signal, localActionContext: operation }) }) });
@@ -596,9 +597,7 @@ describe('Session startup operation custody', () => {
     const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(100), pid: 100, startedBy: 'daemon', happySessionId: 'session-child',
       agentRuntimeDaemonServiceAuthorityFilePath: '/private/authority.json' };
     const trackedSessions = [tracked];
-    const startupInput = { creationKey: 'same-creation', executionTarget: { serverId: 'home', machineId: scope.machineId },
-      directory: { kind: 'path' as const, path: '/project' }, agentTarget: { kind: 'agent' as const,
-        identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const startupInput = createPreparedSessionStart('same-creation');
     let captured: SpawnSessionOptions | undefined;
     // Physical runner launch/webhook is the OS boundary. Its later open is
     // observed by the actual tracked-runner startup owner, not a test promise.

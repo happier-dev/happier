@@ -1,3 +1,4 @@
+import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -312,13 +313,13 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   const launchWithOperation = async (concurrent = false, afterSettlement = false) => {
     let authorized: Awaited<ReturnType<typeof launch>> | undefined;
     let launchAfterSettlement: (() => Promise<Awaited<ReturnType<typeof launch>>>) | undefined;
-    const result = await operationRuntime.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'original-cold-start' },
+    const result = await operationRuntime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('original-cold-start'),
       sessionId: 'session', rpcContext: ingress, execute: async operation => {
         coldOperationId = operation.operationAcceptance?.operationId;
         const retained = createRunnerAgentProjectLaunchInvocation({ cwd, signal: operation.signal, sessionId: 'session',
           requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent }, isCurrent: () => true,
           operation: { ...operation, ...(options.autostart ? { setupAutostart: {
-            parent: { actionId: 'session.spawn_new' as const, input: { creationKey: 'original-cold-start' } },
+            parent: { actionId: 'session.spawn_new' as const, input: createPreparedSessionStart('original-cold-start') },
             context: autostartContext,
           } } : {}) } satisfies ProjectSetupOperationContext,
           resolveRuntime: context => factory({ operationRuntime, terminalSessions }, context) });

@@ -1,3 +1,4 @@
+import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -1157,7 +1158,8 @@ describe('finite host operation custody', () => {
     'supplies the incumbent runner acceptance to the admitted %s effect', async actionId => {
       const runtime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
         generateOperationId: () => 'replayed-operation' });
-      const result = await runtime.runActionOperation({ actionId, input: {}, context: { actionRequestId: 'original-request' },
+      const result = await runtime.runActionOperation({ actionId,
+        input: actionId === 'session.spawn_new' ? createPreparedSessionStart('original-request') : {}, context: { actionRequestId: 'original-request' },
         execute: async context => {
           expect(context.operationAcceptance).toMatchObject({ actionId, operationId: 'replayed-operation' });
           // Nested adapters consume that same acceptance instead of opening a second operation.
@@ -1409,7 +1411,7 @@ describe('finite host operation custody', () => {
     let accepted!: () => void;
     const acceptance = new Promise<void>(resolve => { accepted = resolve; });
     let returned = false;
-    const request = runtime.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'one-call-creation',
+    const request = runtime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('one-call-creation'), actionRequestId: 'one-call-creation',
       execute: async ({ operationAcceptance }) => {
         operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
         accepted();
@@ -1440,7 +1442,7 @@ describe('finite host operation custody', () => {
     const observeRejection = (error: unknown) => { unhandled.push(error); };
     process.on('unhandledRejection', observeRejection);
     try {
-      await expect(runtime.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'refused-before-commit' },
+      await expect(runtime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('refused-before-commit'),
         execute: async () => { throw failure; } })).rejects.toBe(failure);
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(unhandled).toEqual([]);
@@ -1458,7 +1460,7 @@ describe('finite host operation custody', () => {
     const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false, sessionId: 'refused-session',
       launchError: { kind: 'launch_error' as const, code: cause, message: cause } };
     let executions = 0;
-    const request = runtime.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'refused-creation',
+    const request = runtime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('refused-creation'), actionRequestId: 'refused-creation',
       execute: async ({ operationAcceptance }) => {
         executions++;
         operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
@@ -1474,7 +1476,7 @@ describe('finite host operation custody', () => {
       .toMatchObject({ kind: 'found', operation: { state: 'failed',
         error: { errorCode: 'spawn_failed' }, result: refusal,
         domainRef: { kind: 'spawnAttempt', id: 'refused-creation', destinationSessionId: 'refused-session' } } });
-    expect(await runtime.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'refused-creation',
+    expect(await runtime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('refused-creation'), actionRequestId: 'refused-creation',
       execute: async () => { executions++; return { ok: true, result: refusal }; } }))
       .toMatchObject({ ok: false, errorCode: 'spawn_failed', error: refusal.launchError.message, details: refusal });
     expect(executions, 'A non-retryable refusal is observed without another launch').toBe(1);
@@ -1486,7 +1488,7 @@ describe('finite host operation custody', () => {
     const launchError = { kind: 'launch_error', code: 'ECONNRESET', message: 'Session host admission failed',
       failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause } } as const;
     const result = { type: 'error', code: 'spawn_failed', retryable: true, launchError } as const;
-    await runtime.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'host-reset-start',
+    await runtime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('host-reset-start'), actionRequestId: 'host-reset-start',
       execute: async ({ operationAcceptance }) => {
         operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
         return { ok: true, result };
@@ -1514,7 +1516,7 @@ describe('finite host operation custody', () => {
         sessionId: 'created-session', executionTarget: { serverId: 'home', machineId: 'guest' },
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } };
     };
-    const input = { creationKey: 'detached-creation' };
+    const input = createPreparedSessionStart('detached-creation');
     const request = runtime.observeExecution({ actionId: 'session.spawn_new', input,
       actionRequestId: input.creationKey, rpcContext: { signal: caller.signal }, execute });
     let detached = false;
