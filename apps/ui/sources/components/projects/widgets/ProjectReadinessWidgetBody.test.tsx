@@ -76,7 +76,8 @@ async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (
       return { serverId: identity, projectId: 'project', status: 'actionNeeded', facts };
     } });
   const target = { kind: 'project' as const, projectKey: 'project', source: { serverId,
-    source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', audience: [], createdByAccountId: 'alice' }) } };
+    source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' },
+      audience: [], createdByAccountId: 'alice' }) } };
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>{wrap(
     <ProjectReadinessWidgetBody target={target} testID="readiness" />
   )}</AccountNoticeInvestigationBoundary>);
@@ -253,7 +254,8 @@ it('says the Environments could not be read, never also that there are none', as
   await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://readiness-unread.test')!.token! });
   homes.answer(serverId, '/v1/deployments/environments', { status: 503, body: { ok: false, error: 'deployment_store_unavailable' } });
   const target = { kind: 'project' as const, projectKey: 'project', source: { serverId,
-    source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', audience: [], createdByAccountId: 'alice' }) } };
+    source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' },
+      audience: [], createdByAccountId: 'alice' }) } };
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
     <ProjectReadinessWidgetBody target={target} testID="readiness" />
   </AccountNoticeInvestigationBoundary>);
@@ -271,23 +273,22 @@ it('says a Project with no Environments as one state with Add, never a chooser a
   await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://readiness-empty.test')!.token! });
   homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
   const target = { kind: 'project' as const, projectKey: 'project', source: { serverId,
-    source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', audience: [], createdByAccountId: 'alice' }) } };
+    source: ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' },
+      audience: [], createdByAccountId: 'alice' }) } };
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
     <ProjectReadinessWidgetBody target={target} testID="readiness" />
   </AccountNoticeInvestigationBoundary>);
   // P1: the state is the primary line, its hint quieter beneath it, Add at the end; never one joined sentence.
-  const { WidgetGlanceRow } = await import('@/components/widgets/glance/WidgetGlanceRow');
   const { t } = await import('@/text');
-  await vi.waitFor(() => expect(screen.findAllByType(WidgetGlanceRow).map(row => [row.props.title, row.props.fact]))
-    .toEqual([[t('projects.readiness.empty'), t('projects.readiness.emptyHint')]]), { timeout: 20000 });
+  await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).map(card => [card.props.kind, card.props.title, card.props.reason]))
+    .toEqual([['empty', t('projects.readiness.empty'), t('projects.readiness.emptyHint')]]), { timeout: 20000 });
   // Both are sentences: in a narrow companion column they wrap, as the state lines beside them do, never cut short.
   const { Text } = await import('@/components/ui/text/Text');
   const sentences = [t('projects.readiness.empty'), t('projects.readiness.emptyHint')];
   const textOf = (children: unknown) => [children].flat().filter(part => typeof part === 'string').join('');
   expect(screen.findAllByType(Text).filter(text => sentences.includes(textOf(text.props.children)))
-    .map(text => text.props.numberOfLines)).toEqual([2, 2]);
+    .map(text => text.props.numberOfLines)).toEqual([undefined, undefined]);
   expect(screen.findAllByType(SelectionListFilterChip)).toHaveLength(0);
-  expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
   expect(screen.findAllByTestId('readiness.add').length).toBeGreaterThan(0);
 });
 
