@@ -15,6 +15,15 @@ function readResultUserMessageUuids(message: SDKMessage): readonly string[] {
         : [];
 }
 
+/** Claude emits empty acknowledgements for background task notifications, including at resume. */
+export function isClaudeEmptyTaskNotificationResult(message: SDKMessage): boolean {
+    const origin = message.origin;
+    return message.type === 'result' && message.subtype === 'success' && message.is_error === false
+        && message.num_turns === 0 && message.result === ''
+        && !!origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'task-notification'
+        && readResultUserMessageUuids(message).length === 0;
+}
+
 /** Native receipt settlement and ordered result attribution share the submitted UUIDs. */
 export function createClaudePromptSettlementTracker() {
     const pendingAcknowledgements = new Map<string, (outcome: ClaudeSdkPromptTransportOutcome) => void>();

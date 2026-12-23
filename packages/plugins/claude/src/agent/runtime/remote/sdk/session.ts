@@ -57,6 +57,7 @@ import {
     type ClaudeSdkQueryContext,
 } from '../../../sdk/query.js';
 import { ClaudeSdkQuery, type ClaudeSdkPromptTransportOutcome } from '../../../sdk/query.js';
+import { isClaudeEmptyTaskNotificationResult } from '../../../sdk/promptSettlement.js';
 import type {
     CanCallToolCallback,
     PermissionResult,
@@ -2191,6 +2192,7 @@ export function createClaudeAgentSdkTurnOperations(
                 const nextMessage = await turnQuery.next();
                 if (nextMessage.done) break;
                 const message = nextMessage.value;
+                if (isClaudeEmptyTaskNotificationResult(message)) continue;
                 const retryProgress = projectRetryProgress(message, readForegroundTurnId(), readRuntimeEventSessionId());
                 if (retryProgress) publishRuntimeEvent(ClaudeProviderEventSchema.parse(retryProgress));
                 if (isSdkResultMessage(message)) {
