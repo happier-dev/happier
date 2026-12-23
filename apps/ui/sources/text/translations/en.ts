@@ -9811,6 +9811,7 @@ const enNewSession = {
   startTargetChanged: 'The launch target changed. Review it and press Start again.',
   startAgentUnavailable: 'The selected Agent isn’t available on this machine. Choose another Agent, or change the one in your Preset.',
   startPresetUnavailable: 'This Preset is no longer available. Choose another one in Start as.',
+  startPresetAccountsConflict: 'This Preset names two accounts for an Agent that uses one at a time. Keep one of them in the Preset.',
   startRoleUnavailable: 'This Role is no longer available. Choose another one in Start as.',
   startNewSessionInFolder: 'New session here',
   failedToStart:
@@ -24178,6 +24179,7 @@ const enProjects = {
       description: ({ project }: { project: string }) => `How new sessions in ${project} start`,
       newSessions: "New sessions",
       useSubagentsFrom: "Use subagents from",
+      machineAndAgent: "Machine and agent",
       attachCrew: "Attach a crew",
       detachCrew: "Detach crew",
       noAttachedCrews: "No crews attached",

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { findConflictingConnectedAccountAlternative } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   KIMI_CONNECTED_ACCOUNT_SERVICE,
@@ -18,15 +19,19 @@ export const CODEX_KEY_ACCOUNTS = [
   { purpose: 'kimi-code-api-key', service: KIMI_CONNECTED_ACCOUNT_SERVICE, key: KIMI_CODE_API_KEY_ENV, base: KIMI_CODE_API_BASE_ENV },
   { purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, key: OPENAI_SELECTED_API_KEY_ENV, base: null },
 ] as const;
-const CODEX_KEY_DECLARATIONS = CODEX_KEY_ACCOUNTS.map(({ purpose, service }) => ({ purpose, service,
+/** Codex signs in with one of these accounts at a time. */
+const MODEL_SOURCE = { exclusiveGroup: 'model' };
+const CODEX_KEY_DECLARATIONS = CODEX_KEY_ACCOUNTS.map(({ purpose, service }) => ({ ...MODEL_SOURCE, purpose, service,
   materializationKinds: ['environment' as const], credentialKinds: ['token' as const] }));
 export const CODEX_MODEL_SOURCE_ACCOUNTS = [{
+  ...MODEL_SOURCE,
   purpose: 'primary',
   service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   required: false,
   materializationKinds: ['files' as const],
   credentialKinds: ['oauth' as const],
 }, {
+  ...MODEL_SOURCE,
   purpose: CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE,
   service: CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE,
   required: false,
@@ -39,10 +44,10 @@ export const CODEX_KEY_ENVIRONMENT_USES = CODEX_KEY_ACCOUNTS.flatMap(row => [row
 const MODEL_SOURCE_PURPOSES = CODEX_MODEL_SOURCE_ACCOUNTS.map(row => row.purpose);
 function selectedKey(purposes: readonly string[], hasProvider = false) {
   const rows = CODEX_KEY_ACCOUNTS.filter(row => purposes.includes(row.purpose));
-  if (rows.length || purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)) assertAgentLaunchModelSourceSelection({
-    modelAccountCount: MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length, hasOtherModelSource: hasProvider,
-    conflict: { code: 'codex_connected_account_provider_conflict', message: 'Select one model source for Codex.' },
-  });
+  if ((rows.length || purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)) && (hasProvider
+    || findConflictingConnectedAccountAlternative(CODEX_MODEL_SOURCE_ACCOUNTS, row => purposes.includes(row.purpose)))) {
+    throw new PluginError({ code: 'codex_connected_account_provider_conflict', message: 'Select one model source for Codex.' });
+  }
   return rows[0];
 }
 

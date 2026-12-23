@@ -1,6 +1,7 @@
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../../account/settings/connectedServicesSettings.js';
 import { QualifiedConnectedAccountPurposeV1Schema, type QualifiedConnectedAccountPurposeV1 } from '../../connect/connectedAccountPurposeIdentity.js';
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { findConflictingConnectedAccountAlternative, withoutNamedConnectedAccountAlternatives } from '../../connect/connectedAccountPurposes.js';
 import type { ConnectedServicesLaunchAuthIntentV1 } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
@@ -30,16 +31,17 @@ export function readSessionStartOwnAccountRecoveryV1(details: unknown): Qualifie
   return parsed.success ? parsed.data : undefined;
 }
 
+type StartPurpose = ManagedConnectedServiceDefaultV1 & Readonly<{ exclusiveGroup?: string }>;
 export type SessionStartConnectedServiceFactsV1 = Readonly<{
-  purposes: readonly ManagedConnectedServiceDefaultV1[];
+  purposes: readonly StartPurpose[];
   resources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>;
 
 export function readSessionSetupConnectedResourceIdsV1(
-  choices: SessionSetupConnectedAccountsV1, purposes: readonly ManagedConnectedServiceDefaultV1[],
+  choices: SessionSetupConnectedAccountsV1, purposes: readonly StartPurpose[],
   overrides?: SessionStartConnectedServiceOverridesV1,
 ): readonly string[] {
-  const eligible = unoverriddenPurposes(purposes, overrides);
+  const eligible = openPurposes(purposes, overrides, choices);
   const selected = choicesByPurpose(choices, eligible);
   const resources = new Set<string>();
   const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
@@ -54,20 +56,33 @@ export function readSessionSetupConnectedResourceIdsV1(
   return [...resources];
 }
 
-function unoverriddenPurposes(purposes: readonly ManagedConnectedServiceDefaultV1[], overrides?: SessionStartConnectedServiceOverridesV1) {
+/** The purposes a start still has to settle. A named account settles its alternatives too: this start's own first, then each setup in order. */
+function openPurposes(purposes: readonly StartPurpose[], overrides?: SessionStartConnectedServiceOverridesV1, ...setups: readonly Choices[]) {
   if (overrides?.connectedServices === null) return [];
   const services = overrides?.connectedServices?.bindingsByServiceId;
   const teamSlots = new Set(overrides?.teamCredentialBindings?.flatMap(binding =>
     binding.slot.kind === 'connected_service_purpose' ? [qualifiedPurposeKey(binding.slot.purpose)] : []));
-  return purposes.filter(({ purpose, service }) => !(services && Object.hasOwn(services, buildQualifiedPluginContributionKey(service)))
-    && !teamSlots.has(qualifiedPurposeKey(purpose)));
+  const serviceKey = ({ service }: StartPurpose) => buildQualifiedPluginContributionKey(service);
+  const authored = (entry: StartPurpose) => Boolean(services && Object.hasOwn(services, serviceKey(entry))) || teamSlots.has(qualifiedPurposeKey(entry.purpose));
+  const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
+  let open = withoutNamedConnectedAccountAlternatives(purposes, entry => qualifiedPurposeKey(entry.purpose) === ownKey
+    || authored(entry) && services?.[serviceKey(entry)]?.source !== 'native')
+    .filter(entry => !authored(entry));
+  for (const setup of setups) open = [...withoutNamedConnectedAccountAlternatives(open, namesAccount(setup))];
+  return open;
+}
+
+/** `own` means the person's saved default, so it names no account by itself. */
+function namesAccount(choices: Choices) {
+  const named = new Set(choices?.flatMap(({ purpose, choice }) => choice.account === 'own' ? [] : [qualifiedPurposeKey(purpose)]));
+  return (entry: StartPurpose) => named.has(qualifiedPurposeKey(entry.purpose));
 }
 
 export function usesRequesterSessionSetupConnectedAccountsV1(
-  choices: SessionSetupConnectedAccountsV1, purposes: readonly ManagedConnectedServiceDefaultV1[],
+  choices: SessionSetupConnectedAccountsV1, purposes: readonly StartPurpose[],
   overrides?: SessionStartConnectedServiceOverridesV1,
 ): boolean {
-  const eligible = unoverriddenPurposes(purposes, overrides);
+  const eligible = openPurposes(purposes, overrides, choices);
   const selected = choicesByPurpose(choices, eligible);
   const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
   return eligible.some(({ purpose }) => {
@@ -76,7 +91,7 @@ export function usesRequesterSessionSetupConnectedAccountsV1(
   });
 }
 
-function choicesByPurpose(choices: Choices, purposes: readonly ManagedConnectedServiceDefaultV1[]): Map<string, Choice | null> {
+function choicesByPurpose(choices: Choices, purposes: readonly StartPurpose[]): Map<string, Choice | null> {
   if (choices === undefined) return new Map();
   return new Map<string, Choice | null>(choices === null ? purposes.map(entry => [qualifiedPurposeKey(entry.purpose), null] as const)
     : choices.map(({ purpose, choice }) => [qualifiedPurposeKey(purpose), choice] as const));
@@ -92,13 +107,17 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
   const refusals = new Map<string, TeamRefusal>();
   const revisions = new Map<string, TeamCredentialResourceCatalogEntryV1>();
   const { facts } = input;
-  const purposes = unoverriddenPurposes(facts?.purposes ?? [], input.overrides);
+  const purposes = openPurposes(facts?.purposes ?? [], input.overrides, input.preset, input.row);
   const choices = new Map([...choicesByPurpose(input.row, purposes), ...choicesByPurpose(input.preset, purposes)]);
   const own = input.overrides?.useOwnAccountForPurpose;
   const ownKey = own && qualifiedPurposeKey(own);
   let personalChoice: ManagedConnectedServiceDefaultV1 | undefined;
+  // Only one setup can still name two alternatives here, and nothing says which of them it means.
+  const namedByPreset = namesAccount(input.preset);
+  const namedByRow = namesAccount(input.row);
+  const conflict = findConflictingConnectedAccountAlternative(purposes, entry => namedByPreset(entry) || namedByRow(entry));
   const authIntent = input.overrides?.connectedServicesAuthIntent;
-  for (const purpose of purposes) {
+  for (const { exclusiveGroup: _group, ...purpose } of purposes) {
     const key = qualifiedPurposeKey(purpose.purpose);
     const native = { ...purpose, target: null, teamResource: null };
     if (key === ownKey) {
@@ -148,6 +167,8 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
   }
   return { bindings: resolved, complete(decisions: readonly ManagedDefaultDecision<ManagedConnectedServiceDefaultV1>[],
     composerPurposes: ReadonlySet<string>) {
+    if (conflict) return { ok: false as const,
+      refusal: { code: 'connected_account_selection_conflict' as const, purpose: conflict.purpose } };
     if (own && !personalChoice) return { ok: false as const,
       refusal: { code: 'connected_services_default_unavailable' as const, purpose: own } };
     const intents: SessionTeamCredentialBindingIntentV1[] = [];

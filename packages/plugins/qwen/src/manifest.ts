@@ -34,7 +34,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     qwen: {
       declaration: {
         title: 'Qwen Code',
-        connectedAccounts: QWEN_ACCOUNT_SOURCES.map(({ purpose, service, protocol }) => ({ purpose, service,
+        connectedAccounts: QWEN_ACCOUNT_SOURCES.map(({ purpose, service, protocol }) => ({ purpose, service, exclusiveGroup: 'model',
           materializationKinds: protocol === 'gemini' ? ['environment', 'files'] as ['environment', 'files'] : ['environment'] as ['environment'],
           credentialKinds: ['token'] as ['token'] })),
         runtime: {

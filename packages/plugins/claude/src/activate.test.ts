@@ -140,12 +140,14 @@ describe('activate', () => {
             agent?.externalSessions ?? {},
         ).sort()).toEqual([
             'listCandidates',
+            'localHistory',
             'materializeTranscriptMedia',
             'pageTranscript',
             'readAccounting',
             'readAfterTranscript',
             'resolveLinkIdentity',
             'resolveLinkedIdentity',
+            'resolveNativeImportSource',
             'resolveSource',
         ]);
         expect(Object.keys(
@@ -245,13 +247,16 @@ describe('activate', () => {
         expect(PLUGIN_MANIFEST.contributes.agents[0]?.connectedAccounts).toEqual([
             {
                 purpose: 'model_upstream',
+                exclusiveGroup: 'model',
                 service: 'claude-subscription',
                 required: false,
+                accountSwitchTiming: 'mid_turn',
                 materializationKinds: ['environment', 'files', 'httpHeaders'],
                 credentialKinds: ['oauth', 'token'],
             },
             {
                 purpose: 'model_upstream_api_key',
+                exclusiveGroup: 'model',
                 service: 'anthropic',
                 required: false,
                 materializationKinds: ['environment'],
@@ -259,6 +264,7 @@ describe('activate', () => {
             },
             {
                 purpose: 'kimi-code-api-key',
+                exclusiveGroup: 'model',
                 service: { pluginId: 'happier.agent.kimi', localId: 'kimi-code' },
                 materializationKinds: ['environment'],
                 credentialKinds: ['token'],
@@ -286,6 +292,9 @@ describe('activate', () => {
                 }, {
                     purpose: 'kimi-code-api-key',
                     environmentKey: 'KIMI_CODE_ANTHROPIC_BASE_URL',
+                }, {
+                    purpose: 'model_upstream',
+                    environmentKey: 'ANTHROPIC_OAUTH_TOKEN',
                 }, {
                     purpose: 'model_upstream_api_key',
                     environmentKey: 'ANTHROPIC_API_KEY',

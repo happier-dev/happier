@@ -122,6 +122,45 @@ it('overrides only the named service and skips readiness for its displaced Team 
   } } })).toMatchObject({ ok: false, refusal: { code: 'permission_denied', purpose: auth } });
 });
 
+it('signs an Agent in with the account named for this start, then the one its Preset names, and leaves out the alternatives', () => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } } as const;
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const service = (localId: string) => ({ pluginId: 'test.accounts', localId });
+  const purposeOf = (purpose: string) => ({ consumer: agentTarget.identity, purpose });
+  const saved = (localId: string, accountId: string) => ({ kind: 'account' as const, account: { service: service(localId), accountId } });
+  const purposes = [
+    { purpose: purposeOf('subscription'), service: service('subscription'), target: saved('subscription', 'saved-subscription'), teamResource: null, exclusiveGroup: 'model' },
+    { purpose: purposeOf('key'), service: service('key'), target: saved('key', 'saved-key'), teamResource: null, exclusiveGroup: 'model' },
+    { purpose: purposeOf('search'), service: service('search'), target: null, teamResource: null },
+  ];
+  const personal = (localId: string) => ({ purpose: purposeOf(localId), choice: { account: 'personal', target: saved(localId, `preset-${localId}`) } });
+  const own = (localId: string) => ({ purpose: purposeOf(localId), choice: { account: 'own' } });
+  const bound = (localId: string, profileId: string) => ({ [`test.accounts/${localId}`]: { source: 'connected' as const, selection: 'profile' as const, profileId } });
+  const native = (localId: string) => ({ [`test.accounts/${localId}`]: { source: 'native' as const } });
+  const decide = (connectedAccounts: (ReturnType<typeof personal> | ReturnType<typeof own>)[], named?: Record<string, ReturnType<typeof bound>[string] | ReturnType<typeof native>[string]>) => {
+    const start = projectSessionSpawnStartV1({ agentTarget, directory: { kind: 'managed' }, executionTarget: { serverId: 'home', machineId: 'machine' },
+      ...(named ? { connectedServices: { v: 2, bindingsByServiceId: named } } : {}) }, {
+      documents: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Preset', createdAt: 1, updatedAt: 1, connectedAccounts }) },
+      routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+      managed: {}, setupConnectedServiceFacts: { purposes },
+    });
+    return start.ok ? start.input.connectedServices?.bindingsByServiceId : start.refusal;
+  };
+
+  expect(decide([personal('subscription'), personal('search')], bound('key', 'mine'))).toEqual({ ...bound('key', 'mine'), ...bound('search', 'preset-search') });
+  expect(decide([personal('key')], bound('subscription', 'mine'))).toEqual(bound('subscription', 'mine'));
+  expect(decide([own('subscription'), personal('key')])).toEqual(bound('key', 'preset-key'));
+  expect(decide([personal('key')], native('subscription'))).toEqual({ ...native('subscription'), ...bound('key', 'preset-key') });
+  // Nothing here says which of the two is meant: both saved, or both sent by an App that names every account.
+  expect(decide([own('subscription'), own('key')])).toEqual({ ...bound('subscription', 'saved-subscription'), ...bound('key', 'saved-key') });
+  expect(decide([], { ...bound('subscription', 'mine'), ...bound('key', 'mine') })).toEqual({ ...bound('subscription', 'mine'), ...bound('key', 'mine') });
+  expect(decide([personal('subscription'), personal('key')])).toMatchObject({ code: 'connected_account_selection_conflict' });
+
+  const team = [{ purpose: purposeOf('subscription'), choice: { account: 'team' as const, resourceId: 'team-subscription' } }];
+  expect(readSessionSetupConnectedResourceIdsV1(team, purposes)).toEqual(['team-subscription']);
+  expect(readSessionSetupConnectedResourceIdsV1(team, purposes, { connectedServices: { v: 2, bindingsByServiceId: bound('key', 'mine') } })).toEqual([]);
+});
+
 it.each([{}, { approvalProfileId: null }])('projects an independent Start as JSON while preserving an explicit profile clear (%j)', approval => {
   const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
   const executionTarget = { serverId: 'home', machineId: 'machine' };

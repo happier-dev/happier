@@ -37,6 +37,7 @@ const {
 
 const MODEL_SOURCE_ACCOUNTS = [{
   purpose: KILO_CODEX_PURPOSE,
+  exclusiveGroup: 'model',
   service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   nativeModelIdPrefix: 'openai/',
   materializationKinds: ['httpHeaders' as const], credentialKinds: ['oauth' as const],

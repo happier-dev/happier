@@ -132,6 +132,8 @@ export const ConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.
    * against the Agent's runtime capability.
    */
   accountSwitchTiming: z.optional(z.enum(['mid_turn', 'turn_end'])),
+  /** Purposes of one Agent with the same group are alternatives: a Session signs in with one of them. */
+  exclusiveGroup: z.optional(ConnectedAccountPurposeIdSchema),
   materializationKinds: z.optional(PluginConnectedAccountMaterializationKindsSchema),
   /** Credential/profile kinds this consumer can use for this service. */
   credentialKinds: z.optional(z.array(ConnectedServiceCredentialKindSchema).check(z.minLength(1), z.maxLength(ConnectedServiceCredentialKindSchema.options.length), z.meta({ uniqueItems: true }), z.superRefine((kinds, context) => {
@@ -146,6 +148,28 @@ export const ConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.
 export type ConnectedAccountPurposeDeclarationV1 = z.infer<
   typeof ConnectedAccountPurposeDeclarationV1Schema
 >;
+
+/** An account named for a start leaves out the purposes that are alternatives to it. */
+export function withoutNamedConnectedAccountAlternatives<T extends Readonly<{ exclusiveGroup?: string }>>(
+  purposes: readonly T[], isNamed: (purpose: T) => boolean,
+): readonly T[] {
+  const named = new Set(purposes.filter(purpose => purpose.exclusiveGroup !== undefined && isNamed(purpose))
+    .map(purpose => purpose.exclusiveGroup));
+  return purposes.filter(purpose => purpose.exclusiveGroup === undefined || !named.has(purpose.exclusiveGroup) || isNamed(purpose));
+}
+
+export function findConflictingConnectedAccountAlternative<T extends Readonly<{ exclusiveGroup?: string }>>(
+  purposes: readonly T[], isSelected: (purpose: T) => boolean,
+): T | undefined {
+  const groups = new Set<string>();
+  return purposes.find(purpose => {
+    const group = purpose.exclusiveGroup;
+    if (group === undefined || !isSelected(purpose)) return false;
+    if (groups.has(group)) return true;
+    groups.add(group);
+    return false;
+  });
+}
 
 export function selectAgentConnectedAccountPurposesForSessionSource<T extends Pick<ConnectedAccountPurposeDeclarationV1, 'sessionSource'>>(
   declarations: readonly T[], source: 'local' | 'cloud',

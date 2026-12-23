@@ -23,6 +23,7 @@ export const COPILOT_GITHUB_PURPOSE_ID = 'github-copilot' as const;
 
 export const COPILOT_CONNECTED_ACCOUNT_PURPOSES = Object.freeze([{
   purpose: COPILOT_OPENAI_CODEX_PURPOSE_ID,
+  exclusiveGroup: 'model',
   service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   credentialKinds: ['oauth'] as const,
   materializationKinds: ['httpHeaders'] as const,
@@ -31,4 +32,4 @@ export const COPILOT_CONNECTED_ACCOUNT_PURPOSES = Object.freeze([{
   service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
   credentialKinds: ['token', 'oauth'] as const,
   materializationKinds: ['environment'] as const,
-}, ...COPILOT_NATIVE_KEY_PURPOSES.map(({ purpose, service }) => ({ purpose, service, credentialKinds: ['token'] as const, materializationKinds: ['environment'] as const }))]);
+}, ...COPILOT_NATIVE_KEY_PURPOSES.map(({ purpose, service }) => ({ purpose, service, exclusiveGroup: 'model', credentialKinds: ['token'] as const, materializationKinds: ['environment'] as const }))]);

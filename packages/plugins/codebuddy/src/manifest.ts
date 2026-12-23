@@ -27,7 +27,7 @@ export const CODEBUDDY_PLUGIN = definePlugin({
       title: { key: 'agentInput.agent.codebuddy', fallback: 'CodeBuddy' },
       description: { key: 'profiles.aiBackend.codebuddySubtitleExperimental', fallback: 'CodeBuddy Code CLI (experimental)' },
       runtime: { kind: 'custom', permissionModeMapping: CODEBUDDY_ACP_RUNTIME_DECLARATION.definition.permissionModeMapping },
-      connectedAccounts: CODEBUDDY_KEY_ACCOUNTS.map(({ purpose, service }) => ({ purpose, service,
+      connectedAccounts: CODEBUDDY_KEY_ACCOUNTS.map(({ purpose, service }) => ({ purpose, service, exclusiveGroup: 'model',
           materializationKinds: ['environment'] as ['environment'], credentialKinds: ['token'] as ['token'] })),
       providerRequirements: {
         acceptsProtocols: ['openai-chat', 'openai-responses'],

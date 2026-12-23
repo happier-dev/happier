@@ -232,7 +232,11 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
 }
 
 /** Why a row of a Session's crew could not start, for a Session and for a Subagent alike; null for any other code. */
-export function describeCrewRowStartRefusal(code: string): string | null {
+export function describeCrewRowStartRefusal(code: string, details?: unknown): string | null {
+    if (code === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
+        && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
+        return `${t('crews.memberPresetGone', { name: details.presetName })}. ${t('crews.chooseSetup')}`;
+    }
     switch (code) {
         case 'crew_row_unavailable':
             return t('crews.memberGone');
@@ -246,7 +250,10 @@ export function describeCrewRowStartRefusal(code: string): string | null {
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
     if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
+    if (result.errorCode === 'connected_account_selection_conflict') return t('newSession.startPresetAccountsConflict');
     if (result.errorCode !== 'target_unavailable') return null;
+    const crewRow = describeCrewRowStartRefusal(result.errorCode, result.details);
+    if (crewRow) return crewRow;
     switch (WorkflowTargetUnavailableDetailsV1Schema.safeParse(result.details).data?.reason) {
         case 'selection_unavailable':
         case 'engine_unavailable':

@@ -65,7 +65,7 @@ export type AgentSpawnPurposeContributions = Readonly<{
  * a matching declared legacy Connected Service.
  */
 export type AgentSpawnPurposeAuthorizationScope = ConnectedAccountPurposeAuthorizationScope
-    & Pick<ConnectedAccountPurposeDeclarationV1, 'credentialKinds' | 'materializationKinds'>;
+    & Pick<ConnectedAccountPurposeDeclarationV1, 'credentialKinds' | 'materializationKinds' | 'exclusiveGroup'>;
 
 export type AgentSpawnQualifiedPurposeDeclarationSnapshot = Readonly<{
     purposes: readonly QualifiedConnectedAccountPurposeV1[];
@@ -238,6 +238,7 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
                 serviceRefs: Object.freeze([service]),
                 ...(declaration.credentialKinds ? { credentialKinds: declaration.credentialKinds } : {}),
                 ...(declaration.materializationKinds ? { materializationKinds: declaration.materializationKinds } : {}),
+                ...(declaration.exclusiveGroup ? { exclusiveGroup: declaration.exclusiveGroup } : {}),
             });
         }),
     );

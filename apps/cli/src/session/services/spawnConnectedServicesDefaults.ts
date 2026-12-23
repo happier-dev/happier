@@ -23,6 +23,7 @@ import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { withoutNamedConnectedAccountAlternatives } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentSpawnPurposeDeclarations, resolveLaunchPurposeDeclarations, resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { projectTeamCredentialLaunchReadinessRefusal, type readTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
@@ -292,7 +293,10 @@ async function applyAdmittedSpawnConnectedServicesDefaults(
   return await materializeSessionSpawnConnectedServicesDefaults({
     agentId: target.agentId,
     catalogEntry: target.catalogEntry,
-    purposeDefaults: purposeDefaults.filter(entry =>
+    purposeDefaults: withoutNamedConnectedAccountAlternatives(purposeDefaults, entry => {
+      const named = target.explicitBindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(entry.service)];
+      return named !== undefined && named.source !== 'native';
+    }).filter(entry =>
       !target.optionalAgentPurposeKeys?.has(qualifiedPurposeKey(entry.purpose))
       && !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
     explicitBindings: target.explicitBindings,
@@ -386,7 +390,8 @@ export function readAgentPurposeDefaults(params: Readonly<{
       ? { purposeBindings: params.purposeCatalog.record.value } : {}),
     consumer,
     declarations: snapshot.authorizedPurposes.flatMap((scope) => (
-      scope.serviceRefs[0] ? [{ purpose: scope.purpose.purpose, service: scope.serviceRefs[0] }] : []
+      scope.serviceRefs[0] ? [{ purpose: scope.purpose.purpose, service: scope.serviceRefs[0],
+        ...(scope.exclusiveGroup ? { exclusiveGroup: scope.exclusiveGroup } : {}) }] : []
     )),
   }));
 }

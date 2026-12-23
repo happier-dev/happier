@@ -128,6 +128,48 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
     }
   });
 
+  it('fills saved defaults beside a named account, except the alternatives to it', async () => {
+    const pluginId = 'acme.alternatives';
+    const purpose = (id: string, exclusiveGroup?: string) => ({ purpose: id, service: { pluginId, localId: id },
+      ...(exclusiveGroup ? { exclusiveGroup } : {}), materializationKinds: ['environment'], credentialKinds: ['token'] });
+    const definition = PluginAgentContributionV2Schema.parse({ id: 'child', title: 'Child', runtime: { kind: 'custom' }, primary: 'executionRuns',
+      capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
+      connectedAccounts: [purpose('subscription', 'model'), purpose('key', 'model'), purpose('search')] });
+    const agent = projectManifestAgentContribution({ pluginId, definition, provenance: 'external', source: { kind: 'path' } });
+    const contributions = createResolvedContributionRegistry({ agents: [agent] });
+    const catalogEntry = contributions.catalogEntriesById[agent.id];
+    const scopes = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId: agent.id, contributions, catalogEntry })?.authorizedPurposes ?? [];
+    const purposeCatalog = ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: scopes.map(scope => ({ purpose: scope.purpose,
+      target: { kind: 'account', account: { service: scope.serviceRefs[0], accountId: 'saved' } } })) });
+    const credentials = { token: 'alternatives', encryption: null };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: {
+        status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value: purposeCatalog } } } };
+      return { status: 404, data: { error: 'unsupported' } };
+    });
+    const bound = (id: string, profileId: string) => ({ [`${pluginId}/${id}`]: { source: 'connected' as const, selection: 'profile' as const, profileId } });
+    const native = (id: string) => ({ [`${pluginId}/${id}`]: { source: 'native' as const } });
+    try {
+      const start = async (bindingsByServiceId?: Record<string, ReturnType<typeof bound>[string] | ReturnType<typeof native>[string]>) => await runWithServerHttpBaseUrl('https://alternatives.example', async () =>
+        (await resolveSessionSpawnConnectedServicesDefaultsPayload({ agentId: agent.id, contributions, catalogEntry, credentials,
+          ...(bindingsByServiceId ? { explicitBindings: { v: 2, bindingsByServiceId } } : {}),
+          operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://alternatives.example',
+            snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials), loadedAtMs: 1,
+              settingsVersion: 7, settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [] },
+            isCurrent: async () => true }) }))?.connectedServices.bindingsByServiceId);
+      const all = { ...bound('subscription', 'saved'), ...bound('key', 'saved'), ...bound('search', 'saved') };
+      expect(await start()).toEqual(all);
+      expect(await start(bound('key', 'mine'))).toEqual({ ...native('subscription'), ...bound('key', 'mine'), ...bound('search', 'saved') });
+      expect(await start(native('subscription'))).toEqual({ ...all, ...native('subscription') });
+    } finally {
+      get.mockRestore();
+    }
+  });
+
   it('classifies a no-longer-offered Team purpose default with the canonical resource refusal', async () => {
     if (!CODEX_SCOPE) throw new Error('Expected real Codex purpose declaration');
     let reads = 0;

@@ -14,6 +14,7 @@ import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../kimi/src/manifest
 import { PLUGIN_MANIFEST as OPENAI_PLUGIN_MANIFEST } from '../../openai/src/manifest.js';
 import { CODEX_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
+import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from './connectedAccounts/workspaceAccessToken.js';
 import { CODEX_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Codex plugin manifest', () => {
@@ -197,11 +198,11 @@ describe('Codex plugin manifest', () => {
           outcomeReconciliation: 'none',
           fields: [expect.objectContaining({
             id: 'source', secret: false, default: 'native',
-            schema: { type: 'string', enum: ['native'] },
+            schema: { type: 'string', enum: ['native', 'happier-profile'] },
           })],
         })],
       },
-    }]);
+    }, { id: CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE.localId, authentication: { defaultModeId: 'token' } }]);
     expect(derivePluginDaemonContributionRegistrationRights(
       result.manifest.contributes,
     )).toContainEqual(expect.objectContaining({
@@ -232,12 +233,15 @@ describe('Codex plugin manifest', () => {
     ]);
     expect(result.manifest.contributes.agents[0]?.connectedAccounts).toEqual([{
       purpose: 'primary',
+      exclusiveGroup: 'model',
       service: 'openai-codex',
       required: false,
       accountSwitchTiming: 'mid_turn',
       credentialKinds: ['oauth'],
       materializationKinds: ['files'],
     },
+    expect.objectContaining({ purpose: CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE,
+      service: CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE.localId, exclusiveGroup: 'model', credentialKinds: ['token'], materializationKinds: ['files'] }),
     expect.objectContaining({ purpose: 'kimi-code-api-key', credentialKinds: ['token'], materializationKinds: ['environment'] }),
     expect.objectContaining({ purpose: 'openai-api-key', credentialKinds: ['token'], materializationKinds: ['environment'] }),
     ]);

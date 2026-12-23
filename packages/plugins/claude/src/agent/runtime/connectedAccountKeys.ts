@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
+import { findConflictingConnectedAccountAlternative } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
@@ -11,15 +12,19 @@ import {
 import { buildClaudeNativeUpstreamEnvironment, isClaudeProviderOwnedEnvName } from '../providerBinding/adapter.js';
 
 export const CLAUDE_KIMI_PURPOSE = 'kimi-code-api-key';
-const CLAUDE_KIMI_DECLARATION = { purpose: CLAUDE_KIMI_PURPOSE, service: KIMI_CONNECTED_ACCOUNT_SERVICE,
+/** Claude signs in with one of these accounts at a time. */
+const MODEL_SOURCE = { exclusiveGroup: 'model' };
+const CLAUDE_KIMI_DECLARATION = { ...MODEL_SOURCE, purpose: CLAUDE_KIMI_PURPOSE, service: KIMI_CONNECTED_ACCOUNT_SERVICE,
   materializationKinds: ['environment' as const], credentialKinds: ['token' as const] };
 export const CLAUDE_MODEL_SOURCE_ACCOUNTS = [{
+  ...MODEL_SOURCE,
   purpose: 'model_upstream',
   service: CLAUDE_CONNECTED_ACCOUNT_SERVICE,
   required: false,
   materializationKinds: ['environment', 'files', 'httpHeaders'] as const,
   credentialKinds: ['oauth', 'token'] as const,
 }, {
+  ...MODEL_SOURCE,
   purpose: 'model_upstream_api_key',
   service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
   required: false,
@@ -32,8 +37,9 @@ export const CLAUDE_KIMI_ENVIRONMENT_USES = [KIMI_CODE_API_KEY_ENV, KIMI_CODE_AN
 const MODEL_SOURCE_PURPOSES = CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ purpose }) => purpose);
 function hasSelectedKey(purposes: readonly string[], providerBinding = false): boolean {
   if (!purposes.includes(CLAUDE_KIMI_PURPOSE)) return false;
-  assertAgentLaunchModelSourceSelection({ modelAccountCount: MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length,
-    hasOtherModelSource: providerBinding, conflict: { code: 'claude_connected_account_provider_conflict', message: 'Select one model source for Claude.' } });
+  if (providerBinding || findConflictingConnectedAccountAlternative(CLAUDE_MODEL_SOURCE_ACCOUNTS, row => purposes.includes(row.purpose))) {
+    throw new PluginError({ code: 'claude_connected_account_provider_conflict', message: 'Select one model source for Claude.' });
+  }
   return true;
 }
 

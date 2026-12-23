@@ -139,6 +139,7 @@ export const DEFAULT_CONNECTED_ACCOUNT_PURPOSE_BINDINGS_V1:
 export type AgentConnectedAccountPurposeDeclaration = Readonly<{
   purpose: string;
   service: Readonly<{ pluginId: string; localId: string }>;
+  exclusiveGroup?: string;
 }>;
 
 /**
@@ -157,6 +158,8 @@ export type AgentConnectedAccountPurposeDefault = Readonly<{
   service: Readonly<{ pluginId: string; localId: string }>;
   target: QualifiedConnectedAccountPurposeBindingTargetV1 | null;
   teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null;
+  /** The declared alternatives of this purpose. Saved defaults are choices only and omit it. */
+  exclusiveGroup?: string;
 }>;
 
 type AgentConnectedAccountPurposeDefaultValue = Readonly<{
@@ -369,7 +372,7 @@ function indexAgentPurposeBindings(durable: QualifiedConnectedAccountPurposeBind
   return Object.freeze({ defaultFor: (key: string) => defaults.get(key), teamFor: (key: string) => teams.get(key) });
 }
 
-type AgentPurposeEntry = Readonly<{ key: string; purpose: QualifiedConnectedAccountPurposeV1; service: AgentConnectedAccountPurposeDeclaration['service'] }>;
+type AgentPurposeEntry = Readonly<{ key: string; purpose: QualifiedConnectedAccountPurposeV1; service: AgentConnectedAccountPurposeDeclaration['service']; exclusiveGroup?: string }>;
 type AdmittedPurposeDeclarations = Readonly<{
   consumer: QualifiedConnectedAccountPurposeV1['consumer'];
   entries: readonly AgentPurposeEntry[];
@@ -391,7 +394,7 @@ export function admitAgentConnectedAccountPurposeDeclarations<T extends AgentCon
   const entries = declarations.map(declaration => {
     const purpose = QualifiedConnectedAccountPurposeV1Schema.parse({ consumer, purpose: declaration.purpose });
     const service = ConnectedAccountServiceIdentityV1Schema.parse(declaration.service);
-    return { key: qualifiedPurposeKey(purpose), purpose, service };
+    return { key: qualifiedPurposeKey(purpose), purpose, service, ...(declaration.exclusiveGroup ? { exclusiveGroup: declaration.exclusiveGroup } : {}) };
   });
   const copied = normalizeStrictJsonValue(declarations) as readonly T[];
   const value = Object.freeze([...copied]);
@@ -422,11 +425,12 @@ export function resolveAgentConnectedAccountPurposeDefaults(input: Readonly<{
     : input.declarations.map(declaration => {
         const purpose = { consumer: { pluginId: input.consumer.pluginId, localId: input.consumer.localId }, purpose: declaration.purpose };
         return { key: qualifiedPurposeKey(purpose), purpose,
-          service: { pluginId: declaration.service.pluginId, localId: declaration.service.localId } };
+          service: { pluginId: declaration.service.pluginId, localId: declaration.service.localId },
+          ...(declaration.exclusiveGroup ? { exclusiveGroup: declaration.exclusiveGroup } : {}) };
       });
   const seen = new Set<string>();
   const defaults: AgentConnectedAccountPurposeDefault[] = [];
-  for (const { key, purpose, service } of entries) {
+  for (const { key, purpose, service, exclusiveGroup } of entries) {
     if (seen.has(key)) continue;
     seen.add(key);
     const durableValue = index.defaultFor(key);
@@ -438,7 +442,8 @@ export function resolveAgentConnectedAccountPurposeDefaults(input: Readonly<{
     const value = durableValue === 'team'
       ? { target: null, teamResource }
       : durableValue ?? NO_PURPOSE_DEFAULT;
-    defaults.push({ purpose, service, target: value.target, teamResource: value.teamResource });
+    defaults.push({ purpose, service, target: value.target, teamResource: value.teamResource,
+      ...(exclusiveGroup && !input.onlySavedDefaults ? { exclusiveGroup } : {}) });
   }
   return defaults;
 }
