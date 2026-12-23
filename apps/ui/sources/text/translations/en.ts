@@ -1,3 +1,4 @@
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -6566,7 +6567,7 @@ const enSettingsPets = {
     builtInDescription: "Ship with Happier, so they're always in your pets.",
     builtInByline: "Happier · Built-in",
     inYourPets: "In your pets",
-    kicker: "Pet",
+    kicker: REGISTRY_KIND_WORDS_EN.pet,
     add: "Add to my pets",
     addHelp: ({ name }: { name: string }) => `Adds ${name} to your account, so it's on all your devices.`,
     added: "In your pets · on all your devices",
@@ -8755,7 +8756,7 @@ const enSettingsAppearance = {
   },
   ...settingsAppearanceTranslationExtension,
   // Appearance settings screen
-  theme: 'Theme',
+  theme: REGISTRY_KIND_WORDS_EN.theme,
   themeDescription: 'Choose your preferred color scheme',
   themeOptions: {
     adaptive: 'Adaptive',

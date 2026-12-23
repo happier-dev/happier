@@ -389,7 +389,7 @@ describe('anonymous public-profile delivery', () => {
             const coverRead = await app.inject(coverPath);
             expect(coverRead.statusCode).toBe(200);
             expect(coverRead.rawPayload.equals(coverBytes)).toBe(true);
-            expect(page.body).toContain('@store_owner · workflow');
+            expect(page.body).toContain('@store_owner · Workflow');
             expect(page.body).toContain('0 uses');
             expect(page.body).toContain('1 like');
             // The owner's preview reads the same cards through the owner read.

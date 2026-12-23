@@ -1,6 +1,8 @@
 // Store → Community: Publish to Store, My listings and a listing's report and restriction states (Plan B UB4).
 // Mounted under `capabilities.store.community`.
 
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
+
 type Name = Readonly<{ name: string }>;
 type Count = Readonly<{ count: number }>;
 /** A count and its compact display form ("1.2k"). */
@@ -295,7 +297,7 @@ const en: StoreCommunityTranslation = {
       'It leaves the Store. People who already use it keep their copies.',
     withdrawn: 'Withdrawn from the Store',
     versionLabel: ({ version }) => `v${version}`,
-    kinds: { designTemplate: 'Design template', workflow: 'Workflow' },
+    kinds: { designTemplate: REGISTRY_KIND_WORDS_EN.designTemplate, workflow: REGISTRY_KIND_WORDS_EN.workflow },
   },
   report: {
     entry: 'Report',

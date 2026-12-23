@@ -245,13 +245,15 @@ describe('cold public-profile document', () => {
                     kind: 'workflow',
                     summary: 'Reviews open issues.',
                     href: 'https://happier.dev/store/triage-bot',
-                }],
+                }, { slug: 'line-icons', title: 'Line icons', kind: 'asset', byline: 'Ana Ruiz' }],
             },
         });
         expect(html).toContain('data-testid="public-profile-store-published-store-items"');
         expect(html).toContain('&lt;Triage&gt; Workflow');
         expect(html).toContain('Reviews open issues.');
         expect(html).toContain('https://happier.dev/store/triage-bot');
+        // The Store's word for the kind, never the stored kind.
+        expect(html).toContain('Ana Ruiz · Asset pack');
         expect(html).not.toMatch(/<script\b|<Triage>/);
 
         const emptyHtml = renderPublicProfileHtml({ kind: 'published', view });

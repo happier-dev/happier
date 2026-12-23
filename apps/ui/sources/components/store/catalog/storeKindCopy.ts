@@ -1,18 +1,7 @@
-import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { isWave2CommunityArtifactKindV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { t } from '@/text';
 import { STORE_KIND_ORDER, type StoreKind } from './storeKinds';
-
-const WAVE2_KIND_WORDS: Readonly<Record<Exclude<Wave2CommunityArtifactKindV1, 'crew'>, string>> = {
-    botTemplate: 'Bot template',
-    prompt: 'Prompt',
-    promptBundle: 'Prompt bundle',
-    role: 'Role',
-    launchProfile: 'Launch profile',
-    board: 'Board',
-    widget: 'Widget',
-    approvalProfile: 'Approval profile',
-    projectSetup: 'Project setup',
-};
 
 /** Plural section copy used by directories, Discover and filters. */
 export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; description: string; search: string }> {
@@ -40,7 +29,7 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
 /** The kind of an individual listing, such as “MCP server”. */
 export function storeKindWord(kind: StoreKind | Wave2CommunityArtifactKindV1): string {
     if (kind === 'crew') return t('crews.crew');
-    if (kind in WAVE2_KIND_WORDS) return WAVE2_KIND_WORDS[kind as Exclude<Wave2CommunityArtifactKindV1, 'crew'>];
+    if (isWave2CommunityArtifactKindV1(kind)) return REGISTRY_KIND_WORDS_EN[kind];
     if (kind === 'designTemplate' || kind === 'workflow') return t(`capabilities.store.community.mine.kinds.${kind}`);
     if (kind === 'theme') return t('settingsAppearance.theme');
     if (kind === 'pet') return t('settingsPets.store.kicker');
@@ -49,6 +38,7 @@ export function storeKindWord(kind: StoreKind | Wave2CommunityArtifactKindV1): s
 
 /** A listing's kind word from its Registry kind, or the kind itself where the Store names no such kind. */
 export function storeListingKindWord(kind: string): string {
+    if (isWave2CommunityArtifactKindV1(kind)) return storeKindWord(kind);
     const storeKind = STORE_KIND_ORDER.find((candidate) => candidate === kind);
     return storeKind ? storeKindWord(storeKind) : kind;
 }

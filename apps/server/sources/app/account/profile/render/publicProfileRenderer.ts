@@ -11,6 +11,7 @@ import type {
 } from '@happier-dev/plugin-ui/presentation';
 import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
+import { registryKindWordEn } from '@happier-dev/protocol/registries/registryKindCopy';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -34,11 +35,12 @@ export type PublicProfileBodyInput = Readonly<{
     storePublished?: HappierPublicProfileStorePublishedHost;
 }>;
 
-/** A Published in Store card's adoption facts, in the words the Store's own cards use. */
+/** A Published in Store card's kind and adoption facts, in the words the Store's own cards use. */
 const PUBLIC_PROFILE_STORE_CARD_LABELS = {
+    kindLabel: registryKindWordEn,
     usesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'use' : 'uses'}`,
     likesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'like' : 'likes'}`,
-} satisfies Pick<HappierPublicProfileStorePublishedHost, 'usesLabel' | 'likesLabel'>;
+} satisfies Pick<HappierPublicProfileStorePublishedHost, 'kindLabel' | 'usesLabel' | 'likesLabel'>;
 
 /** A listing cover as a plain image: the page paints it before any script runs. */
 function renderStoreCover(url: string) {

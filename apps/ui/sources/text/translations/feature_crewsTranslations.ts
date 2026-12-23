@@ -1,6 +1,8 @@
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
+
 export const enCrews = {
     title: 'Crews',
-    crew: 'Crew',
+    crew: REGISTRY_KIND_WORDS_EN.crew,
     sessionSetup: 'Session setup',
     settingsKeywords: 'crew, crews, roster, agents, subagents, session setup',
     sessionSetupKeywords: 'presets, roles, crews, session setup',

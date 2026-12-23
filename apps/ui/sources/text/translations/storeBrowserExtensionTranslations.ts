@@ -1,6 +1,7 @@
 /** Host kind labels shared by Store browse, search, inventory and updates. */
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 export const storeBrowserExtensionTranslations = {
-  en: { title: 'Browser extensions', description: 'Extensions for your managed browser profiles.', search: 'Search browser extensions', chooseMachine: "Choose a machine to browse the Chrome Web Store.", word: 'Browser extension' },
+  en: { title: 'Browser extensions', description: 'Extensions for your managed browser profiles.', search: 'Search browser extensions', chooseMachine: "Choose a machine to browse the Chrome Web Store.", word: REGISTRY_KIND_WORDS_EN.browserExtension },
   ca: { title: 'Extensions del navegador', description: 'Extensions per als perfils del navegador gestionat.', search: 'Cerca extensions del navegador', chooseMachine: "Tria una màquina per explorar Chrome Web Store.", word: 'Extensió del navegador' },
   de: { title: 'Browser-Erweiterungen', description: 'Erweiterungen für deine verwalteten Browserprofile.', search: 'Browser-Erweiterungen suchen', chooseMachine: "Wähle einen Computer, um den Chrome Web Store zu durchsuchen.", word: 'Browser-Erweiterung' },
   es: { title: 'Extensiones del navegador', description: 'Extensiones para tus perfiles del navegador administrado.', search: 'Buscar extensiones del navegador', chooseMachine: "Elige una máquina para explorar Chrome Web Store.", word: 'Extensión del navegador' },

@@ -1,5 +1,6 @@
 // The Store's kind pages, search results and listing pane (S40). Mounted under `capabilities.store`.
 
+import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { storeSoftwareTranslations, type StoreSoftwareTranslation } from './storeSoftwareTranslations';
 import { storeAppTranslations } from './storeAppTranslations';
 import { storeBrowserExtensionTranslations, storeBrowserExtensionInstallTranslations, storeBrowserExtensionProfileTranslations,
@@ -200,17 +201,17 @@ const en: StoreTranslation = {
     starter: { title: 'Starters', description: 'Start a project from a maintained repository template.', search: 'Search starters' },
   },
   kindWord: {
-    designSystem: 'Design system',
-    asset: "Asset pack",
+    designSystem: REGISTRY_KIND_WORDS_EN.designSystem,
+    asset: REGISTRY_KIND_WORDS_EN.asset,
     app: storeAppTranslations.en.word,
     browserExtension: storeBrowserExtensionTranslations.en.word,
-    mcpServer: 'MCP server',
-    skill: 'Skill',
-    agent: 'Agent',
+    mcpServer: REGISTRY_KIND_WORDS_EN.mcpServer,
+    skill: REGISTRY_KIND_WORDS_EN.skill,
+    agent: REGISTRY_KIND_WORDS_EN.agent,
     provider: 'Provider',
-    plugin: 'Plugin',
+    plugin: REGISTRY_KIND_WORDS_EN.plugin,
     software: 'Software',
-    starter: 'Starter',
+    starter: REGISTRY_KIND_WORDS_EN.starter,
   },
   setupFamilyTitle: 'Setup',
   checksFamilyTitle: 'Checks',
