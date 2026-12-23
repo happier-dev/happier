@@ -18,7 +18,6 @@ import { OpenedSessionFollowRuleV1Schema, SessionFollowActionOutputSchemasV1 } f
 import { DiscussionParticipantsListResponseV1Schema } from '../discussions/participants.js';
 import { DiscussionParticipantPolicySetRequestV1Schema } from '../discussions/participants.js';
 import { RoleActionInputSchemasV1 } from '../prompts/roles/roleActionsV1.js';
-import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import type { ActionDefinitionV1 } from './actionDefinitionV1.js';
 import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
@@ -170,7 +169,7 @@ function harness() {
 }
 
 describe('SessionTarget at the Actions front door', () => {
-  it('asks the actor for a shared Machine check before mutating an admitted Session Role', async () => {
+  it('asks the actor for a shared Machine check before mutating an admitted Session Crew roster', async () => {
     const h = harness();
     const actionId = 'session.roles.add';
     const subject = { kind: 'machine', serverId: 'home', machineId: 'session-machine' } as const;
@@ -212,10 +211,7 @@ describe('SessionTarget at the Actions front door', () => {
         port.select({ ...args, prepareMatching: actions.prepareActionMatching('actor') }) },
       roleActionExecute: async () => { roleWrites++; return { updated: true }; },
     } as unknown as ActionExecutorDeps);
-    const input = { sessionId: 'exact-id', roleId: 'scout', role: {
-      name: 'Scout', instructions: roleInstructionsFromTextV1('Read and report.'), runsAs: { kind: 'session' },
-      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
-    } };
+    const input = { sessionId: 'exact-id', row: { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read and report.' } } as const;
     const actor = { ...context, runtimeAccountId: 'actor', serverIdentityId: subject.serverId,
       defaultSessionId: input.sessionId, defaultSessionMachineId: subject.machineId,
       externalActionTarget: { kind: 'session' as const, sessionId: input.sessionId } };
@@ -573,11 +569,8 @@ describe('SessionTarget at the Actions front door', () => {
     ['session.role.set', { roleId: 'orchestrator' }],
     ['session.roles.override.set', { roleId: 'orchestrator', workspaceWrites: 'deny' }],
     ['session.roles.override.clear', { roleId: 'orchestrator' }],
-    ['session.roles.add', { roleId: 'scout', role: {
-      name: 'Scout', instructions: roleInstructionsFromTextV1('Read and report.'), runsAs: { kind: 'session' },
-      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
-    } }],
-    ['session.roles.remove', { roleId: 'scout' }],
+    ['session.roles.add', { row: { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read and report.' } }],
+    ['session.roles.remove', { rowId: 'scout' }],
     ['session.notes.set', { notes: 'Verify before reporting.' }],
     ['session.roles.apply_to_reports', {}],
   ] as const)('resolves %s through the front door before its exact role transport', async (actionId, mutation) => {

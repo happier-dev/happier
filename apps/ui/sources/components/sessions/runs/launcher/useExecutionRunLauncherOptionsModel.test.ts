@@ -47,6 +47,27 @@ function availableReviewEngine(engineId: string): ReviewEngineListItem {
 }
 const REVIEW_ENGINES = ['claude', 'codex'].map(availableReviewEngine);
 
+it('fills in no Agent or permission for a crew row, and gives the choice back when a picked Agent is gone', async () => {
+    const hook = await renderHook(({ codex }: { codex: boolean }) => {
+        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ crewRowId: 'scout', instructions: 'Read the last run' });
+        const model = useExecutionRunLauncherOptionsModel({
+            sessionId: 'session_1', intent: 'delegate', singleTarget: true, actionInput, setActionInput,
+            enabledAgentIds: ['codex', 'claude'], executionRunsBackends: {
+                ...(codex ? { codex: { available: true, intents: ['delegate'] } } : {}), claude: { available: true, intents: ['delegate'] },
+            }, acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } },
+            initialBackendTarget: { kind: 'backend', backendId: 'claude' }, fallbackAgentId: 'claude', machineCapabilitiesState: { status: 'idle' },
+        });
+        return { model, actionInput };
+    }, { initialProps: { codex: true } });
+    expect(hook.getCurrent().actionInput).toEqual({ crewRowId: 'scout', instructions: 'Read the last run' });
+    expect(hook.getCurrent().model.targetRequirement).toBeNull();
+    const codex = hook.getCurrent().model.backendChoices.find((choice) => choice.backendId === 'codex')!.targetKey;
+    await act(async () => hook.getCurrent().model.onSelectBackend(codex));
+    expect(hook.getCurrent().actionInput.backendTargetKeys).toEqual([codex]);
+    await hook.rerender({ codex: false });
+    expect(hook.getCurrent().actionInput).toEqual({ crewRowId: 'scout', instructions: 'Read the last run' });
+});
+
 it('retains a model belonging to an engine runner when its Agent differs from the engine', async () => {
     const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const modelSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6.1-luna' };

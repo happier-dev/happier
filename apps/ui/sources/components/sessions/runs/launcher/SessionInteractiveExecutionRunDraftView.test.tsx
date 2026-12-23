@@ -56,6 +56,8 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -249,6 +251,9 @@ let relayedReviewStarts: ReviewStartInput[];
 let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
 /** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
 let loseReviewStartAcknowledgement = false;
+/** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
+let relayedCrewStarts: Array<Record<string, unknown>>;
+let crewStartRefusal: Readonly<{ ok: false; errorCode: string; error: string; effectAttempted: false }> | null = null;
 let detachedInputs: Array<{ input: Record<string, unknown>; machineId: string }>;
 let outbound: Array<{ input: Extract<SessionMessageSendAuthoredInput, { message: string }>; machineId: string }>;
 let pluginProjection = false;
@@ -550,6 +555,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         relayedReviewStarts = [];
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
+        relayedCrewStarts = [];
+        crewStartRefusal = null;
         detachedInputs = [];
         outbound = [];
         modal.alert.mockClear();
@@ -682,6 +689,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 return answer;
             },
         });
+        const crewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', sessionId: 'session_1', actionId: 'subagents.delegate.start', tokenEpoch: 0,
+            failure: readActionFailureEnvelope,
+            execute: (raw) => {
+                const input = record(raw);
+                relayedCrewStarts.push(input);
+                return crewStartRefusal ?? { intent: 'delegate', sessionId: 'session_1',
+                    results: [{ key: canonicalTargetKey('codex'), ok: true, result: started('crew-run') }] };
+            },
+        });
         const messageSend = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'session.message.send', tokenEpoch: 0,
             execute: async (raw, { target }) => {
@@ -739,7 +756,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                         requestId: record(request.body).requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }), { status: 502 });
                 }
                 if (reviewResponse) return reviewResponse;
-                for (const boundary of [messageSend, messageDescriptor]) {
+                for (const boundary of [crewStart, messageSend, messageDescriptor]) {
                     const response = await boundary.handle(request.url, { method: request.method,
                         headers: request.headers, signal: request.signal,
                         ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
@@ -3551,6 +3568,53 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await chooseRole('planner');
         await send();
         expect(emittedStarts[0]).toMatchObject({ intent: 'plan', roleId: 'planner' });
+    });
+    describe('a Subagent row of the Session’s crew', () => {
+        const codexKey = canonicalTargetKey('codex');
+        const row: SessionCrewRowV1 = { rowId: 'scout', as: 'subagent', label: 'Scout', job: 'Read CI failures',
+            setup: { kind: 'custom', setup: { ...EMPTY_SESSION_SETUP, preferredAgentTargetKey: codexKey } } };
+        /** The Session itself runs Claude, so a start that fell back to its Agent shows. */
+        async function openRow(onRunStarted = vi.fn()) {
+            const roles = snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'session_edit', sessionId: 'session_1' }, rows: [row] } });
+            getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!,
+                metadata: { ...state.sessions.session_1!.metadata!, work: { sessionRolesV1: roles } } } } }));
+            await mount({ intent: 'delegate', crewRowId: 'scout', heading: 'Scout', onRunStarted });
+            await waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+        }
+        const chosenAgent = () => agentRows().filter(option => selectedAgentIds().includes(option.id)).map(option => option.label);
+
+        it('shows the row’s own Setup and leaves the Agent and permission to the Session’s Machine', async () => {
+            const opened = vi.fn();
+            await openRow(opened);
+            expect(chosenAgent()).toEqual([t('crews.customAgent')]);
+            await send('Read the last run');
+            expect(relayedCrewStarts).toMatchObject([{ sessionId: 'session_1', crewRowId: 'scout', instructions: 'Read the last run' }]);
+            for (const field of ['backendTargetKeys', 'modelSelection', 'modelId', 'permissionMode', 'roleId']) {
+                expect(relayedCrewStarts[0]).not.toHaveProperty(field);
+            }
+            expect(emittedStarts).toEqual([]);
+            expect(opened).toHaveBeenCalledTimes(1);
+        });
+        it('sends the Agent the person picks with the row', async () => {
+            await openRow();
+            await showAgentChoices();
+            const claudeKey = canonicalTargetKey('claude');
+            await waitFor(() => expect(agentRows().some(option => option.id === claudeKey)).toBe(true));
+            await selectEngine(claudeKey);
+            expect(chosenAgent()).not.toContain(t('crews.customAgent'));
+            await send('Read the last run');
+            expect(relayedCrewStarts).toMatchObject([{ crewRowId: 'scout', instructions: 'Read the last run' }]);
+            expect((relayedCrewStarts[0]!.backendTargetKeys as string[]).map(canonicalTargetKey)).toEqual([canonicalTargetKey('claude')]);
+        });
+        it('says the row is gone, opens nothing and keeps the text when the Machine refuses it', async () => {
+            crewStartRefusal = { ok: false, errorCode: 'crew_row_unavailable', error: 'crew_row_unavailable', effectAttempted: false };
+            const opened = vi.fn();
+            await openRow(opened);
+            await send('Read the last run');
+            expect(screen.getTextContent()).toContain(t('crews.memberGone'));
+            expect(opened).not.toHaveBeenCalled();
+            expect(input().props.value).toBe('Read the last run');
+        });
     });
     it('moves the selected Agent when the chosen role names another Agent', async () => {
         const roles = await createDefaultActionExecutor().execute('roles.list', {}, { serverId, expectedAccountId: 'account_1' });

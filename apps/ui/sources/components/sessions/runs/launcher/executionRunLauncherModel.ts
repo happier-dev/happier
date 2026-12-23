@@ -56,12 +56,14 @@ export function resolveExecutionRunLaunchTitle(input: Readonly<{
     return resolveExecutionRunIntentTitle(input.instructions) ?? t(`runPage.intentTitles.${input.intent}` as const);
 }
 
-/** A start that begins with a role already chosen (Second opinion: a review by `second_opinion`). */
+/**
+ * A start that begins with a role already chosen (Second opinion: a review by `second_opinion`), or as a
+ * Subagent row of the Session's crew, whose Role and Setup the row decides.
+ */
 export type ExecutionRunStartPreset = Readonly<{
-    roleId: string;
     /** What the start's tab is called ("Second opinion"). */
     title: string;
-}>;
+}> & (Readonly<{ roleId: string; crewRowId?: undefined }> | Readonly<{ crewRowId: string; roleId?: undefined }>);
 
 /** Review acceptance accompanies the resulting Run, including results that started partially. */
 export type ExecutionRunReviewPresentation = Readonly<{
@@ -75,7 +77,7 @@ export type ExecutionRunReviewPresentation = Readonly<{
 export function createExecutionRunLauncherDetailsTab(intent?: ExecutionRunIntent, preset?: ExecutionRunStartPreset): DetailsTab {
     const baseKey = intent ? `execution-run-launcher:${intent}` : 'execution-run-launcher';
     return {
-        key: preset ? `${baseKey}:${preset.roleId}` : baseKey,
+        key: preset ? `${baseKey}:${preset.crewRowId ? `crew-row:${preset.crewRowId}` : preset.roleId}` : baseKey,
         kind: 'executionRunLauncher',
         title: preset ? preset.title : intent === 'plan'
             ? t('executionRuns.newRun.intents.plan')
@@ -87,7 +89,8 @@ export function createExecutionRunLauncherDetailsTab(intent?: ExecutionRunIntent
         resource: {
             kind: 'executionRunLauncher',
             ...(intent ? { intent } : {}),
-            ...(preset ? { roleId: preset.roleId } : {}),
+            ...(preset?.roleId ? { roleId: preset.roleId } : {}),
+            ...(preset?.crewRowId ? { crewRowId: preset.crewRowId } : {}),
         },
     };
 }

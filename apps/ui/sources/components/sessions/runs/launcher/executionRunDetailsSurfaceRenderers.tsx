@@ -50,7 +50,7 @@ function hasValidScope(value: Record<string, unknown>): boolean {
 
 function isLauncher(value: unknown): value is RunResourceScope & Readonly<{
     kind: 'executionRunLauncher'; mode?: 'conversation'; intent?: 'review' | 'plan' | 'delegate';
-    source?: DiscussionSelectionSourceV1; initialInstructions?: string; roleId?: string; comparisonReview?: ComparisonReviewDraftInput;
+    source?: DiscussionSelectionSourceV1; initialInstructions?: string; roleId?: string; crewRowId?: string; comparisonReview?: ComparisonReviewDraftInput;
 }> {
     const item = record(value);
     if (!item || item.kind !== 'executionRunLauncher' || !hasValidScope(item)) return false;
@@ -59,6 +59,7 @@ function isLauncher(value: unknown): value is RunResourceScope & Readonly<{
     if (!(item.intent == null || item.intent === 'review' || item.intent === 'plan' || item.intent === 'delegate')) return false;
     if (item.initialInstructions != null && typeof item.initialInstructions !== 'string') return false;
     if (item.roleId != null && (typeof item.roleId !== 'string' || !item.roleId.trim())) return false;
+    if (item.crewRowId != null && (item.intent !== 'delegate' || typeof item.crewRowId !== 'string' || !item.crewRowId.trim())) return false;
     if (item.comparisonReview !== undefined && !ComparisonReviewDraftInputSchema.safeParse(item.comparisonReview).success) return false;
     if (item.source == null) return true;
     const source = DiscussionSelectionSourceV1Schema.safeParse(item.source);
@@ -94,7 +95,8 @@ export function createExecutionRunDetailsSurfaceRenderers(options: Readonly<{
             if (resource.source && (!options.serverId || !areServerProfileIdentifiersEquivalent(resource.source.serverId, options.serverId))) return null;
             const scope = scopeFor(resource);
             const draft = <SessionInteractiveExecutionRunDraftView {...scope} serverId={options.serverId} autoFocusComposer
-                intent={resource.mode === 'conversation' ? null : resource.intent ?? 'review'} roleId={resource.roleId ?? null} heading={resource.roleId ? input.tab.title : null}
+                intent={resource.mode === 'conversation' ? null : resource.intent ?? 'review'} roleId={resource.roleId ?? null}
+                crewRowId={resource.crewRowId ?? null} heading={resource.roleId || resource.crewRowId ? input.tab.title : null}
                 initialText={resource.initialInstructions}
                 comparisonReview={resource.comparisonReview}
                 launchOrigin={resource.source && 'draftCorrelationId' in resource.source

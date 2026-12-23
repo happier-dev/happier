@@ -1,5 +1,6 @@
 import type {
     ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { SessionCrewRowInputV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import type {
     RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type {
@@ -56,9 +57,10 @@ export const roleActions = {
     setSessionOverride: (sessionId: string, override: RoleOverrideV1, scope?: SessionRoleActionScope) =>
         runSession('session.roles.override.set', sessionId, override, scope),
     clearSessionOverride: (sessionId: string, roleId: string, scope?: SessionRoleActionScope) => runSession('session.roles.override.clear', sessionId, { roleId }, scope),
-    addSessionRole: (sessionId: string, roleId: string, role: RoleArtifactV1, scope?: SessionRoleActionScope) =>
-        runSession('session.roles.add', sessionId, { roleId, role }, scope),
-    removeSessionRole: (sessionId: string, roleId: string, scope?: SessionRoleActionScope) => runSession('session.roles.remove', sessionId, { roleId }, scope),
+    setSessionCrewRow: (sessionId: string, row: SessionCrewRowInputV1, scope?: SessionRoleActionScope) =>
+        runSession('session.roles.add', sessionId, { row }, scope),
+    removeSessionCrewRow: (sessionId: string, rowId: string, scope?: SessionRoleActionScope) =>
+        runSession('session.roles.remove', sessionId, { rowId }, scope),
     setSessionNotes: (sessionId: string, notes: string, scope?: SessionRoleActionScope) => runSession('session.notes.set', sessionId, { notes }, scope),
     applyToReports: (sessionId: string, scope?: SessionRoleActionScope) => runSession('session.roles.apply_to_reports', sessionId, {}, scope),
 };

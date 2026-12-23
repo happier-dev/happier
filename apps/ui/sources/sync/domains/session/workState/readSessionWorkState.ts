@@ -1,7 +1,7 @@
 import {
     SessionWorkStateStatusReasonV1Schema,
     SessionWorkStateStatusV1Schema,
-    readSessionWorkStateV1FromMetadata,
+    readDisplayableSessionWorkStateV1,
     type SessionWorkStateItemV1,
     type SessionWorkStateV1,
 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -122,17 +122,32 @@ function readLegacyGoalSnapshot(metadata: Record<string, unknown>): SessionWorkS
     };
 }
 
+/** The current work-state leaf, for consumers that need no legacy Goal fields. */
+export function readSessionWorkStateSource(metadata: unknown): unknown {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
+    return Reflect.get(metadata, 'sessionWorkStateV1');
+}
+
+export function readSessionWorkStateSourceForDisplay(source: unknown): SessionWorkStateSnapshot | null {
+    const canonical = readDisplayableSessionWorkStateV1(source);
+    return canonical ? projectSessionWorkStateForDisplay(canonical) : null;
+}
+
+function projectSessionWorkStateForDisplay(canonical: SessionWorkStateV1): SessionWorkStateSnapshot | null {
+    recordSessionPayloadConsumptionTelemetry({
+        family: 'work-state',
+        payload: canonical,
+        itemCount: canonical.items.length,
+    });
+    return toUiWorkStateSnapshot(canonical);
+}
+
 export function readSessionWorkStateFromMetadata(metadata: unknown): SessionWorkStateSnapshot | null {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
-    const raw = metadata as Record<string, unknown>;
-    const canonical = readSessionWorkStateV1FromMetadata(raw);
-    if (canonical) {
-        recordSessionPayloadConsumptionTelemetry({
-            family: 'work-state',
-            payload: canonical,
-            itemCount: canonical.items.length,
-        });
-        return toUiWorkStateSnapshot(canonical);
+    const source = readSessionWorkStateSource(metadata);
+    if (source !== undefined) {
+        const canonical = readDisplayableSessionWorkStateV1(source);
+        if (canonical) return projectSessionWorkStateForDisplay(canonical);
     }
-    return readLegacyGoalSnapshot(raw);
+    return readLegacyGoalSnapshot(metadata as Record<string, unknown>);
 }

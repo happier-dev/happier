@@ -71,6 +71,55 @@ describe('role Action effects', () => {
     });
     expect(applyRegisteredSessionStateFieldMutationToMetadata(next, recovered.payload)).toBe(next);
   });
+  it('admits a stable Crew row ID and replays the edit without replacing another row or session notes', async () => {
+    let metadata: Metadata = createTestMetadata();
+    const queued: RegisteredSessionStateFieldMutationV1[] = [];
+    const roleActionExecute = createRoleActionExecutor({
+      sessionId: 'session-1',
+      readSessionMetadata: () => metadata,
+      stageSessionStateMutation: async mutation => { queued.push(mutation); },
+    });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'session.roles.add': ['ui'], 'session.roles.remove': ['ui'],
+      } }),
+      roleActionExecute,
+    });
+    const context = { surface: 'ui' as const, authority: 'present_user' as const };
+    const row = { as: 'session' as const, label: 'Scout', job: 'Read the diff' };
+    const add = (fields: Readonly<Record<string, unknown>>) => executor.execute('session.roles.add', {
+      sessionId: 'session-1', row: { ...row, ...fields },
+    }, context);
+    expect(await add({ parentRowId: 'missing' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(queued).toHaveLength(0);
+    expect(await add({})).toEqual({ ok: true, result: { updated: true } });
+    expect(await add({ rowId: 'other', label: 'Other' })).toEqual({ ok: true, result: { updated: true } });
+    const [first, second] = queued;
+    if (!first || !second || first.sessionRoleEdit?.actionId !== 'session.roles.add') throw new Error('Expected two admitted row edits');
+    const admittedRowId = first.sessionRoleEdit.input.row.rowId;
+    const restored = parseRuntimeSessionClientDurableMutation(JSON.parse(JSON.stringify({
+      kind: 'registered_session_state_field', mutationId: first.mutationId, payload: first,
+    })), 'session-1', true);
+    expect(restored.deadLetters).toEqual([]);
+    const recovered = restored.mutations[0];
+    if (recovered?.kind !== 'registered_session_state_field') throw new Error('Expected the Crew edit to survive journal decoding');
+    metadata = applyRegisteredSessionStateFieldMutationToMetadata(metadata, second);
+    metadata = writeSessionRoleConfigurationV1ToMetadata(metadata, { overrides: {}, sessionRoles: {}, notes: 'New notes' });
+    metadata = applyRegisteredSessionStateFieldMutationToMetadata(metadata, recovered.payload);
+    expect(readSessionRolesV1(metadata)).toMatchObject({
+      notes: 'New notes',
+      crew: {
+        source: { kind: 'session_edit', sessionId: 'session-1' },
+        rows: [{ rowId: 'other', label: 'Other' }, { ...row, rowId: admittedRowId }],
+        editedRowIds: ['other', admittedRowId],
+      },
+    });
+    expect(await executor.execute('session.roles.remove', { sessionId: 'session-1', rowId: admittedRowId }, context))
+      .toEqual({ ok: true, result: { updated: true } });
+    metadata = applyRegisteredSessionStateFieldMutationToMetadata(metadata, queued[2]!);
+    expect(readSessionRolesV1(metadata)?.crew?.rows.map(row => row.rowId)).toEqual(['other']);
+  });
   it.each([false, true])('reads only demanded Role bodies across scaled public edits (inherited snapshots: %s)', async inherited => {
     const currentRoleId = 'current-role';
     const requestedRoleId = 'requested-role';

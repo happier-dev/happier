@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { CrewRowDraftV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 import type { RoleActionIdV1 } from './roleActionIdsV1.js';
 import { RoleArtifactV1Schema } from './roleArtifactV1.js';
 import { RoleInstructionsOverrideV1Schema, RoleOverrideV1Schema } from './rolesV1.js';
@@ -16,6 +17,15 @@ const SessionRoleSetTargetV1Schema = lazyZodSchema(() => z.strictObject({
 const SessionRoleSetV1Schema = lazyZodSchema(() => z.safeExtend(SessionRoleSetTargetV1Schema, {
   sessionId: z.string().check(z.minLength(1)),
 }));
+const SessionCrewRowAddV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string().check(z.minLength(1)),
+  row: CrewRowDraftV1Schema,
+}));
+const SessionCrewRowRemoveV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string().check(z.minLength(1)),
+  rowId: z.string().check(z.minLength(1)),
+}));
+export type SessionCrewRowInputV1 = z.input<typeof CrewRowDraftV1Schema>;
 const RoleIdentityV1Schema = lazyZodSchema(() => z.strictObject({ roleId: z.string().check(z.minLength(1)) }));
 const RoleArtifactRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   headerVersion: z.number().check(z.int(), z.nonnegative()),
@@ -47,8 +57,8 @@ export const RoleActionInputSchemasV1 = {
   'session.role.set': SessionRoleSetV1Schema,
   'session.roles.override.set': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RoleOverrideV1Schema, { sessionId: z.string().check(z.minLength(1)) }))),
   'session.roles.override.clear': SessionRoleIdentityV1Schema,
-  'session.roles.add': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionRoleIdentityV1Schema, { role: RoleArtifactV1Schema }))),
-  'session.roles.remove': SessionRoleIdentityV1Schema,
+  'session.roles.add': SessionCrewRowAddV1Schema,
+  'session.roles.remove': SessionCrewRowRemoveV1Schema,
   'session.notes.set': z.strictObject({ sessionId: z.string().check(z.minLength(1)), notes: z.string() }),
   'session.roles.apply_to_reports': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'roles.list': z.strictObject({}),

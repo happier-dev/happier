@@ -36,7 +36,7 @@ import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/r
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import { describeWorkerUpdateHeadline } from '@/components/work/status/resolveWorkStatusTone';
+import { describeWorkerUpdateHeadline, resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { useSessionActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
@@ -78,6 +78,7 @@ export type SessionWorkSources = Readonly<{
     sessionId: string;
     serverId: string | null;
     runningWorkCount?: number;
+    leadStatus?: WorkStatusPresentation | null;
     workflowActivity: SessionWorkflowActivityState;
     managedRuns: SessionManagedWorkflowRunsState;
     agentActivity: SessionAgentActivityState;
@@ -306,10 +307,20 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             ...(targetsActiveServer ? {} : { machines: EMPTY_SCOPE_KEYS }),
         };
     }, [effectiveHomeKeys, enabled, params.sessionId, targetsActiveServer]);
-    const leadLocation = useStorage((state) => {
-        const lead = enabled && params.sessionId ? state.sessions[params.sessionId] : undefined;
-        return lead ? getSessionWorkContextParts(lead, lead.serverId).locationLabel : null;
-    }, leadSessionScope);
+    const lead = useStorage(useShallow((state) => {
+        const input = enabled ? readSessionRelationRecord(state.sessions, params.sessionId, params.serverId, state.sessionListRowsByServerId) : undefined;
+        if (!input) return null;
+        const display = readSessionPresentationInputDisplay(input);
+        return { record: readSessionPresentationRecord(input), baseSession: 'record' in input ? input.baseSession : undefined,
+            location: getSessionWorkContextParts(display, display.serverId).locationLabel };
+    }), leadSessionScope);
+    const leadLocation = lead?.location ?? null;
+    const leadRecord = lead?.record;
+    const leadBase = lead?.baseSession;
+    const leadStatus = React.useMemo(() => leadRecord ? resolveWorkStatusTone({ kind: 'session',
+        facts: readSessionWorkStatusFacts(leadRecord, Date.now(),
+            readSessionPresentationInputSource({ record: leadRecord, baseSession: leadBase, serverId: params.serverId ?? undefined })),
+    }) : null, [leadRecord, leadBase, params.serverId]);
     const transcriptScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],
@@ -379,8 +390,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         managedRuns,
         agentActivity: params.agentActivity,
         runningWorkCount: params.runningWorkCount,
+        leadStatus,
         projection,
-    }), [managedRuns, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, workflowActivity]);
+    }), [leadStatus, managedRuns, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, workflowActivity]);
 }
 
 /**

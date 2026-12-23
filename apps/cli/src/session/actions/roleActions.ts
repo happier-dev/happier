@@ -209,8 +209,38 @@ export function createRoleActionExecutor(params: Readonly<{
       }
       return { updated: true };
     }
-    if (actionId === 'session.roles.override.set' || actionId === 'session.roles.override.clear'
-      || actionId === 'session.roles.add' || actionId === 'session.roles.remove' || actionId === 'session.notes.set') {
+    if (actionId === 'session.roles.add' || actionId === 'session.roles.remove') {
+      if (!params.stageSessionStateMutation || !params.readSessionMetadata) refuse('session_target_unavailable');
+      const request = RoleActionInputSchemasV1[actionId].parse(input);
+      if (request.sessionId !== params.sessionId) refuse('session_target_unavailable');
+      await params.beforeSessionMutation?.(context, request.sessionId);
+      context.signal?.throwIfAborted();
+      const metadata = params.readSessionMetadata();
+      if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) refuse('session_target_unavailable');
+      const snapshot = readSessionRolesV1(metadata);
+      const row = 'row' in request ? request.row : undefined;
+      const role = row?.roleId && !row.label
+        ? resolveRoleSelectionV1({ roleId: row.roleId, sessionRoles: snapshot ?? undefined })
+        : undefined;
+      const title = role?.ok ? role.selection.name : undefined;
+      const edit = SessionRoleEditSchema.parse({
+        actionId,
+        input: row ? { sessionId: request.sessionId, row: {
+          ...row, rowId: row.rowId ?? randomUUID(), ...(title ? { title } : {}),
+        } } : request,
+      });
+      const candidate = applySessionRoleEditToMetadata(metadata as Record<string, unknown>, edit);
+      if (candidate === metadata) return { updated: true };
+      const next = readSessionRolesV1(candidate);
+      if (!next) refuse('session_target_unavailable');
+      await params.stageSessionStateMutation({ v: 1, sessionId: request.sessionId, mutationId: randomUUID(),
+        fieldId: 'intent.sessionRoles', deliveryClass: 'durable_required',
+        op: { kind: 'set', value: projectSessionRoleConfigurationV1(next) },
+        sessionRoleEdit: edit,
+        source: context.authority === 'present_user' ? 'ui' : 'runtime', observedAt: Date.now() });
+      return { updated: true };
+    }
+    if (actionId === 'session.roles.override.set' || actionId === 'session.roles.override.clear' || actionId === 'session.notes.set') {
       if (!params.stageSessionStateMutation || !params.readSessionMetadata) refuse('session_target_unavailable');
       const readSessionMetadata = params.readSessionMetadata;
       const request = RoleActionInputSchemasV1[actionId].parse(input);
