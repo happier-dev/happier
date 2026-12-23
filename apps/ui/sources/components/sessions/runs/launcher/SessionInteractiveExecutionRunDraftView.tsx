@@ -135,6 +135,7 @@ import { ComparisonReviewFailure, ComparisonWalkthroughChoice } from './Comparis
 import { ReviewStartBody } from './ReviewStartBody';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
+import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/reviews/start/ReviewStartBranchBase';
 import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -378,6 +379,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const failureReason = props.sessionId !== null && startsRun && error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode)
         ? t('sessionDrafts.executionRunStart.submittedUnknown') : failurePresentation?.reason ?? null;
     const errorMessage = typeof error === 'string' ? error : failureReason;
+    // Start sits in the sheet's footer, so a refusal below the fold would leave the press unanswered.
+    const errorRef = useRevealSelectedRow<View>(errorMessage, true);
     const reviewInventory = useReviewEngineInventory({
         scope: reviewScopeForInput(actionInput),
         actionInput,
@@ -1536,17 +1539,17 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         : t('sessionDrafts.executionRunStart.reconciling')}
                 </Text>
             ) : null}
-            {failurePresentation && error && typeof error !== 'string' ? (
+            {errorMessage ? <View ref={errorRef}>{failurePresentation && error && typeof error !== 'string' ? (
                 <SurfaceStateCard testID="execution-run-conversation-error" kind="error" size="line"
                     title={t('common.error')} reason={errorMessage ?? failurePresentation.reason} diagnosticCode={error.errorCode}
                     diagnosticDetail={failurePresentation.technicalDetails.filter(detail => detail.key !== 'code')
                         .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
                     accessibilitySemantics="alert" />
-            ) : errorMessage ? (
+            ) : (
                 <Text testID="execution-run-conversation-error" style={{ color: theme.colors.status?.error ?? theme.colors.text.primary }}>
                     {errorMessage}
                 </Text>
-            ) : null}
+            )}</View> : null}
             <PoliteAccessibilityStatus
                 statusTestID="execution-run-conversation-accessibility-status"
                 transitionKey={errorMessage ? `error:${errorMessage}` : `phase:${phase}`}

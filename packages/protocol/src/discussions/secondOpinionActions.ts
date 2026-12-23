@@ -87,6 +87,7 @@ export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, mach
     || child.data.executionTarget.machineId !== machineId || !child.data.discussionParticipant) continue;
   // A Preset or a saved choice fills the start it owns before the child exists. What the root authored itself stays exact.
   const authored: Partial<DiscussionModelParticipantLaunchV1> = selection.kind === 'model' ? selection.launch : { ...selection.placement,
+    ...(child.data.title === undefined ? {} : { title: child.data.title }),
     permissionMode: 'read-only', ...(selection.choice.kind === 'preset' ? { profileId: selection.choice.presetId } : { roleId: selection.choice.roleId }) };
   const resolved = selection.kind === 'agent' || selection.launch.profileId !== undefined;
   if (resolved) {

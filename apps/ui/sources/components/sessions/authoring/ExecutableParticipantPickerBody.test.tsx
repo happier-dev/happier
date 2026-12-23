@@ -532,7 +532,7 @@ describe('inline executable participant selection', () => {
     const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion',
       ownerAccountId: accountLifetime.scope.accountId, access: 'owner', grants: [], participants: [] });
     const noEffect = async () => undefined;
-    const inviteExecutable = vi.fn(noEffect);
+    const inviteExecutable = vi.fn<DiscussionParticipantManagement['inviteExecutable']>(noEffect);
     // Only the invitation boundary is observed; the roster's other management inputs are inert here.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
       modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,

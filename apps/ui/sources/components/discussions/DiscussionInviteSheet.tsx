@@ -5,7 +5,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 
@@ -758,7 +758,7 @@ function DiscussionDraftInviteList(props: Readonly<{
       ? current.filter(entry => participantKey(entry) !== key)
       : [...current, participant]);
   }, []);
-  const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
+  const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => {
     if (selection.kind !== 'session') return;
     const roomBot = latest.current.participants.find(participant => participant.kind === 'session' && participant.answerPolicy);
     const answerPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : 'when_mentioned';

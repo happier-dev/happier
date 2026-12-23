@@ -175,7 +175,7 @@ describe('Discussion model participant Action composition', () => {
     const result = await invite(choice);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
     expect(stored[0]?.participant).toMatchObject({ kind: 'model', participantSlotId: 'reviewer-slot', launch: { ...launch,
-      ...(kind === 'Preset' ? { profileId: 'review-profile' } : { roleId: 'release-reader' }) } });
+      ...(kind === 'Preset' ? { profileId: 'review-profile', title: 'Review' } : { roleId: 'release-reader', title: 'Release reader' }) } });
     expect(births[0]).toMatchObject({ agentTarget: launch.agentTarget, permissionMode: 'read-only',
       discussionParticipant: { discussionId: 'discussion', participantSlotId: 'reviewer-slot' } });
     if (kind === 'Preset') {
