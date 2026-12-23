@@ -969,6 +969,8 @@ The direct Account-server routes behind Settings and daemon verification are:
   `403 credential_scope_denied`. The HTTP route also accepts
   `oauthEncryptedContent: 'via_home' | null`, which gives or withdraws a remote
   assistant's encrypted-content consent. The Action input has no such field.
+  A token that no longer exists and another Account's token both return
+  `403 api_token_required`; `401` always means the caller's own sign-in failed.
 - `POST /v1/auth/api-tokens/children/create` — parent API-token bearer; strict
   `{tokenId, label, expiresAt, grant, requireCreatedByChildTokenId?}`. The expiry
   is required, future and no later than the parent's, with no additional TTL

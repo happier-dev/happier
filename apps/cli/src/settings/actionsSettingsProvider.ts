@@ -1,7 +1,7 @@
 import { usesBackgroundSessionTitleV1, type CodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1, resolveSessionApprovalProfileReferenceV1, type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { bindApprovalProfileV1, readBoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { bindApprovalProfileV1, listReadableApprovalProfilesV1, readBoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { AccountSettings, ActionsSettingsV1 } from '@happier-dev/protocol';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { StoredCredentials } from '@/persistence';
@@ -30,11 +30,19 @@ export type ActionSettingsProvider = Readonly<{
   readApprovalProfile?: (id: string, signal?: AbortSignal) => Promise<BoundApprovalProfileV1>;
 }>;
 
+async function readApprovalProfileResource(credentials: StoredCredentials, id: string, signal?: AbortSignal) {
+  const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+  return await createCredentialedAccountArtifactStore(credentials).read(id, { signal, prepareRecipients: false, includeSharedAudience: false });
+}
+
+/** The saved row itself, with the revision and access that a connection's profile binding needs. */
+export async function readCliSavedApprovalProfile(credentials: StoredCredentials, id: string, signal?: AbortSignal) {
+  const row = await readApprovalProfileResource(credentials, id, signal);
+  return row ? listReadableApprovalProfilesV1([row])[0] : undefined;
+}
+
 async function readColdApprovalProfile(credentials: StoredCredentials, id: string, signal?: AbortSignal) {
-  return await readBoundApprovalProfileV1(id, async artifactId => {
-    const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-    return await createCredentialedAccountArtifactStore(credentials).read(artifactId, { signal, prepareRecipients: false, includeSharedAudience: false });
-  });
+  return await readBoundApprovalProfileV1(id, artifactId => readApprovalProfileResource(credentials, artifactId, signal));
 }
 
 export function readBoundCliApprovalProfile(provider: RuntimeActionSettingsProvider, id: string, signal?: AbortSignal,

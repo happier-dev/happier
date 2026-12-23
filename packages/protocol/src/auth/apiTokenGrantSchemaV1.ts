@@ -63,17 +63,19 @@ export function isApiTokenDeploymentGrantV1(grant: Readonly<{
 export const AccountApiTokenLabelSourceV1Schema = z.enum(['app', 'person']);
 export type AccountApiTokenLabelSourceV1 = z.infer<typeof AccountApiTokenLabelSourceV1Schema>;
 
+export const ApiTokenApprovalProfileBindingV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ profileId: z.literal(READ_ONLY_APPROVAL_PROFILE_ID) }),
+  z.strictObject({
+    profileId: ApprovalProfileIdV1Schema.check(z.refine(id => !id.startsWith('builtin:'))),
+    profileRevision: ArtifactRevisionV1Schema,
+  }),
+]));
+
 /** Preserve every restriction when carrying a previously stored grant. */
 export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   actions: z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })),
-  approvalProfile: z.optional(z.union([
-    z.strictObject({ profileId: z.literal(READ_ONLY_APPROVAL_PROFILE_ID) }),
-    z.strictObject({
-      profileId: ApprovalProfileIdV1Schema.check(z.refine(id => !id.startsWith('builtin:'))),
-      profileRevision: ArtifactRevisionV1Schema,
-    }),
-  ])),
+  approvalProfile: z.optional(ApiTokenApprovalProfileBindingV1Schema),
   actionPolicy: z.optional(z.record(GrantIdSchema, ApprovalProfileActionRowV1Schema)),
   /** Home marks this at a profile write and removes it when the root applies the current revision. */
   approvalProfileUpdating: z.optional(z.literal(true)),

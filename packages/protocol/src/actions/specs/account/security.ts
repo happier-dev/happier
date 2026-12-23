@@ -1,4 +1,4 @@
-import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   AccountIdentityConnectActionInputV1Schema,
   AccountIdentityConnectActionOutputV1Schema,
@@ -22,7 +22,7 @@ import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, 
 import { PluginAccountDataEraseActionInputV1Schema, PluginAccountDataEraseActionOutputV1Schema } from '../../../plugins/data/accountEraseV1.js';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereActionOutputV1Schema } from '../../../auth/accountSessions.js';
 import { AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema } from '../../../auth/accountSecurity.js';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, projectAccountApiTokenCreationObservation, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema } from '../../../auth/accountApiTokens.js';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateEffectHttpInputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, projectAccountApiTokenCreationObservation, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokenApprovalProfileActionInputV1Schema, accountApiTokenApprovalProfileHttpInputSchemaV1 } from '../../../auth/accountApiTokens.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
 
@@ -473,7 +473,7 @@ function createAccountSecurityActionSpecs() {
     placements: [],
     surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: true, rpc: false },
     sideEffectClass: 'danger',
-    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: AccountApiTokensUpdateHttpInputV1Schema },
+    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: AccountApiTokensUpdateEffectHttpInputV1Schema },
     outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
     inputSchema: AccountApiTokensUpdateActionInputV1Schema,
     inputHints: { title: 'Update API token access', fields: [
@@ -481,6 +481,28 @@ function createAccountSecurityActionSpecs() {
       { path: 'label', title: 'Label', widget: 'text' },
       { path: 'grant', title: 'Access grant', widget: 'json' },
       { path: 'embedConfig', title: 'Embed configuration', widget: 'json' },
+    ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1,
+    requesterAccountContentDemandForInput: () => true,
+    title: 'Choose a saved approval profile',
+    description: 'Apply the rules of a saved approval profile to one API token for the current Account.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    permissionChanging: true,
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    bindings: { mcpToolName: 'account_api_tokens_approval_profile_bind' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: accountApiTokenApprovalProfileHttpInputSchemaV1('bind') },
+    inputSchema: AccountApiTokenApprovalProfileActionInputV1Schema,
+    outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
+    inputHints: { title: 'Choose a saved approval profile', fields: [
+      { path: 'tokenId', title: 'Token id', widget: 'text', required: true },
+      { path: 'profileId', title: 'Saved approval profile id', widget: 'text', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
   {

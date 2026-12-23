@@ -45,6 +45,10 @@ describe('Action failure presentation', () => {
             setPreferredLanguageFromSettings(previous);
         }
     });
+    it('says an API token is gone when the Home no longer has the selected one', () => {
+        expect(presentActionExecutionFailure({ ok: false, errorCode: 'api_token_required', error: 'api_token_required' }, 'Fallback').reason)
+            .toBe(t('approvalProfileConnections.failure.connectionGone'));
+    });
     it('explains why an approval could not be saved and preserves its typed cause', () => {
         const failure = {
             ok: false as const,

@@ -28,7 +28,10 @@ import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRespon
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema, readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type UsageModelPriceReadInput, type UsageModelPriceReadResult } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -134,6 +137,7 @@ export type AccountServerActionDeps = Pick<
   | 'accountSignInsRevokeLegacyAction'
   | 'accountApiTokensCreateAction'
   | 'accountApiTokensUpdateAction'
+  | 'accountApiTokenApprovalProfileAction'
   | 'accountApiTokensListAction'
   | 'accountApiTokensRevokeAction'
   | 'accountApiTokensRevokeAllAction'
@@ -500,7 +504,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (response.status < 400) return null;
     const failure = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
     if (failure.success) {
-      return { ok: false, errorCode: failure.data.error, error: failure.data.error,
+      return { ok: false, errorCode: failure.data.error,
+        error: failure.data.error === 'api_token_required' ? 'This API token no longer exists.' : failure.data.error,
         ...(failure.data.error === 'present_user_required' ? { effectAttempted: false } : {}) };
     }
     if ([404, 405, 501].includes(response.status)) {
@@ -728,9 +733,9 @@ export function createAccountServerActionDeps(input: Readonly<{
   const standaloneQuotaRead = createQuotaReader();
   let historyPort = input.usageHistoryPort;
   const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
-  const resolveMachinePoolLabelCustody = async (context: ActionExecutorContext) => {
+  const resolveAccountArtifactCustody = async (context: ActionExecutorContext) => {
     const authorization = context.externalActionExecutionAuthorization;
-    if (!authorization) return { ok: true as const, credentials, endpoint: serverHttpBaseUrl };
+    if (!authorization) return { ok: true as const, credentials, endpoint: serverHttpBaseUrl, isCurrent: input.isCredentialCurrent };
     const requester = readRequesterAccountActionTransportContext(authorization);
     if (!requester || readAccountIdFromToken(requester.credentials.token) !== authorization.binding.accountId) {
       return externalActionHeaderRefusalFailure(refuseExternalActionHeaders('requester_account_custody_mismatch', authorization.binding.requestId));
@@ -739,6 +744,27 @@ export function createAccountServerActionDeps(input: Readonly<{
       return { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
     }
     return { ok: true as const, credentials: requester.credentials, endpoint: requester.serverHttpBaseUrl };
+  };
+  const dispatchAccountApiTokenUpdate = async (
+    effectActionId: typeof ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 | 'account.apiTokens.update',
+    body: AccountApiTokensUpdateHttpInputV1,
+    context: ActionExecutorContext,
+    signal: AbortSignal | undefined,
+    assertCurrent: () => void | Promise<void>,
+  ) => {
+    const { sideEffectClass } = getActionSpec(effectActionId);
+    const path = ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1;
+    const requestHeaders = resolveRequestHeaders({ context, effectActionId, method: 'POST', path, body });
+    if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
+    await assertCurrent();
+    const dispatch = await dispatchAccountServerActionHttpRequest({
+      headers: requestHeaders.headers, method: 'POST', path, body,
+      ...(signal ? { signal } : {}), sideEffectClass,
+    });
+    if (!dispatch.ok) return dispatch;
+    return readAccountApiTokenHttpFailure(dispatch.response) ?? settleAccountServerActionHttpOutput({
+      data: dispatch.response.data, outputSchema: AccountApiTokensUpdateActionOutputV1Schema, sideEffectClass,
+    });
   };
   const deps: AccountServerActionDeps = {
     privateLabelPrepare: async (request, context) => {
@@ -750,7 +776,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       });
       const custody = savedSecret
         ? { ok: true as const, credentials: savedSecret.credentials, endpoint: savedSecret.operation?.serverHttpBaseUrl ?? serverHttpBaseUrl }
-        : await resolveMachinePoolLabelCustody(context);
+        : await resolveAccountArtifactCustody(context);
       if (!custody.ok) throw createActionExecuteFailureError(custody);
       const effectActionId = request.actionId;
       const currentnessHeaders = requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId,
@@ -1763,7 +1789,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       if ('pools' in wire && wire.pools.length === 0) {
         opened = { ...wire, pools: [] };
       } else {
-        const custody = await resolveMachinePoolLabelCustody(actionContext);
+        const custody = await resolveAccountArtifactCustody(actionContext);
         if (!custody.ok) return custody;
         const authorization = resolveRequestHeaders({ context: actionContext, effectActionId,
           method: 'GET', path: '/v1/account/encryption/currentness' });
@@ -2465,36 +2491,32 @@ export function createAccountServerActionDeps(input: Readonly<{
     accountApiTokensUpdateAction: async ({ input: actionInput, context: actionContext, signal }) => {
       const targetMismatch = await accountServerTargetMismatch(actionContext);
       if (targetMismatch) return targetMismatch;
-      const spec = getActionSpec('account.apiTokens.update');
       const prepared = await prepareApiTokenBody('account.apiTokens.update', actionInput,
         signal ? { ...actionContext, signal } : actionContext);
       if (!prepared.ok) return prepared;
-      const { body } = prepared;
-      const requestHeaders = resolveRequestHeaders({
-        context: actionContext,
-        effectActionId: 'account.apiTokens.update',
-        method: 'POST',
-        path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
-        body,
-      });
-      if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
-      await prepared.assertCurrent();
-      const dispatch = await dispatchAccountServerActionHttpRequest({
-        headers: requestHeaders.headers,
-        method: 'POST',
-        path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
-        body,
-        ...(signal ? { signal } : {}),
-        sideEffectClass: spec.sideEffectClass,
-      });
-      if (!dispatch.ok) return dispatch;
-      const failure = readAccountApiTokenHttpFailure(dispatch.response);
-      if (failure) return failure;
-      return settleAccountServerActionHttpOutput({
-        data: dispatch.response.data,
-        outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
-        sideEffectClass: spec.sideEffectClass,
-      });
+      return dispatchAccountApiTokenUpdate('account.apiTokens.update', prepared.body, actionContext, signal, prepared.assertCurrent);
+    },
+    accountApiTokenApprovalProfileAction: async ({ input: { tokenId, profileId }, kind, context, signal }) => {
+      const mismatch = await accountServerTargetMismatch(context);
+      if (mismatch) return mismatch;
+      const custody = await resolveAccountArtifactCustody(context);
+      if (!custody.ok) return custody;
+      const profile = profileId === READ_ONLY_APPROVAL_PROFILE_ID ? undefined
+        : await runWithServerHttpBaseUrl(custody.endpoint, async () => {
+          const { readCliSavedApprovalProfile } = await import('@/settings/actionsSettingsProvider');
+          return readCliSavedApprovalProfile(custody.credentials, profileId, signal);
+        });
+      const prepared = prepareApiTokenApprovalProfileUpdateV1(kind, profileId, profile);
+      if (!prepared.ok) return prepared;
+      return dispatchAccountApiTokenUpdate(
+        ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1,
+        { tokenId, profileUpdate: prepared.update }, context, signal, async () => {
+          signal?.throwIfAborted();
+          if (custody.isCurrent && !await custody.isCurrent()) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
+          }
+        },
+      );
     },
     accountApiTokensListAction: async ({ input: actionInput, context: actionContext, signal }) => {
       const targetMismatch = await accountServerTargetMismatch(actionContext);

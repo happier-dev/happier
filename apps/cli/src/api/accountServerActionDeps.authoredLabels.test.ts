@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { getActionSpec, SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -186,6 +187,17 @@ describe.each(['plain', 'e2ee'] as const)('authored labels through the CLI Accou
       return actionId.endsWith('.create') ? { token: `hap_v1_${id}_${'A'.repeat(43)}`, apiToken } : { apiToken };
     });
     await execute(actionId, { tokenId: id, label });
+  });
+
+  it('says a selected API token is gone without reporting a failed sign-in', async () => {
+    app.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, async (_request, reply) => reply.code(403).send({ error: 'api_token_required' }));
+    const executor = createActionExecutor(createAccountServerActionDeps({
+      token, credentials: { token, encryption: mode === 'e2ee' ? encryption : null },
+      serverId: 'home', serverHttpBaseUrl: 'https://account.test',
+    }));
+    const result = await executor.execute('account.apiTokens.approvalProfile.bind', { tokenId: id, profileId: READ_ONLY_APPROVAL_PROFILE_ID },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, runtimeAccountId: accountId });
+    expect(result).toMatchObject({ ok: false, errorCode: 'api_token_required', error: 'This API token no longer exists.' });
   });
 
   const registerCredentialGet = () => {

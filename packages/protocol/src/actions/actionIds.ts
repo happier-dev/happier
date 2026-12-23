@@ -613,6 +613,10 @@ export const ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 = 'account.encryption.hos
 export const ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 = 'account.terminals.approve' as const;
 export const ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 = 'account.apiTokens.create' as const;
 export const ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1 = 'account.apiTokens.update' as const;
+export const ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 = 'account.apiTokens.approvalProfile.bind' as const;
+export function isAccountApiTokenApprovalProfileActionIdV1(actionId: string): boolean {
+  return actionId === ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1;
+}
 export function isAccountApiTokenLabelActionIdV1(actionId: string): boolean {
   return actionId === ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 || actionId === ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1;
 }
@@ -1395,6 +1399,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1,
     ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1,
     ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1,
+    ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1,
     ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1,
     'account.apiTokens.revokeAll',
   ],

@@ -2795,19 +2795,23 @@ describe('createActionExecutor (approvals)', () => {
       label: { content: { t: 'plain', v: 'Updated embed' }, recipients: [] } }],
     ['account.apiTokens.revoke', { tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' }],
     ['account.apiTokens.revokeAll', {}],
+    ['account.apiTokens.approvalProfile.bind', { tokenId: securityTokenSummary.tokenId, profileId: 'builtin:read_only' }],
     ['account.sessions.signOutEverywhere', {}],
   ] as const)('asks by default for an agent request for %s, runs a waived one, then executes the approved request once', async (actionId, input) => {
     let request: ApprovalRequest | null = null;
     const effects: string[] = [];
     const observations: unknown[] = [];
     let settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const storedToken = { ...securityTokenSummary, label: { content: { t: 'plain' as const, v: 'Updated embed' }, recipientEnvelope: null } };
     const executor = createExecutor({
       // Account HTTP and Artifact persistence are the system boundaries.
       accountApiTokensCreateAction: async () => { effects.push(actionId); return { apiToken: securityTokenSummary, token: securityToken }; },
-      accountApiTokensUpdateAction: async () => { effects.push(actionId); return { apiToken: {
-        ...securityTokenSummary, label: { content: { t: 'plain', v: 'Updated embed' }, recipientEnvelope: null },
-      } }; },
-      accountApiTokensRevokeAction: async () => { effects.push(actionId); return { revoked: true }; },
+      accountApiTokensUpdateAction: async () => { effects.push(actionId); return { apiToken: storedToken }; },
+      accountApiTokenApprovalProfileAction: async ({ kind }) => {
+        effects.push(`account.apiTokens.approvalProfile.${kind}`);
+        return { apiToken: storedToken };
+      },
+      homeDomainAction: async () => { effects.push(actionId); return { revoked: true }; },
       accountApiTokensRevokeAllAction: async () => { effects.push(actionId); return { revokedCount: 1 }; },
       accountSessionsSignOutEverywhereAction: async () => { effects.push(actionId); return { status: 'signed_out' }; },
       readActionsSettings: () => settings,
@@ -2825,7 +2829,7 @@ describe('createActionExecutor (approvals)', () => {
       const waived = await executor.execute(actionId, input, {
         surface, authority: 'account_automation', actionCaller,
       });
-      if (actionId === 'account.apiTokens.update' && surface === 'agent') {
+      if (getActionSpec(actionId).permissionChanging && surface === 'agent') {
         // Update can widen what a token may do, so an Agent waiver doesn't answer it.
         expect(waived).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         expect(request).toMatchObject({ status: 'open', deciderRequirement: 'person' });

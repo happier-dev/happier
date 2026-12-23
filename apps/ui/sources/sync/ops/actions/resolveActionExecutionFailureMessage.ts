@@ -267,6 +267,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
+    if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     if (code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'encryption_setup_required') {
         return `${t('errors.clientRequired')} ${t('navigation.restoreWithSecretKey')}.`;
     }

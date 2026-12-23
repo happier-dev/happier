@@ -3,8 +3,8 @@ import { listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/ap
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { AccountApiTokenApprovalProfileActionInputV1, AccountApiTokenApprovalProfileUpdateV1, AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { listCurrentAccountApiTokens, updateCurrentAccountApiToken } from '@/sync/api/account/apiTokens';
@@ -209,13 +209,32 @@ function failureReason({ errorCode }: ActionExecuteFailure): ApprovalProfileAppl
         case 'approval_profile_changed': return 'profile_changed';
         case 'approval_profile_unavailable': return 'profile_unavailable';
         case 'approval_profile_not_owner_exclusive': return 'not_owner_exclusive';
+        case 'api_token_required': return 'connection_gone';
         default: return 'failed';
     }
 }
 
-async function updateConnection(account: Account, tokenId: string, grant: ApiTokenGrantV1, signal?: AbortSignal): Promise<ApprovalProfileApplyResult> {
+async function prepareConnectionProfile(account: Account, profileId: string,
+    kind: AccountApiTokenApprovalProfileUpdateV1['kind'], signal?: AbortSignal) {
+    if (profileId === READ_ONLY_APPROVAL_PROFILE_ID) return prepareApiTokenApprovalProfileUpdateV1(kind, profileId);
+    const [opened] = await account.readArtifactContents([profileId], { signal, fresh: true });
+    if (opened?.status === 'rejected') throw opened.reason;
+    const profile = opened?.value ? listReadableApprovalProfilesV1([opened.value])[0] : undefined;
+    return prepareApiTokenApprovalProfileUpdateV1(kind, profileId, profile);
+}
+
+/** The approved Action uses the same Account key custody and update path as the Settings controls. */
+export async function executeUiApiTokenApprovalProfileAction(account: Account, input: AccountApiTokenApprovalProfileActionInputV1,
+    kind: AccountApiTokenApprovalProfileUpdateV1['kind'], signal?: AbortSignal) {
+    const prepared = await prepareConnectionProfile(account, input.profileId, kind, signal);
+    return prepared.ok ? updateCurrentAccountApiToken({ tokenId: input.tokenId, profileUpdate: prepared.update }, { accountContext: account, signal })
+        : prepared;
+}
+
+async function updateConnection(account: Account, tokenId: string, profileUpdate: AccountApiTokenApprovalProfileUpdateV1,
+    signal?: AbortSignal): Promise<ApprovalProfileApplyResult> {
     try {
-        const updated = await updateCurrentAccountApiToken({ tokenId, grant }, { accountContext: account, signal });
+        const updated = await updateCurrentAccountApiToken({ tokenId, profileUpdate }, { accountContext: account, signal });
         if (!('ok' in updated)) return { ok: true, apiToken: updated.apiToken };
         const reason = failureReason(updated);
         return updated.errorCode === 'outcome_unknown' ? { ok: false, reason, outcomeUnknown: true } : { ok: false, reason };
@@ -224,27 +243,27 @@ async function updateConnection(account: Account, tokenId: string, grant: ApiTok
 
 const CONNECTION_UPDATE_CONCURRENCY = 4;
 
-async function runConnectionUpdates<Token extends Pick<ConnectionRow, 'tokenId'>>(
-    tokens: readonly Token[],
-    update: (token: Token) => Promise<ApprovalProfileApplyResult>,
+async function runConnectionUpdates(
+    tokenIds: readonly string[],
+    update: (tokenId: string) => Promise<ApprovalProfileApplyResult>,
     settle: (tokenId: string, result: ApprovalProfileApplyResult) => void,
     signal?: AbortSignal,
     concurrency = CONNECTION_UPDATE_CONCURRENCY,
 ): Promise<void> {
-    if (tokens.length === 0) return;
+    if (tokenIds.length === 0) return;
     let nextIndex = 0;
-    const workerCount = Math.min(Math.max(1, concurrency), tokens.length);
+    const workerCount = Math.min(Math.max(1, concurrency), tokenIds.length);
     const worker = async (): Promise<void> => {
-        while (nextIndex < tokens.length) {
-            const token = tokens[nextIndex++]!;
+        while (nextIndex < tokenIds.length) {
+            const tokenId = tokenIds[nextIndex++]!;
             if (signal?.aborted) {
-                settle(token.tokenId, { ok: false, reason: 'failed' });
+                settle(tokenId, { ok: false, reason: 'failed' });
                 continue;
             }
             try {
-                settle(token.tokenId, await update(token));
+                settle(tokenId, await update(tokenId));
             } catch {
-                settle(token.tokenId, { ok: false, reason: 'failed' });
+                settle(tokenId, { ok: false, reason: 'failed' });
             }
         }
     };
@@ -265,59 +284,31 @@ export async function applySavedApprovalProfileToConnections(account: Account, p
         return;
     }
     const stopped = listed.tokens;
-    const settle = progress.startUpdates(stopped.map(token => token.tokenId), stopped, save.token);
-    await runConnectionUpdates(
-        stopped,
-        token => updateConnection(account, token.tokenId, materializeApiTokenApprovalProfileGrantV1(token.grant, profile), signal),
-        settle,
-        signal,
-    );
+    const tokenIds = stopped.map(token => token.tokenId);
+    const settle = progress.startUpdates(tokenIds, stopped, save.token);
+    const prepared = prepareApiTokenApprovalProfileUpdateV1('retry', profile.id, profile);
+    await applyPreparedProfile(account, tokenIds, prepared, signal, settle);
 }
 
 type ApplyResults = Readonly<Record<string, ApprovalProfileApplyResult>>;
 
-/** One Account context, one key list and at most one profile read for every key, then one update per key. */
+/** One Account context and at most one profile read, then one update per key. */
 async function applyToConnections(account: Account, tokenIds: readonly string[], profileId: string, retry: boolean,
     signal: AbortSignal | undefined, settle: (tokenId: string, result: ApprovalProfileApplyResult) => void): Promise<void> {
-    const everyKey = (result: ApprovalProfileApplyResult) => { for (const tokenId of tokenIds) settle(tokenId, result); };
-    const options = { accountContext: account, signal };
-    const tokenQuery = tokenIds.length === 1 ? { tokenId: tokenIds[0]! } : { tokenIds: [...tokenIds] };
-    const [tokenRead, profileRead] = await Promise.allSettled([
-        listCurrentAccountApiTokens(tokenQuery, options),
-        profileId === READ_ONLY_APPROVAL_PROFILE_ID ? undefined : account.readArtifactContents([profileId], { signal, fresh: true }),
-    ]);
-    if (tokenRead.status === 'rejected') throw tokenRead.reason;
-    const listed = tokenRead.value;
-    if ('ok' in listed) return everyKey({ ok: false, reason: failureReason(listed) });
-    const roots = new Map(listed.tokens.filter(row => row.parentTokenId === null).map(row => [row.tokenId, row]));
-    const keys = tokenIds.flatMap(tokenId => {
-        const token = roots.get(tokenId);
-        if (!token) settle(tokenId, { ok: false, reason: 'connection_gone' });
-        // A page's list can be older than the key: Retry never moves a key that now uses another profile back to this one.
-        else if (retry && token.grant.approvalProfile?.profileId !== profileId) settle(tokenId, { ok: false, reason: 'profile_changed' });
-        else return [token];
-        return [];
-    });
-    if (keys.length === 0) return;
-    let grantFor: (grant: ApiTokenGrantV1) => ApiTokenGrantV1;
-    if (profileId === READ_ONLY_APPROVAL_PROFILE_ID) {
-        grantFor = ({ approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _rows, ...base }) =>
-            ({ ...base, actions: null, approvalProfile: { profileId } });
-    } else {
-        if (profileRead.status === 'rejected') throw profileRead.reason;
-        const opened = profileRead.value?.[0];
-        if (opened?.status === 'rejected') throw opened.reason;
-        const profile = opened?.value ? listReadableApprovalProfilesV1([opened.value])[0] : undefined;
-        if (!profile) return everyKey({ ok: false, reason: 'profile_unavailable' });
-        if (profile.access !== 'owner') return everyKey({ ok: false, reason: 'not_owner_exclusive' });
-        grantFor = grant => materializeApiTokenApprovalProfileGrantV1(grant, profile);
+    const prepared = await prepareConnectionProfile(account, profileId, retry ? 'retry' : 'bind', signal);
+    await applyPreparedProfile(account, tokenIds, prepared, signal, settle);
+}
+
+async function applyPreparedProfile(account: Account, tokenIds: readonly string[],
+    prepared: ReturnType<typeof prepareApiTokenApprovalProfileUpdateV1>, signal: AbortSignal | undefined,
+    settle: (tokenId: string, result: ApprovalProfileApplyResult) => void): Promise<void> {
+    if (!prepared.ok) {
+        const reason = failureReason(prepared);
+        for (const tokenId of tokenIds) settle(tokenId, { ok: false, reason });
+        return;
     }
-    await runConnectionUpdates(
-        keys,
-        token => updateConnection(account, token.tokenId, grantFor(token.grant), signal),
-        settle,
-        signal,
-    );
+    await runConnectionUpdates(tokenIds,
+        tokenId => updateConnection(account, tokenId, prepared.update, signal), settle, signal);
 }
 
 /**

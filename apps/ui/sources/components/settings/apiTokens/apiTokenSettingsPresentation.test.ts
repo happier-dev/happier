@@ -175,6 +175,7 @@ describe('API-token Settings presentation', () => {
         expect(resolveApiTokenOperationErrorMessageKey('api_token_encryption_not_ready')).toBe('settingsApiTokens.encryption.notReady');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_encryption_stale')).toBe('settingsApiTokens.encryption.stale');
         expect(resolveApiTokenOperationErrorMessageKey('api_token_id_conflict')).toBe('settingsApiTokens.encryption.idConflict');
+        expect(resolveApiTokenOperationErrorMessageKey('api_token_required')).toBe('approvalProfileConnections.failure.connectionGone');
         expect(resolveApiTokenOperationErrorMessageKey('outcome_unknown')).toBe('settingsApiTokens.encryption.outcomeUnknown');
         expect(resolveApiTokenOperationErrorMessageKey('present_user_required')).toBe('settingsApiTokens.errors.presentUserRequired');
         expect(resolveApiTokenOperationErrorMessageKey('invalid_request')).toBe('settingsApiTokens.errors.unavailable');

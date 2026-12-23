@@ -48,6 +48,7 @@ export type ApiTokenSettingsErrorCode =
     | 'api_token_encryption_not_ready'
     | 'api_token_encryption_stale'
     | 'api_token_id_conflict'
+    | 'api_token_required'
     | 'credential_authentication_evidence_limit'
     | 'credential_authentication_evidence_unavailable'
     | 'outcome_unknown'
@@ -246,6 +247,7 @@ function normalizeActionErrorCode(errorCode: unknown): ApiTokenSettingsErrorCode
         case 'api_token_encryption_not_ready':
         case 'api_token_encryption_stale':
         case 'api_token_id_conflict':
+        case 'api_token_required':
         case 'credential_authentication_evidence_limit':
         case 'credential_authentication_evidence_unavailable':
         case 'outcome_unknown':

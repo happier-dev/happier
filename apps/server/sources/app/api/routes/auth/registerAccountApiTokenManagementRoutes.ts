@@ -1,9 +1,13 @@
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
 import { AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { FastifyRequest } from 'fastify';
 import { db } from '@/storage/db';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
+import { hasVerifiedMachineBinding } from '@/app/auth/accountSignIns';
 
 import {
     auth,
@@ -14,9 +18,9 @@ import {
 } from "@/app/auth/auth";
 import {
     isNonMachinePresentUserSignIn,
+    isPresentUserAuthTokenKind,
     PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
-    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -24,6 +28,12 @@ import { isApprovalProfileBindingRefusal } from '@/app/auth/apiTokenApprovalProf
 import { eventRouter } from '@/app/events/eventRouter';
 
 import { type Fastify } from "../../types";
+
+function isDirectTerminalApiTokenSignIn(request: FastifyRequest): boolean {
+    return request.authTokenKind === 'terminal' && request.authTokenLegacy === false
+        && request.authSignInId !== undefined && request.authTerminalCredential === undefined
+        && !request.externalActionExecutionAuthorized;
+}
 
 function serializeApiTokenSummary(token: ApiTokenSummary) {
     return {
@@ -74,9 +84,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            const directTerminalSignIn = request.authTokenKind === "terminal"
-                && request.authTokenLegacy === false && request.authSignInId !== undefined
-                && request.authTerminalCredential === undefined && !request.externalActionExecutionAuthorized;
+            const directTerminalSignIn = isDirectTerminalApiTokenSignIn(request);
             if (!directTerminalSignIn && !isNonMachinePresentUserSignIn(request)) {
                 return await reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
             }
@@ -276,13 +284,22 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
 
     app.post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
-        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn], attachValidation: true,
+        preHandler: app.authenticate, attachValidation: true,
         schema: { body: AccountApiTokensUpdateHttpInputV1Schema, response: {
             200: AccountApiTokensUpdateActionOutputV1Schema, 400: AccountApiTokensServerErrorV1Schema,
-            401: AccountApiTokenIntrospectionSubjectFailureV1Schema, 403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),
+            403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),
             409: AccountApiTokensServerErrorV1Schema,
         } },
     }, async (request, reply) => {
+        // Only the profile operation can spend its already-admitted signed effect or a direct CLI sign-in.
+        const profileAuthorized = request.body?.profileUpdate !== undefined && (request.externalActionExecutionAuthorized
+            ? isPresentUserAuthTokenKind(request.authTokenKind)
+                && isAccountApiTokenApprovalProfileActionIdV1(request.externalActionEffectActionId ?? '')
+            : isDirectTerminalApiTokenSignIn(request) && !hasVerifiedMachineBinding(request.authMachineId)
+                && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined);
+        if (!profileAuthorized && !isNonMachinePresentUserSignIn(request)) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         try {
             if (request.body.authorizeUnattendedTeamAccess === true && !request.authTokenAuthenticationEvidence?.length) {
@@ -301,7 +318,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (result.embedConfigChanged && !result.grantChanged) eventRouter.emitApiTokenEmbedConfigChanged({ accountId: request.userId, tokenId: request.body.tokenId });
             return reply.send({ apiToken: serializeApiTokenSummary(result.apiToken) });
         } catch (error) {
-            if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: error.code });
+            // The selected key is gone or belongs to another Account. 401 is only the caller's own sign-in.
+            if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(403).send({ error: "api_token_required" });
             if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code))) {
                 return reply.code(403).send({ error: error.code });
             }

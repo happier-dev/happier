@@ -12,6 +12,7 @@ import {
     StoredApiTokenGrantV1Schema,
     AccountApiTokensCreateActionOutputV1Schema,
     AccountApiTokensListActionOutputV1Schema,
+    AccountApiTokensUpdateActionOutputV1Schema,
     AccountApiTokenSelfV1Schema,
     SessionMessagesPageV1Schema,
     evaluateApiTokenGrantV1,
@@ -38,6 +39,8 @@ import {
 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { materializeApiTokenApprovalProfileGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { READ_ONLY_APPROVAL_PROFILE_ID } from "@happier-dev/protocol/actions/approvalProfileIdV1";
+import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
 import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
@@ -445,6 +448,57 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
+    it("binds only the profile rules on the selected root through the existing update route", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+            signIn: { replaces: { tokenEpoch: account.tokenEpoch } } });
+        const terminalSignIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
+        const terminal = await auth.createToken(account.id, undefined, { kind: "terminal", authority: "account_automation",
+            signIn: { existing: terminalSignIn.id } });
+        const tokenId = randomUUID();
+        const target = { sessions: [], machines: [randomUUID()] };
+        await auth.createApiToken({
+            accountId: account.id, tokenId, label: await preparePlainAccountApiTokenLabel(account.id, "Scoped root"),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, targets: target },
+        });
+        const app = createTestApp();
+        try {
+            const profileId = READ_ONLY_APPROVAL_PROFILE_ID;
+            const update = (kind: "bind" | "retry", headers: Readonly<Record<string, string>> = bearer(signed)) => app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers,
+                payload: { tokenId, profileUpdate: { kind, binding: { profileId }, actions: null } },
+            });
+            const retry = await update("retry");
+            expect(retry.statusCode, retry.body).toBe(403);
+            expect(retry.json()).toEqual({ error: "approval_profile_changed" });
+
+            const automation = await update("bind", { ...bearer(terminal), [AUTHORITY_CEILING_HEADER_V1]: "account_automation" });
+            expect(automation.statusCode, automation.body).toBe(403);
+            expect(automation.json()).toEqual({ error: "present_user_required" });
+            const bind = await update("bind", bearer(terminal));
+            expect(bind.statusCode, bind.body).toBe(200);
+            const { apiToken } = AccountApiTokensUpdateActionOutputV1Schema.parse(bind.json());
+            expect(apiToken.grant).toMatchObject({ targets: target, approvalProfile: { profileId }, actions: null });
+            expect((await update("retry")).statusCode).toBe(200);
+
+            const other = await db.account.create({ data: { encryptionMode: "plain" } });
+            const otherSigned = await auth.createToken(other.id, undefined, { kind: "account", authority: "present_user",
+                signIn: { replaces: { tokenEpoch: other.tokenEpoch } } });
+            const crossAccount = await update("bind", bearer(otherSigned));
+            await db.accountApiToken.delete({ where: { id: tokenId } });
+            const deleted = await update("bind");
+            for (const refused of [crossAccount, deleted]) {
+                expect(refused.statusCode, refused.body).toBe(403);
+                expect(refused.json()).toEqual({ error: "api_token_required" });
+            }
+
+            const retired = await auth.createToken(other.id, undefined, { kind: "account", authority: "present_user",
+                signIn: { replaces: { tokenEpoch: other.tokenEpoch } } });
+            await db.account.update({ where: { id: other.id }, data: { tokenEpoch: { increment: 1 } } });
+            expect((await update("bind", bearer(retired))).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it("opens approval for a signed root revoke by id without a Machine", async () => {
         const actionId = ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1;
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -755,7 +809,8 @@ describe("authRoutes (API-token management) (integration)", () => {
             for (const patch of [{ label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, childTokenId, 'Changed') }, { grant: API_TOKEN_FULL_GRANT_V1 }, { embedConfig: null }, { deployment: null }]) {
                 const mixed = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                     headers: bearer(signed), payload: { ...input, ...patch } });
-                expect(mixed.statusCode).toBe(401);
+                expect(mixed.statusCode).toBe(403);
+                expect(mixed.json()).toEqual({ error: "api_token_required" });
             }
             const orphanConsent = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                 headers: bearer(signed), payload: { ...input, deploymentConsent: null } });
@@ -763,7 +818,8 @@ describe("authRoutes (API-token management) (integration)", () => {
             for (const rejected of [foreignSigned, child.token]) {
                 const response = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                     headers: bearer(rejected), payload: input });
-                expect(response.statusCode).toBe(rejected === foreignSigned ? 401 : 403);
+                expect(response.statusCode).toBe(403);
+                if (rejected === foreignSigned) expect(response.json()).toEqual({ error: "api_token_required" });
             }
             const renewed = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                 headers: bearer(signed), payload: input });

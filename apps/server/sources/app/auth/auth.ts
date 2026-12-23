@@ -84,7 +84,7 @@ import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
-import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import type { AccountApiTokenApprovalProfileUpdateV1, AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -2304,6 +2304,7 @@ class AuthModule {
 
     async updateApiToken(params: Readonly<{
         accountId: string; tokenId: string; label?: PrivateLabelStoredV1; grant?: ApiTokenGrantV1; embedConfig?: EmbedConfigV1 | null;
+        profileUpdate?: AccountApiTokenApprovalProfileUpdateV1;
         /** The person's Manage choice for an OAuth connection: give or withdraw the encrypted-content consent. */
         oauthEncryptedContent?: 'via_home' | null;
         /** Required with `'via_home'`: the person's proof for this token. */
@@ -2320,7 +2321,7 @@ class AuthModule {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "exclusive");
             // A person may renew a child's own evidence without editing its attenuated grant or configuration.
             const evidenceOnly = params.authenticationEvidence !== undefined && params.label === undefined
-                && params.grant === undefined && params.embedConfig === undefined && params.deployment === undefined
+                && params.grant === undefined && params.profileUpdate === undefined && params.embedConfig === undefined && params.deployment === undefined
                 && params.oauthEncryptedContent === undefined && params.oauthEncryptedContentProof === undefined;
             const row = await tx.accountApiToken.findFirst({ where: { id: params.tokenId, accountId: params.accountId,
                 ...(evidenceOnly ? {} : { parentTokenId: null }) },
@@ -2351,9 +2352,24 @@ class AuthModule {
                 && !isDeepStrictEqual(authenticationEvidenceSnapshot, parseAuthenticationEvidenceSnapshot(row.authenticationEvidence));
             const storedGrant = readApiTokenGrant(row.accessGrant);
             let grant: ApiTokenGrantV1 | undefined;
-            if (params.grant !== undefined) {
+            const { profileUpdate } = params;
+            let requestedGrant = params.grant;
+            if (profileUpdate !== undefined) {
+                if (profileUpdate.kind === 'retry' && storedGrant.approvalProfile?.profileId !== profileUpdate.binding.profileId) {
+                    throw new ApiTokenOperationError('approval_profile_changed');
+                }
+                const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy,
+                    ...profileBase } = storedGrant;
+                requestedGrant = {
+                    ...profileBase, approvalProfile: profileUpdate.binding, actions: profileUpdate.actions,
+                    ...(profileUpdate.actionPolicy === undefined ? {} : { actionPolicy: profileUpdate.actionPolicy }),
+                };
+            }
+            if (requestedGrant !== undefined) {
+                const parsed = ApiTokenGrantV1Schema.safeParse(requestedGrant);
+                if (!parsed.success) throw new ApiTokenOperationError('credential_scope_denied');
                 const { oauth: incomingOAuth, approvalProfileUpdating: incomingUpdating, approvalProfileUnavailable: incomingUnavailable,
-                    ...choice } = ApiTokenGrantV1Schema.parse(params.grant);
+                    ...choice } = parsed.data;
                 if (incomingOAuth && !isDeepStrictEqual(incomingOAuth, storedGrant.oauth)) {
                     throw new ApiTokenOperationError('credential_scope_denied');
                 }

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { z } from '../zodRuntimePolicy.js';
-import { AccountApiTokenLabelSourceV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
+import { AccountApiTokenLabelSourceV1Schema, ApiTokenApprovalProfileBindingV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -106,6 +106,28 @@ export const AccountApiTokensCreateActionInputV1Schema = lazyZodSchema(() => z.s
 export type AccountApiTokensCreateHttpInputV1 = z.infer<typeof AccountApiTokensCreateHttpInputV1Schema>;
 export type AccountApiTokensCreateActionInputV1 = z.infer<typeof AccountApiTokensCreateActionInputV1Schema>;
 
+export const AccountApiTokenApprovalProfileUpdateV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['bind', 'retry']),
+  binding: ApiTokenApprovalProfileBindingV1Schema,
+  actions: ApiTokenGrantV1Schema.shape.actions,
+  actionPolicy: ApiTokenGrantV1Schema.shape.actionPolicy,
+}));
+export type AccountApiTokenApprovalProfileUpdateV1 = z.infer<typeof AccountApiTokenApprovalProfileUpdateV1Schema>;
+
+export function accountApiTokenApprovalProfileHttpInputSchemaV1(kind: AccountApiTokenApprovalProfileUpdateV1['kind']) {
+  return z.strictObject({
+    tokenId: AccountApiTokenIdV1Schema,
+    profileUpdate: z.extend(AccountApiTokenApprovalProfileUpdateV1Schema, { kind: z.literal(kind) }),
+  });
+}
+
+/** Keyholding hosts resolve the saved profile and prepare its exact revision. */
+export const AccountApiTokenApprovalProfileActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  tokenId: AccountApiTokenIdV1Schema,
+  profileId: ApprovalProfileIdV1Schema,
+}));
+export type AccountApiTokenApprovalProfileActionInputV1 = z.infer<typeof AccountApiTokenApprovalProfileActionInputV1Schema>;
+
 const ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED = 'An update must contain at least one change.';
 
 function accountApiTokenUpdateInputShape<T extends z.ZodMiniType>(label: T) {
@@ -126,18 +148,25 @@ function hasAccountApiTokenUpdateChange(value: Readonly<{ label?: unknown; grant
     || value.deployment !== undefined || value.authorizeUnattendedTeamAccess === true;
 }
 
-export const AccountApiTokensUpdateHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...accountApiTokenUpdateInputShape(PrivateLabelStoredV1Schema),
-  /**
-   * Gives or withdraws an OAuth connection's encrypted-content consent. Only the person's Manage
-   * control sends it, so the Action input has no such field; a `grant` never changes the consent.
-   */
-  oauthEncryptedContent: z.optional(z.nullable(z.literal('via_home'))),
-  /** The person's proof for turning the consent on (`createRemoteAssistantConsentProofV1`). */
-  oauthEncryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
-}).check(z.refine((value) => hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined,
-  ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED), z.refine((value) => (value.oauthEncryptedContent === 'via_home')
-  === (value.oauthEncryptedContentProof !== undefined), 'Turning the consent on needs its proof, and only then.')));
+function apiTokenUpdateHttpInputSchemaV1(allowProfileUpdate: boolean) {
+  return z.strictObject({
+    ...accountApiTokenUpdateInputShape(PrivateLabelStoredV1Schema),
+    /** The person's Manage control owns giving or withdrawing OAuth encrypted-content consent. */
+    oauthEncryptedContent: z.optional(z.nullable(z.literal('via_home'))),
+    /** The person's proof for turning the consent on (`createRemoteAssistantConsentProofV1`). */
+    oauthEncryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+    profileUpdate: z.optional(allowProfileUpdate ? AccountApiTokenApprovalProfileUpdateV1Schema : z.never()),
+  }).check(
+    z.refine(value => value.profileUpdate !== undefined || hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined,
+      ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED),
+    z.refine(value => value.profileUpdate === undefined || (!hasAccountApiTokenUpdateChange(value) && value.oauthEncryptedContent === undefined),
+      'Apply an approval profile separately from other token edits.'),
+    z.refine(value => (value.oauthEncryptedContent === 'via_home') === (value.oauthEncryptedContentProof !== undefined),
+      'Turning the consent on needs its proof, and only then.'),
+  );
+}
+export const AccountApiTokensUpdateHttpInputV1Schema = lazyZodSchema(() => apiTokenUpdateHttpInputSchemaV1(true));
+export const AccountApiTokensUpdateEffectHttpInputV1Schema = lazyZodSchema(() => apiTokenUpdateHttpInputSchemaV1(false));
 export type AccountApiTokensUpdateHttpInputV1 = z.infer<typeof AccountApiTokensUpdateHttpInputV1Schema>;
 export const AccountApiTokensUpdateActionInputV1Schema = lazyZodSchema(() =>
   z.strictObject(accountApiTokenUpdateInputShape(ApiTokenAuthoredOrPreparedLabelV1Schema))
@@ -333,7 +362,7 @@ export const SESSION_EMBED_KEY_PENDING_ERROR = 'session_key_pending' as const;
 
 export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.enum([
-    'invalid_request', 'present_user_required', 'account-disabled',
+    'invalid_request', 'invalid_token', 'present_user_required', 'account-disabled',
     'api_token_required', 'api_token_id_conflict',
     'api_token_encryption_unavailable', 'api_token_encryption_stale',
     'api_token_encryption_not_ready',

@@ -39,7 +39,8 @@ import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widget
 import { DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
   createRepositoryWorkflowTrustApprovalHttpProofV1, type ProjectWorkflowTrustMutationRequestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSessions';
 import Fastify from 'fastify';
 import {
@@ -1011,7 +1012,7 @@ describe('signed Account Action transport purpose', () => {
     }
   });
 
-  it('applies signed security mutations to the Session requester on a foreign Machine', async () => {
+  async function createForeignMachineSecurityMutationFixture() {
     const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const owner = await createAccount();
     const guest = await createAccount();
@@ -1033,7 +1034,7 @@ describe('signed Account Action transport purpose', () => {
     const makeToken = (accountId: string) => auth.createApiToken({
       accountId, tokenId: crypto.randomUUID(), label: plainPrivateLabel('test credential'),
     });
-    await makeToken(owner.id);
+    const ownerToken = await makeToken(owner.id);
     const homeId = await getOrCreateServerIdentityId();
     const resolveCurrentSessionMachine = async () => machine.id;
     const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
@@ -1044,6 +1045,51 @@ describe('signed Account Action transport purpose', () => {
     enableAuthentication(app);
     registerAccountApiTokenManagementRoutes(app);
     registerAccountSessionsSignOutEverywhereRoute(app);
+    const signedPost = async (actionId: string, path: string, body: Record<string, unknown>) => {
+      const requestId = crypto.randomUUID();
+      const installationId = machine.installationId!;
+      const target = { kind: 'machine', machineId: machine.id } as const;
+      const root = await auth.mintExternalActionExecutionAuthorization({ accountId: guest.id, serverIdentityId: homeId,
+        authentication: { kind: 'terminal', tokenEpoch: guest.tokenEpoch }, actionId,
+        machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+          sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+        sessionActionSource: { machineId: machine.id, installationId },
+      }, { resolveCurrentSessionMachine });
+      return app.inject({ method: 'POST', url: path, payload: body, headers: {
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: actionId, target, installationId, requestId, method: 'POST', path, body, privateKey: keys.secretKey }),
+      } });
+    };
+    return { app, owner, guest, ownerToken, makeToken, signedPost };
+  }
+
+  it('binds an approval profile for the Session requester on a foreign Machine', async () => {
+    const { app, guest, ownerToken, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
+    try {
+      const guestToken = await makeToken(guest.id);
+      const bindActionId = 'account.apiTokens.approvalProfile.bind';
+      const binding = { profileId: READ_ONLY_APPROVAL_PROFILE_ID };
+      const bind = { tokenId: guestToken.tokenId, profileUpdate: { kind: 'bind', binding, actions: null } };
+      const retry = { ...bind, profileUpdate: { ...bind.profileUpdate, kind: 'retry' } };
+      const update = (actionId: string, body: typeof bind) => signedPost(actionId, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, body);
+      const mismatched = await update(bindActionId, retry);
+      expect(mismatched.statusCode, mismatched.body).toBe(401);
+      expect(mismatched.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+      const otherAccount = await update(bindActionId, { ...bind, tokenId: ownerToken.tokenId });
+      expect(otherAccount.statusCode, otherAccount.body).toBe(403);
+      expect(otherAccount.json()).toEqual({ error: 'api_token_required' });
+      const response = await update(bindActionId, bind);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({ apiToken: { tokenId: guestToken.tokenId, grant: { approvalProfile: binding } } });
+    } finally { await app.close(); }
+  });
+
+  it('applies signed security mutations to the Session requester on a foreign Machine', async () => {
+    const { app, owner, guest, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
       for (const { actionId, path, body, output } of [
         { actionId: 'account.apiTokens.revokeAll', path: ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
@@ -1052,23 +1098,7 @@ describe('signed Account Action transport purpose', () => {
           body: { revokeApiTokens: true }, output: { status: 'signed_out' } },
       ] as const) {
         await makeToken(guest.id);
-        const requestId = crypto.randomUUID();
-        const installationId = machine.installationId!;
-        const target = { kind: 'machine', machineId: machine.id } as const;
-        const root = await auth.mintExternalActionExecutionAuthorization({ accountId: guest.id, serverIdentityId: homeId,
-          authentication: { kind: 'terminal', tokenEpoch: guest.tokenEpoch }, actionId,
-          machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
-          sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
-            sourceTurnId: 'turn', callerPermissionMode: null, requestId },
-          sessionActionSource: { machineId: machine.id, installationId },
-        }, { resolveCurrentSessionMachine });
-        const response = await app.inject({ method: 'POST', url: path, payload: body, headers: {
-          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
-          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
-          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
-          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-            effectActionId: actionId, target, installationId, requestId, method: 'POST', path, body, privateKey: keys.secretKey }),
-        } });
+        const response = await signedPost(actionId, path, body);
         expect(response.statusCode, `${actionId}: ${response.body}`).toBe(200);
         expect(response.json()).toEqual(output);
         expect(await db.accountApiToken.count({ where: { accountId: guest.id } })).toBe(0);

@@ -11272,6 +11272,12 @@ with a newer one. Reviewed prompt-document updates are described above.
 
 #### Saved approval profiles (0.3 development source)
 
+Signed clients can propose `account.apiTokens.approvalProfile.bind` using the
+root token ID and the saved profile ID. It asks for approval by default. The
+keyholding host opens the saved profile under the requester's Account. The token
+update owner applies the profile rules and preserves the root token's other
+restrictions. A bearer API token receives `present_user_required`.
+
 In unreleased 0.3 source, a saved approval profile is a private
 `approval-profile.v1` Artifact. Its body contains `kind` and `profile`; the
 profile content is `{ name, actions?, approvalWaivedSurfaces?, unlistedDefault? }`,

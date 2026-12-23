@@ -3326,6 +3326,11 @@ function deferActionPort<T>(create: () => T): () => T {
       input,
       { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) },
     ),
+    accountApiTokenApprovalProfileAction: async ({ input, kind, signal }) => {
+      if (!accountContext) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const { executeUiApiTokenApprovalProfileAction } = await import('@/sync/engine/settings/approvalProfileConnections');
+      return executeUiApiTokenApprovalProfileAction(accountContext, input, kind, signal);
+    },
     accountApiTokensUpdateAction: async ({ input, signal, context }) => {
       const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
       const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value: input, context,

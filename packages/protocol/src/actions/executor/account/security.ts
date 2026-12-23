@@ -4,7 +4,8 @@ import type { PluginAccountDataEraseActionInputV1Schema } from '../../../plugins
 import { completeActionResult } from '../resultProjection.js';
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1, ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
-import type { AccountApiTokensCreateActionInputV1Schema, AccountApiTokensUpdateActionInputV1Schema } from '../../../auth/accountApiTokens.js';
+import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 } from '../../actionIds.js';
+import type { AccountApiTokenApprovalProfileActionInputV1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensUpdateActionInputV1Schema } from '../../../auth/accountApiTokens.js';
 import type { AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordRemoveRequestV1Schema } from '../../../auth/accountSecurity.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
@@ -150,6 +151,17 @@ export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionI
         }
         return completeActionResult(await deps.accountHistoricalEncryptionKeyForgetAction({
           input: {}, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
+
+      if (actionId === ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1) {
+        if (!deps.accountApiTokenApprovalProfileAction) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        return completeActionResult(await deps.accountApiTokenApprovalProfileAction({
+          kind: 'bind',
+          input: parsed.data as AccountApiTokenApprovalProfileActionInputV1, context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
         }));
       }
 

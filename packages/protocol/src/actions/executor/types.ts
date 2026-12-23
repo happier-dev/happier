@@ -348,6 +348,7 @@ import type {
 } from '../../auth/accountSessions.js';
 import type {
   AccountApiTokensCreateActionInputV1,
+  AccountApiTokenApprovalProfileActionInputV1,
   AccountApiTokensUpdateActionInputV1,
   AccountApiTokensUpdateActionOutputV1,
   AccountApiTokensCreateActionOutputV1,
@@ -3774,6 +3775,12 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<AccountApiTokensCreateActionOutputV1 | ActionExecuteFailure>;
+  accountApiTokenApprovalProfileAction?: (args: Readonly<{
+    kind: 'bind';
+    input: AccountApiTokenApprovalProfileActionInputV1;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<AccountApiTokensUpdateActionOutputV1 | ActionExecuteFailure>;
   accountApiTokensUpdateAction?: (args: Readonly<{
     input: AccountApiTokensUpdateActionInputV1;
     context: ActionExecutorContext;

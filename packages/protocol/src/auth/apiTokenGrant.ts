@@ -11,6 +11,8 @@ import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
+import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
 import { projectApprovalProfileCredentialRulesV1 } from '../actions/approvalProfileArtifactV1.js';
 import type { ExternalActionTargetV1 } from '../actions/externalActionApi.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
@@ -75,13 +77,39 @@ export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   const { deployApproval: _previous, ...base } = grant;
   return deployment?.deployApproval === 'automatic' ? { ...base, deployApproval: 'automatic' } : base;
 }
+function projectSavedApiTokenApprovalProfile(
+  { id: profileId, profile, revision: profileRevision }: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
+) {
+  return { approvalProfile: { profileId, profileRevision }, ...projectApprovalProfileCredentialRulesV1(profile) };
+}
+
 /** Trusted Account clients attach the selected policy to the exact approved Artifact revision. */
 export function materializeApiTokenApprovalProfileGrantV1(
   grant: ApiTokenGrantV1,
-  { id: profileId, profile, revision: profileRevision }: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
+  profile: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
 ): ApiTokenGrantV1 {
   const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldRows, ...base } = grant;
-  return { ...base, approvalProfile: { profileId, profileRevision }, ...projectApprovalProfileCredentialRulesV1(profile) };
+  return { ...base, ...projectSavedApiTokenApprovalProfile(profile) };
+}
+
+/** Use the same rule projection for a saved profile and automatic reapplication after a save. */
+export function prepareApiTokenApprovalProfileUpdateV1(
+  kind: AccountApiTokenApprovalProfileUpdateV1['kind'],
+  profileId: string,
+  profile?: ReadableApprovalProfileV1,
+): Readonly<{ ok: true; update: AccountApiTokenApprovalProfileUpdateV1 }>
+  | Readonly<{ ok: false; errorCode: 'approval_profile_unavailable' | 'approval_profile_not_owner_exclusive'; error: string }> {
+  if (profileId === READ_ONLY_APPROVAL_PROFILE_ID) {
+    return { ok: true, update: { kind, binding: { profileId }, actions: null } };
+  }
+  if (!profile || profile.id !== profileId) {
+    return { ok: false, errorCode: 'approval_profile_unavailable', error: 'approval_profile_unavailable' };
+  }
+  if (profile.access !== 'owner') {
+    return { ok: false, errorCode: 'approval_profile_not_owner_exclusive', error: 'approval_profile_not_owner_exclusive' };
+  }
+  const { approvalProfile: binding, ...rules } = projectSavedApiTokenApprovalProfile(profile);
+  return { ok: true, update: { kind, binding, ...rules } };
 }
 
 const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
