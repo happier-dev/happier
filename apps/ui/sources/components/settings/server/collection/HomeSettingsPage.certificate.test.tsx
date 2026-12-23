@@ -138,6 +138,21 @@ describe('A saved Home’s certificate on this device', () => {
         await vi.waitFor(() => expect(screen.findByTestId(CARD)).toBeNull());
     });
 
+    it.each([
+        { others: 0, lands: '/' },
+        { others: 1, lands: '/settings/server' },
+    ])('leaves the page of a Home it removed, with $others other Home(s) saved', async ({ others, lands }) => {
+        const { listServerProfiles, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        for (const saved of listServerProfiles()) if (saved.serverUrl !== ORIGIN) await removeServerProfile(saved.id);
+        if (others) await home.addHome({ name: 'Atlas', serverUrl: 'https://atlas.example.test', accountId: null, active: false });
+        const screen = await renderHome();
+        const remove = screen.findAll((node) => Array.isArray(node.props?.actions))
+            .flatMap((node) => node.props.actions as Array<{ testID?: string; onSelect?: () => Promise<void> }>)
+            .find((action) => action.testID === 'settings.homes.home.menu.remove');
+        await act(async () => { await remove?.onSelect?.(); });
+        await vi.waitFor(() => expect(routes.spies.replace).toHaveBeenCalledWith(lands));
+    });
+
     it('keeps the certificate when the person does not confirm Remove', async () => {
         device.bindings.set(ORIGIN, {
             label: 'Maya Chen', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false,

@@ -23,7 +23,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useHomeAdministrationSettingsAdmission } from '@/hooks/home/useHomeAdministrationSettingsAdmission';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
-import { isServerProfilePersonalHomeBootstrapCompleted } from '@/sync/domains/server/serverProfiles';
+import { isServerProfilePersonalHomeBootstrapCompleted, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -107,7 +107,11 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
         if (id === 'switch-device') return controller.onSwitchServer(profile, 'device');
         if (id === 'rename') return controller.onRenameServer(profile);
         await controller.onRemoveServer(profile);
-    }, [controller, profile]);
+        // This page is about a Home that is gone now. Without any Home left the App starts at its Welcome.
+        const saved = listServerProfiles();
+        if (saved.some(({ id: savedId }) => savedId === profile.id)) return;
+        navigate(saved.length > 0 ? HOMES_COLLECTION_ROOT as Href : '/', 'HomeSettingsPage.removed', true);
+    }, [controller, navigate, profile]);
     const menuActions = React.useMemo((): PageHeaderMenuAction[] => menu.map((id) => ({
         id,
         testID: `settings.homes.home.menu.${id}`,
