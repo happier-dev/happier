@@ -484,7 +484,7 @@ export function createManagedPresetHydrator(input: Readonly<{
                     readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials),
                     recipientCensus: census.recipients, homeId: machine.homeId, randomBytes });
                 return recipients && !sameStrictJsonValue(recipients, snapshot.recipients)
-                    ? { ...prepared, presetRecipients: recipients } : prepared;
+                    ? { ...prepared, presetRecipients: [...recipients] } : prepared;
             } catch {
                 signal?.throwIfAborted();
                 // Report native facts even when repair is unavailable. Missing

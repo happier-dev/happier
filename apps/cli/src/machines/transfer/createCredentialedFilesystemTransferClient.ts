@@ -105,7 +105,9 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
             await assertCurrent();
             if (!target.endpoint) return null;
             const { revision: _projectionRevision, ...endpoint } = target.endpoint;
-            return endpoint;
+            return { ...endpoint,
+              ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
+              ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}) };
           }
           const [machine] = await listCurrentAccountMachines({ token: input.credentials.token, credentials: input.credentials,
             machineIds: [request.targetMachineId], serverHttpBaseUrl: input.serverApiUrl, ...(signal ? { signal } : {}) });

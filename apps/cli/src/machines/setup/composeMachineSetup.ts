@@ -277,7 +277,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
         if (!facts) return observed;
         const selected = resolveCombinedActionWorkflowHostV1({ actionId: 'machines.setup.apply', ...facts,
           targetMachineIds: [request.input.machineId] });
-        return { ...observed, review: { ...plan.data.review, host: selected.review } } satisfies MachineSetupPlanResultV1;
+        return { ...observed, review: { ...plan.data.review, host: { ...selected.review, machines: [...selected.review.machines] } } } satisfies MachineSetupPlanResultV1;
       }
       const input = MachineSetupCombinedPlanInputV1Schema.parse(request.input);
       if (input.targets.some(target => target.homeId !== input.homeId)) return failure('server_scope_mismatch');

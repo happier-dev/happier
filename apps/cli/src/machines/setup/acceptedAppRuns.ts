@@ -214,15 +214,16 @@ function settledOutcome(row: WorkflowInvocationDetailV1, reference: MachineSetup
       return observation(lifecycleOutcome);
     }
     if (applied.kind === 'partial' && applied.phase !== 'deploy') return observation(lifecycleOutcome);
+    const deployment = 'deployment' in applied ? applied.deployment : undefined;
     if (applied.environmentId === undefined || boundEnvironmentId !== undefined && applied.environmentId !== boundEnvironmentId
-      || applied.deployment !== undefined && applied.deployment.environmentId !== applied.environmentId) return observation('unknown');
+      || deployment !== undefined && deployment.environmentId !== applied.environmentId) return observation('unknown');
     environmentId = applied.environmentId;
     // A failed semantic parent can retain an accepted, still unresolved deploy.
     // Its Environment is useful for resume, but parent failure is not deploy failure.
     if (applied.kind === 'partial'
       && (applied.errorCode === 'outcome_unknown' || applied.errorCode === 'deployment_in_progress')) return observation('unknown');
     if (applied.kind === 'partial' && row.index.lifecycle === 'completed') return observation('unknown');
-    result = applied.deployment;
+    result = deployment;
   }
   if (row.index.lifecycle !== 'completed') return observation(lifecycleOutcome);
   const receipt = DeploymentReceiptResultV1Schema.safeParse(result);

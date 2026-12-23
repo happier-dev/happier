@@ -28,12 +28,15 @@ export async function readManagedDeleteTailnetWarning(machineId: string, host: R
         return projectManagedDeleteTailnetWarning(guest?.daemonState);
     } catch {
         if (host.signal?.aborted) throw new ManagedMachineControllerError('cancelled');
+        return undefined;
     }
 }
 
 /** Runs on the exact enrolled guest under the controller's already-admitted Delete. */
 export async function logoutManagedDeleteGuest(machine: ManagedMachineFullV1,
-    native: ReturnType<typeof createManagedNativeInvocation>, invokeGuestRole: Parameters<NonNullable<ManagedNativeInvocationIO['beforeDestroy']>>[0],
+    native: Pick<ReturnType<typeof createManagedNativeInvocation>, 'readBootstrapInput' | 'materializeBootstrapCredential'> & Readonly<{
+        contribution: { definition: Pick<ReturnType<typeof createManagedNativeInvocation>['contribution']['definition'], 'bootstrapTransport'> };
+    }>, invokeGuestRole: Parameters<NonNullable<ManagedNativeInvocationIO['beforeDestroy']>>[0],
     host: Parameters<typeof readManagedDeleteTailnetWarning>[1],
 ): Promise<ManagedDeleteTailnetWarningV1 | undefined> {
     if (!machine.enrolledMachineId || !machine.resource) return;

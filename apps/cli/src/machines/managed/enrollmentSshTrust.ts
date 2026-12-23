@@ -20,7 +20,7 @@ type TrustTask = Omit<Parameters<typeof createManagedBootstrapTaskRunner>[0], 'r
     requesterEnrollmentAccountId?: string;
 }>;
 
-async function runSshTrustTask(input: TrustTask, resolve: (signal: AbortSignal) => ReturnType<
+async function runSshTrustTask(input: TrustTask, resolve: (signal?: AbortSignal) => ReturnType<
     typeof import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap')['resolveLiveRemoteHostTrust']
 >) {
     const taskRunner = createManagedBootstrapTaskRunner({ ...input, readResponseOwner: () => input.operationId && input.requesterEnrollmentAccountId ? {

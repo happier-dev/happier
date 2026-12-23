@@ -233,7 +233,8 @@ export function createMachineSetupPlanAction(params: Readonly<{
         onUnavailable: reason => { runtimeRefusal = reason; },
         ...(context.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
         ...(context.verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent } : {}) });
-      if (!runtime || !runtime.isCurrent || !await runtime.isCurrent()) return {
+      const isCurrent = runtime?.isCurrent;
+      if (!runtime || !isCurrent || !await isCurrent()) return {
         failure: machineSetupTargetUnavailable('installed_runtime', runtimeRefusal ?? 'runtime_closed'),
       };
       const request = async (copy: HomeSetupCopyRequest) => await requestMachineSetupHome({ runtime, context,
@@ -241,10 +242,10 @@ export function createMachineSetupPlanAction(params: Readonly<{
         path: '/v1/machines/setup/resolve', body: { homeId: input.homeId, machineId: input.machineId, ...copy },
         presetReview: candidatePreset !== undefined,
         ...(lifetime ? { signal: lifetime } : {}) });
-      if ('sources' in body) return { runtime, admitted: await resolveHomeMachineSetupCopies(body.sources,
+      if ('sources' in body) return { runtime, isCurrent, admitted: await resolveHomeMachineSetupCopies(body.sources,
         context.externalActionExecutionAuthorization?.binding.managedContinuation !== undefined, request) };
       const result = MachineSetupResolveResultV1Schema.safeParse(await request(body));
-      return { runtime, admitted: result.success ? result.data : null };
+      return { runtime, isCurrent, admitted: result.success ? result.data : null };
     };
     const resolveHomeSources = async (body: HomeSetupCopyRequest, sources?: MachineSetupSourceApplyV1,
       retained?: ReadonlyMap<string, MachineSetupSourceV1[number]>): Promise<
@@ -252,7 +253,7 @@ export function createMachineSetupPlanAction(params: Readonly<{
       > => {
       const request = await requestHomeSources(body);
       if (request.failure) return { failure: request.failure };
-      const { runtime, admitted } = request;
+      const { runtime, isCurrent, admitted } = request;
       if (!admitted || !('sources' in admitted)) return { failure: fail('machine_setup_response_invalid') };
       const references = sources ?? admitted.sources.map(source => {
         if (source.kind !== 'accountPresetOpaque') return source;
@@ -262,7 +263,7 @@ export function createMachineSetupPlanAction(params: Readonly<{
       const resolved = await resolveLocalMachineSetupSources({ sources: references, resolved: admitted, runtime, context,
         signal: signal ?? context.signal, ...(retained ? { retained } : {}) });
       if (!resolved) return { failure: fail('machine_setup_response_invalid') };
-      if (!await runtime.isCurrent()) return { failure: machineSetupTargetUnavailable('installed_runtime', 'runtime_closed') };
+      if (!await isCurrent()) return { failure: machineSetupTargetUnavailable('installed_runtime', 'runtime_closed') };
       resolvedSources = resolved.resolvedSources;
       return { sources: resolved.sources };
     };
@@ -699,7 +700,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           terminalCustody: { kind: 'machine', serverId: runtime.serverId, machineId: params.machineId,
             homeServerIdentityId: authorization.binding.serverIdentityId,
             installationId: params.installation.installationId, requesterAccountId, rootPath: homedir() } } satisfies Omit<Parameters<typeof applyMachineSetup>[0], 'setup' | 'recipePlans'>;
-        const executeNative = (connectorSecretGrant?: NonNullable<typeof elevation>['connectorSecretGrant']) => {
+        const executeNative = (connectorSecretGrant?: NonNullable<Parameters<typeof applyMachineSetup>[0]['elevation']>['connectorSecretGrant']) => {
           nativeStarted = true;
           return mode === 'remove' ? removeMachineSetup({ ...nativeInput,
           plans: (planned.removalPlans ?? []).map(entry => entry.plan) })

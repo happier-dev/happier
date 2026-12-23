@@ -26,7 +26,7 @@ export async function openCliManagedAccountControllerContext(input: ManagedAccou
     return {
         retained, hydrator,
         home: {
-            correlation: (row: typeof retained.machine) => ({ homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision,
+            correlation: (row: ManagedMachineV1) => ({ homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision,
                 requestId: retained.requestId, ...(row.controller ? { controller: row.controller } : {}) }),
             projectEnrollmentCorrelation: hydrator.projectEnrollmentCorrelation,
             row: async (path: string, body: unknown, signal: AbortSignal | null | undefined = input.signal) => {

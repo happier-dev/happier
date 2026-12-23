@@ -55,7 +55,7 @@ function prepareRole(capture: Capture, machineId: string, selection: AccessProvi
   if (schema) {
     const validate = compilePluginJsonSchema(schema);
     if (!isValidPluginJsonSchemaValue(validate, input)) {
-      return actionInputIssueFailure(...projectActionInputJsonSchemaIssues(validate, schema, input));
+      return actionInputIssueFailure(...projectActionInputJsonSchemaIssues(validate, input));
     }
   }
   return { ...selected, input, child: { action: actionIdentity, role, input } };

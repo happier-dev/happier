@@ -18,6 +18,7 @@ import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/ap
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import * as agentIsolationLaunchPolicy from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { reachabilityConnectorSubject } from '@/machines/reachability/prepareReachabilityJoinCredential';
 import * as terminalInput from '@/terminal/prompts/promptInput';
 import { inspectMachineReachability } from './machineReachabilityHost';
@@ -104,6 +105,36 @@ it('admits the exact inspect role for the selected contributed default ingress',
     context: fixture.context(), runtimeRegistry: fixture.runtime.registry, selections: [], currentIngress: selected,
   })).toEqual({ children: [{ action: { pluginId: authoredProvider.pluginId, localId: 'inspect' }, role: 'inspect',
     input: { machineId, config: selected.config, credentialRefs: [] } }] });
+});
+
+it('returns numeric array positions for rejected contributed role inputs', async () => {
+  const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, { keyless: true });
+  const selected: AccessProviderSelectionV1 = { ...selection, credentialRefs: [] };
+  const fixture = await journey('external', [], { providerSelection: selected, authoredProvider });
+  const registry = fixture.runtime.registry;
+  const actionKey = buildQualifiedPluginContributionKey({ pluginId: authoredProvider.pluginId, localId: 'inspect' });
+  const actionsById = new Map(registry.contributes.actionsById);
+  const action = actionsById.get(actionKey);
+  if (!action) throw new Error('Expected the authored inspect role');
+  // The provider accepts the selection, while this inspect Action requires a stricter purpose.
+  actionsById.set(actionKey, { ...action, definition: { ...action.definition, inputSchema: {
+    type: 'object', additionalProperties: false,
+    properties: {
+      machineId: { type: 'string' },
+      config: { type: 'object' },
+      credentialRefs: { type: 'array', items: { type: 'object', properties: {
+        purpose: { const: 'network.inspect' },
+      } } },
+    },
+  } } });
+  const inspect = (provider: AccessProviderSelectionV1) => prepareReachabilityReviewedChildrenForHost({
+    actionId: 'machines.reachability.inspect', input: { serverId: 'generic-home', machineId },
+    context: fixture.context(), runtimeRegistry: { ...registry, contributes: { ...registry.contributes, actionsById } },
+    selections: [provider],
+  });
+  await expect(inspect(selected)).resolves.toMatchObject({ children: [{ role: 'inspect' }] });
+  await expect(inspect(selection)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+    details: { issues: [{ code: 'const', path: ['credentialRefs', 0, 'purpose'] }] } });
 });
 
 it('reviews the contributed Home Relay route on the explicitly addressed Machine', async () => {

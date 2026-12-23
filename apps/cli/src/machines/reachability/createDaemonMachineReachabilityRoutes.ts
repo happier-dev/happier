@@ -23,7 +23,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveMachineEffectCli } from '../adminAccess/machineEffectCli';
 import type { DaemonMachineAdminAccessRoutes } from '@/rpc/handlers/daemonMachineAdminAccess';
-import { inspectMachineReachability, executeMachineReachabilityTransition } from './machineReachabilityHost';
+import { inspectMachineReachability, executeMachineReachabilityTransition, type MachineReachabilityHostDependencies } from './machineReachabilityHost';
 import { projectMachineReachabilityObservation, readMachineReachabilityMetadata } from './readMachineReachability';
 import { prepareReachabilityReviewedChildrenForHost } from './reachabilityProviderHost';
 import { readMachineHomeRelayDemand, readMachineHomeRelayTarget } from './machineHomeRelayAccess';
@@ -165,7 +165,7 @@ export async function executeDaemonMachineReachabilityAction(options: MetadataRo
       let admittedAdminPolicy: Promise<MachineAdminAccessV1> | undefined;
       const custody = createProjectNativeInvocationCustody({ signal });
       try {
-      const deps = { target, port, context, runtimeRegistry: lease.registry, isCurrent,
+      const deps: MachineReachabilityHostDependencies = { target, port, context, runtimeRegistry: lease.registry, isCurrent,
         ...(homeRelay ? { homeRelay } : {}),
         admitTailnetMembershipReconnect: () => client.admitTailnetMembershipReconnect?.(ingress, signal),
         readPublishedReachability: () => client.getMachineReachabilitySnapshot?.(),

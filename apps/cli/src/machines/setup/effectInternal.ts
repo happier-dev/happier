@@ -146,7 +146,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
                     // Non-APT package probes can share repository locks or mutable caches.
                     // A bound manager may also resolve to one of those managers.
                     canOverlap: ({ recipe }) => ![...recipe.steps, ...(recipe.checks ?? [])].some(step =>
-                        (step.kind === 'package' || step.kind === 'packageHold') && step.manager !== 'apt'),
+                        step.kind === 'package' && step.manager !== 'apt'),
                 })) {
                 if (!plan) return refused('unavailable', 'invalid_request');
                 plans.push({ plan });

@@ -106,7 +106,7 @@ export async function rebuildManagedPresetAtFirstUse(params: FirstUsePreparation
         return ManagedMachinePresetGetResultV1Schema.parse(result);
     };
     const requesterHydrator = createManagedPresetHydrator({ ...input, credentials: requester.credentials,
-        token: requester.credentials.token, serverUrl: requester.serverHttpBaseUrl });
+        serverUrl: requester.serverHttpBaseUrl });
     const completedPreset = await readPreset();
     if (completedPreset.kind !== 'found') throw new ManagedMachineControllerError('credential_unavailable');
     await requesterHydrator.withPresetDefinition(completedPreset.preset, async completedContent => {

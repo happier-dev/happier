@@ -5,7 +5,7 @@ export { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMach
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 
 /** These acknowledgements cannot establish rollback; explicit refusals can. */
-export function isUncertainManagedControllerRequest(error: unknown): error is ManagedMachineControllerError {
+export function isUncertainManagedControllerRequest(error: unknown): boolean {
     if (!(error instanceof ManagedMachineControllerError)) return false;
     const details = error.details;
     return details?.kind === 'managedControllerRequest' && (details.category === 'transport' || details.category === 'schema'

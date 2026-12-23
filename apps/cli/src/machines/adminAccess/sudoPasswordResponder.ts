@@ -18,7 +18,7 @@ export function createSudoPasswordResponder(requestPassword: () => Promise<Buffe
             Promise<'denied' | 'administratorSudoFromDaemon' | 'administratorSudoToRoot' | undefined> {
             const administrator = line.includes('[happier-sudo-password:');
             const root = line.includes('[happier-sudo-root-password:');
-            if (!administrator && !root) return;
+            if (!administrator && !root) return undefined;
             const expected = root ? `[happier-sudo-root-password:${administratorUsername}]`
                 : `[happier-sudo-password:${administratorUsername}]`;
             // sudo-rs wraps the custom prompt in its PAM label; the custom
@@ -41,6 +41,7 @@ export function createSudoPasswordResponder(requestPassword: () => Promise<Buffe
             const submittedFrame = Buffer.from(password);
             try { await write(submittedFrame); }
             finally { submittedFrame.fill(0); }
+            return undefined;
         },
     };
 }

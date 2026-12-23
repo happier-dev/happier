@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { connect } from 'node:tls';
+import { connect, type ConnectionOptions } from 'node:tls';
 import type { NativeCaddyPublishedEndpoint } from '@happier-dev/cli-common/machineSetup';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readTlsLeafFacts } from '../../utils/readTlsLeafFacts';
@@ -37,7 +37,11 @@ function readCurrentTlsLeaf(hostname: string, endpoint: NativeCaddyPublishedEndp
     return new Promise(resolve => {
         // This address comes from the already inspected installed listener.
         // Normal certificate chain and SNI validation apply to the saved Domain.
-        const socket = connect({ host, port: hostPort, servername: hostname, signal, rejectUnauthorized: true });
+        // Node forwards the connection options, including the signal, to the underlying socket.
+        const options: ConnectionOptions & { signal: AbortSignal } = {
+            host, port: hostPort, servername: hostname, signal, rejectUnauthorized: true,
+        };
+        const socket = connect(options);
         socket.once('error', () => resolve(null));
         socket.once('close', () => resolve(null));
         socket.once('secureConnect', () => {

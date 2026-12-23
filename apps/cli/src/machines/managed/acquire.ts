@@ -248,10 +248,10 @@ async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
     if (!matchesRevision) throw new ManagedMachineControllerError('request_conflict');
     const heldOpen = preparation ? (content: Parameters<ManagedPresetDefinitionOpener>[0]) =>
         preparation.open(content, admission.presetContent.recipients) : undefined;
-    const opened = await params.hydrator.openSnapshot(params.admission.machine, params.admission.presetContent, params.signal, heldOpen);
+    const opened = await params.hydrator.openSnapshot(admission.machine, admission.presetContent, params.signal, heldOpen);
     if (!opened.launch) throw new ManagedMachineControllerError('credential_unavailable');
     const provisioner = params.preparation?.provisioner ?? await qualifyManagedPresetAcquire(params.input, { launch: opened.launch });
-    return await params.hydrator.prepareAdmissionAcquire(params.admission.machine, params.admission.presetContentOverride,
+    return await params.hydrator.prepareAdmissionAcquire(admission.machine, admission.presetContentOverride,
         provisioner, params.signal, heldOpen);
 }
 
@@ -1086,7 +1086,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             retainTargetHolderPlacement(holderPlacements, request.managedId, holderScope, verifiedHolder, lifetime);
         }
         const repositoryCacheRoot = readManagedRepositoryCacheRoot(input, current, request.requesterAccountId, placed.platform.home, repositoryCacheSafe);
-        return Object.freeze({
+        return Object.freeze<Omit<ManagedSessionTarget, 'holderPath' | 'helperPath' | 'socketDirectory'> &
+            Pick<typeof placed, 'holderPath' | 'helperPath' | 'socketDirectory'>>({
             id: `managed:${current.id}`, holderPath: placed.holderPath, helperPath: placed.helperPath, socketDirectory: placed.socketDirectory,
             platform: placed.platform, home: placed.platform.home, lifetime, transportKind,
             ...(repositoryCacheRoot ? { repositoryCacheRoot } : {}),
@@ -1737,7 +1738,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         originalActionEnvelope: context.originalActionEnvelope, preparedAttachment,
                     }), ManagedAdmissionOutputV1Schema);
                     client.assertConnection(admitted.machine);
-                    const home = admitted.machine.workspaceAttachment?.home ?? preparedAttachment.home;
+                    const home = admitted.machine.workspaceAttachment?.home;
                     const accepted: ManagedAcceptedV1 = {
                         managedId: admitted.machine.id,
                         operation: operationReceipt,
