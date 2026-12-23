@@ -15,7 +15,7 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
-import { readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
+import { readTeamArtifactCustodyLossInTx, readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
 import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Tx } from "@/storage/inTx";
@@ -534,7 +534,7 @@ export async function listTeamMembersForActorInTx(
 
 export async function getTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
+    input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; includeOffboardingImpact?: true; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
     const visible = await resolveTeamViewerContextInTx(tx, input);
     if (!visible.ok) return visible;
@@ -549,7 +549,9 @@ export async function getTeamMemberForActorInTx(
         membershipId: input.membershipId,
         supporterEnabled: input.supporterEnabled,
     });
-    return member ? { ok: true, value: member } : denied("membership_not_found");
+    if (!member) return denied("membership_not_found");
+    return { ok: true, value: input.includeOffboardingImpact && authorized.value.teamCapabilities.manageMembers
+        ? { ...member, teamArtifactCustodyLoss: await readTeamArtifactCustodyLossInTx(tx, { teamId: input.teamId, accountId: member.accountId }) } : member };
 }
 
 /**
@@ -687,9 +689,9 @@ export async function setTeamMemberRoleForActorInTx(
     }
 
     if (target.role !== input.role) {
-        const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+        const custodyRefusal = target.accountId === context.actorAccountId ? await readTeamArtifactCustodyRefusalInTx(tx, {
             teamId: input.teamId, accountId: target.accountId, nextRole: input.role,
-        });
+        }) : null;
         if (custodyRefusal) return handoffRequired(custodyRefusal);
         if (target.role === TeamRole.guest && target.status === TeamMembershipStatus.active
             && isSeatedTeamRole(input.role)
@@ -809,9 +811,9 @@ async function setTeamMemberStatusForActorInTx(
             return denied("team_owner_transfer_required");
         }
         if (input.status === TeamMembershipStatus.suspended) {
-            const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+            const custodyRefusal = target.accountId === context.actorAccountId ? await readTeamArtifactCustodyRefusalInTx(tx, {
                 teamId: input.teamId, accountId: target.accountId,
-            });
+            }) : null;
             if (custodyRefusal) return handoffRequired(custodyRefusal);
         }
         await setTeamMembershipStatusInTx(tx, {
@@ -903,9 +905,10 @@ export async function removeTeamMemberForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
     if (!selfRemoval && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) return denied("team_owner_transfer_required");
-    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+    // Someone's own step waits for a key handoff. A manager's step always proceeds: the items stay locked until the person is back.
+    const custodyRefusal = selfRemoval ? await readTeamArtifactCustodyRefusalInTx(tx, {
         teamId: input.teamId, accountId: target.accountId,
-    });
+    }) : null;
     if (custodyRefusal) return handoffRequired(custodyRefusal);
 
     await withTeamSessionAccessEffectsInTx(tx, {

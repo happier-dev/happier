@@ -1,3 +1,4 @@
+import { TeamArtifactCustodyLossV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -196,6 +197,8 @@ export const TeamMembershipV1Schema = lazyZodSchema(() => z.strictObject({
   management: TeamMembershipManagementV1Schema,
   capabilities: TeamMembershipCapabilitiesV1Schema,
   joinedAt: z.number().check(z.int(), z.minimum(0)),
+  /** Returned when a member manager asks what ending this member's management would lock. */
+  teamArtifactCustodyLoss: z.optional(z.array(TeamArtifactCustodyLossV1Schema)),
 }));
 export type TeamMembershipV1 = z.infer<typeof TeamMembershipV1Schema>;
 
@@ -253,6 +256,12 @@ export const TeamMemberRefInputV1Schema = lazyZodSchema(() => z.strictObject({
   membershipId: TeamMembershipIdSchema,
 }));
 export type TeamMemberRefInputV1 = z.infer<typeof TeamMemberRefInputV1Schema>;
+
+export const TeamMemberGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamMemberRefInputV1Schema.shape,
+  includeOffboardingImpact: z.optional(z.literal(true)),
+}));
+export type TeamMemberGetInputV1 = z.infer<typeof TeamMemberGetInputV1Schema>;
 
 /**
  * `teams.members.role.set`. Owner is admissible here and only here; the server

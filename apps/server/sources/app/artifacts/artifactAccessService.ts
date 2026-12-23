@@ -2064,7 +2064,9 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
     const previousAudience = await resolveArtifactAudienceInTx(tx, input.artifactId);
     const deleted = await tx.artifactGrant.deleteMany({ where });
     const audience = await resolveArtifactAudienceInTx(tx, input.artifactId);
-    await tx.artifactKeyEnvelope.deleteMany({ where: { artifactId: input.artifactId, recipientAccountId: { notIn: audience } } });
+    // Only this change's own losses: someone who left the Team earlier may hold the item's last key.
+    await tx.artifactKeyEnvelope.deleteMany({ where: { artifactId: input.artifactId,
+        recipientAccountId: { in: previousAudience.filter(accountId => !audience.includes(accountId)) } } });
     if (deleted.count > 0) {
         afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: input.artifactId }));
         const recipients = await markAccountsChanged(tx, { accountIds: previousAudience, kind: "artifact", entityId: input.artifactId });

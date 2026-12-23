@@ -4,7 +4,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
-import { TeamArtifactCustodyReviewV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { hasTeamArtifactCustodyReviewV1, TeamArtifactCustodyReviewV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { describeTeamItemsLockedAfter } from './teamArtifactCustodyText';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalReviewV1Schema, deploymentRevisionShortLabelV1, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -109,8 +109,8 @@ export async function presentCliActionApproval(
   options: CliActionApprovalPresenterOptions,
   ...[artifactId, signal, decide, readPreview]: Parameters<CliApprovalRequestedHandler>
 ): Promise<Awaited<ReturnType<CliApprovalRequestedHandler>>> {
-  const preview = options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 || options.actionId === 'home.accounts.disable'
-    || options.actionId === 'teams.directory.sources.remove' ? await readPreview?.() : null;
+  const preview = options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 || hasTeamArtifactCustodyReviewV1(options.actionId)
+    ? await readPreview?.() : null;
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,

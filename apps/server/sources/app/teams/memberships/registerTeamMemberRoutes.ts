@@ -7,6 +7,7 @@ import {
     TeamMemberMutationResultV1Schema,
     TeamMemberGroupsListInputV1Schema,
     TeamMemberManagementSetInputV1Schema,
+    TeamMemberGetInputV1Schema,
     TeamMemberRefInputV1Schema,
     TeamMemberRemoveResultV1Schema,
     TeamMemberRoleSetInputV1Schema,
@@ -134,7 +135,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
     teamsApp.post(homeDomainActionPathForMethod("teams.members.get", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        schema: { body: TeamMemberRefInputV1Schema, response: { 200: TeamMembershipV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamMemberGetInputV1Schema, response: { 200: TeamMembershipV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
         // this the framework's own validation body would be serialized against the
@@ -147,6 +148,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             authentication: readTeamOperationAuthenticationFromRequest(request),
             supporterEnabled,
             membershipId: request.body.membershipId,
+            includeOffboardingImpact: request.body.includeOffboardingImpact,
         }));
         if (!result.ok) return fail(reply, result.error);
         return reply.send(result.value);

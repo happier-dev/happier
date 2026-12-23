@@ -212,7 +212,8 @@ describe('CLI Action approval presenter', () => {
     expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
   });
 
-  it('prints the encrypted Team items that lock before a CLI approval disables their keyholder', async () => {
+  it.each(['home.accounts.disable', 'teams.directory.sources.remove', 'teams.members.remove', 'teams.members.suspend', 'teams.members.role.set'] as const)(
+    'prints the encrypted Team items that lock before a CLI approval of %s', async actionId => {
     const logs: string[] = [];
     vi.spyOn(console, 'error').mockImplementation(message => { logs.push(String(message)); });
     const decide = vi.fn(async () => {
@@ -220,7 +221,7 @@ describe('CLI Action approval presenter', () => {
       expect(logs).toContain('  item artifact-1');
       return { ok: true as const, result: {} };
     });
-    const present = createCliActionApprovalPresenter({ actionId: 'home.accounts.disable', json: false,
+    const present = createCliActionApprovalPresenter({ actionId, json: false,
       envelopeKind: 'actions_invoke', approve: true });
     await expect(present('disable', new AbortController().signal, decide, async () => ({ teamArtifactCustody: {
       status: 'known', items: [{ artifactId: 'artifact-1', teamId: 'team-1', kind: null }], teamNames: { 'team-1': 'Studio' } },

@@ -35,6 +35,10 @@ export function readArtifactKeyHandoffItemsV1(code: unknown, body: unknown): rea
   return ArtifactKeyHandoffItemsV1Schema.safeParse(nested && typeof nested === 'object' ? Reflect.get(nested, 'items') : Reflect.get(body, 'items')).data ?? [];
 }
 
+/** Whether approving this Action may first need to name Team items it would lock. */
+export const hasTeamArtifactCustodyReviewV1 = (actionId: string): boolean => ['home.accounts.disable',
+  'teams.directory.sources.remove', 'teams.members.remove', 'teams.members.suspend', 'teams.members.role.set'].includes(actionId);
+
 /** What a person reads before offboarding someone who holds the last managing keys. */
 export const TeamArtifactCustodyReviewV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('known'), items: ArtifactKeyHandoffItemsV1Schema, teamNames: z.record(z.string(), z.string()) }),

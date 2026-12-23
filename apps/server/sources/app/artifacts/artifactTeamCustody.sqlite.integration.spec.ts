@@ -12,6 +12,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { removeArtifactAccessGrantInTx } from './artifactAccessService';
 import { createArtifact } from './artifactWriteService';
 
 describe('last managing keyholder of encrypted Team items', () => {
@@ -51,15 +52,13 @@ describe('last managing keyholder of encrypted Team items', () => {
             readMembership: () => db.teamMembership.findUnique({ where: { id: membership.id }, select: { role: true, status: true } }) };
     }
 
-    it('names the items a refused leave, removal, suspension or demotion would strand', async () => {
+    it('names the items a person’s own refused step would strand', async () => {
         const team = await soleKeyholderTeam();
         const target = { v: 1, teamId: team.teamId, membershipId: team.membershipId };
         for (const [path, actor, payload] of [
             ['leave', team.admin.id, { v: 1, teamId: team.teamId }],
             ['role/set', team.admin.id, { ...target, role: 'member' }],
-            ['remove', team.owner.id, target],
-            ['suspend', team.owner.id, target],
-            ['role/set', team.owner.id, { ...target, role: 'member' }],
+            ['remove', team.admin.id, target],
         ] as const) {
             const response = await post(path, actor, payload);
             expect([path, response.statusCode]).toEqual([path, 409]);
@@ -67,5 +66,21 @@ describe('last managing keyholder of encrypted Team items', () => {
                 details: { items: [{ artifactId: team.artifactId, teamId: team.teamId, kind: null }] } });
         }
         expect(await team.readMembership()).toEqual({ role: 'admin', status: 'active' });
+    });
+
+    it.each([
+        ['remove', {}, null], ['suspend', {}, { role: 'admin', status: 'suspended' }], ['role/set', { role: 'member' }, { role: 'member', status: 'active' }],
+    ] as const)('tells an owner what %s locks, then lets it proceed', async (path, extra, after) => {
+        const team = await soleKeyholderTeam();
+        const target = { v: 1, teamId: team.teamId, membershipId: team.membershipId };
+        const items = [{ artifactId: team.artifactId, teamId: team.teamId, kind: null }];
+        const read = (actor: string) => post('get', actor, { ...target, includeOffboardingImpact: true });
+        expect((await read(team.owner.id)).json()).toMatchObject({ teamArtifactCustodyLoss: items });
+        expect((await post(path, team.owner.id, { ...target, ...extra })).statusCode).toBe(200);
+        expect(await team.readMembership()).toEqual(after);
+        // Nothing is deleted, not even when a manager stops sharing it later: the item waits for its keyholder.
+        const access = { actorAccountId: team.owner.id, artifactId: team.artifactId, authentication: createPresentUserSessionAccessAuthentication() };
+        expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, { ...access, principal: { kind: 'account', accountId: randomUUID() } }))).toMatchObject({ ok: true });
+        expect(await db.artifactKeyEnvelope.count({ where: { artifactId: team.artifactId, recipientAccountId: team.admin.id } })).toBe(1);
     });
 });
