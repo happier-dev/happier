@@ -1,17 +1,17 @@
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
-import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type FailureReason = 'authentication_required' | 'usage_limit' | 'plan' | 'capacity';
 type Classification = Pick<AgentConnectedAccountRuntimeFailureClassificationV1, 'kind' | 'limitCategory' | 'quotaScope'>;
 
-/** An https page on google.com or a google.com subdomain, without userinfo or port; anything else is `null`. */
+/** Allow HTTPS links to Google Accounts, the host used by agy's verification URL. */
 function readGoogleAccountLink(value: unknown): string | null {
   const raw = typeof value === 'string' ? value.trim() : '';
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
   const host = url.hostname.toLowerCase();
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-  return host === 'google.com' || host.endsWith('.google.com') ? url.toString() : null;
+  return host === 'accounts.google.com' ? url.toString() : null;
 }
 
 /** ErrorInfo `validation_url`, from the recorded JSON body (a JSON string literal) or Go-map details. */
@@ -181,8 +181,19 @@ export function projectAntigravityNativeFailure(input: Readonly<{
     return { ...diagnostic, details: { ...details, ...(!failure.recorded ? { usageLimitEvidence: 'terminal_text' } : {}) } };
   }
   return { code: 'acp_turn_failed', severity: 'error' as const, message: failure.message, details: {
-    antigravityFailure: failure.id,
-    ...(link ? { antigravityFailureLink: link } : {}),
+    v: 1,
+    source: limitCategory === 'auth_invalid' ? 'auth_error' : 'agent_status_error',
+    usageLimit: {
+      v: 1,
+      limitCategory,
+      quotaScope,
+      resetAtMs: null,
+      retryAfterMs: null,
+      recoverability: 'manual',
+      ...(link ? { action: { kind: 'open_url', url: link,
+        ...(limitCategory === 'validation_failed' ? { labelKey: SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount } : {}),
+      } } : {}),
+    },
     failureCause: { phase: 'turn' as const, failureReason: failure.failureReason, providerErrorMessage: failure.message },
   } };
 }
@@ -204,7 +215,8 @@ export function projectAntigravityMissingSession(evidence: Readonly<{ code: numb
 /** A projected verification failure that carried no link: the user is told where to verify instead. */
 export function isUnlinkedAntigravityVerificationFailure(diagnostic: Readonly<{ details?: unknown }> | null): boolean {
   const details = readRecord(diagnostic?.details);
-  return details?.antigravityFailure === 'verification_required' && typeof details.antigravityFailureLink !== 'string';
+  const issue = readRecord(details?.usageLimit);
+  return issue?.limitCategory === 'validation_failed' && !issue.action;
 }
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {

@@ -722,12 +722,12 @@ export function classifyPrimarySessionRuntimeIssue(
     ? refineProviderFailureSource(input, input.fallbackSource ?? causeSourceMap[input.cause])
     : causeSourceMap[input.cause ?? 'unknown'] ?? 'unknown';
   const occurredAt = normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
-  const declaredUsageLimit = source === 'usage_limit'
+  const declaredUsageLimit = declaredSource || source === 'usage_limit'
     ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
     : null;
-  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit) ?? (source === 'usage_limit'
-    ? declaredUsageLimit ?? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt)
-    : null);
+  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit)
+    ?? declaredUsageLimit
+    ?? (source === 'usage_limit' ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt) : null);
   const temporaryThrottle = source === 'agent_status_error'
     ? buildTemporaryThrottleDetails(input.error)
     : null;

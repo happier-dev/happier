@@ -190,17 +190,20 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
       const definition = launch.options.definition;
       // A connected Google account whose verification failure carried no link is told where to verify;
       // Happier never asks Google for the link.
+      const reportUnlinkedVerification = <Diagnostic extends Readonly<{ details?: unknown }>>(diagnostic: Diagnostic | null) => {
+        if (isUnlinkedAntigravityVerificationFailure(diagnostic)) {
+          void context.session.services.transcripts.publishSessionEvent({ type: 'message', message: ANTIGRAVITY_VERIFICATION_NOTICE })
+            .catch(() => { context.services.logger.warn('[antigravity] Verification notice not shown'); });
+        }
+        return diagnostic;
+      };
       const sessionUpdates = launch.connected && launch.authenticationMethodId === null && definition?.sessionUpdates ? {
         ...definition.sessionUpdates,
-        projectOutputDiagnostic(text: string, turn?: Readonly<{ providerSessionId: string | null; turnText?: string }>) {
-          const diagnostic = definition.sessionUpdates?.projectOutputDiagnostic?.(text, turn) ?? null;
-          if (isUnlinkedAntigravityVerificationFailure(diagnostic)) {
-            void context.session.services.transcripts.publishSessionEvent({ type: 'message', message: ANTIGRAVITY_VERIFICATION_NOTICE })
-              .catch(() => { context.services.logger.warn('[antigravity] Verification notice not shown'); });
-          }
-          return diagnostic;
-        },
-      } : definition?.sessionUpdates;
+        projectOutputDiagnostic: (text, turn) =>
+          reportUnlinkedVerification(definition.sessionUpdates?.projectOutputDiagnostic?.(text, turn) ?? null),
+        projectTerminalEvidence: (evidence, turn) =>
+          reportUnlinkedVerification(definition.sessionUpdates?.projectTerminalEvidence?.(evidence, turn) ?? null),
+      } satisfies NonNullable<typeof definition.sessionUpdates> : definition?.sessionUpdates;
       // One owner of this session's subagent state: the transport keeps a launch open, the continuation closes it.
       const subagents = createAntigravitySubagentWork();
       return await context.protocols.acp.open({ ...request, launchEnvironment: launch.launchEnvironment }, {

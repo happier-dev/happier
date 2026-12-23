@@ -86,13 +86,37 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (params.sessionId !== sessionId) throw Error('Wrong prompt identity');
     const text = params.prompt.filter(block => block.type === 'text').map(block => block.text).join('\n').trim().split('\n').at(-1);
     record({ account, sessionId, text });
+    const conversation = new DatabaseSync(dbPath);
+    conversation.prepare('INSERT INTO steps (step_type, step_payload) VALUES (?, ?)').run(14, text);
+    conversation.close();
     if (text === 'plain 429') {
       update('\n⚠ agent executor error: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []\n');
+      result = { stopReason: 'end_turn' };
+    } else if (text === 'Verification warning' || text === 'Foreign verification URL') {
+      const url = text === 'Verification warning' ? 'https://accounts.google.com/signin/continue?plt=printed' : 'https://accounts.google.com.example.org/signin';
+      update('\n⚠ Verification required. Please complete verification in your browser to continue. ' + url + '\n');
+      result = { stopReason: 'end_turn' };
+    } else if (text === 'Recorded verification') {
+      const db = new DatabaseSync(dbPath);
+      db.prepare('INSERT INTO steps (step_type, step_payload) VALUES (?, ?)').run(17, JSON.stringify({
+        error: { code: 403, status: 'PERMISSION_DENIED', details: [{
+          '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'VALIDATION_REQUIRED',
+          metadata: { validation_url: 'https://accounts.google.com/signin/continue?plt=recorded' },
+        }] },
+      }));
+      db.close();
+      result = { stopReason: 'refusal' };
+    } else if (text === 'Disabled account' || text === 'Invalid credentials' || text === 'Missing prepaid balance') {
+      const errors = {
+        'Disabled account': 'Your account is blocked due to a Terms of Service violation.',
+        'Invalid credentials': 'Sign-in update needed to continue.',
+        'Missing prepaid balance': "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+      };
+      update('\n⚠ ' + errors[text] + '\n');
       result = { stopReason: 'end_turn' };
     } else if (text === 'Exhaust primary') {
       if (account !== 'primary') throw Error('Quota belongs to the primary account');
       const db = new DatabaseSync(dbPath);
-      db.prepare('INSERT INTO steps (step_type, step_payload) VALUES (?, ?)').run(14, text);
       db.prepare('INSERT INTO steps (step_type, step_payload) VALUES (?, ?)').run(17, JSON.stringify({
         error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{
           '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'QUOTA_EXHAUSTED', metadata: { quotaResetDelay: '4m42.5s' },
@@ -270,7 +294,22 @@ it.each(['session', 'run'] as const)('uses the backup Antigravity account in the
         await expect.poll(() => primary.mutations.mock.calls.filter(([mutation]) => mutation.action === 'fail').length).toBe(1);
         expect(commits).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
-        primary.send('Exhaust primary', 2);
+        const refusals = [
+          ['Verification warning', 'authentication_required', 'validation_failed', 'https://accounts.google.com/signin/continue?plt=printed'],
+          ['Recorded verification', 'authentication_required', 'validation_failed', 'https://accounts.google.com/signin/continue?plt=recorded'],
+          ['Foreign verification URL', 'authentication_required', 'validation_failed', undefined],
+          ['Disabled account', 'authentication_required', 'disabled', undefined],
+          ['Invalid credentials', 'authentication_required', 'auth_invalid', undefined],
+          ['Missing prepaid balance', 'plan', 'plan_invalid', undefined],
+        ] as const;
+        for (const [index, [prompt, reason, category, url]] of refusals.entries()) {
+          primary.send(prompt, index + 2);
+          const failures = () => primary.mutations.mock.calls.flatMap(([mutation]) => mutation.action === 'fail' ? [mutation.issue] : []);
+          await expect.poll(() => failures().length).toBe(index + 2);
+          expect(failures().at(-1)).toMatchObject({ failureCause: { failureReason: reason }, usageLimit: { limitCategory: category } });
+          expect(failures().at(-1)?.usageLimit?.action).toEqual(url ? { kind: 'open_url', labelKey: 'verify_account', url } : undefined);
+        }
+        primary.send('Exhaust primary', refusals.length + 2);
         await expect.poll(() => commits).toEqual(['backup']);
         await primary.close();
         dispose = undefined;
@@ -283,7 +322,8 @@ it.each(['session', 'run'] as const)('uses the backup Antigravity account in the
       const records = (await readFile(wire, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
         .filter(row => !(row.resume && row.account === 'primary'));
       expect(records).toEqual([
-        ...(scope === 'session' ? [{ account: 'primary', sessionId: nativeSession, text: 'plain 429' }] : []),
+        ...(scope === 'session' ? ['plain 429', 'Verification warning', 'Recorded verification', 'Foreign verification URL',
+          'Disabled account', 'Invalid credentials', 'Missing prepaid balance'].map(text => ({ account: 'primary', sessionId: nativeSession, text })) : []),
         { account: 'primary', sessionId: nativeSession, text: 'Exhaust primary' },
         { resume: nativeSession, account: 'backup' },
         { account: 'backup', sessionId: nativeSession, text: scope === 'session' ? 'Next message' : 'Continue where you left off' },

@@ -255,15 +255,15 @@ it('retains the verification link agy prints', async () => {
   const link = 'https://accounts.google.com/signin/continue?sarp=1&plt=abc';
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
     `\n⚠ Verification required. Please complete verification in your browser to continue. ${link}\n`);
-  expect(diagnostic).toMatchObject({ details: { antigravityFailure: 'verification_required', antigravityFailureLink: link } });
+  expect(diagnostic).toMatchObject({ details: { usageLimit: { limitCategory: 'validation_failed', action: { kind: 'open_url', labelKey: 'verify_account', url: link } } } });
 });
 
 it('offers only a Google account link agy prints as an action, since model output can imitate the failure line', async () => {
   const [{ options }] = await openAll({}) as [Opened];
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
     '\n⚠ Verify your account to continue. https://accounts.google.com.example.net/verify?x=1\n');
-  expect(diagnostic).toMatchObject({ details: { antigravityFailure: 'verification_required' } });
-  expect(diagnostic?.details).not.toHaveProperty('antigravityFailureLink');
+  expect(diagnostic).toMatchObject({ details: { usageLimit: { limitCategory: 'validation_failed' } } });
+  expect(diagnostic?.details).not.toHaveProperty('usageLimit.action');
 });
 
 it('fails the turn as an unclassified provider error for any other terminal failure record', async () => {
@@ -362,12 +362,12 @@ it('offers the verification link agy recorded with the failed turn, and ignores 
   await withConversationStore([[14, 'user input'], [ERROR_STEP, RECORDED_VERIFICATION_ERROR]], async (geminiHome) => {
     const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
     expect(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Verification required\n', { providerSessionId: 'native-session' }))
-      .toMatchObject({ details: { antigravityFailureLink: RECORDED_VERIFY_URL } });
+      .toMatchObject({ details: { usageLimit: { action: { kind: 'open_url', labelKey: 'verify_account', url: RECORDED_VERIFY_URL } } } });
   });
   await withConversationStore([[ERROR_STEP, RECORDED_VERIFICATION_ERROR], [14, 'user input'], [15, 'answer']], async (geminiHome) => {
     const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
     const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', { providerSessionId: 'native-session' });
-    expect(diagnostic?.details).not.toHaveProperty('antigravityFailureLink');
+    expect(diagnostic?.details).not.toHaveProperty('usageLimit.action');
   });
 });
 

@@ -7,6 +7,14 @@ import {
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+// Native issue actions are published to Session viewers. Carry an explicit HTTPS
+// destination, without URL credentials, and keep recovery authority separate.
+function readPublicIssueLink(action: NonNullable<SessionRuntimeIssueV1['usageLimit']>['action']) {
+    if (action?.kind !== 'open_url' || !URL.canParse(action.url)) return undefined;
+    const url = new URL(action.url);
+    return url.protocol === 'https:' && !url.username && !url.password ? action : undefined;
+}
+
 type PublicAuthClassificationProjector = (value: unknown) => JsonValue | null;
 
 type NativeAgentRuntimeDiagnostic = Extract<
@@ -24,6 +32,7 @@ function projectPublicNativeAgentRuntimeDiagnostic(
     const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(details?.failureCause);
     const publicClassification = source ? projectPublicAuthClassification?.(details?.runtimeAuthClassification) : undefined;
     const measuredQuota = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details?.usageLimit).data;
+    const action = readPublicIssueLink(measuredQuota?.action);
     return {
         code: diagnostic.code,
         severity: diagnostic.severity,
@@ -34,14 +43,15 @@ function projectPublicNativeAgentRuntimeDiagnostic(
             ...(source ? { source } : {}),
             ...(failureCause.success ? { failureCause: failureCause.data } : {}),
             ...(publicClassification ? { runtimeAuthClassification: publicClassification } : {}),
-            // The Session turn owner gets the Agent's measurements. Account identity and
-            // recovery action continue to come from the sanitized auth classification.
+            // The Agent supplies measurements and the public issue link. Account
+            // identity and recovery decisions come from the auth classification.
             ...(measuredQuota ? { usageLimit: {
                 v: measuredQuota.v,
                 resetAtMs: measuredQuota.resetAtMs,
                 retryAfterMs: measuredQuota.retryAfterMs,
                 quotaScope: measuredQuota.quotaScope,
                 recoverability: 'wait',
+                ...(action ? { action } : {}),
                 ...(measuredQuota.providerLimitId === undefined ? {} : { providerLimitId: measuredQuota.providerLimitId }),
                 ...(measuredQuota.limitCategory === undefined ? {} : { limitCategory: measuredQuota.limitCategory }),
                 ...(measuredQuota.connectedService ? { connectedService: {
