@@ -40,6 +40,8 @@ const definition = (event: string): PluginCheckpointedEventSourceDefinitionV1 =>
     sourceInstanceId: `deployment:${event}`, sourceContractVersion: 1, sourceConfig: config,
     observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization }, filter: null, maximumObservationAgeMs: null,
 });
+// Only a receipt a computer accepted is observed at its provider.
+const acceptedExecution = { v: 1 as const, controller: { machineId: 'controller', installationId: 'installation' } };
 function fixture(event: string | readonly string[] = 'deployment-failed', pageSize?: number, nativeCompletion = false) {
     let currentDefinitions = typeof event === 'string' ? [definition(event)] : event.map(definition);
     const failed = createDeploymentReceiptHeaderV1({ id: 'failed', environmentId: 'env', state: 'failed',
@@ -48,6 +50,12 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
     const rows = [failed, rollback, { ...failed, id: 'running', state: 'running' as const, settledAtMs: undefined }];
     let safe = true;
     let domainState: 'pending' | 'active' | 'absent' | 'unavailable' = 'absent';
+    // Home metadata only: the serving link and the Domains attached to it.
+    const previewChild = { purpose: 'preview', previewTemplateEnvironmentId: 'template', runtimeTargetLinkId: rows[0].targetLinkId };
+    const previewLink = () => ({ id: rows[0].targetLinkId, environmentId: 'env', role: 'runtime', targetKind: 'ownServer',
+        source: { kind: 'host', id: 'own-server' }, activeDeploymentId: rows[0].id });
+    const previewDomains = () => domainState === 'absent' ? [] : [{ id: 'domain', environmentId: 'env', revision: 1,
+        targetLinkId: rows[0].targetLinkId, state: domainState }];
     const reads: string[] = [];
     const admissions: ReturnType<typeof AutomationEventAdmitInputV1Schema.parse>[] = [];
     const listeners = new Map<string, Set<(event: { payload: JsonValue }) => void | Promise<void>>>();
@@ -72,20 +80,17 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
         }
         if (id === 'deployments.receipts.get') {
             const deployment = rows.find(row => row.id === input.deploymentId && row.environmentId === input.environmentId);
-            if (!deployment || input.projection === 'previewStatus' && domainState === 'unavailable') {
-                return { ok: false, error: 'deployment_unavailable' };
-            }
+            if (!deployment) return { ok: false, error: 'deployment_unavailable' };
             return { ok: true, deployment,
-                failureSummary: deployment.state === 'failed' ? { code: 'build_failed', phase: 'build' } : null,
-                ...(input.projection === 'previewStatus' ? { previewStatus: {
-                    targetUrl: domainState === 'active' ? 'https://preview.example.test/' : null,
-                    ...(domainState === 'absent' ? { domainless: true } : {}),
-                } } : {}) };
+                failureSummary: deployment.state === 'failed' ? { code: 'build_failed', phase: 'build' } : null };
         }
+        if (id === 'deployments.domains.list' && domainState === 'unavailable') return { ok: false, error: 'deployment_unavailable' };
+        if (id === 'deployments.domains.list') return { ok: true, domains: previewDomains(), nextCursor: null };
         if (id === 'deployments.environments.get') return { ok: true, environment: { id: input.environmentId, revision: 1, projectSourceId: 'source',
-            ...(input.environmentId === 'env' ? { purpose: 'preview', previewTemplateEnvironmentId: 'template' } : { purpose: 'standard' }) } };
+            ...(input.environmentId === 'env' ? previewChild : { purpose: 'standard' }) }, targetLinks: [previewLink()] };
         if (id === 'deployments.environments.list') return { ok: true,
-            items: [{ id: 'env', revision: 1, purpose: 'preview', previewTemplateEnvironmentId: 'template', projectSourceId: 'source' }], nextCursor: null };
+            items: [{ id: 'env', revision: 1, ...previewChild, projectSourceId: 'source' }], currentDeployments: rows.slice(0, 1),
+            runtimeTargetLinks: [previewLink()], liveAddressDomains: previewDomains(), nextCursor: null };
         throw new Error(`Unexpected Action ${id}`);
     });
     // Host Actions and authenticated Event delivery are genuine plugin boundaries.
@@ -250,7 +255,7 @@ describe('deployment receipt Events through canonical admission', () => {
         const f = fixture(['deployment-failed', 'deployment-succeeded']);
         const serverId = 'home';
         const pending = createDeploymentReceiptHeaderV1({ id: 'withdrawn-deploy', environmentId: 'env', targetLinkId: 'target-link-1',
-            state: 'running', revision: 1, requestedAtMs: 1, startedAtMs: 2, settledAtMs: undefined });
+            state: 'running', revision: 1, requestedAtMs: 1, startedAtMs: 2, settledAtMs: undefined, acceptedExecution });
         f.rows.splice(0, f.rows.length, pending);
         const credentialPrincipal = { kind: 'account' as const, accountId: 'owner',
             purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'observe' }, purpose: 'deploy.manage' },
@@ -432,7 +437,7 @@ describe('deployment receipt Events through canonical admission', () => {
         const controller = { machineId: 'controller', installationId: 'installation' };
         const running = createDeploymentReceiptHeaderV1({ id: 'interrupted', environmentId: 'env', revision: 2,
             state: 'running', requestedAtMs: 1, startedAtMs: 2, settledAtMs: undefined,
-            acceptedExecution: { v: 1, controller } });
+            acceptedExecution });
         f.rows.splice(0, f.rows.length, running);
         await f.cycle();
         expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, operation: 'deploy', requestKey: 'new',
@@ -490,8 +495,7 @@ describe('deployment receipt Events through canonical admission', () => {
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(0);
         expect(f.execute.mock.calls.find(([id]) => id === 'deployments.environments.list')?.[1]).toMatchObject({
             previewTemplateEnvironmentId: 'template', projectSourceId: 'source', includeDeleted: true });
-        expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.list').map(([, input]) => input))
-            .toEqual([{ serverId: 'home', environmentId: 'env', limit: 1 }]);
+        expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.list')).toHaveLength(0);
     });
     it('reprojects the current receipt after a later serving Environment change without polling', async () => {
         const f = fixture('deployment-receipt-changed', 10);
@@ -509,7 +513,7 @@ describe('deployment receipt Events through canonical admission', () => {
         expect(f.admissions[1]!.occurrenceId).not.toBe(f.admissions[0]!.occurrenceId);
         await f.deploymentChanged(); await f.cycle();
         expect(f.admissions[2]!.occurrenceId).toBe(f.admissions[1]!.occurrenceId);
-        expect(f.execute.mock.calls.filter(([id, input]) => id === 'deployments.receipts.get' && input.projection === 'previewStatus')).toHaveLength(3);
+        expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.domains.list')).toHaveLength(2);
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.domains.get')).toHaveLength(0);
         f.execute.mockClear(); await f.cycle();
         expect(f.execute.mock.calls.filter(([id]) => id === 'deployments.domains.list' || id === 'deployments.receipts.list')).toHaveLength(0);
@@ -589,7 +593,7 @@ describe('deployment receipt Events through canonical admission', () => {
     });
     it('retries a typed Home transition conflict at the same receipt revision', async () => {
         const f = fixture(['deployment-failed', 'deployment-succeeded']);
-        const pending = createDeploymentReceiptHeaderV1({ ...f.rows[0], state: 'running', settledAtMs: undefined });
+        const pending = createDeploymentReceiptHeaderV1({ ...f.rows[0], state: 'running', settledAtMs: undefined, acceptedExecution });
         f.rows.splice(0, f.rows.length, pending);
         const credentialPrincipal = { kind: 'account', accountId: 'owner',
             purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'observe' }, purpose: 'deploy.manage' },
@@ -621,7 +625,7 @@ describe('deployment receipt Events through canonical admission', () => {
             const periodMs = 1000;
             let now = 10;
             const f = fixture(['deployment-failed', 'deployment-succeeded']);
-            const pending = createDeploymentReceiptHeaderV1({ ...f.rows[0], state: 'queued', settledAtMs: undefined });
+            const pending = createDeploymentReceiptHeaderV1({ acceptedExecution, ...f.rows[0], state: 'queued', settledAtMs: undefined });
             f.rows.splice(0, f.rows.length, pending);
             const pages = target === 'pages';
             const preview = target === 'vercel-preview';

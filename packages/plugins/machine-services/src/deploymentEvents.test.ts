@@ -90,10 +90,11 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
             ? { ok: false, error: 'unsupported_action' }
             : { ok: true, environment, targetLink, credentialPrincipal: config.credentialPrincipal };
         if (id === 'deployments.environments.get') return { ok: true,
-            environment: { ...environment, id: input.environmentId }, targetLinks: [targetLink] };
-        if (id === 'deployments.domains.list') return { ok: true, domains: [domain], nextCursor: null };
+            environment: { ...environment, id: input.environmentId }, targetLinks: [{ ...targetLink, activeDeploymentId: current.id }] };
+        if (id === 'deployments.domains.list') return { ok: true, domains: domain.state === 'absent' ? [] : [domain], nextCursor: null };
         if (id === 'deployments.environments.list' && previewChildren) return { ok: true, items: [environment],
-            nextCursor: null, coverage: 'complete' };
+            currentDeployments: hasReceipt ? [current] : [], runtimeTargetLinks: [{ ...targetLink, activeDeploymentId: current.id }],
+            liveAddressDomains: domain.state === 'absent' ? [] : [domain], nextCursor: null, coverage: 'complete' };
         if (id === 'deployments.environments.list') return input.cursor === 'next-environment'
             ? { ok: true, items: [environment], nextCursor: null, coverage: 'complete' }
             : { ok: true, items: [{ id: 'other-environment' }], nextCursor: 'next-environment', coverage: 'complete' };
@@ -109,10 +110,6 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         if (id === 'deployments.receipts.get') {
             reads.push(String(input.deploymentId));
             return input.deploymentId === current.id ? { ok: true, deployment: current,
-                ...(input.projection === 'previewStatus' ? { previewStatus: {
-                    targetUrl: domain.state === 'active' ? 'https://preview.example.test/' : null,
-                    ...(domain.state === 'absent' ? { domainless: true } : {}),
-                } } : {}),
                 ...(investigationSource ? { investigation: { source: investigationSource === 'repository'
                     ? { kind: 'repository', projectSourceId: 'repository-source', sourceRevision: 1, sha: 'a'.repeat(40) }
                     : { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` } } } : {}),
@@ -556,6 +553,36 @@ it('admits the first pending preview from the committed receipt wake before Acco
         h.controller.abort();
         await running;
     }
+});
+
+it('adopts 2 and 20 successful previews with the same Home reads', async () => {
+    const readsFor = async (count: number) => {
+        const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
+        const ids = Array.from({ length: count }, (_, index) => `preview-${index}`);
+        const execute = h.context.services.actions.execute;
+        h.context.services.actions.execute = (async (...args: Parameters<typeof execute>) => {
+            const result = await execute(...args);
+            if (args[0] !== 'deployments.environments.list') return result;
+            // One Home page carries each child's latest receipt, serving link and live Domains.
+            return { ok: true, coverage: 'complete', nextCursor: null,
+                items: ids.map(id => ({ ...h.environment, id, runtimeTargetLinkId: `link-${id}` })),
+                currentDeployments: ids.map(id => ({ ...receipt, id: `receipt-${id}`, environmentId: id,
+                    targetLinkId: `link-${id}`, state: 'succeeded', settledAtMs: 1100 })),
+                // The last child is still serving an earlier receipt.
+                runtimeTargetLinks: ids.map((id, index) => ({ id: `link-${id}`, environmentId: id, role: 'runtime', targetKind: 'ownServer',
+                    source: { kind: 'host', id: 'own-server' },
+                    activeDeploymentId: index === count - 1 ? 'earlier' : `receipt-${id}` })),
+                liveAddressDomains: ids.map(id => ({ id: `domain-${id}`, environmentId: id, targetLinkId: `link-${id}`,
+                    revision: 1, state: 'active' })) };
+        }) as typeof execute;
+        const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+        await runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, mode: 'once', now: () => 1200 });
+        expect(h.admissions).toHaveLength(count - 1);
+        return h.execute.mock.calls.map(([id]) => id).filter(id => id.startsWith('deployments.'));
+    };
+    const two = await readsFor(2);
+    expect(two).toEqual(['deployments.environments.get', 'deployments.environments.list']);
+    expect(await readsFor(20)).toEqual(two);
 });
 
 it('keeps standard companion receipts out of preview status on adoption and teardown wakes', async () => {

@@ -11,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { classifyAcceptedDeploymentObservationFailureV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAcceptedDeploymentObservationFailureV1, isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;
@@ -19,9 +19,16 @@ export const DEPLOYMENT_FAILED_EVENT = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.l
 const changedEvent = DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId;
 export const ROLLBACK_COMPLETED_EVENT = 'rollback-completed';
 type ReceiptRead = Extract<PluginActionResultById['deployments.receipts.get'], { ok: true }>;
-type Environment = Extract<PluginActionResultById['deployments.environments.get'], { ok: true }>['environment'];
+type EnvironmentRead = Extract<PluginActionResultById['deployments.environments.get'], { ok: true }>;
+type Environment = EnvironmentRead['environment'];
+type RuntimeLink = EnvironmentRead['targetLinks'][number];
+type Domain = Extract<PluginActionResultById['deployments.domains.list'], { ok: true }>['domains'][number];
+/** What the serving preview offers: a ready address, no Domain at all, or a Domain that is not ready yet. */
+type PreviewServing = 'ready' | 'domainless' | 'pending';
 type Receipt = ReceiptRead['deployment'] & Pick<ReceiptRead, 'failureSummary'> & {
     environment?: Environment;
+    /** Null when the preview does not serve this receipt; absent until read. */
+    previewServing?: PreviewServing | null;
 };
 function projectReadReceipt(read: ReceiptRead, header = read.deployment): Receipt {
     return {
@@ -33,18 +40,29 @@ function readPreviewStatusTemplateId(environment: Environment): string | null {
     return environment.purpose === 'preview' ? environment.previewTemplateEnvironmentId ?? null : null;
 }
 
+/** Home metadata decides the milestone. The publishing Action opens and checks the private content once. */
+function readPreviewServing(receipt: Receipt, environment: Environment, link: RuntimeLink | undefined,
+    domains: readonly Domain[]): PreviewServing | null {
+    if (!link || environment.deletedAtMs !== undefined || link.id !== environment.runtimeTargetLinkId || link.id !== receipt.targetLinkId
+        || link.deletedAtMs !== undefined || link.detachedAtMs !== undefined || !isOwnServerPreviewTargetV1(link)
+        || link.activeDeploymentId !== receipt.id) return null;
+    if (domains.some(domain => isReadyDeploymentPreviewDomainV1(domain, link))) return 'ready';
+    return domains.some(domain => domain.environmentId === link.environmentId && domain.targetLinkId === link.id
+        && domain.deletedAtMs === undefined) ? 'pending' : 'domainless';
+}
+
 async function readReceiptEnvironment(
     context: Pick<PluginInvocationContext, 'services' | 'signal'>,
     serverId: string,
     environmentId: string,
-): Promise<Environment> {
+): Promise<EnvironmentRead> {
     const read = await context.services.actions.execute('deployments.environments.get', {
         serverId, environmentId,
     }, { signal: context.signal });
     if (!('ok' in read) || !read.ok) throw withActionFailureDiagnostic(new PluginError({
         code: 'ok' in read ? read.error : 'deployment_unavailable',
     }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: read });
-    return read.environment;
+    return read;
 }
 const outcomes = {
     [changedEvent]: { completesActionIds: undefined, state: null, operation: null, schema: changedSchema, key: 'deploymentReceiptChanged',
@@ -324,38 +342,41 @@ async function mapWithConcurrency<TInput, TOutput>(
               try {
                 const receipts: Receipt[] = [];
                 const environments = new Map<string, Environment>();
+                const runtimeLinks = new Map<string, RuntimeLink>();
                 const environmentReads = new Map<string, Promise<Environment>>();
                 const readMemoizedEnvironment = (environmentId: string) => {
                     const cached = environments.get(environmentId);
                     if (cached) return Promise.resolve(cached);
                     let inflight = environmentReads.get(environmentId);
                     if (!inflight) {
-                        inflight = readReceiptEnvironment(context, source.serverId, environmentId).then(environment => {
+                        inflight = readReceiptEnvironment(context, source.serverId, environmentId).then(({ environment, targetLinks }) => {
                             environments.set(environment.id, environment);
+                            const link = targetLinks.find(value => value.id === environment.runtimeTargetLinkId);
+                            if (link) runtimeLinks.set(environment.id, link);
                             return environment;
                         });
                         environmentReads.set(environmentId, inflight);
                     }
                     return inflight;
                 };
-                const domainDigests = new Map<string, Promise<string>>();
-                const readMemoizedDomainDigest = (environmentId: string) => {
-                    let inflight = domainDigests.get(environmentId);
+                const domainReads = new Map<string, Promise<readonly Domain[]>>();
+                const readMemoizedDomains = (environmentId: string) => {
+                    let inflight = domainReads.get(environmentId);
                     if (!inflight) {
                         inflight = (async () => {
-                            const domains: string[] = [];
+                            const domains: Domain[] = [];
                             let cursor: string | undefined;
                             do {
                                 const page = await context.services.actions.execute('deployments.domains.list', {
                                     serverId: source.serverId, environmentId, ...(cursor ? { cursor } : {}),
                                 }, { signal: context.signal });
                                 if (!('ok' in page) || !page.ok) throw withActionFailureDiagnostic(new PluginError({ code: 'ok' in page ? page.error : 'deployment_unavailable' }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: page });
-                                for (const domain of page.domains) domains.push(domain.id, String(domain.revision));
+                                domains.push(...page.domains);
                                 cursor = page.nextCursor ?? undefined;
                             } while (cursor);
-                            return computeCanonicalDomainSeparatedDigest('happier.deployment.domain-revisions.v1', domains);
+                            return domains;
                         })();
-                        domainDigests.set(environmentId, inflight);
+                        domainReads.set(environmentId, inflight);
                     }
                     return inflight;
                 };
@@ -383,7 +404,12 @@ async function mapWithConcurrency<TInput, TOutput>(
                             for (const environment of page.items) {
                                 if (previewSelector && readPreviewStatusTemplateId(environment) !== previewSelector.previewTemplateEnvironmentId) continue;
                                 environments.set(environment.id, environment);
-                                environmentIds.push(environment.id);
+                                if (!previewSelector) { environmentIds.push(environment.id); continue; }
+                                // This page already carries each child's latest receipt, serving link and live Domains.
+                                const receipt = page.currentDeployments?.find(value => value.environmentId === environment.id);
+                                if (receipt) retained.push({ ...receipt, previewServing: readPreviewServing(receipt, environment,
+                                    page.runtimeTargetLinks?.find(value => value.id === environment.runtimeTargetLinkId),
+                                    page.liveAddressDomains ?? []) });
                             }
                             cursor = page.nextCursor ?? undefined;
                         } while (cursor);
@@ -459,7 +485,8 @@ async function mapWithConcurrency<TInput, TOutput>(
                         }
                     }
                     if (entry.receipt !== null && event === changedEvent && !source.previewChildren && entry.domains === undefined) {
-                        entry.domains = await readMemoizedDomainDigest(environmentId);
+                        entry.domains = computeCanonicalDomainSeparatedDigest('happier.deployment.domain-revisions.v1',
+                            (await readMemoizedDomains(environmentId)).flatMap(domain => [domain.id, String(domain.revision)]));
                     }
                     return { pendingId, entry, skipped: false as const };
                 });
@@ -545,20 +572,19 @@ async function mapWithConcurrency<TInput, TOutput>(
                     let previewStatus: ReturnType<typeof projectDeploymentPreviewPublicationStatusV1> = null;
                     let domainless: true | undefined;
                     if (event === changedEvent && source.previewChildren) {
-                        let targetUrl: string | null = null;
+                        let serving: PreviewServing | null = 'pending';
                         if (receipt.operation !== 'teardown' && receipt.state === 'succeeded') {
-                            const read = await context.services.actions.execute('deployments.receipts.get', {
-                                serverId: source.serverId, environmentId: receipt.environmentId,
-                                deploymentId: receipt.id, projection: 'previewStatus',
-                            }, { signal: context.signal });
-                            if (!('ok' in read) || !read.ok) throw withActionFailureDiagnostic(new PluginError({
-                                code: 'ok' in read ? read.error : 'deployment_unavailable',
-                            }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: read });
-                            if (!read.previewStatus) return null;
-                            targetUrl = read.previewStatus.targetUrl;
-                            domainless = read.previewStatus.domainless;
+                            if (receipt.previewServing === undefined) {
+                                const child = await readMemoizedEnvironment(receipt.environmentId);
+                                receipt.previewServing = readPreviewServing(receipt, child, runtimeLinks.get(child.id),
+                                    await readMemoizedDomains(child.id));
+                            }
+                            serving = receipt.previewServing;
+                            if (serving === null) return null;
+                            if (serving === 'domainless') domainless = true;
                         }
-                        previewStatus = projectDeploymentPreviewPublicationStatusV1(receipt, targetUrl, domainless);
+                        previewStatus = serving === 'ready' ? 'ready'
+                            : projectDeploymentPreviewPublicationStatusV1(receipt, null, domainless);
                         if (previewStatus === null) return null;
                     }
                     let observedReceipt = receipt;
@@ -652,7 +678,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                 }
                 if (nativeReceipt.operation !== 'deploy' || (completion === undefined && nativeReceipt.settledAtMs === undefined)) return;
                 const environment = nativeReceipt.environment
-                    ?? await readReceiptEnvironment(completionContext, event.payload.serverId, nativeReceipt.environmentId);
+                    ?? (await readReceiptEnvironment(completionContext, event.payload.serverId, nativeReceipt.environmentId)).environment;
                 for (const candidate of Object.keys(outcomes) as EventId[]) {
                     if (!outcomes[candidate].completesActionIds || outcomes[candidate].state !== (completion?.state ?? nativeReceipt.state)
                         || outcomes[candidate].operation !== null) continue;
