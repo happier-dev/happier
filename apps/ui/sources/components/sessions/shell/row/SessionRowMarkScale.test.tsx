@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { Icon } from '@/components/ui/icons/Icon';
+import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionRowBadge } from '@/components/ui/lists/collection/CollectionRowContent';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -22,7 +24,7 @@ afterEach(async () => {
     standardCleanup();
 });
 
-it('grows the detail line\'s small marks with the text they stand beside', async () => {
+it('grows the detail line\'s and a group label\'s small marks with the text they stand beside', async () => {
     const sizesAt = async (scale: number) => {
         await setScale(scale);
         const screen = await renderScreen(<>
@@ -31,13 +33,14 @@ it('grows the detail line\'s small marks with the text they stand beside', async
             <SessionRowProgressChip sessionId="done" progress={{ done: 3, total: 3, dim: false, complete: true }} />
             <SessionRowProgressChip sessionId="open" progress={{ done: 1, total: 3, dim: false, complete: false }} />
             <CollectionRowBadge icon="git-branch" label="main" />
+            <CollectionListGroupLabel title="storefront" mark={<Icon name="folder" size={14} />} />
         </>);
         const drawn = screen.findAll((node) => typeof node.props?.viewBox === 'string').map((node) => Number(node.props.width));
         await screen.unmount();
         return drawn;
     };
     const resting = await sizesAt(1);
-    // The pull request's two marks, the branch, the finished check, the count's ring and the badge's branch.
-    expect(resting.length).toBeGreaterThanOrEqual(6);
+    // The pull request's two marks, the branch, the finished check, the count's ring the badge's branch and the group's folder.
+    expect(resting.length).toBeGreaterThanOrEqual(7);
     expect(await sizesAt(2)).toEqual(resting.map((size) => size * 2));
 });

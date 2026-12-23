@@ -783,8 +783,9 @@ const groupLabelLeadStyle: HappierPortableStyle = { flexDirection: 'row', alignI
 const GROUP_LABEL_MARK_PX = M.rowGlyphBox;
 const GROUP_LABEL_MARK_GAP_PX = M.rowGlyphGap;
 const groupLabelMarkStyle: ViewStyle = {
-  width: GROUP_LABEL_MARK_PX,
-  height: 16,
+  // Minimums: a mark that grows with a larger title widens its box instead of reaching into the title.
+  minWidth: GROUP_LABEL_MARK_PX,
+  minHeight: 16,
   marginRight: GROUP_LABEL_MARK_GAP_PX - 8,
   alignItems: 'center',
   justifyContent: 'center',
