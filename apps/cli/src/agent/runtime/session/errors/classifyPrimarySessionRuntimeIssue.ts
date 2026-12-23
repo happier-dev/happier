@@ -638,7 +638,10 @@ export function classifyPrimarySessionRuntimeIssue(
     ? readNativeStartupFailureDetail(input.error) : {};
   const nativeAuthFailureReason = declaredSource === 'auth_error' && failureCause.success
     && failureCause.data.phase === 'authentication' ? failureCause.data.failureReason : null;
-  const nativeConstructionFailure = input.startupPhase === 'client_start' && !teamCredentialDenial
+  const nativeConstructionFailure = !teamCredentialDenial && errorCode.kind === 'string'
+    && errorCode.value === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT
+    ? { code: 'provider_endpoint_auth_required' as const, failureReason: 'authentication_required' as const }
+    : input.startupPhase === 'client_start' && !teamCredentialDenial
     && !providerCode?.success && !(errorCode.kind === 'string' && readAgentStartupFailureCode(errorCode.value))
     ? nativeAuthFailureReason === 'authentication_required' || nativeAuthFailureReason === 'auth_expired'
       ? { code: 'provider_endpoint_auth_required' as const, failureReason: nativeAuthFailureReason }

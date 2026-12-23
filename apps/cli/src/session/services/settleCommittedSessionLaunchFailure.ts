@@ -24,7 +24,8 @@ export async function settleCommittedSessionLaunchFailure(args: Readonly<{
       : { ...ownerCause, providerErrorCode: disposition }
     : { phase: 'client_start' as const, failureReason: 'unknown' as const, code,
       providerErrorCode: disposition ?? sanitizeConnectedServiceDiagnosticString(code) };
-  const lifecycle = createSessionTurnLifecycle({ session: {
+  const agentId = typeof args.failure.agentId === 'string' ? args.failure.agentId : undefined;
+  const lifecycle = createSessionTurnLifecycle({ ...(agentId ? { agentId } : {}), session: {
     sessionId: args.sessionId,
     enqueueSessionTurnMutation: async mutation => {
       const delivery = await deliverSessionTurnMutation({ token: args.token, socket: null, mutation,
@@ -37,7 +38,7 @@ export async function settleCommittedSessionLaunchFailure(args: Readonly<{
     await lifecycle.failTurn({ allocateWhenIdle: true,
       issue: classifyPrimarySessionRuntimeIssue({ cause: failureCause.failureReason === 'authentication_required' ? 'auth_error'
         : failureCause.failureReason === 'usage_limit' ? 'usage_limit' : 'session_error',
-        ...(typeof args.failure.agentId === 'string' ? { provider: args.failure.agentId } : {}),
+        ...(agentId ? { provider: agentId } : {}),
         error: { code, severity: 'error',
           failureCause,
         },

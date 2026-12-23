@@ -1,3 +1,4 @@
+import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -1859,16 +1860,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally { reads.mockRestore(); }
   });
 
-  it.each([{ created: true, uncertain: false }, { created: false, uncertain: false }, { created: true, uncertain: true }])('retires only its newly created Session for a definite pre-runner refusal (created: $created, uncertain: $uncertain)', async ({ created, uncertain }) => {
+  it.each([{ created: true, uncertain: false }, { created: false, uncertain: false }, { created: true, uncertain: true },
+    { created: true, uncertain: false, signedOut: 'Crew member' as const }, { created: true, uncertain: false, signedOut: 'own start' as const },
+  ])('retires only its newly created Session for a definite pre-runner refusal (created: $created, uncertain: $uncertain, signed out: $signedOut)', async ({ created, uncertain, signedOut }) => {
     const sourceRoot = join(storage.home, 'source-bundle');
     const sourceEntrypoint = join(sourceRoot, 'apps/cli/src/index.mjs');
     const markerPath = join(storage.home, 'installed-dependencies');
     await mkdir(join(sourceRoot, 'apps/cli/src'), { recursive: true });
-    await writeFile(sourceEntrypoint, uncertain ? '// Valid source entrypoint fixture.' : 'import "./removed-dependency.mjs";');
+    await writeFile(sourceEntrypoint, uncertain || signedOut ? '// Valid source entrypoint fixture.' : 'import "./removed-dependency.mjs";');
     await writeFile(markerPath, JSON.stringify({ identity: 'after-refresh' }));
     await writeFile(join(sourceRoot, 'source-bundle.json'), JSON.stringify({
       identity: 'refused-spawn-source-fixture', entrypoint: sourceEntrypoint,
-      dependencyPublication: { identity: uncertain ? 'after-refresh' : 'before-refresh', generation: null, writerActive: false,
+      dependencyPublication: { identity: uncertain || signedOut ? 'after-refresh' : 'before-refresh', generation: null, writerActive: false,
         markerPath, generationPath: join(storage.home, 'dependency-generation') },
     }));
     const sourceEnv = {
@@ -1951,7 +1954,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
       }
       const input = params('alpha', async () => true);
+      const codex = signedOut ? await writeExecutableShim({ dir: storage.home, fileName: 'codex',
+        contents: process.platform === 'win32' ? '@echo off\r\nexit /b 1\r\n' : '#!/bin/sh\nexit 1\n' }) : undefined;
       const result = await executeSpawnSessionRequest({ ...input, processEnv: { ...process.env,
+        ...(codex ? { OPENAI_API_KEY: '', CODEX_API_KEY: '', CODEX_HOME: storage.home, HAPPIER_CODEX_PATH: codex } : {}),
         ...(uncertain ? { PATH: `${storage.home}${delimiter}${process.env.PATH ?? ''}` } : {}) },
         options: { ...input.options, approvalProfileId: 'builtin:read-propose',
           ...(uncertain ? {
@@ -1959,17 +1965,26 @@ describe('Custom ACP fresh daemon launch composition', () => {
             connectedServices: { v: 2 as const, bindingsByServiceId: {} },
             environmentVariables: { PATH: `${storage.home}${delimiter}${process.env.PATH ?? ''}`, ANTHROPIC_API_KEY: 'fixture-native-launch-only' },
             terminal: { mode: 'tmux' as const, tmux: { sessionName: 'uncertain-fixture', isolated: true } },
-          } : {}) } });
+          } : {}),
+          ...(signedOut ? { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } : {}),
+          ...(signedOut === 'Crew member' ? { initialSessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '',
+            startedCrewRow: { rowId: 'writer', title: 'Writer', job: 'Write' } } } : {}) } });
       if (uncertain) {
         expect(storage.uncertainTmuxCommands?.some(args => args.includes('new-window') || args.includes('new-session')), JSON.stringify(result)).toBe(true);
         expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED' });
         expect(mutations).toEqual([]);
+      } else if (signedOut) {
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'agent_signed_out', agentId: 'codex' });
+        // The issue names the Agent to sign in to, which is what the App's Sign in step opens.
+        expect(mutations.map(mutation => mutation.action === 'fail' ? readSessionRuntimeIssueNativeAuthAgentId(mutation.issue) : mutation.action))
+          .toEqual(['begin', 'codex']);
       } else {
         expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED',
           errorDetail: { kind: 'launch_error', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED' } });
       }
       expect(row, JSON.stringify(result)).toBeDefined();
-      expect(row?.archivedAt).toBe(created && !uncertain ? 123 : null);
+      // A Crew member waits on its row until its Agent is signed in.
+      expect(row?.archivedAt).toBe(created && !uncertain && signedOut !== 'Crew member' ? 123 : null);
       expect(input.trackedSessionsByKey.size).toBe(0);
       expect(input.spawnWebhookTimeoutByKey.size).toBe(0);
       const persisted = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row?.ownerMetadata);

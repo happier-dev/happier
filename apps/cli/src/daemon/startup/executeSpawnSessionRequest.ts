@@ -103,7 +103,7 @@ import { prepareDaemonAgentIsolationIdentity } from '../spawn/prepareDaemonAgent
 import { projectPluginCodeRefusal } from '../spawn/pluginCodeRefusal';
 import { projectAgentIsolationLaunchMaterialFailure } from '../agentIsolation/agentIsolationLaunchMaterialFailure';
 import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
-import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
+import { isDefiniteSpawnPreAdmissionRejection, waitsForAgentSignIn } from '@/session/services/spawnPreAdmissionRejection';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
@@ -2520,7 +2520,8 @@ export async function executeSpawnSessionRequest(
                 });
                 // Same-key Retry needs the admitted managed target. A terminal
                 // refusal or a person's Cancel releases its creation scope.
-                if (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable) {
+                if (!waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
+                    && (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable)) {
                     await archiveSessionOnceInactive({ token: params.credentials.token,
                         sessionId: committed.sessionId }).catch(() => {
                         logger.warn('[DAEMON RUN] Could not archive the unstarted Session', { sessionId: committed.sessionId });

@@ -18,7 +18,7 @@ import { createSpawnedSession } from './createSpawnedSession';
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); resetServerFeaturesClientForTests(); });
 
 describe('committed Session pre-admission failure', () => {
-  it.each(['pool', 'diagnostic', 'quota'] as const)('persists the %s refusal as a readable startup issue', async variant => {
+  it.each(['pool', 'diagnostic', 'quota', 'signed-out Crew member', 'signed-out start'] as const)('persists the %s refusal as a readable startup issue', async variant => {
     const home = await mkdtemp(join(tmpdir(), 'happier-pre-admission-refusal-'));
     const sessionId = 'c1234567890123456789012345';
     const credentials = { token: 'fixture-token', encryption: null } as const;
@@ -31,6 +31,7 @@ describe('committed Session pre-admission failure', () => {
       ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null });
     const mutations: SessionTurnMutationV1[] = [];
     const unknownRequests: string[] = [];
+    let archived = false;
     const http = createServer(async (request, response) => {
       response.setHeader('Content-Type', 'application/json');
       const path = request.url?.split('?')[0] ?? '';
@@ -52,7 +53,7 @@ describe('committed Session pre-admission failure', () => {
           action: mutation.action, ...('turnId' in mutation ? { turnId: mutation.turnId } : {}),
           observedAt: mutation.observedAt, appliedAt: mutation.observedAt, decision: 'applied' } });
       }
-      if (path.endsWith('/archive')) return send({ archivedAt: 1 });
+      if (path.endsWith('/archive')) { archived = true; return send({ archivedAt: 1 }); }
       unknownRequests.push(`${request.method} ${path}`);
       response.statusCode = 404;
       return send({ error: 'not_found' });
@@ -64,15 +65,18 @@ describe('committed Session pre-admission failure', () => {
     vi.stubEnv('HAPPIER_SERVER_URL', `http://127.0.0.1:${address.port}`);
     reloadConfiguration();
     resetServerFeaturesClientForTests();
-    const code = variant === 'quota' ? 'usage_limit' : variant === 'pool' ? 'no_eligible_member' : 'no_eligible_group_member';
+    const signedOut = variant === 'signed-out Crew member' || variant === 'signed-out start';
+    const code = signedOut ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : variant === 'quota' ? 'usage_limit' : variant === 'pool' ? 'no_eligible_member' : 'no_eligible_group_member';
     try {
       await expect(createSpawnedSession({ credentials, directory: home, machineId: 'fixture-machine',
         accountEncryptionCurrentness: currentness, accountSettings: {},
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'refused' }),
         beforeLaunch: async () => {},
+        ...(variant === 'signed-out Crew member' ? { initialSessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '',
+          startedCrewRow: { rowId: 'writer', title: 'Writer', job: 'Write' } } } : {}),
         directTransport: {
-          spawn: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+          spawn: async () => signedOut ? { type: 'error', errorCode: code, errorMessage: 'PRIVATE_ADAPTER_PROSE', agentId: 'codex' } : ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
             errorMessage: 'PRIVATE_ADAPTER_PROSE', errorDetail: variant === 'quota'
               ? { kind: 'launch_error', code, message: 'PRIVATE_ADAPTER_PROSE',
                 failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' },
@@ -88,10 +92,12 @@ describe('committed Session pre-admission failure', () => {
       })).rejects.toMatchObject({ code });
       expect(unknownRequests).toEqual([]);
       const failed = mutations.find(mutation => mutation.action === 'fail');
-      expect(failed).toMatchObject({ action: 'fail', issue: { code } });
+      expect(failed).toMatchObject({ action: 'fail', issue: signedOut ? { code: 'provider_endpoint_auth_required', agentId: 'codex' } : { code } });
+      // A Crew member waits on its row until its Agent is signed in.
+      expect(archived).toBe(variant !== 'signed-out Crew member');
       if (!failed || failed.action !== 'fail') throw new Error('Missing persisted failure');
-      if (variant !== 'quota') expect(readSessionStartupFailurePreview(failed.issue.code)).not.toBeNull();
-      expect(failed.issue.failureCause?.phase).toBe('client_start');
+      if (variant !== 'quota' && !signedOut) expect(readSessionStartupFailurePreview(failed.issue.code)).not.toBeNull();
+      expect(failed.issue.failureCause?.phase).toBe(signedOut ? 'authentication' : 'client_start');
       expect(JSON.stringify(mutations)).not.toContain('PRIVATE_ADAPTER_PROSE');
     } finally {
       await new Promise<void>((resolve, reject) => http.close(error => error ? reject(error) : resolve()));

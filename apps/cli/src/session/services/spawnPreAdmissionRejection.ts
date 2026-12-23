@@ -1,4 +1,5 @@
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 const DEFINITE_SPAWN_PRE_ADMISSION_ERROR_CODES = new Set<string>([
   SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
@@ -20,4 +21,9 @@ const DEFINITE_SPAWN_PRE_ADMISSION_ERROR_CODES = new Set<string>([
 export function isDefiniteSpawnPreAdmissionRejection(code: unknown): boolean {
   return typeof code === 'string'
     && DEFINITE_SPAWN_PRE_ADMISSION_ERROR_CODES.has(code);
+}
+
+/** A Crew member whose Agent isn't signed in keeps its Session and first message, and waits on its row for the sign-in. */
+export function waitsForAgentSignIn(errorCode: unknown, roles: Pick<SessionRolesV1, 'startedCrewRow'> | null | undefined): boolean {
+  return errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT && roles?.startedCrewRow !== undefined;
 }

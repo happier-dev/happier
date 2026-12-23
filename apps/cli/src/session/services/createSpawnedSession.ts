@@ -26,7 +26,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { randomUUID } from 'node:crypto';
-import { isDefiniteSpawnPreAdmissionRejection } from './spawnPreAdmissionRejection';
+import { isDefiniteSpawnPreAdmissionRejection, waitsForAgentSignIn } from './spawnPreAdmissionRejection';
 import { settleCommittedSessionLaunchFailure } from './settleCommittedSessionLaunchFailure';
 import os from 'node:os';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
@@ -662,6 +662,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
   signal?: AbortSignal;
   authorizeRequest?: CreateSpawnedSessionParams['authorizeRequest'];
   dispatchSpawnRequest: (request: SpawnDaemonSessionRequest) => Promise<unknown>;
+  initialSessionRolesV1?: CreateSpawnedSessionParams['initialSessionRolesV1'];
   spawnRequestInput: Record<string, unknown>;
 }>): Promise<Awaited<ReturnType<typeof awaitSpawnedSessionId>>> {
   const {
@@ -702,7 +703,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
       await settleCommittedSessionLaunchFailure({ token: args.token, sessionId: args.sessionId, failure: settled,
         ...(args.authorizeRequest ? { authorizeRequest: args.authorizeRequest } : {}),
       });
-      if (args.createdHere) {
+      if (args.createdHere && !waitsForAgentSignIn(settled.errorCode, args.initialSessionRolesV1)) {
         await archiveSessionOnceInactive({ token: args.token, sessionId: args.sessionId,
           ...(args.authorizeRequest ? { resolveAuthorizationHeaders: args.authorizeRequest } : {}),
         }).catch(() => undefined);
@@ -944,6 +945,7 @@ async function createSeededSpawnedSession(args: Readonly<{
         resolveSpawnSessionByNonce: args.resolveSpawnSessionByNonce,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+        initialSessionRolesV1: params.initialSessionRolesV1,
         dispatchSpawnRequest: args.dispatchSpawnRequest,
         spawnRequestInput: {
           ...args.spawnRequestInput,
