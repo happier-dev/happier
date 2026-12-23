@@ -2291,7 +2291,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
       // The same source compiler used by native CLI construction owns these
       // graphs. Checkout dist can be republished while this daemon is serving.
       await run(process.execPath, ['--conditions=happier-source', '--import',
-        join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'),
+        pathToFileURL(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs')).href,
         join(repoDir, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs')], {
         cwd: repoDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
         input: JSON.stringify({

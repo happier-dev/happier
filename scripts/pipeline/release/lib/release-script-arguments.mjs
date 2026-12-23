@@ -1,8 +1,7 @@
 // @ts-check
 
-import { fileURLToPath } from 'node:url';
-
-const SOURCE_RUNTIME_LOADER = fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+// Node resolves --import as a URL, so a Windows path would name an unknown scheme.
+const SOURCE_RUNTIME_LOADER = new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href;
 
 /**
  * Repository control scripts consume authored workspace exports after an isolated install.

@@ -770,7 +770,8 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
   // Match the daemon's managed source compiler, including synchronous
   // require(esm) dependencies that do not pass through ESM loader hooks.
   const prepare = inputCacheDir => run(process.execPath, [
-    '--conditions=happier-source', '--import', join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), preparationPath,
+    '--conditions=happier-source', '--import',
+    pathToFileURL(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs')).href, preparationPath,
     ...(inputCacheDir ? [inputCacheDir] : []),
   ], { cwd: uiProjectDir, env: process.env });
   if (treesRoot && preparePlugins) await withSourcePluginUiInputCache(treesRoot, prepare);

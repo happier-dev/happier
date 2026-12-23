@@ -145,7 +145,7 @@ export async function releasePlugin(options) {
       delete packEnvironment.NODE_AUTH_TOKEN;
       delete packEnvironment.NPM_TOKEN;
       execFileSync(process.execPath, [
-        '--conditions=happier-source', '--import', path.join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+        '--conditions=happier-source', '--import', pathToFileURL(path.join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href,
         path.join(scriptRoot, 'pack-plugin-for-publication.mjs'), '--repo-root', repoRoot,
         '--plugin-root', plugin.packageDir, '--version', allocation.version, '--tarball', tarball,
       ], { cwd: repoRoot, env: packEnvironment, stdio: 'inherit' });
