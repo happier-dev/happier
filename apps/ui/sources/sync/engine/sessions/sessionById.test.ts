@@ -2815,7 +2815,7 @@ it('publishes acquired turns beside a newer admitted Session tuple in the real s
 });
 
 it('hydrates a plain Home Session inside an encrypted Account and keeps an unplaced owner envelope unavailable', async () => {
-  const session = createSessionFixture({ id: 'plain-home-cloud', encryptionMode: 'plain', metadata: { name: 'Cloud title' } });
+  const session = createSessionFixture({ id: 'plain-home-cloud', encryptionMode: 'plain', metadata: { path: '/tmp/project', host: 'Home', name: 'Cloud title' } });
   const response = createPlainSessionByIdResponseFixture(session);
   const hydrate = async (placement?: { kind: 'home' }) => fetchAndApplySessionById({
     sessionId: session.id, credentials: { token: 'fixture-token' }, accountMode: 'e2ee',

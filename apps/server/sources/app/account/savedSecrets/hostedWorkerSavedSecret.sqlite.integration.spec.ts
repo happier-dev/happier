@@ -602,7 +602,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             accountMode: 'e2ee', kind: 'credential',
             payload: { v: 1, values: {}, secretRefs: { apiKey: formatSharedSavedSecretRefV1(heldSecretId) } },
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
-            material: { type: 'contentRoot', contentRoot: heldRecipient.rotated.rotatedRoot },
+            material: { type: 'contentRoot', contentRoot: new Uint8Array(heldRecipient.rotated.rotatedRoot) },
             randomBytes: tweetnacl.randomBytes,
         }) : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(13), 'base64') };
         const sealHeldSecret = (value: string) => sealSavedSecretResourceStoredContentV1({
@@ -619,7 +619,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
         const written = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
             expectedCredentialRevision: null, authenticationModeId: 'api-key', content: source,
-            metadata: { kind: 'token' },
+            metadata: { kind: 'token', scopes: [] },
             ...(invalidation === 'held Secret replacement' ? {
                 savedSecretResourceIds: [heldSecretId],
                 savedSecretRevisions: [{ resourceId: heldSecretId, expectedRevision: 1 }],
@@ -722,7 +722,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 case 'replacement':
                     expect(await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
                         expectedCredentialRevision: written.credentialRevision, expectedConfigurationRevision: null,
-                        authenticationModeId: 'api-key', metadata: { kind: 'token' },
+                        authenticationModeId: 'api-key', metadata: { kind: 'token', scopes: [] },
                         content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(17), 'base64') },
                     })).toMatchObject({ status: 'written' });
                     break;

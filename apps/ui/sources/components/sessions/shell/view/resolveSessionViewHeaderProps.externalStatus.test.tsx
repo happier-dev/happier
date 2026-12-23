@@ -34,7 +34,7 @@ function runtime(
   };
 }
 
-function input(externalSessionRuntime?: ExternalSessionRuntimePresentation) {
+function input(externalSessionRuntime: ExternalSessionRuntimePresentation | null = null) {
   const session = createSessionFixture({
     id: 'external-status',
     metadata: { path: '/tmp/project', host: 'test-host' },

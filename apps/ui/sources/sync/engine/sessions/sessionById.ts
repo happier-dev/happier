@@ -282,7 +282,7 @@ type HydratedSessionById = Omit<
   V2SessionByIdResponse['session'],
   'metadata' | 'ownerMetadata'
 > & Pick<Session, 'id' | 'seq' | 'updatedAt' | 'metadataLayoutVersion' | 'metadataVersion'
-  | 'agentStateVersion' | 'archivedAt' | typeof SESSION_LIST_DOCUMENT_ADMISSION> & {
+  | 'agentStateVersion' | 'archivedAt' | 'runtimePlacement' | typeof SESSION_LIST_DOCUMENT_ADMISSION> & {
   metadata: Session['metadata'];
   metadataProjection?: Session['metadataProjection'];
   ownerMetadataView?: Session['ownerMetadataView'];

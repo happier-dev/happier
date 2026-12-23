@@ -17,7 +17,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
-import { SelectionList } from '@/components/ui/selectionList';
+import { SelectionList, type SelectionListOption, type SelectionListProps } from '@/components/ui/selectionList';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -349,7 +349,7 @@ describe('New Session selected credential launch gate', () => {
             const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: machineRows });
             const features = buildServerFeaturesResponse();
             features.features.encryption.plaintextStorage.enabled = !choices.requireEncryption;
-            features.capabilities.encryption.storagePolicy = choices.requireEncryption ? 'required' : 'optional';
+            features.capabilities.encryption.storagePolicy = choices.requireEncryption ? 'required_e2ee' : 'optional';
             features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
             const acpRecord = { v: 1 as const, definitions: [] };
             const purposeValue = { v: 1 as const, bindings: choices.savedDefault ? [{
@@ -470,8 +470,9 @@ describe('New Session selected credential launch gate', () => {
                 picker = await renderScreen(renderPicker());
                 await picker.pressByTestIdAsync('new-session-where-cloud-controller');
                 await picker.update(renderPicker());
-                const rows = picker.findByType(SelectionList).props.rootStep.sections
-                    .flatMap((section: React.ComponentProps<typeof SelectionList>['rootStep']['sections'][number]) =>
+                const selectionList: SelectionListProps = picker.findByType(SelectionList).props;
+                const rows: readonly SelectionListOption[] = selectionList.rootStep.sections
+                    .flatMap(section =>
                         section.kind === 'static' ? section.options : []);
                 const computerIndex = rows.findIndex(row => row.id === machine.id || row.id.endsWith(`::${machine.id}`));
                 const homeIndex = rows.findIndex(row => row.testID === 'new-session-where-cloud-home');
