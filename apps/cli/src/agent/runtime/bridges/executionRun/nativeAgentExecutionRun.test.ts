@@ -1970,16 +1970,18 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         expect(disposeContext).toHaveBeenCalledOnce();
     });
 
-    it('does not send the first derived Run input when Session open settles retired and cleanup never settles', async () => {
-        let resolveSession!: (session: AgentSessionRuntime) => void;
-        const openedSession = new Promise<AgentSessionRuntime>((resolve) => {
-            resolveSession = resolve;
-        });
+    it('refuses a retired Session Run open while provider cleanup is still pending', async () => {
+        const openedSession = Promise.withResolvers<AgentSessionRuntime>();
+        const opening = Promise.withResolvers<void>();
+        const providerCleanup = Promise.withResolvers<void>();
         let current = true;
         const send = vi.fn(async () => ({ status: 'admitted' as const }));
-        const disposeSession = vi.fn(async () => await new Promise<void>(() => {}));
+        const disposeSession = vi.fn(() => providerCleanup.promise);
         const disposeContext = vi.fn(async () => undefined);
-        const open = vi.fn(async () => await openedSession);
+        const open = vi.fn(() => {
+            opening.resolve();
+            return openedSession.promise;
+        });
         const runtime: AgentRuntime = Object.freeze({
             sessions: Object.freeze({ open }),
         });
@@ -1997,7 +1999,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 createUnexpectedAgentRuntimeSurfaceInvocationContext,
             async createRuntime() { return runtime; },
         });
-        const host = createNativeAgentSessionExecutionRunHostRuntime({
+        const host = createNativeAgentSessionInteractionHostRuntime({
             runtime,
             lease,
             options: Object.freeze({
@@ -2008,7 +2010,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 permissionMode: 'read_only',
                 start: Object.freeze({ profileId: 'default' }),
             }),
-            supportsResume: true,
+            sessionCapabilities: VOICE_INTERACTION_SESSION_CAPABILITIES,
             createSessionContext: ({ services, signal }) =>
                 createVoiceSessionContextLease({
                     services,
@@ -2017,21 +2019,30 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 }),
         });
 
-        await host.provisionRuntime();
-        const sending = host.deliverInput('run-retired-open', { text: 'must not be delivered' });
-        await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+        const provisioning = host.provisionRuntime({ initialPrompt: 'must not be delivered' });
+        const outcome = provisioning.catch((error: unknown) => error);
+        await opening.promise;
         current = false;
-        resolveSession(Object.freeze({
+        openedSession.resolve(Object.freeze({
             send,
             watch() { return Object.freeze({ dispose() {} }); },
             dispose: disposeSession,
         }));
 
-        await expect(sending).rejects.toThrow('retired generation');
-        expect(send).not.toHaveBeenCalled();
-        expect(disposeSession).toHaveBeenCalledOnce();
-        expect(disposeContext).toHaveBeenCalledOnce();
-        await host.dispose();
+        try {
+            const result = await Promise.race([
+                outcome,
+                new Promise(resolve => setImmediate(() => resolve('waiting for provider disposal'))),
+            ]);
+            expect(result).toMatchObject({ message: expect.stringContaining('retired generation') });
+            expect(send).not.toHaveBeenCalled();
+            expect(disposeSession).toHaveBeenCalledOnce();
+            expect(disposeContext).toHaveBeenCalledOnce();
+        } finally {
+            providerCleanup.resolve();
+            await outcome;
+            await host.dispose();
+        }
     });
 
     it('preserves the owning plugin and local id of a qualified execution profile', async () => {

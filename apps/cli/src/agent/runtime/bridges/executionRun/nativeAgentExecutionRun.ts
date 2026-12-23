@@ -2713,7 +2713,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     }
                 });
             } catch (error) {
-                await cleanUpSession(() => opened?.dispose('runtime_recovery'));
+                // Failed admission retires the host context even if provider teardown stalls.
+                void cleanUpSession(() => opened?.dispose('runtime_recovery'));
                 await cleanUpSession(() => disposeSessionContext?.());
                 disposeSessionContext = null;
                 throw error;
