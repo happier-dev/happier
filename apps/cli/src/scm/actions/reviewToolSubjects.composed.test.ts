@@ -21,6 +21,7 @@ import * as roborevModule from '../../../../../packages/plugins/review-panels/sr
 import * as clawpatchModule from '../../../../../packages/plugins/review-slices/src/index';
 import selectedReview from '../../../../../packages/plugins/review-panels/src/agent/reviews/fixtures/selected-review.json';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { createPluginFileSystemService } from '@/plugins/runtime/invocation/services/filesystem';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -132,7 +133,11 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       opened.watch(event => events.push(event));
       await vi.waitFor(() => expect(['run-complete', 'run-failed']).toContain(events.at(-1)?.kind));
       await opened.dispose();
-      return { root, terminal: events.at(-1), deepsecFiles, commands,
+      const terminal = events.at(-1);
+      // What the person reads on the failed Run and its Review round.
+      const failure = terminal?.kind === 'run-failed' && terminal.diagnostic
+        ? projectExecutionRunError(createExecutionRunDiagnosticError(terminal.diagnostic, 1, tool)).message : undefined;
+      return { root, terminal, failure, deepsecFiles, commands,
         reviewed: commands.find(args => args[0] === 'review' || args[0] === 'process') };
     } finally {
       await activation.dispose();
@@ -197,7 +202,7 @@ describe('review tools with the start sheet\'s subjects', () => {
     });
     expect(alone.terminal).toMatchObject({ kind: 'run-complete' });
     const mixed = await startReview(tool, STAGED, editCheckout);
-    expect(mixed.terminal).toMatchObject({ kind: 'run-failed', diagnostic: { message: expect.stringMatching(/All changes/) } });
+    expect(mixed.failure).toMatch(/All changes/);
     expect(mixed.reviewed).toBeUndefined();
   }, 60_000);
 
@@ -234,8 +239,9 @@ describe('review tools with the start sheet\'s subjects', () => {
     };
     expect((await start(true)).terminal).toMatchObject({ kind: 'run-complete' });
     // RoboRev reads the pull request's own commits, so it does not need them checked out.
-    expect((await start(false)).terminal).toMatchObject(tool === 'roborev' ? { kind: 'run-complete' }
-      : { kind: 'run-failed', diagnostic: { message: expect.stringContaining('checked out') } });
+    const elsewhere = await start(false);
+    if (tool === 'roborev') expect(elsewhere.terminal).toMatchObject({ kind: 'run-complete' });
+    else expect(elsewhere.failure).toMatch(/checked out/);
   }, 60_000);
 
   it('starts a whole-repository review with the tools that read a repository', async () => {

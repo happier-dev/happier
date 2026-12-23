@@ -422,6 +422,18 @@ function readPluginErrorDiagnostic(error: unknown): PluginDiagnosticData | undef
 }
 
 /**
+ * A finite Run that failed has no other result, so its own sentence is what the person reads. The host keeps a
+ * failure's words only from its typed cause; a cause the operation already gave stands.
+ */
+function withFiniteFailureReason(diagnostic: PluginDiagnosticData): PluginDiagnosticData {
+  const { message, details } = diagnostic;
+  const facts = isJsonObject(details) ? details : {};
+  if (!message || facts.failureCause !== undefined) return diagnostic;
+  return { ...diagnostic, details: { ...facts,
+    failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorMessage: message } } };
+}
+
+/**
  * Runs one native finite operation behind the canonical Execution Run event,
  * cancellation, replay, terminalization, and disposal lifecycle.
  */
@@ -464,7 +476,7 @@ export function createFiniteExecutionRunHostRuntime(
     } else if (result.status === 'failed') {
       lifecycle.emit({
         kind: 'run-failed',
-        ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
+        ...(result.diagnostic ? { diagnostic: withFiniteFailureReason(result.diagnostic) } : {}),
       });
     } else {
       lifecycle.emit({
