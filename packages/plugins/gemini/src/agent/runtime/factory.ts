@@ -115,14 +115,15 @@ async function openGeminiAcpRuntime<
     && !requestedLaunchEnvironment.unset.some(key => key.toUpperCase() === GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY)
     ? { ...sourceEnv, GEMINI_CLI_HOME: nativeConfigSource }
     : sourceEnv;
+  const journal = sessionHome ? { home: sessionHome, logger: context.services.logger } : undefined;
   let shaping: Awaited<ReturnType<typeof prepareGeminiNativeMcpShaping>>;
   let skillsDelivered = request.skills ? true : undefined;
   try {
-    shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, request.skills, providerAuth, sessionHome);
+    shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, request.skills, providerAuth, journal);
   } catch (error) {
     if (!request.skills || (isPluginError(error) && !error.retryable)) throw error;
     // Reuse the native-home owner without the optional skills after failed delivery.
-    shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, undefined, providerAuth, sessionHome);
+    shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, undefined, providerAuth, journal);
     skillsDelivered = false;
   }
   try {

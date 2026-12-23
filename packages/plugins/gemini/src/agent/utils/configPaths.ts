@@ -7,6 +7,13 @@ export const GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY = 'HAPPIER_GEMINI_NATIVE_CONFIG
 export const GEMINI_NATIVE_PATH_ENV_KEYS = ['HOME', 'GEMINI_CLI_HOME', 'XDG_CONFIG_HOME',
   'GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH'] as const;
 
+function readEnvironmentSelector(env: EnvLike, key: string, platform: NodeJS.Platform): string | undefined {
+  if (platform !== 'win32') return env[key];
+  // The host's Windows merge gives the last authored spelling authority.
+  const name = Object.keys(env).filter(name => name.toUpperCase() === key).at(-1);
+  return name === undefined ? undefined : env[name];
+}
+
 /** Read native path selectors; callers without a host use the standalone process baseline. */
 export function readGeminiNativePathEnvironment(
   values: EnvLike,
@@ -15,15 +22,9 @@ export function readGeminiNativePathEnvironment(
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
   const result: Record<string, string> = {};
-  const readSelector = (env: EnvLike, key: string) => {
-    if (platform !== 'win32') return env[key];
-    // The host's Windows merge gives the last authored spelling authority.
-    const name = Object.keys(env).filter(name => name.toUpperCase() === key).at(-1);
-    return name === undefined ? undefined : env[name];
-  };
   for (const key of GEMINI_NATIVE_PATH_ENV_KEYS) {
     if (unset.some(name => name.toUpperCase() === key)) continue;
-    const value = readSelector(values, key) ?? readSelector(inherited, key);
+    const value = readEnvironmentSelector(values, key, platform) ?? readEnvironmentSelector(inherited, key, platform);
     if (value !== undefined) result[key] = value;
   }
   return result;
@@ -52,8 +53,21 @@ function readNonEmptyEnv(env: EnvLike, key: string): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function readGeminiCliHomeEnvironment(env: EnvLike): string | null {
+  return readNonEmptyEnv(env, 'GEMINI_CLI_HOME') ?? readNonEmptyEnv(env, 'HOME');
+}
+
 export function resolveGeminiCliHome(env: EnvLike = process.env): string {
-  return readNonEmptyEnv(env, 'GEMINI_CLI_HOME') ?? readNonEmptyEnv(env, 'HOME') ?? homedir();
+  return readGeminiCliHomeEnvironment(env) ?? homedir();
+}
+
+/** Select the ordinary Session's native home from the host's launch environment. */
+export function resolveGeminiSessionHome(env: EnvLike, platform: NodeJS.Platform = process.platform): string | undefined {
+  const selectors = readGeminiNativePathEnvironment(env, [], {}, platform);
+  const windowsProfile = platform === 'win32' ? readEnvironmentSelector(env, 'USERPROFILE', platform)?.trim() : undefined;
+  const home = readGeminiCliHomeEnvironment(selectors) ?? windowsProfile;
+  const path = platform === 'win32' ? win32 : posix;
+  return home && path.isAbsolute(home) && (platform !== 'win32' || path.parse(home).root.length > 1) ? home : undefined;
 }
 
 export function resolveGeminiConfigPaths(env: EnvLike = process.env): Readonly<{

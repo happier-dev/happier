@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareGeminiNativeMcpShaping } from './shaping.js';
-import { readGeminiNativePathEnvironment, resolveGeminiNativePolicyPaths } from '../utils/configPaths.js';
+import { readGeminiNativePathEnvironment, resolveGeminiNativePolicyPaths, resolveGeminiSessionHome } from '../utils/configPaths.js';
 
 // Observe the real filesystem boundary without replacing native policy parsing.
 vi.mock('node:fs', async importOriginal => {
@@ -74,6 +74,16 @@ describe('prepareGeminiNativeMcpShaping', () => {
       .toEqual({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: 'C:\\managed\\settings.json' });
     expect(readGeminiNativePathEnvironment({}, ['gemini_cli_system_settings_path'],
       { GEMINI_CLI_SYSTEM_SETTINGS_PATH: 'C:\\inherited\\settings.json' }, 'win32')).toEqual({});
+  });
+  it('selects only fully qualified Windows home paths from the admitted environment', () => {
+    const userProfile = { UserProfile: 'C:\\Users\\fixture' };
+    expect(resolveGeminiSessionHome(userProfile, 'win32')).toBe(userProfile.UserProfile);
+    expect(resolveGeminiSessionHome({ ...userProfile, GEMINI_CLI_HOME: 'C:\\old', gemini_cli_home: 'D:\\selected' }, 'win32'))
+      .toBe('D:\\selected');
+    for (const invalid of ['\\relative-to-drive', 'C:relative-to-directory', 'relative']) {
+      expect(resolveGeminiSessionHome({ ...userProfile, GEMINI_CLI_HOME: invalid }, 'win32')).toBeUndefined();
+    }
+    expect(resolveGeminiSessionHome({}, 'win32')).toBeUndefined();
   });
   it.each(['oauth-personal', 'vertex-ai'])('pins bound API auth in the copied user settings while preserving policy (%s)', async selectedType => {
     const sourceHome = createSourceHome();

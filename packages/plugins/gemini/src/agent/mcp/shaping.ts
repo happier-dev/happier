@@ -1,9 +1,9 @@
 import { createSecureTempDirectorySync, linkDirectoryChildren } from '@happier-dev/plugin-sdk/fs';
 import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { resolveGeminiConfigPaths, resolveGeminiNativePolicyPaths } from '../utils/configPaths.js';
-import type { AgentSessionConfigurationSnapshot, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeContext, AgentSessionConfigurationSnapshot, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type EnvLike = Readonly<Record<string, string | undefined>>;
 type JsonObject = Record<string, unknown>;
@@ -201,7 +201,7 @@ export async function prepareGeminiNativeMcpShaping(
   configuration?: Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools' | 'nativeSandbox'>,
   skills?: AgentSessionSkillDelivery,
   providerAuth?: Readonly<{ type: 'gemini-api-key'; cwd: string }>,
-  sessionHome?: string,
+  journal?: Readonly<{ home: string; logger: Pick<AgentRuntimeContext['services']['logger'], 'warn'> }>,
 ) {
   const tempDirectory = createSecureTempDirectorySync({ prefix: 'happier-gemini-mcp-home' });
   const cliHomeDir = tempDirectory.path;
@@ -223,8 +223,8 @@ export async function prepareGeminiNativeMcpShaping(
       if (noTools) providerDefaultsPath = nativePaths.systemDefaultsPath;
     }
     scrubCopiedGeminiSettingsMcpServers(baseEnv);
-    if (sessionHome) {
-      const state = resolveGeminiConfigPaths({ GEMINI_CLI_HOME: sessionHome }).geminiDir;
+    if (journal) {
+      const state = resolveGeminiConfigPaths({ GEMINI_CLI_HOME: journal.home }).geminiDir;
       const target = resolveGeminiConfigPaths(baseEnv).geminiDir;
       const journalRoot = join(state, 'tmp');
       mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
@@ -232,8 +232,18 @@ export async function prepareGeminiNativeMcpShaping(
       symlinkSync(journalRoot, join(target, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
       // Gemini updates project mappings by rename. Seed its launch copy and
       // let it recover newer mappings from the retained .project_root markers.
-      const projectRegistry = join(state, 'projects.json');
-      if (existsSync(projectRegistry)) copyFileSync(projectRegistry, join(target, 'projects.json'));
+      const projectRegistry = join(target, 'projects.json');
+      try {
+        copyFileSync(join(state, 'projects.json'), projectRegistry);
+      } catch (error) {
+        const reason = isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown';
+        if (reason !== 'ENOENT') {
+          rmSync(projectRegistry, { force: true });
+          journal.logger.warn('Gemini project registry could not be seeded; continuing with the retained journal.', {
+            code: 'gemini_project_registry_seed_failed', reason,
+          });
+        }
+      }
     }
     if (noTools || nativeSandbox !== undefined) {
       const nativeSettings: ReturnType<typeof readJsonObjectWithComments> = nativeSandbox === undefined ? { ok: true, value: {} }

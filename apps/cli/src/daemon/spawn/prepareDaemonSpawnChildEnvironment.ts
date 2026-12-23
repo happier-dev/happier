@@ -131,7 +131,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         profileEnvironmentVariables: input.profileEnvironmentVariables,
         daemonSpawnHooks: input.daemonSpawnHooks,
         processEnv: input.processEnv,
-        nativeAccountSettings: input.nativeAccountSettings,
+        // The guest launch owner delivers its own environment and materialized paths.
+        nativeAccountSettings: input.managedTarget ? undefined : input.nativeAccountSettings,
         logDebug: (message) => logger.debug(message),
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),

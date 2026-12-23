@@ -11,6 +11,7 @@ import { geminiConnectedServiceStateSharingDescriptor } from './agent/connectedS
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from './agent/connectedServices/runtimeAuthAdapter.js';
 import { resolveGeminiDaemonSpawnPrerequisites } from './agent/lifecycle/spawnHooks.js';
 import { createGeminiAgentRuntime } from './agent/runtime/factory.js';
+import { resolveGeminiSessionHome } from './agent/utils/configPaths.js';
 import { GEMINI_SERVICE_ACCOUNT_SECRET_CREDENTIAL_KEYS, geminiConnectedAccountRuntime } from './connectedAccounts/runtime.js';
 import { GEMINI_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
 import { geminiPortableAuthentication } from './connectedAccounts/portableAuthentication.js';
@@ -216,6 +217,10 @@ export const GEMINI_PLUGIN = definePlugin({
       cliSessionCommand: {
         sessionRuntimeId: 'gemini',
         accountSettingsAgentId: 'gemini',
+        buildSessionOptions: ({ environment }) => {
+          const home = resolveGeminiSessionHome(environment);
+          return { ok: true, options: home ? { environmentVariables: { GEMINI_CLI_HOME: home } } : {} };
+        },
       },
       sessionRunnerFactory: {
         module: './agent/runtime/factory',

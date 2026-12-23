@@ -159,9 +159,10 @@ describe('daemon Agent preconditions', () => {
   });
 
   it.each([
-    { agentId: 'pi', pluginId: 'happier.agent.pi', executable: 'pi', overrideKey: 'HAPPIER_PI_PATH', version: '1.9.1' },
-    { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi', executable: 'omp', overrideKey: 'HAPPIER_OHMYPI_PATH', version: '19.4.11' },
-  ] as const)('delivers the configured native $agentId home to its admitted runner', async ({ agentId, pluginId, executable, overrideKey, version }) => {
+    { agentId: 'pi', pluginId: 'happier.agent.pi', executable: 'pi', overrideKey: 'HAPPIER_PI_PATH', version: '1.9.1', homeKey: 'PI_CODING_AGENT_DIR' },
+    { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi', executable: 'omp', overrideKey: 'HAPPIER_OHMYPI_PATH', version: '19.4.11', homeKey: 'PI_CODING_AGENT_DIR' },
+    { agentId: 'gemini', pluginId: 'happier.agent.gemini', executable: 'gemini', overrideKey: 'HAPPIER_GEMINI_PATH', version: '0.25.0', homeKey: 'GEMINI_CLI_HOME' },
+  ] as const)('delivers the configured native $agentId home to its admitted runner', async ({ agentId, pluginId, executable, overrideKey, version, homeKey }) => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [pluginId] } });
     onTestFinished(async () => await fixture.dispose());
     const nativeHome = join(fixture.happyHomeDir, 'configured-native-home');
@@ -172,7 +173,7 @@ describe('daemon Agent preconditions', () => {
     });
     const processEnv = {
       HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
-      PI_CODING_AGENT_DIR: nativeHome, OPENAI_API_KEY: 'synthetic-ambient-credential',
+      [homeKey]: nativeHome, OPENAI_API_KEY: 'synthetic-ambient-credential',
       [overrideKey]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
     };
     const params = {
@@ -180,24 +181,47 @@ describe('daemon Agent preconditions', () => {
       pluginRuntimeRegistry: fixture.registry,
       options: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } },
       resolvedAgentId: agentId,
-      profileEnvironmentVariables: {},
+      profileEnvironmentVariables: agentId === 'gemini' ? { GEMINI_API_KEY: 'synthetic-selected-gemini-key' } : {},
       daemonSpawnHooks: null,
       processEnv,
       nativeAccountSettings: {},
       logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
     } satisfies Parameters<typeof resolveSpawnChildEnvironment>[0];
 
-    const admitted = await resolveSpawnChildEnvironment(params);
-    if (!admitted.ok) throw new Error(`${admitted.errorCode}: ${admitted.errorMessage}`);
-    const runnerEnvironment = buildSpawnChildProcessEnv({
-      processEnv, extraEnv: admitted.extraEnvForChild, unsetEnvKeys: admitted.unsetEnvKeys,
+    const launchResourceScope = createProviderLaunchResourceScope();
+    const providerDiagnosticRedactionLease = createProviderRedactionLease({ values: [] });
+    onTestFinished(async () => {
+      await launchResourceScope.release();
+      providerDiagnosticRedactionLease.close();
     });
-    const explicit = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(runnerEnvironment);
-    const nativeEnvironment = resolveNativeAgentLaunchEnvironment({
-      processEnv: runnerEnvironment, environmentVariables: explicit?.env, unsetEnvironmentVariables: explicit?.unsetEnvKeys,
-    });
-    expect(nativeEnvironment.values.PI_CODING_AGENT_DIR).toBe(nativeHome);
-    expect(nativeEnvironment.values.OPENAI_API_KEY).toBeUndefined();
+    const prepareInput = { ...params, effectiveModelSelection: undefined, terminal: undefined,
+      connectedServiceAuth: null, connectedServiceMaterializationIdentity: null, providerBindingAttempt: null,
+      providerAgentTargetKey: null, launchResourceScope, providerDiagnosticRedactionLease,
+    };
+    const prepare = async (overrides: Partial<Parameters<typeof prepareDaemonSpawnChildEnvironment>[0]> = {}) => {
+      const admitted = await prepareDaemonSpawnChildEnvironment({ ...prepareInput, ...overrides });
+      if (!admitted.ok) throw new Error(`${admitted.result.errorCode}: ${admitted.result.errorMessage}`);
+      const runnerEnvironment = buildSpawnChildProcessEnv({
+        processEnv: overrides.processEnv ?? processEnv, extraEnv: admitted.extraEnvForChild, unsetEnvKeys: admitted.spawnEnvironment.unsetEnvKeys,
+      });
+      const explicit = resolveExplicitSpawnScopedEnvironmentFromProcessEnv(runnerEnvironment);
+      return resolveNativeAgentLaunchEnvironment({
+        processEnv: runnerEnvironment, environmentVariables: explicit?.env, unsetEnvironmentVariables: explicit?.unsetEnvKeys,
+      }).values;
+    };
+    const local = await prepare();
+    expect(local[homeKey]).toBe(nativeHome);
+    expect(local.OPENAI_API_KEY).toBeUndefined();
+    const guest = { home: '/guest/home', holderPath: '/guest/happier-session-holder',
+      lifetime: new AbortController().signal,
+      openChannel: () => { throw new Error('Unbound Session preparation should not open a guest channel'); } };
+    expect(await prepare({ managedTarget: guest })).not.toHaveProperty(homeKey);
+    if (agentId === 'gemini') {
+      expect((await prepare({ processEnv: { ...processEnv, GEMINI_CLI_HOME: undefined } }))[homeKey]).toBe(fixture.happyHomeDir);
+      const explicitHome = join(fixture.happyHomeDir, 'profile-native-home');
+      expect((await prepare({ profileEnvironmentVariables: { ...params.profileEnvironmentVariables, GEMINI_CLI_HOME: explicitHome } }))[homeKey]).toBe(explicitHome);
+      return;
+    }
     await expect(resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false })).resolves.toMatchObject({
       ok: false, errorDetail: { code: 'requester_agent_credential_isolation_unavailable' },
     });

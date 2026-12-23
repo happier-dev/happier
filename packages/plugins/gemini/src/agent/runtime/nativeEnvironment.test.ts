@@ -1,8 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { GEMINI_PLUGIN } from '../../manifest.js';
 import { createGeminiAgentRuntime } from './factory.js';
 
 // Simulate Windows environment identity on Unix without executing Windows ACL
@@ -20,7 +23,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-function boundary() {
+function boundary(inheritedEnvironment: Readonly<Record<string, string>> = {}) {
   const run = vi.fn(async (_request: Parameters<AgentSessionRuntimeContext['services']['exec']['run']>[0]) => ({
     termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
     stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
@@ -28,8 +31,9 @@ function boundary() {
   const open = vi.fn(async (_request: AgentSessionOpenRequest) => ({
     send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {},
   }));
-  return { run, open, context: { signal: new AbortController().signal,
-    services: { exec: { run, readEnvironment: () => ({}) } }, protocols: { acp: { open } },
+  const warn = vi.fn();
+  return { run, open, warn, context: { signal: new AbortController().signal,
+    services: { exec: { run, readEnvironment: () => inheritedEnvironment }, logger: { warn } }, protocols: { acp: { open } },
   } as unknown as AgentSessionRuntimeContext };
 }
 
@@ -45,31 +49,81 @@ async function runtimeWithHome(platform: NodeJS.Platform) {
 }
 
 describe('Gemini native environment at the factory boundary', () => {
-  it('lets a replacement ACP process load the chat written by the previous process', async () => {
-    const { runtime, home } = await runtimeWithHome('linux');
-    const io = boundary();
-    const providerSessionId = 'retained-native-session';
-    const chat = ['.gemini', 'tmp', 'workspace', 'chats', 'session-retained.jsonl'];
-    const request = {
-      sessionId: 'retained-happier-session', cwd: home,
-      launchEnvironment: { values: { HOME: home, GEMINI_CLI_HOME: join(home, 'materialized'), GEMINI_API_KEY: 'fixture' }, unset: [] },
-    };
-    const fresh = await runtime.sessions.open({ ...request, kind: 'create' }, io.context);
-    try {
-      const nativeHome = io.open.mock.lastCall?.[0].launchEnvironment?.values.GEMINI_CLI_HOME;
-      if (!nativeHome) throw new Error('Gemini process has no selected home');
-      mkdirSync(join(nativeHome, ...chat.slice(0, -1)), { recursive: true });
-      writeFileSync(join(nativeHome, ...chat), JSON.stringify({ sessionId: providerSessionId }));
-    } finally {
-      await fresh.dispose();
-    }
+  it.each(['selected Gemini home', 'local Gemini home', 'local user home', 'unadmitted user home', 'unreadable registry'] as const)(
+    'uses the admitted native journal when opening from the %s', async (homeKind) => {
+      const { runtime, home } = await runtimeWithHome(process.platform);
+      const selectedHome = join(home, 'selected');
+      const localGeminiHome = join(home, 'local-gemini-home');
+      const localEnvironment = { HOME: home, ...(homeKind === 'local Gemini home' ? { GEMINI_CLI_HOME: localGeminiHome } : {}) };
+      const io = boundary(localEnvironment);
+      let admittedHome: string | undefined;
+      const unreadableRegistry = homeKind === 'unreadable registry';
+      if (homeKind === 'selected Gemini home' || unreadableRegistry) {
+        admittedHome = selectedHome;
+      } else if (homeKind !== 'unadmitted user home') {
+        const activation = await createPluginTestkit({ manifest: GEMINI_PLUGIN.manifest, module: { activate: GEMINI_PLUGIN.activate } });
+        cleanups.push(() => activation.dispose());
+        const buildOptions = activation.registration('agents', 'gemini')?.cliSessionCommand?.buildSessionOptions;
+        if (!buildOptions) throw new Error('Gemini has no native Session options');
+        const options = await buildOptions({ isExplicitCliSubcommand: false, parsed: { agentArgs: [] },
+          settings: {}, pluginSettings: {}, startOrigin: 'daemon', environment: localEnvironment });
+        if (!options.ok) throw new Error(options.errorMessage);
+        const { environmentVariables } = options.options;
+        if (!isRecord(environmentVariables) || typeof environmentVariables.GEMINI_CLI_HOME !== 'string') {
+          throw new Error('The local launch did not select a Gemini home');
+        }
+        admittedHome = environmentVariables.GEMINI_CLI_HOME;
+        expect(admittedHome).toBe(homeKind === 'local Gemini home' ? localGeminiHome : home);
+      }
+      const providerSessionId = 'retained-native-session';
+      const chat = ['.gemini', 'tmp', 'workspace', 'chats', 'session-retained.jsonl'];
+      const marker = ['.gemini', 'tmp', 'workspace', '.project_root'];
+      const registry = ['.gemini', 'projects.json'];
+      if (unreadableRegistry) mkdirSync(join(selectedHome, ...registry), { recursive: true });
+      const request = {
+        sessionId: 'retained-happier-session', cwd: home,
+        launchEnvironment: { values: { GEMINI_API_KEY: 'fixture',
+          ...(admittedHome ? { GEMINI_CLI_HOME: admittedHome } : {}) }, unset: [] },
+      };
+      io.open.mockImplementation(async (openRequest) => {
+        const nativeHome = openRequest.launchEnvironment?.values.GEMINI_CLI_HOME;
+        if (!nativeHome) throw new Error('Gemini process has no selected home');
+        if (openRequest.kind === 'resume') {
+          if (unreadableRegistry) {
+            expect(existsSync(join(nativeHome, ...registry))).toBe(false);
+            expect(readFileSync(join(nativeHome, ...marker), 'utf8')).toBe(home);
+          }
+          expect(JSON.parse(readFileSync(join(nativeHome, ...chat), 'utf8'))).toEqual({ sessionId: openRequest.providerSessionId });
+        } else {
+          mkdirSync(join(nativeHome, ...chat.slice(0, -1)), { recursive: true });
+          writeFileSync(join(nativeHome, ...chat), JSON.stringify({ sessionId: providerSessionId }));
+          if (unreadableRegistry) writeFileSync(join(nativeHome, ...marker), home);
+        }
+        return { send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {} };
+      });
 
-    const resumed = await runtime.sessions.open({ ...request, kind: 'resume', providerSessionId }, io.context);
-    cleanups.push(() => resumed.dispose());
-    const nativeHome = io.open.mock.lastCall?.[0].launchEnvironment?.values.GEMINI_CLI_HOME;
-    if (!nativeHome) throw new Error('Replacement Gemini process has no selected home');
-    expect(JSON.parse(readFileSync(join(nativeHome, ...chat), 'utf8'))).toEqual({ sessionId: providerSessionId });
-  });
+      const fresh = await runtime.sessions.open({ ...request, kind: 'create' }, io.context);
+      const launchHome = io.open.mock.lastCall?.[0].launchEnvironment?.values.GEMINI_CLI_HOME;
+      if (!launchHome) throw new Error('Gemini process has no selected home');
+      await fresh.dispose();
+      expect(existsSync(launchHome)).toBe(false);
+      if (!admittedHome) {
+        expect(existsSync(join(home, '.gemini', 'tmp'))).toBe(false);
+        return;
+      }
+      expect(JSON.parse(readFileSync(join(admittedHome, ...chat), 'utf8'))).toEqual({ sessionId: providerSessionId });
+
+      const resumed = await runtime.sessions.open({ ...request, kind: 'resume', providerSessionId }, io.context);
+      cleanups.push(() => resumed.dispose());
+      if (unreadableRegistry) {
+        expect(io.warn).toHaveBeenCalledWith(expect.any(String),
+          expect.objectContaining({ code: 'gemini_project_registry_seed_failed',
+            reason: process.platform === 'win32' ? expect.stringMatching(/^E[A-Z0-9]+$/u) : 'EISDIR' }));
+      } else {
+        expect(io.warn).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('reports a missing host environment operation without reading the physical process', async () => {
     const { runtime, home } = await runtimeWithHome('linux');
