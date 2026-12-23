@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -48,12 +49,17 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Copilot, Session: shows the model and effort': 'B1c: the Session picker hides the effort the native model reports when its request override is absent',
 };
 
+/** The processes that were started for this conversation's folder: the Agent and what holds it. */
+const readProcesses = (folder: string) => process.platform === 'win32'
+  // Windows refuses to remove a folder a process still works in, so the end of each scenario checks it there.
+  ? [] : execFileSync('ps', ['-Aww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter(line => line.includes(folder));
+
 /** Names the process that made a private folder; it lies beside the folder. */
 const MARKER = '.owner.json';
 
 /** The folders in the temporary one. Happier's own folder for local connections stays; what is in it must go. */
 const readTemporaryFolders = () => {
-  const own = `happier-${process.getuid?.() ?? 'user'}`;
+  const own = basename(getHappierTempRoot());
   return readdirSync(tmpdir(), { withFileTypes: true }).flatMap(entry => !entry.isDirectory() ? []
     : entry.name === own ? readdirSync(join(tmpdir(), own)).filter(name => !name.endsWith(MARKER)) : [entry.name]);
 };
@@ -68,7 +74,8 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         context => withEngine(async engine => {
           const folders = readTemporaryFolders();
           await act(engine, why => context.skip(`doesn't apply: ${why}`));
-          await vi.waitFor(() => expect({ running: engine.vendor.running, folders: readTemporaryFolders() }, 'left behind after the end').toEqual({ running: 0, folders }), { timeout: 5_000 });
+          await vi.waitFor(() => expect({ running: engine.vendor.running, processes: readProcesses(engine.cwd), folders: readTemporaryFolders() },
+            'left behind after the end').toEqual({ running: 0, processes: [], folders }), { timeout: 5_000 });
         }));
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */

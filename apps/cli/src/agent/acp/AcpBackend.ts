@@ -955,6 +955,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private async cleanupInitializedProcessConnection(params: { graceMs: number }): Promise<void> {
     const sourceStopped = this.stopProviderTurnSource();
     const supervised = this.supervised;
+    const child = this.process;
     const connection = this.connection;
     const closeNetworkTransport = this.closeNetworkTransport;
     this.process = null;
@@ -978,6 +979,8 @@ export class AcpBackend implements CatalogAcpBackend {
         await supervised.dispose('runtimeRecovery');
       } catch {
         // best-effort cleanup; the supervisor reports uncertain settlement
+      } finally {
+        if (child instanceof SessionHolderChild) child.releaseTranscriptCredit();
       }
     }
 
@@ -4235,6 +4238,7 @@ export class AcpBackend implements CatalogAcpBackend {
       } catch (error) {
         logger.debug('[AcpBackend] Failed to kill process tree (non-fatal):', error);
       } finally {
+        if (this.process instanceof SessionHolderChild) this.process.releaseTranscriptCredit();
         this.process = null;
         this.supervised = null;
       }

@@ -1147,6 +1147,14 @@ export class SessionHolderChild extends HolderProcess {
         this.acknowledgeDelivered();
     }
 
+    /** This runner has ended its Agent and leaves it to no successor: what was not committed keeps no holder waiting. */
+    releaseTranscriptCredit(): void {
+        this.transcriptCredit = undefined;
+        this.stdoutStream.resume();
+        this.stderrStream.resume();
+        this.acknowledgeDelivered();
+    }
+
     /** An adopting caller wires its listeners first, then starts delivery. */
     resumeDelivery(): void {
         // Called before the hello when adopting by address: the hello must not pause again.

@@ -146,8 +146,8 @@ const MCP_TOOLS: McpToolPolicyContext = {
   mcpServerIdentities: { workspace: { serverId: 'workspace-id', serverTitle: 'Workspace' } },
 };
 
-/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. */
-export async function openSession(engine: SimulatedEngine, text: string, stored?: Metadata): Promise<EngineConversation & {
+/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
+export async function openSession(engine: SimulatedEngine, text: string | null, stored?: Metadata): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
   /** What the App builds this Session's transcript from. */
   readTranscriptSources(): Readonly<{ rows: NormalizedMessage[]; agentState: AgentState }>;
@@ -295,7 +295,7 @@ export async function openSession(engine: SimulatedEngine, text: string, stored?
     await registry.release();
     restoreHttp();
   };
-  await send(text);
+  if (text !== null) await send(text);
   return {
     send, sendWhileBusy,
     async answer(answer) {
