@@ -2890,7 +2890,7 @@ export const it: TranslationStructure = {
     failureGeneric: "L'azione approvata non è riuscita",
     failureNoReason: 'Non è stato registrato alcun motivo.',
     liveOriginUnavailable: "Il processo che ha richiesto l’approvazione non è disponibile. Richiedi di nuovo l’azione.",
-    accessChanged: "Il tuo accesso a questa macchina è cambiato, quindi non può essere eseguito. Chiedi l’accesso al proprietario.",
+    accessChanged: "Il tuo accesso è cambiato, quindi non può essere eseguito. Chiedi l’accesso al proprietario.",
     couldntRun: "Impossibile eseguire",
     approveWhereAsked: "Approvalo nella finestra in cui l’hai richiesto. Se quella finestra è chiusa, rifiutalo e richiedilo di nuovo.",
     failureDispatchRefused: 'La macchina non ha accettato la richiesta. La causa è in Dettagli tecnici.',

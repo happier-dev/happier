@@ -2911,7 +2911,7 @@ export const ca: TranslationStructure = {
         failureGeneric: "L'acció aprovada ha fallat",
         failureNoReason: "No s'ha registrat cap motiu.",
         liveOriginUnavailable: "El procés que ha demanat l’aprovació no està disponible. Torna a sol·licitar l’acció.",
-        accessChanged: "El teu accés a aquesta màquina ha canviat, així que això no es pot executar. Demana accés al propietari.",
+        accessChanged: "El teu accés ha canviat, així que això no es pot executar. Demana accés al propietari.",
         couldntRun: "No s’ha pogut executar",
         approveWhereAsked: "Aprova-ho a la finestra des d’on ho has demanat. Si aquesta finestra està tancada, rebutja-ho i torna-ho a demanar.",
         failureDispatchRefused: 'La màquina no ha acceptat la sol·licitud. La causa és a Detalls tècnics.',

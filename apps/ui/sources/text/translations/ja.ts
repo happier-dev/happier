@@ -3057,7 +3057,7 @@ export const ja: TranslationStructure = {
     failureGeneric: '承認した操作に失敗しました',
     failureNoReason: '理由は記録されていません。',
     liveOriginUnavailable: "承認を求めたプロセスを利用できません。もう一度アクションをリクエストしてください。",
-    accessChanged: "このマシンへのアクセス権が変更されたため、実行できません。所有者にアクセスを依頼してください。",
+    accessChanged: "アクセス権が変更されたため、実行できません。所有者にアクセスを依頼してください。",
     couldntRun: "実行できませんでした",
     approveWhereAsked: "依頼したウィンドウで承認してください。そのウィンドウが閉じている場合は、これを拒否してもう一度依頼してください。",
     failureDispatchRefused: 'マシンがリクエストを受け付けませんでした。原因は技術的な詳細にあります。',

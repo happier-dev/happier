@@ -71,6 +71,12 @@ export function presentApprovalFailure(
     code: string | null;
 }> {
     if (isApprovalDecisionStale(error)) {
+        // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.
+        const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;
+        const staleCauseCode = typeof staleCause === 'object' && staleCause !== null && 'errorCode' in staleCause ? staleCause.errorCode : null;
+        if (staleCauseCode === 'credential_scope_denied' || staleCauseCode === 'access_denied') {
+            return { reason: t('approvals.accessChanged'), code: null };
+        }
         // The stale fact the executor named: the asking Session stopped or changed reads as that, not a moved target.
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);

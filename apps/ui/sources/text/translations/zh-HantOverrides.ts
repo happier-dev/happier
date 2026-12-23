@@ -2233,7 +2233,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     failureGeneric: '已核准的操作失敗了',
     failureNoReason: '未記錄原因。',
     liveOriginUnavailable: "請求核准的程序已無法使用。請重新請求此操作。",
-    accessChanged: "你對此機器的存取權限已變更，因此無法執行。請向其擁有者申請存取權限。",
+    accessChanged: "你的存取權限已變更，因此無法執行。請向擁有者申請存取權限。",
     couldntRun: "無法執行",
     approveWhereAsked: "請在你發出請求的視窗中核准。如果該視窗已關閉，請拒絕此請求並重新發起。",
     failureDispatchRefused: '該機器未接受此請求。原因請見技術詳細資料。',

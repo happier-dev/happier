@@ -1891,7 +1891,7 @@ const enApprovals = {
   failureGeneric: 'The approved action failed',
   failureNoReason: 'No reason was recorded.',
   liveOriginUnavailable: "The process that requested approval is unavailable. Request the action again.",
-  accessChanged: "Your access to this Machine has changed, so this can’t run. Ask its owner for access.",
+  accessChanged: "Your access has changed, so this can’t run. Ask the owner for access.",
   couldntRun: "Couldn’t run this",
   approveWhereAsked: "Approve this in the window where you asked for it. If that window is closed, decline this and ask again.",
   failureDispatchRefused: 'The machine didn’t accept the request. The cause is under Technical details.',

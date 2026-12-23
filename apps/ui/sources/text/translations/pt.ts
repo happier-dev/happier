@@ -3112,7 +3112,7 @@ export const pt: TranslationStructure = {
     failureGeneric: 'A ação aprovada falhou',
     failureNoReason: 'Nenhum motivo foi registrado.',
     liveOriginUnavailable: "O processo que solicitou a aprovação não está disponível. Solicite a ação novamente.",
-    accessChanged: "O seu acesso a esta máquina mudou, por isso isto não pode ser executado. Peça acesso ao proprietário.",
+    accessChanged: "O seu acesso mudou, por isso isto não pode ser executado. Peça acesso ao proprietário.",
     couldntRun: "Não foi possível executar",
     approveWhereAsked: "Aprove na janela em que você pediu. Se essa janela estiver fechada, recuse e peça novamente.",
     failureDispatchRefused: 'A máquina não aceitou a solicitação. A causa está em Detalhes técnicos.',
