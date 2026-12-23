@@ -69,18 +69,23 @@ const capturedModelOperand = lazyZodSchema(() => z.object(z.pick(SessionSpawnNew
   discussionParticipant: true, crewId: true, crewRowId: true, modelSelection: true, teamCredentialBindings: true,
 }).shape));
 
+/** The model the calling Session runs on now. */
+export function readCapturedSessionModel(context: Pick<AgentStartContextV1, 'baseline'>): SessionModelSelection | undefined {
+  const captured = context.baseline.configuration?.modelSelection;
+  return captured && ('ref' in captured ? captured : createPersonalSessionModelSelection(captured, 0));
+}
+
 /** Freeze the current applied parent model into the admitted operand, including Machine RPC replay. */
 export function projectCapturedSessionSpawnModel(
   input: Readonly<Record<string, unknown>>,
   context: AgentStartContextV1,
 ): Readonly<Record<string, unknown>> {
-  const captured = context.baseline.configuration?.modelSelection;
-  if (context.caller.kind !== 'session' || !captured) return input;
+  const selection = readCapturedSessionModel(context);
+  if (context.caller.kind !== 'session' || !selection) return input;
   const operand = capturedModelOperand.safeParse(input);
   if (!operand.success || !operand.data.agentTarget
     || readSessionSpawnConfigurationSource(operand.data, context.caller.sessionId) !== 'parent'
     || readSessionSpawnModelChoice(operand.data, operand.data.agentTarget) !== undefined) return input;
-  const selection = 'ref' in captured ? captured : createPersonalSessionModelSelection(captured, 0);
   return selection.ref.agentTargetKey === buildBackendTargetKeyV2(operand.data.agentTarget) ? { ...input, modelSelection: selection } : input;
 }
 

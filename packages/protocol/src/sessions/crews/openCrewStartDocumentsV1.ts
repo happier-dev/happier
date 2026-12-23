@@ -2,6 +2,7 @@ import type { CrewRecipientChoicesV1 } from '../../account/settings/accountSetti
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
+import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { isLaunchProfileV2 } from '../../profiles/read.js';
 import type { LaunchProfileV2 } from '../../profiles/v2/schema.js';
 import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
@@ -26,6 +27,8 @@ type CrewStartDocumentsV1 = Readonly<{
   rowPreset?: LaunchProfileV2;
   crew?: SessionCrewRosterV1;
   startedCrewRow?: StartedCrewRowV1;
+  /** Neither the row's Setup nor its Role names an Agent: it runs like the Session it starts in, on its model and accounts. */
+  takesSessionAgent?: true;
 }>;
 
 export type DefaultSubagentsListV1 = Readonly<{
@@ -194,5 +197,6 @@ export async function openCrewStartDocumentsV1(
     job: startedFrom.job,
     ...(startedFrom.instructions === undefined ? {} : { instructions: startedFrom.instructions }),
   } : undefined;
-  return { ok: true, role: launchRole, row, rowPreset, crew, startedCrewRow };
+  const takesSessionAgent = assignment && !launchRole?.engine && !(row && getProfileDefaultBackendTarget(row));
+  return { ok: true, role: launchRole, row, rowPreset, crew, startedCrewRow, ...(takesSessionAgent ? { takesSessionAgent } : {}) };
 }

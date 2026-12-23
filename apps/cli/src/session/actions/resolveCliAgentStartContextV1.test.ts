@@ -34,7 +34,7 @@ describe('host agent-start snapshots', () => {
     });
     if (!metadata) throw new Error('Expected the Crew roster edit to save');
     const open = (availableAgentTargetKeys: readonly string[]) => openCrewRunStartV1('execution.run.start',
-      { crewRowId: 'review' }, {}, { defaultSessionId: input.sessionId },
+      { crewRowId: 'review', permissionMode: 'read_only' }, {}, { defaultSessionId: input.sessionId },
       requireContext({ ...input, metadata, availableAgentTargetKeys }));
 
     expect(await open([parentKey])).toMatchObject({ ok: false, errorCode: 'target_unavailable',

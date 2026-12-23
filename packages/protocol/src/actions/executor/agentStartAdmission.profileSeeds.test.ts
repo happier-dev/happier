@@ -1,3 +1,4 @@
+import type { SessionCrewRosterV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
@@ -276,6 +277,52 @@ describe('Preset capabilities at new Session admission', () => {
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
     expect(births).toHaveLength(1);
     expect(births[0]?.admittedInput).toMatchObject({ directory, executionTarget: { machineId } });
+  });
+
+  it.each([
+    ['takes the lead’s model and accounts when it names no Agent', undefined, true],
+    ['keeps its own Agent’s defaults when it names one', 'own-agent', false],
+  ] as const)('a Crew Session row %s', async (_what, setup, inherits) => {
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const targetKey = buildBackendTargetKeyV2(target);
+    const crew: SessionCrewRosterV1 = { source: { kind: 'crew', crewId: 'release', crewName: 'Release', revision: { headerVersion: 1, bodyVersion: 1 } },
+      rows: [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Prepare the release',
+        ...(setup ? { setup: { kind: 'custom', setup: { preferredAgentTargetKey: targetKey } } } : {}) }] };
+    const modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId: 'lead-model' } } as const;
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+      readPersonSessionCrewStart: async () => ({ roles: { v: 1, crew },
+        parent: { agentTarget: target, modelSelection, executionTarget: { serverId: 'home', machineId: 'machine' } } }),
+    } as unknown as ActionExecutorDeps);
+    const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const;
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'lead-account' },
+    } } as const;
+    const outcome = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, { creationKey: 'row-model', crewRowId: 'builder' },
+      { surface: 'mcp', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account', defaultSessionId: 'lead',
+        actionCaller: caller, callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        sessionInputSource: { sourceSessionId: 'lead', sourceTurnId: 'turn', via: 'action' },
+        agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+          crew,
+          baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: target, modelSelection, connectedServices } } },
+      });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+    expect(births).toHaveLength(1);
+    expect(births[0]?.admittedInput?.modelSelection).toEqual(inherits ? modelSelection : undefined);
+    expect(births[0]?.admittedInput?.connectedServices).toEqual(inherits ? connectedServices : undefined);
+
+    // A person starts the same row from the Agents panel.
+    const started = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, { creationKey: 'row-person', crewRowId: 'builder',
+      manager: { sessionId: 'lead' }, directory: { kind: 'path', path: '/repo' } },
+    { surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(births[1]?.admittedInput?.modelSelection).toEqual(inherits ? modelSelection : undefined);
   });
 
   /** One waiting approval for an Agent's start; the Profile row can change before the person decides. */

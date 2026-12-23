@@ -142,6 +142,8 @@ export type AgentStartContextV1 = Readonly<{
   workDepthLimit: number;
   /** Current branch roster supplied by the same Session metadata read as its baseline. */
   crew?: import('../../prompts/roles/sessionRolesSnapshot.js').SessionCrewRosterV1;
+  /** The started Crew row names no Agent, so it runs like the calling Session: on its model and accounts. */
+  crewRowTakesSessionAgent?: true;
   roles: ResolvedRolesSnapshotV1;
   /** Enabled Agent targets from the admitting Machine's host snapshot. */
   availableAgentTargetKeys?: readonly string[];

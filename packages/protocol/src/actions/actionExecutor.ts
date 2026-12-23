@@ -125,7 +125,7 @@ import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
-import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
+import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readCapturedSessionModel, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
 import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
@@ -3441,12 +3441,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (admittedPresetSecretBindingsV1) ctx = { ...ctx, admittedPresetSecretBindingsV1 };
       if (roleId || crewId || input.crewRowId || !input.agentTarget || !input.executionTarget || ctx.defaultSessionId) {
-        const start = await resolveActionAgentStartContextV1(deps,
+        let start = await resolveActionAgentStartContextV1(deps,
           { ...ctx, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
           undefined, { readBotPause: true, ...(!roleId ? freshSessionSelection : undefined) });
         if (start && 'ok' in start) return start;
         if (!start) return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable');
-        preparedSessionStart = start;
         const parent = start.caller.kind === 'session' ? {
           agentTarget: start.baseline.configuration?.agentTarget,
           executionTarget: ctx.serverId && start.baseline.machineId
@@ -3477,7 +3476,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }) };
         }
         if (crewStart?.startedCrewRow && role?.roleId !== input.roleId) openedRoleOverride = { roleId: role?.roleId };
-        startDocuments = { preset, row: crewStart?.row, role, crewId, parent };
+        if (crewStart?.takesSessionAgent && !preset) start = { ...start, crewRowTakesSessionAgent: true };
+        preparedSessionStart = start;
+        startDocuments = { preset, row: crewStart?.row, role, crewId, parent: parent && start.crewRowTakesSessionAgent
+          ? { ...parent, modelSelection: readCapturedSessionModel(start) } : parent };
         ctx = { ...ctx, agentStartContext: start };
       } else if (preset) startDocuments = { preset };
     }

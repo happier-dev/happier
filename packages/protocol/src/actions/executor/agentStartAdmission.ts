@@ -440,7 +440,8 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
             if (!secret.ok) return secret;
             const admittedSessionRolesV1 = snapshotSessionRolesAtSpawnV1({ leadSessionId: parentSessionId, roleId: role?.roleId,
                 roles: role ? { ...roles, [role.roleId]: role } : roles, crew: roster, startedCrewRow });
-            return { ok: true as const, documents: { preset, role, row, crewId, parent: source?.parent },
+            return { ok: true as const, documents: { preset, role, row, crewId,
+                parent: source?.parent && { ...source.parent, modelSelection: crew.takesSessionAgent && source.parent.modelSelection } },
                 context: { ...secret.context, admittedSessionRolesV1 } };
         }
         if (input.crewRowId || input.keepRunningAsBot) {
@@ -1080,7 +1081,7 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
         modelSelection: spawnPolicyFields.shape.modelSelection.safeParse(selected.modelSelection).data,
         teamCredentialBindings: spawnPolicyFields.shape.teamCredentialBindings.safeParse(selected.teamCredentialBindings).data,
     }) : undefined;
-    const crewStart = context.caller.kind === 'session' && kind === 'spawn_new'
+    const crewStart = context.caller.kind === 'session' && kind === 'spawn_new' && !context.crewRowTakesSessionAgent
         && (typeof selected.crewId === 'string' || (context.crew && typeof selected.crewRowId === 'string'));
     try {
         const inherited = resolveAgentStartBaselineSelectionV1({

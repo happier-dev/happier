@@ -7,6 +7,7 @@ import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRo
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
 import type { SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
+import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionSpawnNewActionAuthoringInputV2 } from './sessionSpawnNewInputV2.js';
@@ -16,7 +17,7 @@ export type SessionStartDocumentsV1 = Readonly<{
   row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
   crewId?: string;
-  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1 }>;
+  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; modelSelection?: SessionModelSelection; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1 }>;
 }>;
 export function readSessionStartSetupConnectedAccountsV1(
   input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent' | 'useOwnAccountForPurpose'>,
@@ -68,7 +69,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     preset,
     row,
     role: role && { ok: true, selection: role },
-    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), executionTarget: parent.executionTarget, directory: parent.directory },
+    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },
     managed: facts.managed,
     account: { target: facts.accountTarget },
     routingFor: facts.routingFor,

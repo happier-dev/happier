@@ -118,6 +118,7 @@ import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protoc
 import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation } from '@/sync/api/externalActionAccountTransport';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { sessionGoalGet, sessionGoalSet, sessionGoalClear } from '@/sync/ops/sessionGoals';
 import {
   sessionUsageLimitWaitResumeEnable, sessionUsageLimitWaitResumeCancel, sessionUsageLimitCheckNow,
@@ -3088,10 +3089,13 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!opened || 'ok' in opened) return opened;
       const { session, target } = opened;
       if (!isSessionAccessOwner(session.access, session.accessLevel)) return undefined;
-      const roles = readSessionRolesV1(readSessionOwnerMetadataView(session));
+      const metadata = readSessionOwnerMetadataView(session);
+      const roles = readSessionRolesV1(metadata);
       if (!roles?.crew) return undefined;
       const agentTarget = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })) ?? undefined;
-      return { roles, parent: { agentTarget, ...(target ? {
+      const modelSelection = agentTarget
+        && readSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
+      return { roles, parent: { agentTarget, modelSelection, ...(target ? {
         executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
       } : {}) } };
     } : undefined,

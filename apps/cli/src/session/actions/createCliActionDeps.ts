@@ -2409,9 +2409,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const roles = readSessionRolesV1(metadata);
       if (!roles?.crew) return undefined;
       const { resolveBackendTargetFromSessionMetadata } = await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata');
+      const { resolveSessionModelSelectionFromMetadata } = await import('@happier-dev/agents/session/state/metadataReaders');
       const agentTarget = resolveBackendTargetFromSessionMetadata(metadata) ?? undefined;
       const machineId = normalizeStringValue(raw.machineId) ?? normalizeStringValue(metadata?.machineId);
-      return { roles, parent: { agentTarget, ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
+      const modelSelection = agentTarget
+        && resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
+      return { roles, parent: { agentTarget, modelSelection, ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
     },
     prepareSessionSpawnProjectFilesReview: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnProjectFilesReview(...args),
     readCrewRecipientChoices: async (...args) => (await loadSpawnActionDeps()).readCrewRecipientChoices(...args),
