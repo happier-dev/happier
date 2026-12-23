@@ -37,6 +37,8 @@ export const actionFieldLabelsRu = {
     "Created after ms": "Создано после (мс)",
     "Created before ms": "Создано до (мс)",
     "Creation key": "Ключ создания",
+    "Crew row id": "Участник команды",
+    "Crew row in the attached Session": "Участник команды",
     "Current Voice conversation": "Текущий голосовой разговор",
     "Current result revision": "Текущая версия результата",
     "Cursor": "Курсор",

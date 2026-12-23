@@ -37,6 +37,8 @@ export const actionFieldLabelsEs = {
     "Created after ms": "Creado después de (ms)",
     "Created before ms": "Creado antes de (ms)",
     "Creation key": "Clave de creación",
+    "Crew row id": "Miembro del equipo",
+    "Crew row in the attached Session": "Miembro del equipo",
     "Current Voice conversation": "Conversación de voz actual",
     "Current result revision": "Revisión actual del resultado",
     "Cursor": "Cursor",

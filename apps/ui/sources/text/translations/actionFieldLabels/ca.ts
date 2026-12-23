@@ -37,6 +37,8 @@ export const actionFieldLabelsCa = {
     "Created after ms": "Creat després de (ms)",
     "Created before ms": "Creat abans de (ms)",
     "Creation key": "Clau de creació",
+    "Crew row id": "Membre de l’equip",
+    "Crew row in the attached Session": "Membre de l’equip",
     "Current Voice conversation": "Conversa de veu actual",
     "Current result revision": "Revisió actual del resultat",
     "Cursor": "Cursor",

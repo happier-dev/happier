@@ -119,6 +119,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Compare with": "reviewWalkthrough.start.compareWith",
   "Configuration": "settingsAgents.configuration",
   "Connected services": "connectedServices.title",
+  "Crew id": "crews.crew",
   "Description": "tools.fullView.description",
   "Destination": "sessionsList.moveSheetDestinationLabel",
   "Environment variables": "settingsAgents.detailPage.environmentTitle",
@@ -157,6 +158,8 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Visibility": "files.sourceControlOperations.update.publishRepository.visibilityLabel",
   "Voice conversation": "settingsVoice.history.conversationUntitled",
   "Workspace transfer": "settingsSession.handoff.workspaceTransfer.groupTitle",
+  "Keep running as bot": "newSession.crewStart.keepRunningAsBot",
+  "Use my own account for this start": "newSession.startAs.useOwnAccount",
 };
 
 /** Looks up the host's UI copy without falling back when asked for one specific locale. */

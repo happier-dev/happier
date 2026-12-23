@@ -37,6 +37,8 @@ export const actionFieldLabelsZhHans = {
     "Created after ms": "创建时间晚于（毫秒）",
     "Created before ms": "创建时间早于（毫秒）",
     "Creation key": "创建键",
+    "Crew row id": "小队成员",
+    "Crew row in the attached Session": "小队成员",
     "Current Voice conversation": "当前语音对话",
     "Current result revision": "当前结果修订版本",
     "Cursor": "游标",

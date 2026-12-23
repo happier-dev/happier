@@ -37,6 +37,8 @@ export const actionFieldLabelsJa = {
     "Created after ms": "作成時刻の下限（ミリ秒）",
     "Created before ms": "作成時刻の上限（ミリ秒）",
     "Creation key": "作成キー",
+    "Crew row id": "クルーのメンバー",
+    "Crew row in the attached Session": "クルーのメンバー",
     "Current Voice conversation": "現在の音声会話",
     "Current result revision": "結果の現在のリビジョン",
     "Cursor": "カーソル",

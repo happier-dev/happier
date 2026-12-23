@@ -37,6 +37,8 @@ export const actionFieldLabelsZhHant = {
     "Created after ms": "建立時間晚於（毫秒）",
     "Created before ms": "建立時間早於（毫秒）",
     "Creation key": "建立鍵",
+    "Crew row id": "小隊成員",
+    "Crew row in the attached Session": "小隊成員",
     "Current Voice conversation": "目前的語音對話",
     "Current result revision": "目前結果的修訂版本",
     "Cursor": "游標",
