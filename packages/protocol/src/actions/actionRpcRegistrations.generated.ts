@@ -470,8 +470,6 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["session.continue_with_replay",{"rpcMethod":"session.continueWithReplay"}],
     ["session.rollback",{"rpcMethod":"session.rollback"}],
     ["session.checkpoint_code_rollback",{"rpcMethod":"session.checkpointCodeRollback"}],
-    ["session.checkpoint",{"rpcMethod":"session.checkpoint"}],
-    ["session.restore",{"rpcMethod":"session.restore"}],
     ["session.handoff",{"rpcMethod":"daemon.sessionHandoff.start.v3","rpcMethodAliases":["daemon.sessionHandoff.start"],"sdkMethod":"session.handoff.start","mcpToolName":"session_handoff","voiceClientToolName":"session_handoff"}],
     ["session.handoff.prepare_target",{"rpcMethod":"daemon.sessionHandoff.prepareTarget.v3","rpcMethodAliases":["daemon.sessionHandoff.prepareTarget"],"sdkMethod":"session.handoff.prepareTarget.start"}],
     ["session.handoff.prepare_target_result.get",{"rpcMethod":"daemon.sessionHandoff.prepareTargetResult.get.v3","rpcMethodAliases":["daemon.sessionHandoff.prepareTargetResult.get"]}],

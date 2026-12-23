@@ -868,7 +868,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.bot.face.set",
   "session.bot.set",
   "session.capabilities.set",
-  "session.checkpoint",
   "session.checkpoint_code_rollback",
   "session.compact",
   "session.config_option.set",
@@ -938,7 +937,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.public_link.remove",
   "session.read_state.set",
   "session.responsibility.set",
-  "session.restore",
   "session.retention.leaving.keep",
   "session.role.set",
   "session.roles.add",
@@ -3772,7 +3770,6 @@ export type GeneratedActions = Readonly<{
       readonly get: (input: PublicActionInputById["session.capabilities.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.capabilities.get">>;
       readonly set: (input: PublicActionInputById["session.capabilities.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.capabilities.set">>;
     }> ;
-    readonly checkpoint: (input: PublicActionInputById["session.checkpoint"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.checkpoint">>;
     readonly checkpointCodeRollback: (input: PublicActionInputById["session.checkpoint_code_rollback"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.checkpoint_code_rollback">>;
     readonly compact: (input: PublicActionInputById["session.compact"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.compact">>;
     readonly configOption: Readonly<{
@@ -3959,7 +3956,6 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly set: (input: PublicActionInputById["session.responsibility.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.responsibility.set">>;
     }> ;
-    readonly restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.restore">>;
     readonly retention: Readonly<{
       readonly leaving: Readonly<{
         readonly keep: (input: PublicActionInputById["session.retention.leaving.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.retention.leaving.keep">>;
@@ -7526,7 +7522,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           get: (input: PublicActionInputById["session.capabilities.get"], options?: ActionExecutionOptions) => execute("session.capabilities.get", input, options),
           set: (input: PublicActionInputById["session.capabilities.set"], options?: ActionExecutionOptions) => execute("session.capabilities.set", input, options),
         },
-        checkpoint: (input: PublicActionInputById["session.checkpoint"], options?: ActionExecutionOptions) => execute("session.checkpoint", input, options),
         checkpointCodeRollback: (input: PublicActionInputById["session.checkpoint_code_rollback"], options?: ActionExecutionOptions) => execute("session.checkpoint_code_rollback", input, options),
         compact: (input: PublicActionInputById["session.compact"], options?: ActionExecutionOptions) => execute("session.compact", input, options),
         configOption: {
@@ -7713,7 +7708,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
           set: (input: PublicActionInputById["session.responsibility.set"], options?: ActionExecutionOptions) => execute("session.responsibility.set", input, options),
         },
-        restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => execute("session.restore", input, options),
         retention: {
           leaving: {
             keep: (input: PublicActionInputById["session.retention.leaving.keep"], options?: ActionExecutionOptions) => execute("session.retention.leaving.keep", input, options),
