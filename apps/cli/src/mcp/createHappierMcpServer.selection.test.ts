@@ -61,9 +61,9 @@ describe('Session built-in Happier tools selection', () => {
     const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'wake-input', requester: { serverId: 'home', accountId: 'contributor' },
       persona: { serverId: 'home', sessionId }, origin: null });
     const session: HappyMcpSessionClient = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata(), overrides: {
-      getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
-      getActiveTurnAdmissionWitness: () => ({ turnId: 'wake-turn', inputId: 'wake-input', userMessageSeq: 1, userMessageSeqs: [1],
-        actionRequestAttributionV1: attribution, agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }) } });
+      getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0 } });
+    session.getActiveTurnAdmissionWitness = () => ({ turnId: 'wake-turn', inputId: 'wake-input', userMessageSeq: 1, userMessageSeqs: [1],
+      actionRequestAttributionV1: attribution, agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
     const wakes = createScheduledSessionWakes({ homeDir: home, deviceKeyFile: join(home, 'device-key.json'), home: 'home', accountId: 'owner-account',
       sessionId, connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; } });
     session.sessionWakeControl = wakes.control;

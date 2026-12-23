@@ -80,7 +80,7 @@ describe('approved Reload strict Browser replay', () => {
         try {
             const result = await runtime.execute({ actionId: 'browser.reload', input: command, context: {
                 surface: 'agent', authority: 'account_automation', defaultSessionId: SESSION_ID, bypassApprovals: true, runtimeAccountId: 'alice',
-                actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' } } },
+                actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } } },
                 actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
                     requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: SESSION_ID }, origin: null }),
                 ...(approvedBy ? { presentUserApproval: { artifactId: 'approval', actionId: 'browser.reload',
