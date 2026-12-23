@@ -93,7 +93,7 @@ beforeEach(() => {
   });
 });
 
-it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Follow input with three old ancestors among 210 messages (%s)', async ancestorKind => {
+it.each(['agent_session', 'workflow', 'public_share_guest'] as const)('measures HTTP work for one Follow input with three old ancestors among 210 messages (%s)', async ancestorKind => {
   const messageCount = 210;
   const throughSeq = messageCount - 1;
   const original = { ...addressing, throughSeq };
@@ -109,6 +109,7 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
   const workflowProducer = projectWorkflowDiscussionProducerV1({ ...workflow, blockKind: 'action',
     execution: { kind: 'action', actionId: 'external.check' } });
   if (!workflowProducer) throw new Error('Expected canonical Workflow producer');
+  const guestProducer = { v: 1, kind: 'public_share_guest', shareId: 'share' } as const;
   const rows = Array.from({ length: messageCount }, (_, index) => {
     const seq = index + 1;
     const parent = seq === throughSeq ? 3 : seq === 3 ? 2 : seq === 2 ? 1 : null;
@@ -118,6 +119,7 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
       content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } },
       ...(seq === 3 ? ancestorKind === 'agent_session'
         ? { producerV1: { v: 1, kind: 'agent', sessionId: 'prior-agent-session' } }
+        : ancestorKind === 'public_share_guest' ? { authorAccountId: null, accountActor: null, producerV1: guestProducer }
         : { producerV1: workflowProducer, content: { t: 'plain', v: projectWorkflowDiscussionResultContentV1(workflow) } } : {}),
       addressingV1: { ...message.addressingV1, throughSeq: seq },
       ...(parent === null ? {} : { replyTarget: { kind: 'message', messageId: `history-${parent}` } satisfies DiscussionReplyTargetV1 }) };
@@ -191,7 +193,8 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
     expect(entries[2]).not.toHaveProperty('author');
     expect(JSON.parse(entries[2].text)).toEqual({ messageRef: { kind: 'discussion',
       discussion: { serverId: session.getServerBinding().serverId, discussionId: addressing.discussionId },
-      messageId: 'history-3' }, authorAccountId: 'owner', producerV1: workflowProducer, text: texts.third });
+      messageId: 'history-3' }, authorAccountId: ancestorKind === 'workflow' ? 'owner' : null,
+      producerV1: ancestorKind === 'workflow' ? workflowProducer : guestProducer, text: texts.third });
   }
   expect(text.match(/<\/happier_discussion_context>/g)).toHaveLength(1);
   expect({ requests: http.request.mock.calls.length + http.get.mock.calls.length + http.post.mock.calls.length,

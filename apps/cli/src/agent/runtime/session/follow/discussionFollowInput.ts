@@ -158,8 +158,8 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         if (!root.content) return false;
         const text = readDiscussionPromptText(root.content, promptParticipant);
         const author = root.producerV1;
-        if (author?.kind === 'workflow') {
-          // Workflow output is not a person or a fabricated Session author.
+        if (author && author.kind !== 'agent') {
+          // Workflow output or a public link guest is neither a signed-in person nor a Session.
           // Keep its admitted producer facts in the existing metadata arm.
           discussionContext.push({ kind: 'host_reference_metadata', text: JSON.stringify({
             messageRef: root.messageRef, authorAccountId: root.authorAccountId, producerV1: author, text,
@@ -170,7 +170,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           discussionContext.push({ author: {
             kind: author ? 'agent_session' : 'person',
             ...(root.authorAccountId ? { accountId: root.authorAccountId } : {}),
-            ...(author?.kind === 'agent' ? { sessionId: author.sessionId } : {}),
+            ...(author ? { sessionId: author.sessionId } : {}),
             ...(displayName ? { displayName } : {}),
           }, text });
         }
