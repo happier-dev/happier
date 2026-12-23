@@ -228,7 +228,6 @@ describe("qualified Connected Account activated legacy compatibility", () => {
         if (created.status !== 'written') throw new Error('Fixture credential did not settle');
         await withAuthenticatedTestApp(app => registerQualifiedConnectedAccountCredentialRoutesV4(app), async app => {
             for (const health of [
-                { v: 1, status: 'connected', reconnectRequired: false },
                 { v: 1, status: 'refresh_failed_retryable', reconnectRequired: false, providerErrorCode: 'network_error' },
                 { v: 1, status: 'connected', reconnectRequired: false },
             ] as const) {
