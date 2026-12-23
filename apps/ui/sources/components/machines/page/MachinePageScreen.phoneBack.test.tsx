@@ -78,4 +78,6 @@ it('a removed Machine drops the header that described it and leads back to Machi
     const declared = screen.tree.findAll(node => node.props.options && typeof node.props.options === 'object'
         && 'headerShown' in node.props.options).map(node => node.props.options.headerShown);
     expect(declared).toContain(true);
+    // Opened from a link nothing stands behind the page, so the header carries its own way to Machines.
+    expect(screen.tree.findAll(node => typeof node.props.options?.headerLeft === 'function').length).toBeGreaterThan(0);
 });

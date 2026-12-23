@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 
 import { Stack, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RouteFallbackBackButton } from '@/components/navigation/root/sessionsFallbackBack';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
@@ -17,8 +18,12 @@ export function MachineNotFoundPage() {
     const door = useMachinesDoor();
     const router = useRouter();
     const hostedInCollection = useHappierCollectionLayout() !== null;
-    const screenOptions = React.useMemo(() => ({ headerShown: !hostedInCollection, headerTitle: '',
-        headerBackTitle: t('machine.back'), headerBackVisible: true } as const), [hostedInCollection]);
+    const screenOptions = React.useMemo<React.ComponentProps<typeof Stack.Screen>['options']>(() => ({ headerShown: !hostedInCollection, headerTitle: '',
+        headerBackTitle: t('machine.back'),
+        // Opened from a link there is no page behind this one, and the header draws no arrow of its own.
+        headerLeft: ({ tintColor }) => <RouteFallbackBackButton testID="machine-page-back"
+            fallbackHref={machinesIndexHref(door) as never} tintColor={tintColor} />,
+    }), [door, hostedInCollection]);
     return (
         <>
             <Stack.Screen options={screenOptions} />
