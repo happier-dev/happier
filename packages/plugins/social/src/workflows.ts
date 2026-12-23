@@ -7,12 +7,12 @@ import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, define
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
 import type { PublishComposeInput } from './composePublication.js';
-import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, savedPost, scheduledPosts, scheduledProject, text } from './postRecords.js';
+import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, savedPost, scheduledPosts, scheduledProject, text, type SavedPostValue } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
 import { assertScheduledProject } from './scheduled.js';
-import { previewPublication } from './posting.js';
+import { previewPublication, readPostSiteVisits, type SiteVisits } from './posting.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -218,6 +218,8 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     signal: AbortSignal;
     readPage(cursor: string | undefined): Promise<LearningPage>;
     readMetrics(account: QualifiedConnectedAccountRef, postId: string): Promise<string[]>;
+    /** Site visits by saved post; absent where Analytics cannot be read. */
+    readSiteVisits?(rows: readonly SavedPostValue[]): Promise<ReadonlyMap<string, SiteVisits>>;
 }>) {
     const { invokedAtMs, signal } = effects;
     const min = invokedAtMs - (request.lookbackDays ?? 21) * day;
@@ -225,19 +227,22 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     const earliestFeedback = invokedAtMs - 72 * hour;
     const entries: string[] = [];
     let observedMetrics = 0;
+    let measuredVisits = 0;
     let cursor: string | undefined;
     do {
         signal.throwIfAborted();
         const page = await effects.readPage(cursor);
         if (isPluginActionApprovalRequestCreated(page)) return page;
-        const pagePosts: Array<Readonly<{ account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
+        const pagePosts: Array<Readonly<{ recordId: string; account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
+        const selected: SavedPostValue[] = [];
         for (const { value } of page.rows) {
             if (request.campaign && value.campaign !== request.campaign) continue;
             const outcome = asObject(value.outcome);
             if (typeof outcome.publishedAt !== 'number' || outcome.publishedAt < min || outcome.publishedAt > max) continue;
+            selected.push(value);
             const readMetrics = outcome.publishedAt >= earliestFeedback;
             for (const post of recordedPosts(outcome)) {
-                pagePosts.push({ account: value.account, id: post.id, url: post.url, readMetrics });
+                pagePosts.push({ recordId: value.id, account: value.account, id: post.id, url: post.url, readMetrics });
             }
         }
         const metricsByPost = await mapWithConcurrency(
@@ -246,11 +251,16 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             (item) => item.readMetrics ? effects.readMetrics(item.account, item.id) : Promise.resolve<string[]>([]),
             signal,
         );
+        const visits = await effects.readSiteVisits?.(selected);
         for (let index = 0; index < pagePosts.length; index += 1) {
             const post = pagePosts[index]!;
             const metrics = metricsByPost[index]!;
             if (metrics.length) observedMetrics++;
-            entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
+            const site = visits?.get(post.recordId);
+            if (site?.status === 'available') measuredVisits++;
+            const siteResult = site?.status === 'available'
+                ? ' · ' + [`${site.count} site clicks`, ...site.goals.map(goal => `${goal.event} ${goal.count}`)].join(', ') : '';
+            entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}${siteResult}`);
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
@@ -259,7 +269,8 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
         markdown: ['# Weekly Social takeaways', '', '## Publications with a complete feedback window', '',
             ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
-            'Site attribution is unavailable in this run.'].join('\n'),
+            effects.readSiteVisits ? `Site visits were measured for ${measuredVisits} of ${entries.length} eligible publications.`
+                : 'Site attribution is unavailable in this run.'].join('\n'),
         posts: entries.length,
     };
 }
@@ -269,6 +280,7 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
     const report = await readWeeklyLearningDocument(request, { invokedAtMs, signal,
         readPage: cursor => readScheduledPostHistoryPage(cursor, context),
         readMetrics: (account, postId) => feedbackMetrics(account, postId, context),
+        readSiteVisits: rows => readPostSiteVisits(rows, context),
     });
     if (isPluginActionApprovalRequestCreated(report)) return report;
     const saved = await services.actions.execute('artifact.create', {

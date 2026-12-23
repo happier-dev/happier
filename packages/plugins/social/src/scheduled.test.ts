@@ -2143,16 +2143,31 @@ describe('Social v2 Actions', () => {
                 outcome: { status: 'published', publishedAt: now - 7 * day,
                     posts: [{ id: 'cloud-post', url: 'https://social.example/cloud-post' }] },
             }) });
+            await fixture.store.put({ id: 'tracked', account, scheduledAt: now - 6 * day, parts: [{ text: 'tracked' }],
+                automationId: null, publicToken: 'post.tracked', attributionSiteId: 'site-1',
+                outcome: { status: 'published', publishedAt: now - 6 * day, posts: [{ id: 'tracked', url: 'https://social.example/tracked' }] },
+            }, { expectedRevision: 'absent' });
+            const execute = fixture.trigger.getMockImplementation()!;
+            fixture.trigger.mockImplementation(async (id, raw, options) => {
+                if (id === 'deployments.environments.analytics.query' as string) return { ok: true, result: { rows: [], attribution: {
+                    since: now - 6 * day, until: now + 1, observedEntries: 40,
+                    posts: [{ postKey: 'post.tracked', siteClicks: 6, cohortLandings: 6, goals: [{ event: 'signup', count: 2 }] }] } } };
+                if (typeof id !== 'string' && id.localId === 'sites/list') return { items: [{ id: 'site-1', baseUrl: 'https://site.example',
+                    serverId: 'home', environmentId: 'production', conversionGoalEvent: 'signup' }] };
+                return execute(id, raw, options);
+            });
             await expect(host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, fixture.context(now)))
-                .resolves.toEqual({ artifactId: 'learning-artifact', posts: 3 });
+                .resolves.toEqual({ artifactId: 'learning-artifact', posts: 4 });
             const [, write] = fixture.trigger.mock.calls.find(([id]) => id === 'artifact.create')!;
             const artifact = getActionSpec('artifact.create').inputSchema.parse(write);
             expect(artifact.header.kind).toBe('markdown');
             expect('body' in artifact && artifact.body).toContain('https://social.example/eligible');
             expect('body' in artifact && artifact.body).toContain('https://social.example/cloud-post');
             expect('body' in artifact && artifact.body).toContain('likes 0');
+            expect('body' in artifact && artifact.body).toContain('https://social.example/tracked · Provider metrics unavailable for the feedback window · 6 site clicks, signup 2');
+            expect('body' in artifact && artifact.body).toContain('Site visits were measured for 1 of 4 eligible publications.');
             expect('body' in artifact && artifact.body).not.toMatch(/social\.example\/(old|recent)/u);
-            expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object').map(([id, input]) => [id, input])).toEqual([
+            expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object' && id.localId === SOCIAL_ACTIONS.metrics).map(([id, input]) => [id, input])).toEqual([
                 [{ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.metrics }, { account, postId: 'feedback' }],
             ]);
             expect(fixture.calls).toHaveLength(0);
@@ -2192,7 +2207,8 @@ describe('Social v2 Actions', () => {
         const fixture = harness();
         const host = await fixture.actionHost();
         const workflow = social.manifest.contributes.workflows?.find(candidate => candidate.id === 'social-evergreen');
-        const step = workflow?.definition.blocks[0];
+        const choice = workflow?.definition.blocks[0];
+        const step = choice?.kind === 'if' ? choice.then[0] : undefined;
         const action = step?.kind === 'action' ? parseQualifiedPluginActionId(step.actionId) : undefined;
         if (!action) throw new Error('Registered Evergreen Action is missing');
         const ordered = ['first', 'missing', 'cancelled', 'second'];
@@ -2227,7 +2243,6 @@ describe('Social v2 Actions', () => {
             await expect(host.invokeAction(SOCIAL_ACTIONS.publish, reviews()[1], fixture.context(6001)))
                 .resolves.toMatchObject({ status: 'published' });
             expect(fixture.calls).toHaveLength(1);
-            expect(workflow?.definition.inputs).toEqual([{ name: 'scheduledPostIds', required: true, valueType: 'json' }]);
 
             const cursorReaders = Promise.withResolvers<void>();
             fixture.kv.get.mockImplementation(async () => {

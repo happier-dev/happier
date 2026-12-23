@@ -268,7 +268,7 @@ export async function reply(input: ProviderOperand & {
     return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);
 }
 
-type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries: number;
+export type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries: number;
     goals: readonly { event: string; count: number }[] }
     | { status: 'goal_required' }
     | { status: 'unavailable'; code?: string };
@@ -336,21 +336,30 @@ async function siteVisits(
 }
 
 /** Site visits of several saved posts, with one Analytics read for each Site they link to. */
+export async function readPostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {
+    const posts = rows.map(row => ({ id: row.id, post: attributedPost(row, context.invokedAtMs) }));
+    const bySite = Map.groupBy(posts.flatMap(({ post }) => post ?? []), post => post.siteId);
+    const visits = new Map(await Promise.all([...bySite].map(async ([siteId, group]) =>
+        [siteId, await readSiteVisits(siteId, group, context)] as const)));
+    return new Map<string, SiteVisits>(posts.map(({ id, post }) =>
+        [id, post ? visits.get(post.siteId)!(post.publicToken) : unavailableVisits]));
+}
+
 export async function publishedSiteVisits({ scheduledPostIds }: { scheduledPostIds: readonly string[] }, context: PluginInvocationContext) {
-    const rows = await Promise.all(scheduledPostIds.map(async scheduledPostId => {
+    const failed = new Map<string, SiteVisits>();
+    const rows = (await Promise.all(scheduledPostIds.map(async scheduledPostId => {
         try {
-            return { scheduledPostId, post: attributedPost((await savedPost(scheduledPostId, context)).value, context.invokedAtMs) };
+            return [(await savedPost(scheduledPostId, context)).value];
         } catch (error) {
             context.signal.throwIfAborted();
             if (!isPluginError(error)) throw error;
-            return { scheduledPostId, post: null, code: error.code };
+            failed.set(scheduledPostId, { ...unavailableVisits, code: error.code });
+            return [];
         }
-    }));
-    const bySite = Map.groupBy(rows.flatMap(({ post }) => post ?? []), post => post.siteId);
-    const visits = new Map(await Promise.all([...bySite].map(async ([siteId, posts]) =>
-        [siteId, await readSiteVisits(siteId, posts, context)] as const)));
-    return { items: rows.map(({ scheduledPostId, post, code }) => ({ scheduledPostId,
-        siteVisits: post ? visits.get(post.siteId)!(post.publicToken) : { ...unavailableVisits, ...(code ? { code } : {}) } })) };
+    }))).flat();
+    const visits = await readPostSiteVisits(rows, context);
+    return { items: scheduledPostIds.map(scheduledPostId => ({ scheduledPostId,
+        siteVisits: visits.get(scheduledPostId) ?? failed.get(scheduledPostId) ?? unavailableVisits })) };
 }
 
 /** The caller carries an admitted Social account. A public read uses no publication credential. */

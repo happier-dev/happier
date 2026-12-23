@@ -1093,6 +1093,29 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
 });
 
+it('compares the site goal before and after a deployment in its takeaways', async () => {
+    const web = await siteFixture();
+    const { site, action, artifacts, services } = await hostFixture(web.baseUrl, {
+        siteOptions: { environmentId: 'production', conversionGoalEvent: 'signup' } });
+    const day = 86_400_000;
+    const deployedAt = Date.now() - 21 * day;
+    await action('crawls/run', { siteId: site.id, deploymentId: 'baseline', deploymentObservedAt: Date.now() - 40 * day });
+    web.regress();
+    await action('crawls/run', { siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: deployedAt });
+    const execute = services.actions.execute;
+    const query = vi.fn((input: JsonValue) => {
+        const { operation, input: { since, event } } = input as { operation: string; input: { since: number; event: string } };
+        expect([operation, event]).toEqual(['trend', 'signup']);
+        return { ok: true, result: { totalEvents: since < deployedAt ? 3 : 11, uniqueActors: null, buckets: [] } };
+    });
+    vi.spyOn(services.actions, 'execute').mockImplementation(async (ref: string, input: JsonValue) =>
+        (ref === 'deployments.environments.analytics.query' ? query(input) : execute(ref, input)) as never);
+    await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ status: 'written', insufficientSample: false });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('signup 3 → 11') });
+    expect(artifacts[0]).not.toMatchObject({ body: expect.stringContaining('evidence is unavailable') });
+    expect(query).toHaveBeenCalledTimes(2);
+});
+
 it('writes measured Search Console changes for an eligible deployment and exposes the editable takeaways', async () => {
     const web = await siteFixture();
     const now = new Date('2026-11-25T18:00:00Z').valueOf();

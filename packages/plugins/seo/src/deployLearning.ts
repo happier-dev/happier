@@ -1,5 +1,6 @@
-import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
 import { readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
@@ -7,7 +8,7 @@ import { gscAccountRef } from './gscContract.js';
 import { countCloudCrawlPages, openCloudDiff, readDeployChanges } from './history.js';
 import { readCloudLabHistory } from './cwvHistory.js';
 import { cloudCrawlHeaders, previousSuccessfulCloudCrawl } from './crawlRepository.js';
-import { readSite, saveSiteLearningArtifact, text } from './sites.js';
+import { readSite, saveSiteLearningArtifact, text, type Site } from './sites.js';
 
 export const deployLearningInput = defineProtocolObject({
     siteId: text, connectedAccount: gscAccountRef.nullable().optional(),
@@ -38,6 +39,34 @@ function compareLab(runs: readonly Lab[], beforeId: string, afterId: string) {
         if (differences.length) return differences.join(', ') + ' (' + after.source + ', ' + after.strategy + ')';
     }
     return null;
+}
+
+type Conversions = Readonly<{ status: 'measured'; event: string; before: number; after: number }>
+    | Readonly<{ status: 'unavailable'; code: string }>;
+
+/** Compares how often the site's goal happened in the 14 days before and after each deploy. */
+function deployConversionReader(site: Site, { services, signal }: PluginInvocationContext) {
+    const { serverId, environmentId, conversionGoalEvent: event } = site;
+    if (!environmentId || !event) return undefined;
+    const count = async (since: number, until: number) => {
+        const read = await services.actions.execute('deployments.environments.analytics.query', {
+            operation: 'trend', input: { serverId, environmentId, since, until, bucketMs: until - since, event },
+        }, { signal });
+        if (isPluginActionApprovalRequestCreated(read)) throw new PluginError({ code: 'approval_required' });
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(read.result);
+        if (!parsed.success) throw new PluginError({ code: 'analytics_result_unavailable' });
+        return parsed.data.totalEvents;
+    };
+    return async (deployedAt: number): Promise<Conversions> => {
+        try {
+            const [before, after] = await Promise.all([count(deployedAt - 14 * day, deployedAt), count(deployedAt, deployedAt + 14 * day)]);
+            return { status: 'measured', event, before, after };
+        } catch (error) {
+            signal.throwIfAborted();
+            if (!isPluginError(error)) throw error;
+            return { status: 'unavailable', code: error.code };
+        }
+    };
 }
 
 type LearningResult = { status: 'no_eligible_deploys' }
@@ -75,6 +104,7 @@ export async function learnDeployImpact(
     const readSearch = connectedAccount && deployEvidence.some(({ changed }) => changed.urls.length > 0)
         ? await readDeploySearchEvidence(site, db, connectedAccount, context) : undefined;
     const report = await renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal,
+        readConversions: deployConversionReader(site, context),
         title: 'Deploy impact · ' + site.displayName });
     const result = await context.services.actions.execute('artifact.create', {
         header: { kind: 'markdown', title: report.title }, body: report.markdown,
@@ -91,10 +121,11 @@ type DeployEvidence = Readonly<{
 }>;
 type SearchReader = Awaited<ReturnType<typeof readDeploySearchEvidence>>;
 
-async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, signal, title }: Readonly<{
+async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, readConversions, signal, title }: Readonly<{
     lab: readonly Lab[];
     deployEvidence: readonly DeployEvidence[];
     readSearch?: SearchReader;
+    readConversions?: (deployedAt: number) => Promise<Conversions>;
     signal: AbortSignal;
     title: string;
 }>) {
@@ -115,7 +146,11 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, s
             : undefined,
     ));
 
-    const lines = ['# Deploy impact', '', 'The comparisons below show observed differences. Analytics conversion evidence is unavailable in this run.'];
+    const conversionResults = await Promise.all(deployEvidence.map(({ deploy, changed }) =>
+        changed.previousId && changed.urls.length ? readConversions?.(deploy.observedAt) : undefined));
+
+    const lines = ['# Deploy impact', '', 'The comparisons below show observed differences.'
+        + (readConversions ? '' : ' Analytics conversion evidence is unavailable in this run.')];
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
@@ -136,6 +171,10 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, s
         } else if (search?.status === 'unavailable') {
             lines.push('Search Console unavailable (' + markdown(search.code) + ').');
         } else lines.push('Select a Search Console connection to compare search performance.');
+        const conversions = conversionResults[index];
+        if (conversions?.status === 'measured') lines.push('Site conversions, 14 days before and after: '
+            + `${markdown(conversions.event)} ${conversions.before} → ${conversions.after}.`);
+        else if (conversions) lines.push('Analytics conversions unavailable (' + markdown(conversions.code) + ').');
         changedPages += changed.urls.length;
         for (const url of changed.urls) {
             const pair = search?.status === 'comparable' ? search.pages.get(url) : undefined;
@@ -151,7 +190,8 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, s
         }
     }
 
-    const insufficientSample = searchComparisons === 0 && labComparisons === 0;
+    const conversionsCompared = conversionResults.some(result => result?.status === 'measured' && result.before + result.after > 0);
+    const insufficientSample = searchComparisons === 0 && labComparisons === 0 && !conversionsCompared;
     lines.push('', '## Takeaways', '',
         `Across ${changedPages} changed page observations, ${searchComparisons} had comparable search windows and ${labComparisons} had comparable lab runs.`);
     if (insufficientSample) lines.push('Insufficient sample for a comparison.');
