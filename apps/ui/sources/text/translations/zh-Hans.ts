@@ -17389,7 +17389,7 @@ settingsSession: {
     authRequestExpired: "此链接已过期",
     authRequestExpiredDescription: "请在该机器上重新运行同一条命令以获取新链接。",
     pleaseSignInFirst: "请先登录（或创建账户）。",
-    invalidAuthUrl: "无效的认证 URL",
+    invalidAuthUrl: "这不是用来添加设备的链接或代码。请在另一台设备上获取新的。",
     microphoneAccessRequiredTitle: "需要麦克风权限",
     microphoneAccessRequiredRequestPermission:
       "Happier 需要访问你的麦克风用于语音聊天。出现提示时请授予权限。",

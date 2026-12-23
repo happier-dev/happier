@@ -17751,7 +17751,7 @@ settingsSession: {
     authRequestExpired: "Ce lien a expiré",
     authRequestExpiredDescription: "Relance la même commande sur la machine pour obtenir un nouveau lien.",
     pleaseSignInFirst: "Connecte-toi ou crée un compte pour continuer. Si tu as déjà un compte Happier sur un autre appareil, utilise ce même compte.",
-    invalidAuthUrl: "URL d’authentification invalide",
+    invalidAuthUrl: "Ce lien ou code ne permet pas d’ajouter un appareil. Obtiens-en un nouveau sur l’autre appareil.",
     microphoneAccessRequiredTitle: "Accès au micro requis",
     microphoneAccessRequiredRequestPermission:
       "Happier a besoin d’accéder à ton micro pour le chat vocal. Accorde l’autorisation quand elle est demandée.",

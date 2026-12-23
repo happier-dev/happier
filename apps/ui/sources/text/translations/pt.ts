@@ -17980,7 +17980,7 @@ settingsSession: {
     authRequestExpired: "Este link expirou",
     authRequestExpiredDescription: "Execute o mesmo comando na máquina novamente para obter um novo link.",
     pleaseSignInFirst: "Por favor, faça login (ou crie uma conta) primeiro.",
-    invalidAuthUrl: "URL de autenticação inválida",
+    invalidAuthUrl: "Este link ou código não serve para adicionar um dispositivo. Obtenha um novo no outro dispositivo.",
     microphoneAccessRequiredTitle: "É necessário acesso ao microfone",
     microphoneAccessRequiredRequestPermission:
       "O Happier precisa de acesso ao seu microfone para o chat por voz. Conceda a permissão quando solicitado.",

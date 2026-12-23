@@ -18160,7 +18160,7 @@ settingsSession: {
     authRequestExpired: "このリンクは期限切れです",
     authRequestExpiredDescription: "新しいリンクを得るには、マシンで同じコマンドをもう一度実行してください。",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
-    invalidAuthUrl: "無効な認証URL",
+    invalidAuthUrl: "これはデバイスを追加するためのリンクやコードではありません。もう一方のデバイスで新しいものを取得してください。",
     microphoneAccessRequiredTitle: "マイクへのアクセスが必要です",
     microphoneAccessRequiredRequestPermission:
       "Happier は音声チャットのためにマイクへのアクセスが必要です。求められたら許可してください。",

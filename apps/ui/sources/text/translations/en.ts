@@ -20196,7 +20196,7 @@ const enModals = {
   authRequestExpiredDescription: "Run the same command on that machine again for a new link.",
   pleaseSignInFirst:
     'Sign in or create an account to continue. If you already have a Happier account on another device, use that same account.',
-  invalidAuthUrl: 'Invalid authentication URL',
+  invalidAuthUrl: "This isn’t a link or code for adding a device. Get a new one on the other device.",
   microphoneAccessRequiredTitle: 'Microphone access required',
   microphoneAccessRequiredRequestPermission:
     'Happier needs access to your microphone for voice chat. Please grant permission when prompted.',

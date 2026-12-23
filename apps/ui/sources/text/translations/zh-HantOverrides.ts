@@ -14807,7 +14807,7 @@ settingsSession: {
         authRequestExpired: "此連結已過期",
         authRequestExpiredDescription: "請在該機器上重新執行同一條命令以取得新連結。",
         pleaseSignInFirst: '請先登入（或建立帳戶）。',
-        invalidAuthUrl: '無效的驗證 URL',
+        invalidAuthUrl: "這不是用來新增裝置的連結或代碼。請在另一台裝置上取得新的。",
         developerMode: '開發者模式',
         developerModeEnabled: '開發者模式已啟用',
         developerModeDisabled: '開發者模式已停用',

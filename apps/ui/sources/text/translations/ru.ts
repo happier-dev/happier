@@ -17701,7 +17701,7 @@ settingsSession: {
     authRequestExpired: "Срок действия ссылки истёк",
     authRequestExpiredDescription: "Снова выполните ту же команду на машине, чтобы получить новую ссылку.",
     pleaseSignInFirst: "Сначала войдите в аккаунт (или создайте новый).",
-    invalidAuthUrl: "Неверный URL авторизации",
+    invalidAuthUrl: "Эта ссылка или код не подходит для добавления устройства. Получите новую на другом устройстве.",
     microphoneAccessRequiredTitle: "Требуется доступ к микрофону",
     microphoneAccessRequiredRequestPermission:
       "Happier нужен доступ к микрофону для голосового чата. Разрешите доступ, когда появится запрос.",

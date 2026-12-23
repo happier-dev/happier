@@ -18099,7 +18099,7 @@ settingsSession: {
     authRequestExpired: "Questo link è scaduto",
     authRequestExpiredDescription: "Esegui di nuovo lo stesso comando sulla macchina per un nuovo link.",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
-    invalidAuthUrl: "URL di autenticazione non valido",
+    invalidAuthUrl: "Questo link o codice non serve ad aggiungere un dispositivo. Ottienine uno nuovo sull’altro dispositivo.",
     microphoneAccessRequiredTitle: "Accesso al microfono richiesto",
     microphoneAccessRequiredRequestPermission:
       "Happier ha bisogno dell’accesso al microfono per la chat vocale. Concedi il permesso quando richiesto.",

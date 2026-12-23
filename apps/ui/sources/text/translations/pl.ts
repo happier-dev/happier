@@ -17706,7 +17706,7 @@ settingsSession: {
     authRequestExpired: "Ten link wygasł",
     authRequestExpiredDescription: "Uruchom ponownie to samo polecenie na maszynie, aby dostać nowy link.",
     pleaseSignInFirst: "Najpierw zaloguj się (lub utwórz konto).",
-    invalidAuthUrl: "Nieprawidłowy URL uwierzytelnienia",
+    invalidAuthUrl: "Ten link lub kod nie służy do dodania urządzenia. Pobierz nowy na drugim urządzeniu.",
     microphoneAccessRequiredTitle: "Wymagany dostęp do mikrofonu",
     microphoneAccessRequiredRequestPermission:
       "Happier potrzebuje dostępu do mikrofonu do czatu głosowego. Udziel zgody, gdy pojawi się prośba.",

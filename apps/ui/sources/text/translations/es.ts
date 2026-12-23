@@ -17875,7 +17875,7 @@ settingsSession: {
     authRequestExpired: "Este enlace ha caducado",
     authRequestExpiredDescription: "Vuelve a ejecutar el mismo comando en la máquina para obtener un enlace nuevo.",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
-    invalidAuthUrl: "URL de autenticación inválida",
+    invalidAuthUrl: "Este enlace o código no sirve para añadir un dispositivo. Obtén uno nuevo en el otro dispositivo.",
     microphoneAccessRequiredTitle: "Se requiere acceso al micrófono",
     microphoneAccessRequiredRequestPermission:
       "Happier necesita acceso a tu micrófono para el chat de voz. Concede el permiso cuando se te solicite.",

@@ -16949,7 +16949,7 @@ settingsSession: {
         authRequestExpired: "Aquest enllaç ha caducat",
         authRequestExpiredDescription: "Torna a executar la mateixa ordre a la màquina per obtenir un enllaç nou.",
         pleaseSignInFirst: 'Si us plau, inicia la sessió (o crea un compte) primer.',
-        invalidAuthUrl: 'URL d\'autenticació no vàlida',
+        invalidAuthUrl: "Aquest enllaç o codi no serveix per afegir un dispositiu. Obtén-ne un de nou a l’altre dispositiu.",
         microphoneAccessRequiredTitle: 'Cal accés al micròfon',
         microphoneAccessRequiredRequestPermission: 'Happier necessita accés al micròfon per al xat de veu. Concedeix el permís quan se’t demani.',
         microphoneAccessRequiredEnableInSettings: 'Happier necessita accés al micròfon per al xat de veu. Activa l’accés al micròfon a la configuració del dispositiu.',

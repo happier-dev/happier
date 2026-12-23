@@ -17981,7 +17981,7 @@ settingsSession: {
         authRequestExpired: "Dieser Link ist abgelaufen",
         authRequestExpiredDescription: "Führe denselben Befehl auf dem Rechner erneut aus, um einen neuen Link zu erhalten.",
         pleaseSignInFirst: 'Melde dich an oder lege ein Konto an, um weiterzumachen. Wenn du auf einem anderen Gerät schon ein Happier-Konto hast, nimm dasselbe.',
-        invalidAuthUrl: 'Ungültige Authentifizierungs-URL',
+        invalidAuthUrl: "Mit diesem Link oder Code lässt sich kein Gerät hinzufügen. Hol dir auf dem anderen Gerät einen neuen.",
         microphoneAccessRequiredTitle: 'Mikrofonzugriff erforderlich',
         microphoneAccessRequiredRequestPermission: 'Happier braucht Zugriff auf dein Mikrofon für den Sprach-Chat. Erteile die Berechtigung, wenn du gefragt wirst.',
         microphoneAccessRequiredEnableInSettings: 'Happier braucht Zugriff auf dein Mikrofon für den Sprach-Chat. Aktiviere den Mikrofonzugriff in deinen Geräteeinstellungen.',
