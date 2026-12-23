@@ -254,8 +254,6 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
         },
     });
     type SummaryEntry = {
-        /** Machine-wide summary observers (no session filter). */
-        listeners: Set<() => void>;
         /** Per-session summary observers woken only when their Session's reading or machine-level state changes. */
         sessionListeners: Map<string, Set<() => void>>;
         /** Active summary Session ID demands; listener-free demand holders incur zero per-tick notifications. */
@@ -276,20 +274,13 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
     const summaries = new Map<string, SummaryEntry>();
 
     function notifyAll(entry: SummaryEntry) {
-        const targets = new Set<() => void>(entry.listeners);
-        for (const set of entry.sessionListeners.values()) {
-            for (const notify of set) targets.add(notify);
-        }
-        for (const notify of targets) notify();
+        notifySessions(entry, entry.sessionListeners.keys());
     }
 
-    function notifySessions(entry: SummaryEntry, changedSessionIds: ReadonlySet<string>) {
-        if (entry.listeners.size === 0 && changedSessionIds.size === 0) return;
-        const targets = new Set<() => void>(entry.listeners);
-        for (const sessionId of changedSessionIds) {
-            const set = entry.sessionListeners.get(sessionId);
-            if (!set) continue;
-            for (const notify of set) targets.add(notify);
+    function notifySessions(entry: SummaryEntry, sessionIds: Iterable<string>) {
+        const targets = new Set<() => void>();
+        for (const sessionId of sessionIds) {
+            for (const notify of entry.sessionListeners.get(sessionId) ?? []) targets.add(notify);
         }
         for (const notify of targets) notify();
     }
@@ -320,7 +311,7 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
             if (summaries.get(key) !== entry) return;
             const sessionIds = [...new Set([...entry.demands.values()].flatMap(ids => ids))].sort();
             if (sessionIds.length === 0) {
-                if (entry.listeners.size === 0 && entry.sessionListeners.size === 0 && entry.demands.size === 0) summaries.delete(key);
+                if (entry.sessionListeners.size === 0 && entry.demands.size === 0) summaries.delete(key);
                 const release = entry.release;
                 release?.();
                 entry.release = undefined;
@@ -397,29 +388,15 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
     function ensureSummaryEntry(key: string): SummaryEntry {
         let entry = summaries.get(key);
         if (!entry) {
-            entry = { listeners: new Set(), sessionListeners: new Map(), demands: new Map(), readings: new Map(), scheduled: false };
+            entry = { sessionListeners: new Map(), demands: new Map(), readings: new Map(), scheduled: false };
             summaries.set(key, entry);
         }
         return entry;
     }
 
-    function attachSummaryListener(
-        entry: SummaryEntry,
-        listener: (() => void) | undefined,
-        observedSessionIds?: string | readonly string[],
-    ): () => void {
-        if (!listener) return () => {};
+    function attachSummaryListener(entry: SummaryEntry, listener: () => void, sessionIds: readonly string[]): () => void {
         const notify = () => listener();
-        const ids = typeof observedSessionIds === 'string'
-            ? [observedSessionIds]
-            : observedSessionIds && observedSessionIds.length > 0
-                ? observedSessionIds
-                : undefined;
-        if (!ids) {
-            entry.listeners.add(notify);
-            return () => { entry.listeners.delete(notify); };
-        }
-        for (const id of ids) {
+        for (const id of sessionIds) {
             let set = entry.sessionListeners.get(id);
             if (!set) {
                 set = new Set();
@@ -428,7 +405,7 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
             set.add(notify);
         }
         return () => {
-            for (const id of ids) {
+            for (const id of sessionIds) {
                 const set = entry.sessionListeners.get(id);
                 if (!set) continue;
                 set.delete(notify);
@@ -437,24 +414,18 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
         };
     }
 
-    function listenToSummary(
-        input: ScopedMachineProcessesStoreKey,
-        listener?: () => void,
-        demandSessionIds?: readonly string[],
-        observedSessionIds?: string | readonly string[],
-    ) {
+    function listenToSummary(input: ScopedMachineProcessesStoreKey, sessionIds: readonly string[], listener: (() => void) | undefined,
+        demand: boolean) {
         const key = scopedMachineProcessesResourceKey(input);
         const held = ensureSummaryEntry(key);
-        const demandToken = demandSessionIds ? {} : undefined;
-        if (demandToken && demandSessionIds) held.demands.set(demandToken, demandSessionIds);
-        const detachListener = attachSummaryListener(held, listener, observedSessionIds ?? demandSessionIds);
-        if (demandSessionIds) scheduleSummary(input, key, held);
+        const demandToken = {};
+        if (demand) held.demands.set(demandToken, sessionIds);
+        const detachListener = listener && attachSummaryListener(held, listener, sessionIds);
+        if (demand) scheduleSummary(input, key, held);
         return () => {
-            detachListener();
-            if (demandToken) held.demands.delete(demandToken);
-            if (demandSessionIds || (held.listeners.size === 0 && held.sessionListeners.size === 0 && held.demands.size === 0)) {
-                scheduleSummary(input, key, held);
-            }
+            detachListener?.();
+            held.demands.delete(demandToken);
+            if (demand || (held.sessionListeners.size === 0 && held.demands.size === 0)) scheduleSummary(input, key, held);
         };
     }
 
@@ -469,12 +440,13 @@ export function createScopedMachineProcessesStore(client: ScopedClient) {
             const entry = summaries.get(scopedMachineProcessesResourceKey(input));
             return entry?.readings.get(sessionId) ?? entry?.off;
         },
-        observeSessionSummary(input: ScopedMachineProcessesStoreKey, listener: () => void, sessionIds?: string | readonly string[]) {
-            return listenToSummary(input, listener, undefined, sessionIds);
+        /** Watch these Sessions' readings without asking for them. */
+        observeSessionSummary(input: ScopedMachineProcessesStoreKey, listener: () => void, sessionIds: readonly string[]) {
+            return listenToSummary(input, sessionIds, listener, false);
         },
         subscribe(input: ScopedMachineProcessesStoreKey, listener?: () => void) {
             if (input.selector.kind === 'detail') return store.subscribe(input, listener ?? (() => {}));
-            return listenToSummary(input, listener, input.selector.sessionIds);
+            return listenToSummary(input, input.selector.sessionIds, listener, true);
         },
         reconfigure: store.reconfigure,
         invalidate: store.invalidate,

@@ -238,7 +238,7 @@ export function useMachineSessionSummary(
     const subscribe = React.useCallback((listener: () => void) => {
         if (!active || !binding) return () => {};
         const release = demand ? scopedMachineProcessesStore.subscribe(key, listener)
-            : scopedMachineProcessesStore.observeSessionSummary(key, listener, input.sessionId);
+            : scopedMachineProcessesStore.observeSessionSummary(key, listener, [input.sessionId]);
         const retirement = binding.onRetire(release);
         return () => { retirement.dispose(); release(); };
     }, [active, binding, demand, input.sessionId, key]);
