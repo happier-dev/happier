@@ -425,9 +425,6 @@ const storageState = {
         }));
     },
 };
-const localServicePreviewPlatformState = vi.hoisted(() => ({
-    platform: 'web' as 'web' | 'ios' | 'android' | 'desktop',
-}));
 const projectionRefreshState = { publish: publishMachineContributionRegistryProjectionRefresh };
 
 
@@ -503,10 +500,6 @@ vi.mock('expo-modules-core', async original => {
             : actual.requireOptionalNativeModule(name),
     };
 });
-
-vi.mock('@/sync/domains/local/services/preview/platform', () => ({
-    resolveLocalServicePreviewPlatform: () => localServicePreviewPlatformState.platform,
-}));
 
 
 let restorePackagedSearchDeclarations: (() => void) | undefined;
@@ -589,7 +582,6 @@ afterEach(async () => {
     };
     storageState.activeServer = { serverId: 'srv_app_shell_fixture', serverUrl: 'https://app-shell-fixture.example.test', generation: 1 };
     storageState.machineTargets = {};
-    localServicePreviewPlatformState.platform = 'web';
     // The one per-machine projection owner is module state shared by every
     // reader; a case that left a describe pending must not strand the next.
     clearDaemonMergedProjectionCacheForTests();
@@ -876,7 +868,9 @@ function answerEmptyAppShellAvailability() {
         const path = new URL(String(input)).pathname;
         if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
             && init?.method === 'POST' && typeof init.body === 'string') {
-            const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(init.body));
+            // A Home answers every plugin the App names, also the ones it remembers from an earlier read.
+            const named = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(init.body));
+            const pluginIds = named.pluginIds ?? named.knownPluginIds;
             if (pluginIds) {
                 return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
                     availabilityCursor: 0, pluginIds, failedPluginIds: [],
@@ -3137,7 +3131,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
             diagnostics: [],
         });
         await act(async () => persistentStorage.setState({ endpointStatus: 'online' }));
-        localServicePreviewPlatformState.platform = 'desktop';
+        // The desktop App runs the web bundle beside its host's command bridge.
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected an active Account lifetime');
         await publishMachineInventoryForTest(lifetime.scope, [
@@ -3629,6 +3625,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
     it('admits a bundled Connected Account occurrence with no UI contributions or Account installation', async () => {
         const pluginId = 'acme.accounts-only';
+        // The Account answers that it has no installation or intent for this plugin.
+        onTestFinished(answerEmptyAppShellAvailability());
         const occurrenceId = `${pluginId}:account:occurrence`;
         const sourceCustody = { kind: 'bundled_first_party' as const,
             packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'accounts-fixture' } };
