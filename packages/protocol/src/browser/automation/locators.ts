@@ -92,10 +92,10 @@ export function readBrowserElementName(element: BrowserLocatorElement): string {
     .find(text => text.length > 0) ?? '';
 }
 
-/** Browser-safe, self-contained resolution shared by CDP expressions and the installed collector. */
+/** Browser-safe resolution shared by CDP expressions and the installed collector; each serializes `readBrowserElementName` beside it. */
 export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(locator: ParsedLocator, page: Readonly<{
   querySelectorAll(selector: string): ArrayLike<E>;
-}>, readName: (element: BrowserLocatorElement) => string = readBrowserElementName): E[] {
+}>, readName: (element: BrowserLocatorElement) => string): E[] {
   // Methods keep this function serializable even when a source runner preserves function names.
   const names = { read(element: BrowserLocatorElement) { return (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/gu, ' ').trim(); } };
   try {

@@ -29,8 +29,8 @@ describe('browser locator resolution', () => {
     const page = { querySelectorAll(_selector: string) { return [button]; } };
     for (const input of ['role=button[name="Continue"]', 'text=Continue', 'testid=continue', '#continue']) {
       const locator = parseLocator(input);
-      expect(resolveBrowserLocatorElements(locator, page)).toEqual([button]);
-      const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page);`);
+      expect(resolveBrowserLocatorElements(locator, page, readBrowserElementName)).toEqual([button]);
+      const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page, ${readBrowserElementName.toString()});`);
       expect(serialized(locator, page)).toEqual([button]);
     }
   });
@@ -43,7 +43,7 @@ describe('browser locator resolution', () => {
     const wrapped = { ...options, labels: [node('LABEL', 'Day MondayTuesday', [{ textContent: 'Day ' }, options])] };
     const page = { querySelectorAll: (_selector: string) => [outside, wrapped] };
     const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page, ${readBrowserElementName.toString()});`);
-    for (const find of [(locator: ParsedLocator) => resolveBrowserLocatorElements(locator, page), (locator: ParsedLocator) => serialized(locator, page)]) {
+    for (const find of [(locator: ParsedLocator) => resolveBrowserLocatorElements(locator, page, readBrowserElementName), (locator: ParsedLocator) => serialized(locator, page)]) {
       expect(find(parseLocator('role=textbox[name="Name"]'))).toEqual([outside]);
       expect(find(parseLocator('role=combobox[name="Day"]'))).toEqual([wrapped]);
     }
@@ -54,7 +54,7 @@ describe('browser locator resolution', () => {
     const repositoryRoot = resolve(protocolRoot, '../..');
     const scratch = await mkdtemp(join(protocolRoot, '.tmp.locator-types-'));
     const prelude = `
-      import { resolveBrowserLocatorElements } from '../src/browser/automation/locators.js';
+      import { readBrowserElementName, resolveBrowserLocatorElements } from '../src/browser/automation/locators.js';
       type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
       type Expect<T extends true> = T;
     `;
@@ -66,16 +66,16 @@ describe('browser locator resolution', () => {
             children: ArrayLike<Item>; getAttribute(name: string): string | null;
           }>;
           declare const page: { querySelectorAll(selector: string): ArrayLike<Item> };
-          const items = resolveBrowserLocatorElements({ strategy: 'text', text: 'Continue' }, page);
+          const items = resolveBrowserLocatorElements({ strategy: 'text', text: 'Continue' }, page, readBrowserElementName);
           type InferredItems = Expect<Equal<typeof items, Item[]>>;
           const id: string = items[0].id;
         `],
         ['dom', ['ES2022', 'DOM'], `
           declare const page: Document;
-          const elements = resolveBrowserLocatorElements({ strategy: 'css', selector: '*' }, page);
+          const elements = resolveBrowserLocatorElements({ strategy: 'css', selector: '*' }, page, readBrowserElementName);
           type InferredElements = Expect<Equal<typeof elements, Element[]>>;
           const buttonPage = { querySelectorAll(selector: string) { return page.querySelectorAll<HTMLButtonElement>(selector); } };
-          const buttons = resolveBrowserLocatorElements({ strategy: 'css', selector: 'button' }, buttonPage);
+          const buttons = resolveBrowserLocatorElements({ strategy: 'css', selector: 'button' }, buttonPage, readBrowserElementName);
           type InferredButtons = Expect<Equal<typeof buttons, HTMLButtonElement[]>>;
           const disabled: boolean = buttons[0].disabled;
         `],
