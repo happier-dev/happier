@@ -3,6 +3,7 @@ import { testResetsForTests } from './vitestTestResets';
 import '@/boot/configureZodLocale';
 import './vitestDomTextEncoding';
 import './vitestDomBlob';
+import './vitestDomStyle';
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, TestRunner, vi } from 'vitest';
 
