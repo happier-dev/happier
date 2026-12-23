@@ -54,18 +54,20 @@ export function useActionApprovalContinuation(input: Readonly<{
             activeObserver.detachSignals();
         };
     }, [activeObserver]);
+    const { scopeKey } = input;
     const requestApproval = React.useCallback((registration: ActionApprovalRegistration) => {
-        if (!mountedRef.current) return;
+        // A callback handed out for an earlier Account or Home never opens its approval in the current one.
+        if (!mountedRef.current || scopeKeyRef.current !== scopeKey) return;
         let target = observerRef.current;
         if (!target) {
             target = createActionApprovalContinuationObserver({
                 onExecuted: () => onExecutedRef.current(),
             });
             observerRef.current = target;
-            setObserverEntry({ scopeKey: scopeKeyRef.current, observer: target });
+            setObserverEntry({ scopeKey, observer: target });
         }
         target.requestApproval(registration);
-    }, []);
+    }, [scopeKey]);
     const onArtifactRead = React.useCallback(({ artifactId, artifact, invalidArtifact }: ApprovalArtifactRead) => {
         // Presented origins deliver after their UI has cleared custody. A suspended
         // origin has no render to commit, so consume the same read directly.
