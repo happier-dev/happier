@@ -29,7 +29,7 @@ import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { AUTHORITY_CEILING_HEADER_V1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
     HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HostedDataViewInvalidateInputV1Schema,
@@ -267,6 +267,37 @@ describe('plugin invocation ActionsService', () => {
             restoreHttp();
             await app.close();
         }
+    });
+
+    it('publishes an approved agent proposal through the Session that asked, not the registry executor', async () => {
+        const pluginId = 'happier.design';
+        const parentAction = { pluginId, localId: 'proposals/create' };
+        const actionCaller = { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } as const;
+        const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+            runtimeAccountId: 'person', defaultSessionId: actionCaller.sessionId, actionCaller };
+        const published: unknown[] = [];
+        const sessionExecutor = createActionExecutorForTest({ discussionAction: async ({ actionId, context: child }) => {
+            published.push([actionId, readInitiatingActionCallerV1(child.actionCaller)]);
+            return { ok: false, errorCode: 'discussion_not_found', error: 'fixture_home_reached' };
+        } });
+        const service = createPluginInvocationActionsService({
+            seed: { plugin: { id: pluginId, version: '1.0.0' }, occurrenceId: 'design-fixture', surface: 'agent',
+                contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                sourceCustody: { kind: 'development', registeredRootId: 'design-fixture' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: { ...context, executeHostReviewedChildAction: (id, input, child) => sessionExecutor.execute(id, input, child) },
+                initiatingActionCaller: actionCaller,
+                currentIntentParent: createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    input: { action: parentAction, input: {} }, context, reviewAdmitted: true }).parent,
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+            actionExecutor: createActionExecutorForTest({ discussionAction: async () => (
+                { ok: false, errorCode: 'discussion_action_session_publisher_missing', error: 'discussion_action_session_publisher_missing' }) }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        await expect(service.execute('discussion.create', { creationLocalId: 'proposal', title: 'Shorter label',
+            firstMessage: { localId: 'proposal-message', content: { v: 1, parts: [{ t: 'text', text: 'Shorter label' }] } } }))
+            .rejects.toMatchObject({ code: 'discussion_not_found' });
+        expect(published).toEqual([['discussion.create', actionCaller]]);
     });
 
     it('admits only the repository and Team credential from a local deployment setup press as a reviewed child', async () => {

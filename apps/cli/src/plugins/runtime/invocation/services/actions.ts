@@ -20,7 +20,8 @@ import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readPressedSessionDestinationV1 } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
-import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { createConfirmedSessionSendClaimV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
@@ -1077,6 +1078,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const executeLocalServiceDetail = executionMachineId && spec.bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL
             && isJsonObject(parsedPluginInput.data as JsonValue | undefined) && (parsedPluginInput.data as Readonly<Record<string, JsonValue>>).machineId === executionMachineId
             ? source?.executeHostReviewedChildAction : undefined;
+        // The issuing Session's executor owns its Discussion publisher. A
+        // registry executor has no admitted Session transport of its own.
+        const executeSessionPublication = confirmedHostEffect && isDiscussionAgentPublicationActionIdV1(actionId)
+            && readInitiatingActionCallerV1(source?.actionCaller)?.kind === 'session'
+            ? source?.executeHostReviewedChildAction : undefined;
+        const executeReviewedChild = executeLocalServiceDetail ?? executeSessionPublication;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
             parent: reviewedParent,
             context: executionContext,
@@ -1085,8 +1092,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             // envelope. The shared issuer owns target preparation, not this adapter.
             child: { action: actionId, role: 'actions.execute', input: parsedPluginInput.data as JsonValue },
             admittedReview: { action: actionId, role: 'actions.execute', surface: executionSurface },
-            execute: (input, childContext, childActionId) => executeLocalServiceDetail
-                ? executeLocalServiceDetail(childActionId, input, childContext)
+            execute: (input, childContext, childActionId) => executeReviewedChild
+                ? executeReviewedChild(childActionId, input, childContext)
                 : invocationExecutor.execute(childActionId, input,
                 // The issuer preserves this ordinary plugin provenance and
                 // augments it with host-private review; it does not replace the caller.

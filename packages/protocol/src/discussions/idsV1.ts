@@ -16,6 +16,13 @@
 export const DISCUSSION_CREATE_ACTION_ID_V1 = 'discussion.create';
 export const DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 = 'discussion.reaction.mutate';
 export const DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1 = 'discussion.attachment.remove';
+const DISCUSSION_POST_ACTION_ID_V1 = 'discussion.post';
+const DISCUSSION_REPLY_ACTION_ID_V1 = 'discussion.reply';
+
+export function isDiscussionAgentPublicationActionIdV1(actionId: string) {
+  return actionId === DISCUSSION_CREATE_ACTION_ID_V1
+    || actionId === DISCUSSION_POST_ACTION_ID_V1 || actionId === DISCUSSION_REPLY_ACTION_ID_V1;
+}
 
 export const DISCUSSION_ACTION_IDS_V1 = [
   'discussion.list',
@@ -28,8 +35,8 @@ export const DISCUSSION_ACTION_IDS_V1 = [
   DISCUSSION_REACTION_MUTATE_ACTION_ID_V1,
   DISCUSSION_CREATE_ACTION_ID_V1,
   'discussion.second_opinion.start',
-  'discussion.post',
-  'discussion.reply',
+  DISCUSSION_POST_ACTION_ID_V1,
+  DISCUSSION_REPLY_ACTION_ID_V1,
   'discussion.pass',
   'discussion.rename',
   'discussion.archive',
