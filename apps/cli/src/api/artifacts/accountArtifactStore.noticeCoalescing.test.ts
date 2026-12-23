@@ -8,7 +8,7 @@ import { createPlainAccountArtifactHttpBoundary } from './accountArtifactStore.t
 afterEach(() => vi.restoreAllMocks());
 
 describe('accountArtifactStore concurrent writeNotice retained-notice discovery', () => {
-  it('coalesces concurrent in-flight findRetainedNotice scans across store instances for the same Account without retaining after settlement', async () => {
+  it('lists retained notices once for all notices an Account writes in one mode, and again after its mode changes', async () => {
     const boundary = createPlainAccountArtifactHttpBoundary();
     const seedStore = createAccountArtifactStore({
       credentials: boundary.credentials,
@@ -65,23 +65,28 @@ describe('accountArtifactStore concurrent writeNotice retained-notice discovery'
     expect(results.every((r) => r.changed === false)).toBe(true);
     expect(listGets).toBe(1);
 
-    // After settlement, a subsequent writeNotice runs a fresh scan (no TTL cache retention).
-    const afterSettle = await createAccountArtifactStore({
-      credentials: boundary.credentials,
-      getAccountEncryptionMode: async () => 'plain',
-    }).writeNotice({
-      accountId: 'owner',
-      source: { kind: 'plugin', pluginId: 'happier.triage', itemId: 'item-after' },
-      title: 'After settle',
-      type: 'decision',
-      resolved: true,
-    });
-    expect(afterSettle.changed).toBe(false);
+    const write = (mode: 'plain' | 'e2ee', itemId: string, resolved: boolean) => createAccountArtifactStore({
+      credentials: mode === 'plain' ? boundary.credentials : { ...boundary.credentials,
+        encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } },
+      getAccountEncryptionMode: async () => mode,
+    }).writeNotice({ accountId: 'owner', source: { kind: 'plugin', pluginId: 'happier.triage', itemId },
+      title: 'Later', type: 'decision', resolved });
+    // A new notice after the first list needs no second one, and neither does its next version.
+    const opened = await write('plain', 'item-after', false);
+    expect(opened).toMatchObject({ changed: true, opened: true });
+    expect(await write('plain', 'item-after', true)).toMatchObject({ artifactId: opened.artifactId, changed: true });
+    expect(await write('plain', 'item-absent', true)).toMatchObject({ changed: false });
+    expect(listGets).toBe(1);
+
+    boundary.rows.clear(); // The conversion re-encodes rows; this checks only that both modes list for themselves.
+    await write('e2ee', 'item-absent', true);
     expect(listGets).toBe(2);
+    await write('plain', 'item-absent', true);
+    expect(listGets).toBe(3);
   });
 
   it('never shares an in-flight retained-notice scan across different tokens and isolates waiter cancellation', async () => {
-    const boundary = createPlainAccountArtifactHttpBoundary();
+    const boundary = createPlainAccountArtifactHttpBoundary('second-owner');
     let listGets = 0;
     let releaseFirst!: () => void;
     let firstEntered!: () => void;
@@ -129,7 +134,7 @@ describe('accountArtifactStore concurrent writeNotice retained-notice discovery'
     });
 
     const p1 = store1.writeNotice({
-      accountId: 'owner',
+      accountId: 'second-owner',
       source: { kind: 'plugin', pluginId: 'p', itemId: 'item-1' },
       title: 't1',
       type: 'decision',
@@ -137,7 +142,7 @@ describe('accountArtifactStore concurrent writeNotice retained-notice discovery'
       signal: ac1.signal,
     });
     const p2 = store2.writeNotice({
-      accountId: 'owner',
+      accountId: 'second-owner',
       source: { kind: 'plugin', pluginId: 'p', itemId: 'item-2' },
       title: 't2',
       type: 'decision',
@@ -150,7 +155,7 @@ describe('accountArtifactStore concurrent writeNotice retained-notice discovery'
     await expect(p1).rejects.toThrow('waiter-1-cancelled');
 
     const pOther = storeOther.writeNotice({
-      accountId: 'owner',
+      accountId: 'second-owner',
       source: { kind: 'plugin', pluginId: 'p', itemId: 'item-other' },
       title: 'other',
       type: 'decision',

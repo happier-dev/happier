@@ -822,7 +822,8 @@ describe('createAccountArtifactStore', () => {
         ...(subject.kind === 'environment' && subject.condition === 'health' ? { environmentHealth: aggregate } : {}) };
       const listsBeforeCreate = noticeLists;
       const created = await store.writeNotice(input);
-      expect(noticeLists, 'an identity miss must consult retained notices across Account mode conversion').toBeGreaterThan(listsBeforeCreate);
+      expect(noticeLists, 'the first identity miss lists the notices an Account mode conversion left; later ones reuse that list')
+        .toBe(ids.size === 0 ? listsBeforeCreate + 1 : listsBeforeCreate);
       ids.add(created.artifactId);
       const writes = mockPost.mock.calls.length;
       const listsAfterCreate = noticeLists;

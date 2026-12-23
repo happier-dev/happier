@@ -582,23 +582,30 @@ type RetainedNoticeScanResult = Readonly<{
   artifactIdsByOccurrence: ReadonlyMap<string, string>;
   sawUnreadable: boolean;
 }>;
-type InFlightRetainedNoticeScan = {
+type RetainedNoticeScan = {
+  /** The credential and Account mode this scan read with. */
+  key: string;
   promise: Promise<RetainedNoticeScanResult>;
   abort: AbortController;
   waiters: number;
 };
-const inFlightRetainedNoticeScans = new Map<string, InFlightRetainedNoticeScan>();
+// A notice sits at the id of the Account mode that wrote it, so only a mode change
+// leaves one the direct read misses. One complete list per Home and Account names
+// those until the mode or the credential changes.
+const retainedNoticeScans = new Map<string, RetainedNoticeScan>();
 
 function retainedNoticeScanKey(input: Readonly<{
   baseUrl: string;
   accountId: string;
   token: string;
   encryption: StoredCredentials['encryption'];
+  mode: ConnectedServiceAccountEncryptionMode;
   indexed: boolean;
 }>): string {
   const hash = createHash('sha256')
     .update(input.baseUrl).update('\0')
     .update(input.accountId).update('\0')
+    .update(input.mode).update('\0')
     .update(input.indexed ? 'indexed' : 'full').update('\0')
     .update(input.token).update('\0');
   appendStoredEncryptionMaterial(hash, input.encryption);
@@ -727,8 +734,6 @@ export function createAccountArtifactStore(params: Readonly<{
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
   // digest therefore consults the incumbent private list, not a second index.
-  // Concurrent retained-notice misses for the same Account/credential coalesce
-  // onto one in-flight scan and drop immediately on settlement (no TTL cache).
   async function scanRetainedNotices(accountId: string, indexed: boolean, scanSignal?: AbortSignal): Promise<RetainedNoticeScanResult> {
     return observeEventLoopOperation('retained_notice_scan', async () => {
       const artifactIdsByOccurrence = new Map<string, string>();
@@ -753,7 +758,7 @@ export function createAccountArtifactStore(params: Readonly<{
       return { artifactIdsByOccurrence, sawUnreadable };
     });
   }
-  async function findRetainedNotice(accountId: string, occurrence: string, signal?: AbortSignal): Promise<AccountArtifact | null> {
+  async function findRetainedNotice(accountId: string, occurrence: string, mode: ConnectedServiceAccountEncryptionMode, signal?: AbortSignal): Promise<AccountArtifact | null> {
     signal?.throwIfAborted();
     const indexed = await supportsQueryHints();
     signal?.throwIfAborted();
@@ -766,21 +771,24 @@ export function createAccountArtifactStore(params: Readonly<{
         accountId,
         token: params.credentials.token,
         encryption: contentCredentials.encryption,
+        mode,
         indexed,
       });
-      let entry = inFlightRetainedNoticeScans.get(key);
-      if (!entry) {
+      const owner = JSON.stringify([resolveServerHttpBaseUrl(), accountId]);
+      let entry = retainedNoticeScans.get(owner);
+      if (entry?.key !== key) {
         const abort = new AbortController();
-        const created: InFlightRetainedNoticeScan = {
+        const created: RetainedNoticeScan = {
+          key,
           abort,
           waiters: 0,
           promise: null as unknown as Promise<RetainedNoticeScanResult>,
         };
-        created.promise = scanRetainedNotices(accountId, indexed, abort.signal).finally(() => {
-          if (inFlightRetainedNoticeScans.get(key) === created) inFlightRetainedNoticeScans.delete(key);
-        });
-        created.promise.catch(() => {});
-        inFlightRetainedNoticeScans.set(key, created);
+        // A failed or partly unreadable list proves nothing for the next notice.
+        const forget = () => { if (retainedNoticeScans.get(owner) === created) retainedNoticeScans.delete(owner); };
+        created.promise = scanRetainedNotices(accountId, indexed, abort.signal);
+        created.promise.then(result => { if (result.sawUnreadable) forget(); }, forget);
+        retainedNoticeScans.set(owner, created);
         entry = created;
       }
       entry.waiters += 1;
@@ -797,7 +805,8 @@ export function createAccountArtifactStore(params: Readonly<{
     const matchedId = scan.artifactIdsByOccurrence.get(occurrence);
     if (matchedId) {
       const current = await store.read(matchedId, { signal });
-      if (!current || current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared
+      if (!current) return null; // Deleted since the list was read.
+      if (current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared
         || current.publicAudience !== 'none'
         || !(readAccountNoticeArtifactV1(current) || readUsageNoticeArtifactV1(current))) {
         throw Object.assign(new Error('notice_owner_mismatch'), { code: 'notice_owner_mismatch' });
@@ -1855,8 +1864,9 @@ export function createAccountArtifactStore(params: Readonly<{
       const occurrence = accountNoticeOccurrence(accountId, notice);
       artifactId = noticeSourceId
         ?? await withSourceIdKey(codec.mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), input);
+      // `writeNotice` passes the id of a notice it has just looked for in the whole list.
       if (await fetchStored(artifactId, input.signal)
-        || await findRetainedNotice(accountId, accountNoticeOccurrence(accountId, notice), input.signal)) {
+        || noticeSourceId === undefined && await findRetainedNotice(accountId, occurrence, codec.mode, input.signal)) {
         throw Object.assign(new Error('conflict'), { code: 'conflict' });
       }
     } else if (input.creationSource !== undefined) {
@@ -2694,7 +2704,7 @@ export function createAccountArtifactStore(params: Readonly<{
       for (;;) {
         input.signal?.throwIfAborted();
         const current: AccountArtifact | null = await store.read(artifactId, { signal: input.signal, includeSharedAudience: false })
-          ?? await findRetainedNotice(accountId, occurrence, input.signal);
+          ?? await findRetainedNotice(accountId, occurrence, mode, input.signal);
         if (current) artifactId = current.artifactId;
         const notice = current ? readAccountNoticeArtifactV1(current) : null;
         if (current && (current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared === true
