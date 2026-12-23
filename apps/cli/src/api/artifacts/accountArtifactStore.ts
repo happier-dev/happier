@@ -228,9 +228,9 @@ type StoredArtifactHeader = ArtifactOwnerAccess & Readonly<{
 }>;
 type StoredArtifact = StoredArtifactHeader & Readonly<{ body: string; bodyVersion: number }>;
 
-type Codec = Readonly<{
-  mode: 'plain' | 'e2ee'; dataEncryptionKey: string;
-  dataKey: Uint8Array | null;
+/** Encrypted content always carries its key; Plain content never has one. */
+type Codec = Readonly<{ mode: 'plain'; dataKey: null } | { mode: 'e2ee'; dataKey: Uint8Array }> & Readonly<{
+  dataEncryptionKey: string;
   recipientFingerprint?: string;
   /** Opened with replaced custody: content is read, and no recipient envelope or revision is sealed from it. */
   historical?: true;

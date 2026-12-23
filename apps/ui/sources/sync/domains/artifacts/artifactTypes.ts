@@ -175,7 +175,7 @@ export type DecryptedArtifact =
  */
 export interface ArtifactCreateRequest {
     owner?: ArtifactOwnerV1;
-    recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[];
+    recipientKeyEnvelopes?: ArtifactRecipientKeyEnvelopeInputV1[];
     reviewMetadata?: ReviewMetadataWriteV1;
     idScope?: ArtifactIdScopeV1;
     approvalState?: ApprovalArtifactStateV1 | null;
