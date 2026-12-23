@@ -172,6 +172,11 @@ export function registerSessionHandlers(
         browserDiagnostics?: BrowserDiagnosticsRoutes | null;
         browserRecording?: BrowserRecordingRoutes | null;
         simulatorPreview?: SimulatorPreviewRoutes | null;
+        /**
+         * `false` on the Machine transport: there the `devices` Machine role registers the browser,
+         * diagnostics, recording and simulator families as its own owned set (and none while off).
+         */
+        registerDeviceFamilies?: boolean;
         daemonContributionRegistryProjection?: DaemonContributionRegistryProjectionRegistrationOptions;
         daemonPluginInvocationLogs?: DaemonPluginInvocationLogReadHandlerOptions;
         machineAdmissionTransport?: NonNullable<
@@ -276,18 +281,20 @@ export function registerSessionHandlers(
     registerDaemonLocalServicePreviewSnapshotHandler(rpcHandlerManager, {
         localServicesPreview: opts?.localServicesPreview ?? null,
     });
-    registerDaemonBrowserControlHandler(rpcHandlerManager, {
-        browserControl: opts?.browserControl ?? null,
-    });
-    registerDaemonBrowserDiagnosticsSnapshotHandler(rpcHandlerManager, {
-        browserDiagnostics: opts?.browserDiagnostics ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
-    });
-    registerDaemonBrowserRecordingHandlers(rpcHandlerManager, {
-        browserRecording: opts?.browserRecording ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
-    });
-    registerDaemonSimulatorPreviewHandlers(rpcHandlerManager, {
-        simulatorPreview: opts?.simulatorPreview ?? null,
-    });
+    if (opts?.registerDeviceFamilies !== false) {
+        registerDaemonBrowserControlHandler(rpcHandlerManager, {
+            browserControl: opts?.browserControl ?? null,
+        });
+        registerDaemonBrowserDiagnosticsSnapshotHandler(rpcHandlerManager, {
+            browserDiagnostics: opts?.browserDiagnostics ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
+        });
+        registerDaemonBrowserRecordingHandlers(rpcHandlerManager, {
+            browserRecording: opts?.browserRecording ?? null, resolveBrowserControl: () => opts?.browserControl ?? null,
+        });
+        registerDaemonSimulatorPreviewHandlers(rpcHandlerManager, {
+            simulatorPreview: opts?.simulatorPreview ?? null,
+        });
+    }
     registerPreviewEnvHandler(rpcHandlerManager);
     registerWorkspaceFileListHandler(createFilesystemEffectRpcRegistrar(rpcHandlerManager, filesystemEffectAdmission,
         failure => ({ ok: false, errorCode: failure.errorCode, details: failure.details })), workingDirectory, { accessPolicy });
