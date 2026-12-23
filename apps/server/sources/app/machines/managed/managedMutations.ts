@@ -247,8 +247,8 @@ export async function admitManagedControl(params: Readonly<{
     actorAccountId: string; custodianAccountId: string; authentication?: TeamOperationAuthenticationContext;
     /** Internal verified Home admission, never a controller request body field. */
     admittedCreationRecovery?: true;
-    /** The verified exec root's exact reviewed wake child. */
-    admittedExecWake?: true;
+    /** A start its own admission already allowed: an exec root's reviewed wake child, or a new Session on a sleeping computer. */
+    admittedWake?: true;
     input: ManagedControlAdmissionInputV1;
 }>) {
     const request = params.input;
@@ -260,7 +260,7 @@ export async function admitManagedControl(params: Readonly<{
             managedId: 'managedMachineId' in input ? input.managedMachineId : input.managedId });
         const controller = readManagedController(row);
         if (row.custodianAccountId !== params.custodianAccountId) throw new ManagedMachineError('permission_denied');
-        if (params.admittedExecWake) {
+        if (params.admittedWake) {
             if (request.action !== MANAGED_POWER_SET_ACTION_ID_V1 || request.input.when !== 'now'
                 || (request.input.intent !== 'start' && request.input.intent !== 'resume')) {
                 throw new ManagedMachineError('permission_denied');

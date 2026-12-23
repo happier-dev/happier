@@ -153,6 +153,16 @@ export const ManagedHostedLifecycleV1Schema = lazyDefinition(() => z.strictObjec
 }));
 export type ManagedHostedLifecycleV1 = z.infer<typeof ManagedHostedLifecycleV1Schema>;
 
+/** What the Home does with a computer it runs itself. The Home writes these on the row; an opened snapshot keeps them. */
+function managedHomeControlFieldsV1() {
+  return {
+    /** Home owns this Broker-funded row's Start, Stop, Delete and Cancel; the Account adds no native effect. */
+    homeStop: z.optional(z.literal(true)),
+    /** Home starts and stops this row with the provider key its owner lets it use; the Account still deletes it. */
+    homePower: z.optional(z.literal(true)),
+  };
+}
+
 /**
  * Unrefined field owner shared by admission-only structural projections.
  * Consumers may omit private leaves from this shape; cross-field invariants
@@ -204,6 +214,7 @@ export function createManagedMachineV1Schema<Launch extends z.core.$ZodType, Nat
   const base = createManagedMachineV1BaseShape(launch, native, nativeOperation);
   return z.strictObject({
     ...base,
+    ...managedHomeControlFieldsV1(),
   }).check(z.superRefine((value, context) => {
     if (value.machineSetup && !value.preset) {
       context.addIssue({ code: 'custom', path: ['machineSetup'], message: 'Setup requires its admitted preset.' });
@@ -293,10 +304,7 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
     recovery: z.optional(z.never()),
     devcontainerChild: z.optional(z.never()),
     preset: z.nonoptional(preset),
-    /** Home owns this Broker-funded row's Start, Stop, Delete and Cancel; the Account adds no native effect. */
-    homeStop: z.optional(z.literal(true)),
-    /** Home starts and stops this row with the provider key its owner lets it use; the Account still deletes it. */
-    homePower: z.optional(z.literal(true)),
+    ...managedHomeControlFieldsV1(),
     machineSetup: z.optional(ManagedOpaqueMachineSetupStateV1Schema),
     observation: z.optional(ManagedOpaquePresetObservationV1Schema),
   }).check(z.superRefine((value, context) => {
@@ -318,7 +326,6 @@ export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMac
 
 /** A structural Home fact: Home performs this control itself, so the Account prepares no native effect. */
 export function isManagedHomeOwnedControlV1(machine: ManagedMachineV1, actionId: string, input: object): boolean {
-  if (!isManagedOpaquePresetMachineV1(machine)) return false;
   if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return machine.homeStop === true;
   return (machine.homeStop === true || machine.homePower === true) && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && (input.intent === 'stop' || input.intent === 'start' || input.intent === 'suspend' || input.intent === 'resume')
     && 'when' in input && input.when === 'now';

@@ -4,13 +4,14 @@ import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
-import { readManagedController } from './managedMachineProjection';
+import { canHomeStartManagedMachine, readManagedController } from './managedMachineProjection';
 
 const CONTROLLER_PRESENCE_SELECT = {
     id: true, installationId: true, active: true, revokedAt: true, replacedByMachineId: true, replacedAt: true,
 } as const;
 type ControllerPresence = Prisma.MachineGetPayload<{ select: typeof CONTROLLER_PRESENCE_SELECT }>;
-type ManagedWakeResource = Readonly<{ id: string; homeId: string; controllerMachineId?: string | null; controllerInstallationId?: string | null }>;
+type ManagedWakeResource = Readonly<{ id: string; homeId: string; controllerMachineId?: string | null; controllerInstallationId?: string | null }>
+    | Parameters<typeof canHomeStartManagedMachine>[0] & Readonly<{ id: string; homeId: string; controllerInstallationId?: string | null }>;
 
 /** Exact projection demand shares one installed-controller read, never its private identity with recipients. */
 export async function withManagedWakeAvailabilityInTx<T extends Readonly<{ managedResource: ManagedWakeResource | null }>>(
@@ -30,6 +31,8 @@ export async function withManagedWakeAvailabilityInTx<T extends Readonly<{ manag
         const assigned = resource ? readManagedController({ controllerMachineId: resource.controllerMachineId ?? null,
             controllerInstallationId: resource.controllerInstallationId ?? null }) : undefined;
         const controller = assigned ? controllers.get(assigned.machineId) : undefined;
+        // The Home starts a computer it runs itself; no device has to be on.
+        if (resource && 'launch' in resource && canHomeStartManagedMachine(resource)) return { ...row, managedWakeAvailability: { kind: 'available' as const } };
         return { ...row, managedWakeAvailability: resolveManagedWakeAvailabilityV1(assigned, controller ? {
             id: controller.id, installationId: controller.installationId, online: controller.active,
             revokedAt: controller.revokedAt?.getTime() ?? null, replacedByMachineId: controller.replacedByMachineId,

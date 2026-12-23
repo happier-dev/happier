@@ -40,6 +40,7 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
+import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { encryptString, initEncrypt } from '@/modules/encrypt';
 import { registerManagedMachineRoutes } from './managedRoutes';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -2052,6 +2053,42 @@ describe('finite managed wake original Action authority (real storage)', () => {
         } });
         expect(methods).toEqual([]);
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
+    });
+
+    it('starts a sleeping computer the Home runs for a new Session of a person it is shared with, and ends the wait when it cannot start', async () => {
+        const test = await setup();
+        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud computer',
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } }, recipients: [] });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: test.account.id, name: '', launch } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { controllerMachineId: null, controllerInstallationId: null,
+            presetId: preset.id, presetRevision: 1, launch, bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' } } });
+        const guestUser = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: test.guest.id,
+            principal: { kind: 'account', accountId: guestUser.id }, level: 'view' }));
+        const wakes: unknown[] = [];
+        const unsubscribe = subscribeHostedPresetWake(wake => { wakes.push(wake); });
+        const waits: boolean[] = [];
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
+            waits.push(await request.callerLifetime!.isCurrent());
+            // The provider refused: the Home's worker takes the Start back.
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { desired: 'stop', intentRevision: { increment: 1 } } });
+            waits.push(await request.callerLifetime!.isCurrent());
+            return { ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE', error: 'RPC method not available' };
+        } });
+        try {
+            await dispatch({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                principal: { accountId: guestUser.id, authority: 'present_user',
+                    authentication: { kind: 'account', tokenEpoch: guestUser.tokenEpoch } },
+                envelope: { v: 1, requestId: test.requestId, target: { kind: 'machine', machineId: test.guest.id }, input: {
+                    creationKey: test.requestId, executionTarget: { serverId: homeId, machineId: test.guest.id },
+                    directory: { kind: 'path', path: '/work' }, organizationPlacement: { sectionId: null, tagIds: [] },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    initialInput: { text: 'Start this Session' }, agentInstallConsent: { vendorRecipe: true },
+                } },
+            });
+        } finally { unsubscribe(); }
+        expect(waits).toEqual([true, false]);
+        expect(wakes).toContainEqual({ kind: 'machine', machineId: test.guest.id });
     });
 
     it('checks requester Account mode independently of the shared custodian Machine resource mode', async () => {

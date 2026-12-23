@@ -40,7 +40,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { machinesRoutes } from './machinesRoutes';
-import { invalidateManagedMachineInTx } from '@/app/machines/managed/managedRows';
+import { invalidateManagedMachineInTx, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
 vi.mock('axios', async importOriginal => {
@@ -233,20 +233,22 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         });
     });
 
-    it.each(['absent', 'online', 'offline', 'revoked', 'replaced', 'different-installation'] as const)('projects the finite owner new-Session wake decision to guest Use recipients (controller: %s)', async state => {
+    it.each(['home-run', 'absent', 'online', 'offline', 'revoked', 'replaced', 'different-installation'] as const)('projects the finite owner new-Session wake decision to guest Use recipients (controller: %s)', async state => {
         const { owner, recipient, machine } = await fixture();
-        const controller = state !== 'absent' ? await db.machine.create({ data: {
+        const controller = state !== 'absent' && state !== 'home-run' ? await db.machine.create({ data: {
             id: `controller-${randomUUID()}`, accountId: owner.id, installationId: `installation-${randomUUID()}`,
             metadata: machine.metadata, daemonState: machine.daemonState, dataEncryptionKey: machine.dataEncryptionKey,
             active: state !== 'offline',
             ...(state === 'revoked' ? { revokedAt: new Date() } : {}),
             ...(state === 'replaced' ? { replacedByMachineId: randomUUID(), replacedAt: new Date() } : {}),
         } }) : null;
+        const launch = { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };
         await db.managedMachine.create({ data: {
             homeId: await getOrCreateServerIdentityId(), custodianAccountId: owner.id, enrolledMachineId: machine.id,
             ...(controller ? { controllerMachineId: controller.id, controllerInstallationId: state === 'different-installation' ? randomUUID() : controller.installationId } : {}),
             admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
-            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            ...(state === 'home-run' ? { presetId: randomUUID(), presetRevision: 1, bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' },
+                launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Guest', launch } }, recipients: [] }) } : { launch }),
             resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
             desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
             observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
@@ -257,9 +259,9 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const response = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`, headers: headers(recipient.id) });
             expect(response.statusCode, response.body).toBe(200);
             const { managedInputRuntime } = response.json().machine;
-            expect(managedInputRuntime.newSessionWake).toEqual(state === 'online'
+            expect(managedInputRuntime.newSessionWake).toEqual(state === 'online' || state === 'home-run'
                 ? { kind: 'available' } : { kind: 'unavailable', reason: state === 'absent' ? 'no_controller' : 'controller_unavailable' });
-            expect(managedInputRuntime.asleepWake).toBe(state === 'online' || state === 'absent' ? 'onSend' : 'waitsForController');
+            expect(managedInputRuntime.asleepWake).toBe(state === 'online' || state === 'absent' || state === 'home-run' ? 'onSend' : 'waitsForController');
             expect(managedInputRuntime).not.toHaveProperty('controller');
         });
     });

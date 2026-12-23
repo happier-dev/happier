@@ -1,4 +1,4 @@
-import { isManagedOpaquePresetMachineV1, type ManagedMachineV1, type ManagedMachineRefV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, isManagedOpaquePresetMachineV1, type ManagedMachineV1, type ManagedMachineRefV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ActionAdmittedExecutionV1, ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure, ActionExecuteResult, ActionMachineRuntimeDemandV1, ActionPreparedMachineTargetV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -87,10 +87,11 @@ export async function prepareManagedMachineWakeChildren(
     const runtime = resolveManagedMachineRuntimeV1(machine, machineId, target.reachable);
     // The guest's live runtime needs only Home's lifecycle facts. Private preset
     // configuration is still required to prepare native work for a parked guest.
-    if (!runtime.ready && isManagedOpaquePresetMachineV1(machine)) {
+    const powerInput = runtime.inspectionRequired ? managedMachineWakePowerInput(machine) : undefined;
+    if (!runtime.ready && isManagedOpaquePresetMachineV1(machine)
+        && !(powerInput && isManagedHomeOwnedControlV1(machine, MANAGED_POWER_SET_ACTION_ID_V1, powerInput))) {
         return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
     }
-    const powerInput = runtime.inspectionRequired ? managedMachineWakePowerInput(machine) : undefined;
     return prepareManagedWakePlan(reads, machine, powerInput, managed => ({
         machineId, ...(demand.serverId ? { serverId: demand.serverId } : {}), managed,
     }), executePrepared);
@@ -103,7 +104,8 @@ async function prepareManagedWakePlan(
     prepareTarget: (managed: ManagedWakeTarget) => ManagedMachinePreparedRuntime,
     executePrepared: ((request: ManagedMachineRuntimeDemandExecution) => Promise<ActionExecuteResult>) | undefined,
 ): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure> {
-    const providerRoles = powerInput ? await prepareManagedPowerProvisionerAdmissionV1(machine,
+    // The Home starts a computer it runs itself; nobody here needs the provider's own Actions for it.
+    const providerRoles = powerInput && !isManagedHomeOwnedControlV1(machine, MANAGED_POWER_SET_ACTION_ID_V1, powerInput) ? await prepareManagedPowerProvisionerAdmissionV1(machine,
         reads.readSelectedProvisioners ?? (async () => null)) : null;
     if (providerRoles && 'ok' in providerRoles) return providerRoles;
     const machineRuntime = prepareTarget({ homeId: machine.homeId, managedId: machine.id,

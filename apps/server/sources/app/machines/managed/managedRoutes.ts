@@ -580,7 +580,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         return admitManagedControl({ actorAccountId: request.userId, custodianAccountId: proof.custodianAccountId,
             ...(request.externalActionRootActionId === MANAGED_EXEC_ACTION_ID_V1
                 && request.externalActionReviewedChildAdmission?.actionId === MANAGED_POWER_SET_ACTION_ID_V1
-                && request.externalActionReviewedChildAdmission.role === 'managed-wake' ? { admittedExecWake: true } : {}),
+                && request.externalActionReviewedChildAdmission.role === 'managed-wake' ? { admittedWake: true } : {}),
             ...(request.externalActionExecutionAuthorizationBinding?.managedAdmission?.actionId === 'machines.managed.delete'
                 && request.externalActionExecutionAuthorizationBinding.managedAdmission.authority === 'creator_recovery'
                 ? { admittedCreationRecovery: true } : {}),

@@ -178,9 +178,7 @@ export function hydrateManagedOpaquePresetMachineV1(params: Readonly<{
     const sealed = params.opened.observation;
     const observation = sealed && params.machine.observation && params.machine.observation.observedAt > sealed.observedAt
         ? { ...sealed, ...params.machine.observation } : sealed ?? params.machine.observation;
-    // `homeStop` and `homePower` are structural Home facts read from the Home row, not part of the opened Machine.
-    const { homeStop: _homeStop, homePower: _homePower, ...structural } = params.machine;
-    const full = ManagedMachineFullV1Schema.safeParse({ ...structural, ...nativeProjection, launch: execution?.launch ?? params.opened.launch,
+    const full = ManagedMachineFullV1Schema.safeParse({ ...params.machine, ...nativeProjection, launch: execution?.launch ?? params.opened.launch,
         ...(params.opened.enrollmentIdentity === undefined ? {} : { enrollmentIdentity: params.opened.enrollmentIdentity }),
         ...(params.opened.reviewedFacts === undefined ? {} : { reviewedFacts: params.opened.reviewedFacts }),
         ...(observation === undefined ? {} : { observation }),

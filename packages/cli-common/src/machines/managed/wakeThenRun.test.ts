@@ -39,6 +39,24 @@ describe('explicit managed execution', () => {
         })).toEqual({ children: [] });
     });
 
+    it('starts a stopped computer the Home runs without asking for its provider integration', async () => {
+        const { controller: _controller, ...homeRun } = asleep;
+        const request = { actionId: 'session.spawn_new' as const, input: {}, context: { surface: 'ui' as const },
+            machineRuntimeDemand: { target: { kind: 'machine' as const, machineId: 'guest' } } };
+        const reads = (machine: typeof homeRun & { homePower?: true; homeStop?: true }): ManagedWakePreparationReads => ({
+            readMachineTarget: async () => ({ reachable: false, managedMachineRef: { homeId: 'home', managedId: 'managed' } }),
+            readSessionMachineId: async () => null,
+            readManagedMachine: async () => machine,
+            readSelectedProvisioners: async () => ({ ok: false, errorCode: 'plugin_not_installed', error: 'plugin_not_installed' }),
+        });
+        for (const fact of [{ homePower: true as const }, { homeStop: true as const }]) {
+            const machine = ManagedMachineFullV1Schema.parse({ ...homeRun, ...fact });
+            expect(await prepareManagedMachineWakeChildren(request, reads(machine as typeof homeRun))).toEqual({ children: [
+                { action: 'machines.managed.power.set', role: 'managed-wake', input: managedMachineWakePowerInput(asleep) }] });
+        }
+        expect(await prepareManagedMachineWakeChildren(request, reads(homeRun))).toMatchObject({ ok: false });
+    });
+
     it('retains an ordinary Session target while bypassing all managed runtime work', async () => {
         let placement = 'ordinary-machine';
         let placementReads = 0;

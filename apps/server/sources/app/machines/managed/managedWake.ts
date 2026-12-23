@@ -36,6 +36,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/claimableMaterializations';
 import { markPluginWebhookAccountChangedInTxV1 } from '@/app/plugins/webhooks/accountChange';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
+import { db } from '@/storage/db';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -43,7 +44,9 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
 import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
+import { admitManagedControl } from './managedMutations';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedCreationSetup, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
@@ -131,6 +134,25 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
     return await readVerifiedManagedFiniteWakeCustodyInTx(tx, { actionOrigin: input.actionOrigin, binding, target });
 }
 
+/** The Home's worker carries this Start out like one from the computer's page; taking it back ends the caller's wait. */
+async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: string, signal: AbortSignal): Promise<FiniteWakePreparation | null> {
+    const row = await db.managedMachine.findUnique({ where: { id: target.managedId } });
+    if (!row || !canHomeStartManagedMachine(row)) return null;
+    if (row.desired !== 'start' || row.desiredWhen !== 'now') {
+        try {
+            await admitManagedControl({ actorAccountId, custodianAccountId: row.custodianAccountId, admittedWake: true,
+                input: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(), input: { homeId: target.homeId,
+                    managedId: target.managedId, when: 'now', intent: 'start', expectedRevision: row.intentRevision } } });
+        } catch (error) {
+            if (!(error instanceof ManagedMachineError)) throw error;
+            // Somebody else's Start may have been first; any other new wish wins over this one.
+        }
+    }
+    const isCurrent = async () => !signal.aborted && (await db.managedMachine.findUnique({
+        where: { id: target.managedId }, select: { desired: true } }))?.desired === 'start';
+    return await isCurrent() ? { kind: 'ready', isCurrent } : { kind: 'unavailable' };
+}
+
 /** The HTTP or verified socket invocation owns this entire wait; no request/content is persisted or replayed. */
 export async function prepareManagedFiniteActionWake(input: Readonly<{
     io: Server; actionOrigin: ExternalActionExecutionAuthorizationV1; signal: AbortSignal;
@@ -171,7 +193,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     const target = initial.wake;
     if (!target) return { kind: 'unavailable' };
     const finiteWake = resolveManagedFiniteWakeControllerV1(target);
-    if (finiteWake.kind === 'unavailable') return finiteWake;
+    if (finiteWake.kind === 'unavailable') return await startHomeRunMachine(target, binding.accountId, input.signal) ?? finiteWake;
     if (!initial.controllerCustodianAccountId || !await isCurrent()) return { kind: 'unavailable' };
     const wakeTarget = target;
     const controllerBinding = finiteWake.controller;
