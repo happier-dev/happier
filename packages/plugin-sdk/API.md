@@ -1596,6 +1596,7 @@
 | `./agents/runtime` | `projectAgentSessionModelsSnapshot` | value | daemon |
 | `./agents/runtime` | `projectAgentSessionRollbackReceipt` | value | any |
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
+| `./agents/runtime` | `readAgentConversationOpener` | value | daemon |
 | `./agents/runtime` | `readAgentExecutionRunConversationFactory` | value | daemon |
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentSessionRuntimeRetryAttempt` | value | daemon |
