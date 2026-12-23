@@ -357,13 +357,13 @@ describe('supplied Home admission before shell mount', () => {
             location,
             history: { state: null, replaceState: vi.fn() },
         });
-        const features = createSignInServiceFeaturesResponse(bakedDefault);
-        if (surface === 'own sign-in service') features.signInService = { v: 1, mode: 'self' };
+        let features = createSignInServiceFeaturesResponse(bakedDefault);
+        if (surface === 'own sign-in service') features = { ...features, signInService: { v: 1, mode: 'self' } };
         if (surface === 'QR code') {
             tryWriteServerEnabledBitInPlace(features, 'auth.pairing.desktopQrMobileScan', true);
             tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true);
-            features.homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.parse({ v: 1, revision: 1,
-                homeServerIdentityId: 'srv_accounts_entry', canonicalServerUrl: bakedDefault, endpoints: [{ kind: 'https', url: bakedDefault }] });
+            features = { ...features, homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, revision: 1,
+                homeServerIdentityId: 'srv_accounts_entry', canonicalServerUrl: bakedDefault, endpoints: [{ kind: 'https', url: bakedDefault }] }) };
         }
         if (surface === 'provider reset') {
             tryWriteServerEnabledBitInPlace(features, 'auth.recovery.providerReset', true);
@@ -406,7 +406,7 @@ describe('supplied Home admission before shell mount', () => {
         function SignIn(): React.ReactElement {
             if (surface === 'own sign-in service') return <OwnSignInService />;
             if (surface === 'QR code') return <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profiles.getActiveServerId()} />;
-            if (surface === 'provider reset') return <LostAccessView />;
+            if (surface === 'provider reset') return <LostAccessView returnTo="/restore" />;
             return <SignInOptions />;
         }
         /** The request that shows this way to sign in has reached its Home. */
