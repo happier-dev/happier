@@ -622,6 +622,8 @@ export function createHostReviewedChildPortV1(params: Readonly<{
   refusedPolicy?: HostReviewedChildPolicyV1 & Readonly<{ requiredActionIds: readonly string[] }>;
   reviewAdmitted?: true;
   receivingAdmission?: SocketRpcMachineAdmissionContextV1;
+  /** The root's port, for an admitted child that lists no children of its own. It still admits only what the root listed. */
+  originalPort?: HostReviewedChildPortV1;
   /** Parent-only review ports have no prepared child execution. */
   execute?: (input: unknown, context: ActionExecutorContext, actionId: ActionId) => Promise<ActionExecuteResult>;
 }>): HostReviewedChildPortV1 {
@@ -637,9 +639,11 @@ export function createHostReviewedChildPortV1(params: Readonly<{
     ...(params.reviewAdmitted ? { parent, [deploymentRoleChild]: true as const,
       ...(plan ? { [reviewedChildPlan]: { plan, ...(params.policies ? { policies: params.policies } : {}) } } : {}) } : {}),
     ...(plan ? { preparedChildren: plan.children.flatMap(child => child.input === undefined ? []
-      : [{ action: child.action, role: child.role, input: child.input }]) } : {}),
+      : [{ action: child.action, role: child.role, input: child.input }]) }
+      : params.originalPort?.preparedChildren ? { preparedChildren: params.originalPort.preparedChildren } : {}),
     invoke: async request => {
       const execute = params.execute;
+      if (!plan && params.originalPort) return await params.originalPort.invoke(request);
       if (!plan || !execute) return reviewedChildScopeDenied('no_plan', params.refusedPolicy
         ? { ...params.refusedPolicy, requestedSurface: params.context.surface } : undefined);
       const matches = plan.children.flatMap((child, index) => child.role === request.role

@@ -4481,10 +4481,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;
     // Selector groups spend reach at each exact leaf; the declaration owns
     // whether this invocation drives Machine work and how its target resolves.
-    const machineDrive = readAgentMachineDriveActionV1(actionId, admittedInput, ctx);
+    // Only an Agent's reach is limited, and only at admission; other callers skip the lookup, which reads the input again.
+    const machineDrive = !existingAdmission && isAgentCaller(ctx) ? readAgentMachineDriveActionV1(actionId, admittedInput, ctx) : null;
     const sessionTargetGroup = ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf;
     // A root forwarded from its source Machine carries that source's single decision.
-    if (!existingAdmission && !sessionTargetGroup && !agentStartAction && isAgentCaller(ctx) && machineDrive
+    if (machineDrive && !sessionTargetGroup && !agentStartAction
       && !isSourceAdmittedForwardedRootV1(actionId, ctx)) {
       const target = machineDrive.target;
       if (target.kind === 'session' || target.kind === 'machine') {
@@ -5975,6 +5976,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           input: admittedInput, context: ctx, ...(hostReviewedChildren ? { plan: hostReviewedChildren } : {}),
           ...(childPolicies ? { policies: childPolicies } : {}),
           ...(reviewAdmitted || admittedReviewedChild ? { reviewAdmitted: true as const } : {}),
+          ...(admittedReviewedChild && ctx.hostReviewedChild ? { originalPort: ctx.hostReviewedChild } : {}),
           execute: (childInput, childContext, childActionId) => {
             if (starter) childContext = projectStarterChildContext(starter, childActionId, childInput, childContext);
             if (projectSetup && childActionId === PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1.inspect) {

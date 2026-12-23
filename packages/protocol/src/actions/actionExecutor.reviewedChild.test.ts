@@ -267,7 +267,7 @@ describe('generic reviewed host children', () => {
     })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(planned).toBe(0);
   });
-  it('keeps a direct person original port usable by its admitted nested power without fabricating confirmation', async () => {
+  it('lets an admitted nested power start run the steps its root listed, without a confirmation', async () => {
     const input = { rootPath: '/workspace', path: 'README.md' };
     const power = { action: 'machines.managed.power.set' as const, role: 'managed-wake', input: {
       homeId: 'home', managedId: 'managed', when: 'now' as const, expectedRevision: 1, intent: 'start' as const,
@@ -291,6 +291,9 @@ describe('generic reviewed host children', () => {
         powerPort = context.hostReviewedChild;
         if (!powerPort) return { kind: 'conflict', currentRevision: 1 };
         expect(readHostReviewedParentV1(context)).toEqual({ actionId: 'daemon.filesystem.readFile', input });
+        // A step the root did not list stays refused.
+        expect(await powerPort.invoke({ ...inspect, input: { ...inspect.input, machineId: 'another' } }))
+          .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
         const result = await powerPort.invoke(inspect);
         if (!result.ok) return result;
         effects.push('power');
@@ -298,11 +301,10 @@ describe('generic reviewed host children', () => {
       },
       machineWorkSummaryGet: async () => { effects.push('inspect'); return { kind: 'current', requesters: [] }; },
     });
-    expect(await executor.execute('daemon.filesystem.readFile', input, { ...context, surface: 'ui' }))
-      .toMatchObject({ ok: true, result: { content: 'requested file' } });
+    const read = await executor.execute('daemon.filesystem.readFile', input, { ...context, surface: 'ui' });
+    expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { content: 'requested file' } });
     expect(rootPort).toBeDefined();
     expect(rootPort?.parent).toBeUndefined();
-    expect(powerPort).toBe(rootPort);
     expect(reviews).toBe(0);
     expect(effects).toEqual(['inspect', 'power']);
   });
@@ -647,9 +649,10 @@ describe('generic reviewed host children', () => {
     const environment = DeploymentEnvironmentHeaderV1Schema.parse({
       v: 1, id: 'reviewed-environment', serverId: 'home', projectSourceId: 'source', revision: 3,
       owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      dataEditorMode: 'managers', dataAgentAccess: 'readWriteAsk',
       controllerMachineId: 'controller', runtimeTargetLinkId: 'runtime', contentArtifactId: 'content',
       contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
-      capabilities: { role: 'manager', read: true, deploy: true, manage: true, manageBindings: true, manageTargets: true, delete: true },
+      capabilities: { role: 'manager', read: true, editData: true, deploy: true, manage: true, manageBindings: true, manageTargets: true, delete: true },
     });
     let effects = 0;
     const executor = createActionExecutor({
