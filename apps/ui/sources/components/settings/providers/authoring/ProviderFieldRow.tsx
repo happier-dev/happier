@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { TextInput, TextInputProps } from 'react-native';
+import type { TextInputProps } from 'react-native';
 
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -19,7 +19,7 @@ export function ProviderOptionalTag(): React.ReactElement {
  * right, beneath the label on narrow widths. Multi-line fields, and the mono values (a base URL, a path)
  * that a right-hand field would cut, always sit beneath it at the column's width (lab PA1's key field).
  */
-export const ProviderFieldRow = React.memo(React.forwardRef<TextInput, Readonly<{
+export const ProviderFieldRow = React.memo(React.forwardRef<React.ComponentRef<typeof FieldTextInput>, Readonly<{
     testID?: string;
     title: string;
     description?: string;

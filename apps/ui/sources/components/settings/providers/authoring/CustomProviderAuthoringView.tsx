@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { TextInput } from 'react-native';
+import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
@@ -50,10 +50,10 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     errorRetry?: () => void | Promise<void>;
     probeError: ProviderErrorV1 | null;
     secondaryTextColor: string;
-    nameFieldRef: React.RefObject<TextInput | null>;
-    baseUrlFieldRef: React.RefObject<TextInput | null>;
-    manualModelsFieldRef: React.RefObject<TextInput | null>;
-    contextWindowFieldRef: React.RefObject<TextInput | null>;
+    nameFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
+    baseUrlFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
+    manualModelsFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
+    contextWindowFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
     apiKeyControlRef: React.RefObject<{ focus?: () => void } | null>;
 }>;
 

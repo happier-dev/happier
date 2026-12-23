@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { providerConnectionDetailRoute } from './collection/providerCollectionModel';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
-import type { TextInput } from 'react-native';
+import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Redirect, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
@@ -274,10 +274,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const [authoringPreviewRefreshNonce, setAuthoringPreviewRefreshNonce] = React.useState(0);
     const [enableAfterSaving, setEnableAfterSaving] = React.useState(true);
     const [invalidField, setInvalidField] = React.useState<'name' | 'baseUrl' | 'apiKey' | null>(null);
-    const nameFieldRef = React.useRef<TextInput>(null);
-    const baseUrlFieldRef = React.useRef<TextInput>(null);
-    const manualModelsFieldRef = React.useRef<TextInput>(null);
-    const contextWindowFieldRef = React.useRef<TextInput>(null);
+    const nameFieldRef = React.useRef<React.ComponentRef<typeof FieldTextInput>>(null);
+    const baseUrlFieldRef = React.useRef<React.ComponentRef<typeof FieldTextInput>>(null);
+    const manualModelsFieldRef = React.useRef<React.ComponentRef<typeof FieldTextInput>>(null);
+    const contextWindowFieldRef = React.useRef<React.ComponentRef<typeof FieldTextInput>>(null);
     const apiKeyControlRef = React.useRef<{ focus?: () => void } | null>(null);
     const ignoreUnsavedGuardRef = React.useRef(false);
     const isDirtyRef = React.useRef(false);

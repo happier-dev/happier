@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { TextInput } from 'react-native';
+import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { BUNDLED_PROVIDER_CATALOG_PARSERS_V1, BundledProviderCatalogParserV1Schema, type BundledProviderCatalogParserV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 import { CustomProviderCredentialStyleV1Schema, type CustomProviderCredentialStyleV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 
@@ -32,7 +32,7 @@ const PROBE_PARSER_TITLE_KEYS = {
 
 export const CustomProviderAdvancedFields = React.memo(function CustomProviderAdvancedFields(props: Readonly<{
     draft: CustomProviderDraft;
-    baseUrlFieldRef: React.RefObject<TextInput | null>;
+    baseUrlFieldRef: React.RefObject<React.ComponentRef<typeof FieldTextInput> | null>;
     onChange: React.Dispatch<React.SetStateAction<CustomProviderDraft>>;
 }>) {
     const [credentialMenu, setCredentialMenu] = React.useState<string | null>(null);
