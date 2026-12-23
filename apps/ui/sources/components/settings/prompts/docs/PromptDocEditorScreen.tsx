@@ -22,6 +22,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
+import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -93,6 +94,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   // A Demo refusal keeps its typed code so the card presents the shared copy.
   const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null }> | null>(null);
   const loadFailed = loadFailure !== null;
+  const [notFound, setNotFound] = React.useState(false);
   const [readAttempt, setReadAttempt] = React.useState(0);
   const titleField = usePromptEditorDraftField('');
   const markdownField = usePromptEditorDraftField('');
@@ -189,6 +191,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     applyArtifactState(null);
     setIsLoading(true);
     setLoadFailure(null);
+    setNotFound(false);
 
     (async () => {
       try {
@@ -206,10 +209,14 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         if (props.artifactId) {
           const store = createUiPromptLibraryArtifactStore(context.workflowArtifacts, context);
           const artifact = await store.read(props.artifactId, { signal: controller.signal });
+          if (!artifact) {
+            if (!cancelled) setNotFound(true);
+            return;
+          }
           // One observed read supplies both admission and display; no cache or
           // second reader can advance the revision the draft was reviewed against.
           const document = await readPromptDocInLibrary({ store: { read: async () => artifact }, artifactId: props.artifactId, signal: controller.signal });
-          if (!document.ok || !artifact) throw new Error(document.ok ? 'prompt_doc_not_found' : document.errorCode);
+          if (!document.ok) throw new Error(document.errorCode);
           const folders = await readArtifactFolderCatalogV1({ port: store.organization!, signal: controller.signal });
           context.assertCurrent();
           if (cancelled) return;
@@ -425,6 +432,8 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
       }] : []),
     ];
   }, [currentArtifact, deletingAllowed, discard, editingScope, entryActions, leave, props.artifactId]);
+
+  if (notFound) return <ItemList><ArtifactNotFound testID="promptDoc.notFound" ownPage={false} /></ItemList>;
 
   return (
     <ItemList keyboardShouldPersistTaps="handled">

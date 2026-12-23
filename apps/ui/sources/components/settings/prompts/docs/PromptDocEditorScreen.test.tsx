@@ -199,7 +199,7 @@ describe('PromptDocEditorScreen', () => {
       handleRequest: async (path, init) => {
         if (refusedArtifactId && path === `/v1/artifacts/${refusedArtifactId}` && (init?.method ?? 'GET') === 'GET') {
           readRefused = true;
-          return Response.json({ error: 'not_found' }, { status: 404 });
+          return Response.json({ error: 'unavailable' }, { status: 503 });
         }
         return catalog.handle(path, init);
       },
@@ -217,6 +217,15 @@ describe('PromptDocEditorScreen', () => {
     await vi.waitFor(() => expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Saved instructions'));
     expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('Keep this content.');
     expect(screen.findByTestId('promptDoc.readFailed')).toBeNull();
+  });
+
+  it('says a deleted or unshared document was not found, without an editor or a retry', async () => {
+    await home();
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId="gone-document" />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.notFoundReason'));
+    expect(screen.findByTestId('promptDoc.readFailed')).toBeNull();
+    expect(screen.findByTestId('promptDoc.save')).toBeNull();
+    expect(screen.findByTestId('promptDoc.title')).toBeNull();
   });
 
   it('opens a new empty document without a read error', async () => {
