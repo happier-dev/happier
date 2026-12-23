@@ -5227,7 +5227,6 @@
 | `./webhooks` | `PluginWebhookEndpointSetupV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointSetupV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookEndpointSetupV1Schema` | value | any |
-| `./webhooks` | `PluginWebhookExecutionTargetV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookInstallationAuthorizationRefV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookTestFixture` | type | any |
