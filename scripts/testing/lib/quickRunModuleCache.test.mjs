@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -92,13 +92,21 @@ test('only a fixed slot path uses the cache, within its size, and the host can s
   const cacheFor = (installIdentity, options) => quickRunModuleCacheEnv({ scratch, source, installIdentity, ...options }).VITEST_FS_MODULE_CACHE_PATH;
   assert.deepEqual(quickRunModuleCacheEnv({ scratch: join(root, 'hstack-Ab12Cd'), source, installIdentity: 'a' }), {});
   const older = cacheFor('a');
-  await writeFile(join(older, 'module'), 'x'.repeat(60));
   const newer = cacheFor('b');
-  await writeFile(join(newer, 'module'), 'x'.repeat(60));
-  const kept = await readdir(dirname(newer));
-  assert.equal(kept.length, 2);
+  const entry = async (directory, name, writtenAt, readAt) => {
+    await writeFile(join(directory, name), 'x'.repeat(25));
+    await utimes(join(directory, name), readAt, writtenAt);
+  };
+  await entry(older, 'reused', 100, 200);
+  await entry(older, 'unread', 300, 300);
+  await entry(newer, 'reused', 400, 500);
+  await entry(newer, 'unread', 600, 600);
   cacheFor('b', { maxBytes: 100 });
-  assert.deepEqual(await readdir(dirname(newer)), [newer.slice(dirname(newer).length + 1)], 'the oldest cache goes first');
+  assert.equal((await readdir(older)).length + (await readdir(newer)).length, 4, 'nothing goes while the slot is within its size');
+  cacheFor('b', { maxBytes: 80 });
+  assert.deepEqual([await readdir(older), await readdir(newer)], [['reused'], ['reused']], 'entries no run read back go first');
+  cacheFor('b', { maxBytes: 40 });
+  assert.deepEqual([await readdir(older), await readdir(newer)], [[], ['reused']], 'then the oldest');
   await writeFile(join(dirname(dirname(newer)), 'off'), '');
   assert.deepEqual(quickRunModuleCacheEnv({ scratch, source, installIdentity: 'b' }), {});
 });

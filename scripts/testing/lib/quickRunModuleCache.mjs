@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 const modulePath = /\.(?:[cm]?[jt]sx?|json)$/u;
@@ -48,32 +48,49 @@ export function quickRunModuleCacheKey({ source, installIdentity, environment = 
   return hash.digest('hex').slice(0, 24);
 }
 
-const directoryBytes = directory => readdirSync(directory).reduce((total, name) =>
-  total + (statSync(join(directory, name), { throwIfNoEntry: false })?.size ?? 0), 0);
+/** Every entry in a slot's caches. Linux moves a file's access time past its write time on the first read. */
+function cacheEntries(slot) {
+  return readdirSync(slot).flatMap(key => readdirSync(join(slot, key)).map(name => {
+    const path = join(slot, key, name);
+    const { size = 0, mtimeMs, atimeMs } = statSync(path, { throwIfNoEntry: false }) ?? {};
+    return { path, key, size, writtenAt: mtimeMs, reused: atimeMs > mtimeMs };
+  }));
+}
+
+// One App graph takes about 250 MB and a slot's usual mix of tests about 1 GB. With 20 slots on a host,
+// the larger bound only fits where the disk has plenty of room.
+const roomyDiskBytes = 100_000_000_000;
+function slotCacheBytes(path) {
+  const { bavail, bsize } = statfsSync(path);
+  return bavail * bsize > roomyDiskBytes ? 2_000_000_000 : 700_000_000;
+}
 
 /**
  * Environment that lets Vitest reuse transformed modules from earlier runs in the same direct slot. Entries name
  * absolute paths, so only a slot's fixed checkout path can reuse them, and the slot lock makes this run their only user.
  * An `off` file in the cache folder switches it off on that host; `--fsModuleCache=false` does so for one run.
- * One transformed App graph takes about 250 MB, so a slot keeps at most `maxBytes`, oldest key first.
+ * Past its bound a slot drops a quarter: first entries no run ever read back, then the oldest.
  */
-export function quickRunModuleCacheEnv({ scratch, source, installIdentity, environment, maxBytes = 700_000_000 }) {
+export function quickRunModuleCacheEnv({ scratch, source, installIdentity, environment, maxBytes }) {
   if (!installIdentity || !/^hstack-slot\d+$/u.test(basename(scratch))) return {};
   const root = join(dirname(scratch), `focused-direct-module-cache-${process.getuid()}`);
   if (existsSync(join(root, 'off'))) return {};
   const slot = join(root, basename(scratch));
   mkdirSync(slot, { recursive: true, mode: 0o700 });
-  const directory = join(slot, quickRunModuleCacheKey({ source, installIdentity, environment }));
-  mkdirSync(directory, { recursive: true });
-  const now = new Date();
-  utimesSync(directory, now, now);
-  const kept = readdirSync(slot).map(name => join(slot, name))
-    .map(path => ({ path, usedAt: statSync(path).mtimeMs, bytes: directoryBytes(path) })).sort((a, b) => b.usedAt - a.usedAt);
-  let total = 0;
-  for (const { path, bytes } of kept) {
-    total += bytes;
-    if (total > maxBytes) rmSync(path, { recursive: true, force: true });
+  const bound = maxBytes ?? slotCacheBytes(slot);
+  const entries = cacheEntries(slot);
+  let total = entries.reduce((bytes, { size }) => bytes + size, 0);
+  if (total > bound) {
+    for (const { path, size } of entries.sort((a, b) => a.reused - b.reused || a.writtenAt - b.writtenAt)) {
+      if (total <= bound * 0.75) break;
+      rmSync(path, { force: true });
+      total -= size;
+    }
   }
-  console.log(`[focused-slot] module-cache=${kept.find(({ path }) => path === directory).bytes} bytes from earlier runs`);
+  const key = quickRunModuleCacheKey({ source, installIdentity, environment });
+  const directory = join(slot, key);
+  mkdirSync(directory, { recursive: true });
+  const reusable = entries.reduce((bytes, entry) => bytes + (entry.key === key && existsSync(entry.path) ? entry.size : 0), 0);
+  console.log(`[focused-slot] module-cache=${reusable} bytes from earlier runs`);
   return { VITEST_FS_MODULE_CACHE: '1', VITEST_FS_MODULE_CACHE_PATH: directory };
 }
