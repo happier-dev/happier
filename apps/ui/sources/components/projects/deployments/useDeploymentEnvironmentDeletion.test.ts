@@ -413,7 +413,7 @@ describe('Environment deletion client over the Action owner', () => {
     });
 
     it.each(['not-yet-listed', 'list-disconnected', 'join-disconnected', 'observer-cancelled'] as const)(
-        'follows the original teardown after response loss while observation is %s', async observation => {
+        'reports the original teardown outcome after response loss while observation is %s', async observation => {
         const f = await setup();
         actionOperationStore.reset();
         const machineId = f.detail.environment.controllerMachineId!;
@@ -454,6 +454,15 @@ describe('Environment deletion client over the Action owner', () => {
             await waitForHomeGovernance(() => expect(observed).toBe(true));
             await flushHookEffects();
         });
+        if (observation === 'not-yet-listed') {
+            // An empty exact lookup hands recovery back to the person when the original reply is lost.
+            expect(completed).toBe(true);
+            expect(await pending).toMatchObject({ kind: 'refused', code: 'outcome_unknown' });
+            expect(hook.getCurrent().busy).toBe(false);
+            expect(homes.requestsFor('/v1/actions/deployments.teardown')).toHaveLength(1);
+            actionOperationStore.reset();
+            return;
+        }
         expect(completed).toBe(false);
         expect(hook.getCurrent().busy).toBe(true);
         if (observation === 'observer-cancelled') {
@@ -471,21 +480,8 @@ describe('Environment deletion client over the Action owner', () => {
             return;
         }
         available = true;
-        // Credential admission promotes the Home profile to its published identity.
-        const observationServerId = resolveServerProfileScopeIdForIdentifier(f.serverId);
         await act(async () => {
-            if (observation === 'not-yet-listed') {
-                await consumeActionOperationSnapshotPush({
-                    update: { type: 'action-operation-updated', machineId, content: { t: 'plain', v: retained! } },
-                    accountId: 'owner', accountEncryptionMode: 'plain', sourceServerId: observationServerId,
-                    readSnapshot: operationId => getActionOperation({ serverId: observationServerId, accountId: 'owner', machineId, operationId }),
-                });
-            } else publishHomeAccountChange(f.serverId, undefined, { source: 'connected' });
-            if (observation === 'not-yet-listed') {
-                expect([...actionOperationStore.getSnapshot().operationsByKey.values()].map(operation => ({
-                    serverId: operation.serverId, requestId: operation.snapshot.requestId,
-                }))).toEqual([{ serverId: observationServerId, requestId: retained!.requestId }]);
-            }
+            publishHomeAccountChange(f.serverId, undefined, { source: 'connected' });
             await waitForHomeGovernance(() => expect(completed).toBe(true));
             expect(await pending).toEqual({ kind: 'deleted', detached: false });
         });
