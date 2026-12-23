@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -52,6 +53,13 @@ function keepingHome(readers: Record<string, Awaited<ReturnType<typeof enrolledR
         rows.set(id, { ...mutation, id, kindHint: null, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
           headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return json(200, rows.get(id));
+      }
+      if (method === 'PUT' && pathname === '/v1/artifact-folders/retained/access/grants') {
+        const { principal } = mutation as { principal: { accountId: string } };
+        grants.add(principal.accountId);
+        return json(200, { folder: null, grants: [], prepare: [...rows.keys()].map(artifactId => ({
+          artifactId, recipientAccountIds: [principal.accountId],
+        })) });
       }
       const [, , , id, , leaf] = pathname.split('/') as string[];
       const row = rows.get(id!);
@@ -223,6 +231,15 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     await withTempDir('rotated-artifact-share-', async home => {
       const f = await retained(home);
       await f.pairedStore.accessGrants.set({ artifactId: f.otherId, principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' });
+      expect(await f.store(f.carol.credentials).read(f.otherId, { includeSharedAudience: false })).toMatchObject({ body: 'Other' });
+    });
+  });
+  it('shares an older Artifact through its folder before any edit', async () => {
+    await withTempDir('rotated-folder-share-', async home => {
+      const f = await retained(home);
+      const result = await f.pairedStore.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant,
+        { folderId: 'retained', principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }, { keyholder: true });
+      expect(result).toHaveProperty('keyPreparation', { preparedPairs: 2, skippedPlain: 0, failedArtifactIds: [] });
       expect(await f.store(f.carol.credentials).read(f.otherId, { includeSharedAudience: false })).toMatchObject({ body: 'Other' });
     });
   });

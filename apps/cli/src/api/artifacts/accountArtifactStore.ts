@@ -1961,8 +1961,8 @@ export function createAccountArtifactStore(params: Readonly<{
           { ok: false, errorCode: 'action_failed', error: 'action_failed' }, response.status, response.data);
       }
       if (!operation.prepared) return operation.response.parse(response.data);
-      return completeSharedFolderMutationV1(operation.response.parse(response.data), async changes =>
-        prepareChangedSharedFolderArtifactKeysV1({
+      return completeSharedFolderMutationV1(operation.response.parse(response.data), changes =>
+        withPredecessorHistory(options, async history => prepareChangedSharedFolderArtifactKeysV1({
           changes, signal, randomBytes: getRandomBytes,
           homeId: options.keyholder && changes.length > 0 ? await resolveHomeId() ?? undefined : undefined,
           readCensus: async artifactId => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
@@ -1971,17 +1971,17 @@ export function createAccountArtifactStore(params: Readonly<{
             if (!options.keyholder) return null;
             const envelope = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
             if (!envelope) return null;
-            const codec = await openCodec(contentCredentials, envelope, 'e2ee');
+            const codec = await openCodec(contentCredentials, envelope, 'e2ee', 'artifact', history);
             if (codec.mode !== 'e2ee') return null;
             const provenanceEnvelope = census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey;
             if (!provenanceEnvelope) return { dataKey: codec.dataKey };
-            const provenance = await openCodec(contentCredentials, provenanceEnvelope, 'e2ee', 'artifact-provenance');
+            const provenance = await openCodec(contentCredentials, provenanceEnvelope, 'e2ee', 'artifact-provenance', history);
             return { dataKey: codec.dataKey, ...(provenance.mode === 'e2ee' ? { provenanceDataKey: provenance.dataKey } : {}) };
           },
           commit: async input => ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse(requireAccessResponse(
             await axios.post(accessUrl(input.artifactId, 'key-envelopes'), input,
               await authorizedAccessConfig(input.artifactId, 'key-envelopes', 'POST', signal, authorizationHeaders, input)))),
-        }));
+        })));
     },
     /** The callback's read and CAS are one admission; retained update handles remain separate operations. */
     withUpdate: async <T>(artifactId: string,
