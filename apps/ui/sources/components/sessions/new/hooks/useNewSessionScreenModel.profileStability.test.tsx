@@ -245,7 +245,7 @@ describe('remembered launch profile through real New Session state', () => {
         expect(await offersToSave(copy)).toBe(false);
         await act(async () => {
             const current = copy.getCurrent();
-            if (current.variant === 'simple') current.simpleProps.handlePermissionModeChange('read-only');
+            if (current.variant === 'simple') current.simpleProps.handlePermissionModeChange?.('read-only');
         });
         expect(await offersToSave(copy)).toBe(true);
         await copy.unmount();
