@@ -921,6 +921,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const teamCredentialUsageExport = accountServerActionDeps.homeDomainAction
       ? createCliTeamCredentialUsageExportAction({
           credentials,
+          serverBaseUrl: approvalServerApiUrl,
           homeDomainAction: accountServerActionDeps.homeDomainAction,
         })
       : undefined;

@@ -18,6 +18,7 @@ import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import tweetnacl from 'tweetnacl';
 import { configuration } from '@/configuration';
@@ -25,6 +26,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
 describe('original CLI Account admission', () => {
@@ -244,32 +246,36 @@ describe('original CLI Account admission', () => {
         });
     });
 
-    it('builds a Team credential usage export from the admitted Home projection without a connected UI', async () => {
+    it.each(['current', 'predecessor'] as const)('builds a Team credential usage export with %s label custody without a connected UI', async kind => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-team-credential-export-' }, async () => {
             const accountId = 'reader';
             const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 4,
                 provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+            const homeId = 'srv_team_credential_export';
+            const rotation = kind === 'predecessor' ? await createTwiceReplacedRecoveryAccount({ homeId, accountId }) : null;
+            const oldRecipient = rotation && await resolveVerifiedResourceRecipientV1({ ...rotation.originalCurrentness, homeId, accountId });
+            if (rotation && !oldRecipient) throw new Error('Expected the signed predecessor recipient');
             const secret = new Uint8Array(32).fill(17);
             const accountKey = deriveAccountMachineKeyFromRecoverySecret(secret);
             const accountPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
             const fingerprint = computeContentPublicKeyFingerprint(accountPublicKey);
             const resourceId = 'resource-1';
             const keyId = '11111111-1111-4111-8111-111111111111';
-            const makeLabel = (binding: Readonly<{ entity: string; field: string; id: string }>, value: string) => {
-                const dataKey = new Uint8Array(32).fill(4);
+            const makeLabel = async (binding: Readonly<{ entity: string; field: string; id: string }>, value: string) => {
+                const dataKey = tweetnacl.randomBytes(32);
                 try {
-                    const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
-                        purpose: 'session',
-                        suite: 'legacy',
-                        dataKey,
-                        recipientPublicKey: accountPublicKey,
-                        randomBytes: length => new Uint8Array(length).fill(9),
-                    });
+                    const envelope = oldRecipient
+                        ? await sealAccountRecipientDataKey({
+                            recipient: { kind: 'other', recipient: oldRecipient }, purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
+                        })
+                        : { encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                            purpose: 'private-label', suite: 'legacy', dataKey, recipientPublicKey: accountPublicKey, randomBytes: tweetnacl.randomBytes,
+                        }), 'base64'), recipientContentPublicKeyFingerprint: fingerprint };
                     const stored = sealPrivateLabelV1({
                         mode: 'e2ee', binding, value, dataKey,
                         recipients: [{ accountId, envelope: {
-                            encryptedDataKey: encodeBase64(encryptedDataKey, 'base64'),
-                            recipientContentPublicKeyFingerprint: fingerprint,
+                            encryptedDataKey: envelope.encryptedDataKey,
+                            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
                         } }],
                         randomBytes: length => new Uint8Array(length).fill(7),
                     });
@@ -288,7 +294,7 @@ describe('original CLI Account admission', () => {
             const keyLabel = 'Never send this key label';
             const result = TeamCredentialUsageQueryResultV1Schema.parse({
                 v: 1,
-                resourceDisplayName: makeLabel({ entity: 'team_credential_resource', field: 'displayName', id: resourceId }, resourceName),
+                resourceDisplayName: await makeLabel({ entity: 'team_credential_resource', field: 'displayName', id: resourceId }, resourceName),
                 totals,
                 coverage: {
                     requestAdmissionCount: 1, agentObservationCount: 1, externalTerminalObservationCount: 0,
@@ -298,47 +304,57 @@ describe('original CLI Account admission', () => {
                 series: [],
                 breakdown: [{
                     key: keyId,
-                    privateLabel: makeLabel({ entity: 'team_credential_external_api_key', field: 'label', id: keyId }, keyLabel),
+                    privateLabel: await makeLabel({ entity: 'team_credential_external_api_key', field: 'label', id: keyId }, keyLabel),
                     totals,
                 }],
                 nextCursor: null,
                 limits: [],
             });
-            const requests: unknown[] = [];
-            vi.spyOn(axios, 'request').mockImplementation(async request => {
-                requests.push(request.data);
-                expect(request.url).toBe('https://home.test/v1/teams/credential-resources/usage/query');
-                expect(JSON.stringify(request.data)).not.toContain(resourceName);
-                expect(JSON.stringify(request.data)).not.toContain(keyLabel);
-                expect(request.data).not.toHaveProperty('resourceName');
-                return { status: 200, data: result };
-            });
-            const clientActionExecute = vi.fn(async () => {
-                throw new Error('A connected UI must not execute the headless CLI export');
-            });
-            const executor = createCliActionExecutorFromCredentials({
-                credentials: { token, credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } },
-                serverId: configuration.activeServerId,
-                serverApiUrl: 'https://home.test',
-                clientActionExecute,
-                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
-            });
-            const exported = await executor.execute('teams.credentials.usage.export', {
-                query: { resourceId, startMs: 0, endMs: 1000, granularity: 'day', costMode: 'estimated', breakdown: 'external_api_key' },
-                breakdownRowCount: 1,
-            }, {
-                surface: 'cli', authority: 'account_automation', serverId: configuration.activeServerId,
-                bypassApprovals: true,
-            });
+            const home = rotation ? await startReplacedRecoveryHome({ homeId, accountId, account: rotation }) : null;
+            try {
+                const serverApiUrl = home?.origin ?? 'https://home.test';
+                const requests: unknown[] = [];
+                vi.spyOn(axios, 'request').mockImplementation(async request => {
+                    requests.push(request.data);
+                    expect(request.url).toBe(serverApiUrl + '/v1/teams/credential-resources/usage/query');
+                    expect(JSON.stringify(request.data)).not.toContain(resourceName);
+                    expect(JSON.stringify(request.data)).not.toContain(keyLabel);
+                    expect(request.data).not.toHaveProperty('resourceName');
+                    return { status: 200, data: result };
+                });
+                const clientActionExecute = vi.fn(async () => {
+                    throw new Error('A connected UI must not execute the headless CLI export');
+                });
+                const executor = createCliActionExecutorFromCredentials({
+                    credentials: { token, credentialProvenance: 'stored_session', encryption: rotation
+                        ? { type: 'rotatedContent', contentRoot: rotation.contentRoot, recoveryLocator: rotation.locator }
+                        : { type: 'legacy', secret } },
+                    serverId: configuration.activeServerId,
+                    serverApiUrl,
+                    clientActionExecute,
+                    actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+                });
+                const exported = await executor.execute('teams.credentials.usage.export', {
+                    query: { resourceId, startMs: 0, endMs: 1000, granularity: 'day', costMode: 'estimated', breakdown: 'external_api_key' },
+                    breakdownRowCount: 1,
+                }, {
+                    surface: 'cli', authority: 'account_automation', serverId: configuration.activeServerId,
+                    bypassApprovals: true,
+                });
 
-            if (!exported.ok) throw new Error(`Expected export, received ${exported.errorCode} (UI calls: ${clientActionExecute.mock.calls.length})`);
-            expect(exported).toMatchObject({ ok: true });
-            expect(clientActionExecute).not.toHaveBeenCalled();
-            const output = TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.usage.export'].parse(exported.result);
-            const csv = Buffer.from(output.base64, 'base64').toString('utf8');
-            expect(csv).toContain(resourceName);
-            expect(csv).toContain(keyLabel);
-            expect(requests).toHaveLength(1);
+                if (!exported.ok) throw new Error(`Expected export, received ${exported.errorCode} (UI calls: ${clientActionExecute.mock.calls.length})`);
+                expect(exported).toMatchObject({ ok: true });
+                expect(clientActionExecute).not.toHaveBeenCalled();
+                const output = TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1['teams.credentials.usage.export'].parse(exported.result);
+                const csv = Buffer.from(output.base64, 'base64').toString('utf8');
+                expect(csv).toContain(resourceName);
+                expect(csv).toContain(keyLabel);
+                expect(requests).toHaveLength(1);
+                if (home) expect(home.state.historyReads).toBe(1);
+            } finally {
+                await home?.close();
+                accountKey.fill(0);
+            }
         });
     });
 });
