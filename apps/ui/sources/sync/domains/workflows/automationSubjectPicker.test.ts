@@ -58,7 +58,7 @@ describe('automation subject picker read ownership', () => {
     });
     it('preserves a Source owner’s partial page and qualifies every App identity with its Home', () => {
         expect(projectAutomationSubjectPickerActionPage({ kind: { kind: 'app' }, serverId: 'home-b', result: {
-            ok: true, sources: [{ id: 'source-1', revision: 1, name: 'Store', audience: [], createdByAccountId: 'author' }],
+            ok: true, sources: [{ id: 'source-1', revision: 1, name: 'Store', owner: { kind: 'account', accountId: 'author' }, audience: [], createdByAccountId: 'author' }],
             coverage: { complete: false, nextCursor: 'continue-here' },
         } })).toEqual({ items: [{ label: 'Store', subject: { kind: 'app', serverId: 'home-b', projectSourceId: 'source-1' } }],
             nextCursor: 'continue-here', coverage: 'partial' });

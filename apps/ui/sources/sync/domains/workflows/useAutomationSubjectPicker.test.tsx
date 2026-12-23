@@ -44,7 +44,7 @@ it('demands one addressed App page at a time, preserves partial coverage and ret
         if (request.url.searchParams.has('cursor') && failContinuation) return Response.json({ error: 'offline' }, { status: 503 });
         const second = request.url.searchParams.has('cursor');
         return Response.json({ ok: true, sources: [{ id: second ? 'source-b' : 'source-a', revision: 1,
-            name: second ? 'Second App' : 'First App', audience: [], createdByAccountId: 'author' }],
+            name: second ? 'Second App' : 'First App', owner: { kind: 'account', accountId: 'author' }, audience: [], createdByAccountId: 'author' }],
         coverage: { complete: false, nextCursor: second ? null : 'page-two' } });
     } });
     const account = await captureLazyActionAccountContext(home.homes.addressed!.id);
@@ -94,7 +94,7 @@ it('withdraws a retired borrowed Account and ignores its in-flight answer withou
         await act(async () => { await home.switchAccount('addressed', 'replacement'); });
         expect(hook.getCurrent()).toMatchObject({ status: 'idle', items: [], hasMore: false });
         await act(async () => { pending.resolve(Response.json({ ok: true,
-            sources: [{ id: 'stale', revision: 1, name: 'Stale App', audience: [], createdByAccountId: 'author' }],
+            sources: [{ id: 'stale', revision: 1, name: 'Stale App', owner: { kind: 'account', accountId: 'author' }, audience: [], createdByAccountId: 'author' }],
             coverage: { complete: true, nextCursor: null } })); });
         expect(hook.getCurrent()).toMatchObject({ status: 'idle', items: [] });
         await act(async () => { await hook.getCurrent().reload(); });
