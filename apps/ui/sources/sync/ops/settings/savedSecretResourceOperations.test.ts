@@ -4373,7 +4373,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 actionFailure: { ok: false, errorCode: 'forbidden', error: 'forbidden',
                     details: { httpStatus: 403 }, requestId: expect.any(String), ...(entry === 'private' ? {
                         failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'forbidden', httpStatus: null },
-                    } : {}) },
+                    } : { effectAttempted: false }) },
             } });
             expect(account.resources.get('resource-a')).toMatchObject({ entry: { revision: 3 } });
         } finally { await hook?.unmount(); }
