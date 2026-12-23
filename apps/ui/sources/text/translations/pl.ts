@@ -9543,7 +9543,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       noCurrentGoalMessage:
         "Ustaw cel, zanim go wstrzymasz lub wznowisz.",
       notRecordedTitle: "Nie zapisano zmiany celu",
-      notRecordedMessage: "Agent ma tę zmianę, ale Happier nie mógł jej zapisać.",
+      notRecordedMessage: "Agent ma tę zmianę, ale Happier nie mógł jej zapisać. Wyświetlany tu cel może być nieaktualny.",
       notConfirmedTitle: "Nie potwierdzono zmiany celu",
       notConfirmedMessage: "Happier nie mógł potwierdzić, że agent wprowadził tę zmianę.",
       notChangedTitle: "Cel nie został zmieniony",

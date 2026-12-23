@@ -8390,7 +8390,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             noCurrentGoalTitle: '沒有可更新的目標',
             noCurrentGoalMessage: '請先設定目標，再暫停或繼續。',
             notRecordedTitle: '目標變更未記錄',
-            notRecordedMessage: '代理已收到此變更，但 Happier 無法記錄。',
+            notRecordedMessage: '代理已收到此變更，但 Happier 無法記錄。此處顯示的目標可能不是最新的。',
             notConfirmedTitle: '目標變更未確認',
             notConfirmedMessage: 'Happier 無法確認代理是否已套用此變更。',
             notChangedTitle: '目標未變更',

@@ -9390,7 +9390,7 @@ export const zhHans: TranslationStructure = {
       noCurrentGoalTitle: "没有可更新的目标",
       noCurrentGoalMessage: "请先设置目标，再暂停或继续。",
       notRecordedTitle: "目标更改未记录",
-      notRecordedMessage: "智能体已收到此更改，但 Happier 未能记录。",
+      notRecordedMessage: "智能体已收到此更改，但 Happier 未能记录。此处显示的目标可能不是最新的。",
       notConfirmedTitle: "目标更改未确认",
       notConfirmedMessage: "Happier 无法确认智能体是否已应用此更改。",
       notChangedTitle: "目标未更改",

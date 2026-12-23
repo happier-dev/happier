@@ -10012,7 +10012,7 @@ localTailscale: {
       noCurrentGoalMessage:
         "一時停止または再開する前に目標を設定してください。",
       notRecordedTitle: "目標の変更が記録されていません",
-      notRecordedMessage: "この変更はエージェントに反映されましたが、Happier は記録できませんでした。",
+      notRecordedMessage: "この変更はエージェントに反映されましたが、Happier は記録できませんでした。ここに表示されている目標は最新でない可能性があります。",
       notConfirmedTitle: "目標の変更を確認できません",
       notConfirmedMessage: "エージェントがこの変更を反映したか、Happier は確認できませんでした。",
       notChangedTitle: "目標は変更されていません",

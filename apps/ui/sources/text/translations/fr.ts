@@ -9543,7 +9543,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       noCurrentGoalMessage:
         "Définis un objectif avant de le mettre en pause ou de le reprendre.",
       notRecordedTitle: "Modification de l’objectif non enregistrée",
-      notRecordedMessage: "L’agent a bien reçu cette modification, mais Happier n’a pas pu l’enregistrer.",
+      notRecordedMessage: "L’agent a bien reçu cette modification, mais Happier n’a pas pu l’enregistrer. L’objectif affiché ici n’est peut-être plus à jour.",
       notConfirmedTitle: "Modification de l’objectif non confirmée",
       notConfirmedMessage: "Happier n’a pas pu confirmer que l’agent a appliqué cette modification.",
       notChangedTitle: "Objectif non modifié",

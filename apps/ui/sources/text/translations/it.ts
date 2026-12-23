@@ -9932,7 +9932,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       noCurrentGoalMessage:
         "Imposta un obiettivo prima di metterlo in pausa o riprenderlo.",
       notRecordedTitle: "Modifica dell’obiettivo non registrata",
-      notRecordedMessage: "L’agente ha questa modifica, ma Happier non è riuscito a registrarla.",
+      notRecordedMessage: "L’agente ha questa modifica, ma Happier non è riuscito a registrarla. L’obiettivo mostrato qui potrebbe non essere aggiornato.",
       notConfirmedTitle: "Modifica dell’obiettivo non confermata",
       notConfirmedMessage: "Happier non è riuscito a confermare che l’agente abbia applicato questa modifica.",
       notChangedTitle: "Obiettivo non modificato",

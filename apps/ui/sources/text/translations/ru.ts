@@ -10253,7 +10253,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       noCurrentGoalMessage:
         "Задайте цель, прежде чем приостанавливать или возобновлять ее.",
       notRecordedTitle: "Изменение цели не записано",
-      notRecordedMessage: "Агент получил это изменение, но Happier не смог его записать.",
+      notRecordedMessage: "Агент получил это изменение, но Happier не смог его записать. Показанная здесь цель может быть устаревшей.",
       notConfirmedTitle: "Изменение цели не подтверждено",
       notConfirmedMessage: "Happier не смог подтвердить, что агент внёс это изменение.",
       notChangedTitle: "Цель не изменена",

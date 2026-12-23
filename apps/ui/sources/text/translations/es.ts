@@ -9703,7 +9703,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       noCurrentGoalMessage:
         "Define un objetivo antes de pausarlo o reanudarlo.",
       notRecordedTitle: "Cambio del objetivo no registrado",
-      notRecordedMessage: "El agente tiene este cambio, pero Happier no pudo registrarlo.",
+      notRecordedMessage: "El agente tiene este cambio, pero Happier no pudo registrarlo. El objetivo que se muestra aquí puede estar desactualizado.",
       notConfirmedTitle: "Cambio del objetivo no confirmado",
       notConfirmedMessage: "Happier no pudo confirmar que el agente hiciera este cambio.",
       notChangedTitle: "Objetivo no modificado",

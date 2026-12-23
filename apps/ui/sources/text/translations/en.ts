@@ -10467,7 +10467,7 @@ const enSession = {
     noCurrentGoalTitle: 'No goal to update',
     noCurrentGoalMessage: 'Set a goal before pausing or resuming it.',
     notRecordedTitle: 'Goal change not recorded',
-    notRecordedMessage: 'The agent has this change, but Happier couldn’t record it.',
+    notRecordedMessage: 'The agent has this change, but Happier couldn’t record it. The goal shown here may be out of date.',
     notConfirmedTitle: 'Goal change not confirmed',
     notConfirmedMessage: 'Happier couldn’t confirm that the agent made this change.',
     notChangedTitle: 'Goal not changed',

@@ -9809,7 +9809,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       noCurrentGoalMessage:
         "Defina um objetivo antes de pausá-lo ou retomá-lo.",
       notRecordedTitle: "Alteração do objetivo não registrada",
-      notRecordedMessage: "O agente tem esta alteração, mas o Happier não conseguiu registrá-la.",
+      notRecordedMessage: "O agente tem esta alteração, mas o Happier não conseguiu registrá-la. O objetivo mostrado aqui pode estar desatualizado.",
       notConfirmedTitle: "Alteração do objetivo não confirmada",
       notConfirmedMessage: "O Happier não conseguiu confirmar que o agente fez esta alteração.",
       notChangedTitle: "Objetivo não alterado",
