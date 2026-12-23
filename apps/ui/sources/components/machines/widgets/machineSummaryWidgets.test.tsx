@@ -2696,6 +2696,39 @@ describe('Machines widget presentation', () => {
     );
   });
 
+  it.each([454, 1046])('keeps the first Fleet meter row when its attention details do not fit at %i px', async width => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const activeAt = Date.now();
+    const memory = {
+      key: 'memory', level: 'needs_you', since: activeAt - 60_000, metric: 'memory',
+      kind: 'memory_pressure', pressure: 'critical', swapping: true,
+    };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'needs-attention', active: true, activeAt, daemonState: {
+        resources: { ...resources, attention: { level: 'needs_you', reasons: [memory] } },
+      } }),
+      ...Array.from({ length: 4 }, (_, index) => createMachineFixture({
+        id: `calm-${index}`, active: true, activeAt, daemonState: { resources },
+      })),
+      createMachineFixture({ id: 'offline-fleet-peer', active: false, activeAt: activeAt - 86_400_000 }),
+    ]);
+    const { watches, restore } = await installFleetWatchBoundary(activeAt);
+    // The loaded Home gave Full 232 px of body room at both measured inline widths.
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
+      footprint: getWidgetSizeFootprintV1('home', 'full')!, bodyAllowance: 232, geometry: { width } }}>
+      <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fit-fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      expect(screen.findByTestId('fit-fleet.machine.needs-attention')).not.toBeNull();
+      expect(screen.findByTestId('fit-fleet.machine.needs-attention.need')).toBeNull();
+      expect(screen.findByTestId('fit-fleet.more')).not.toBeNull();
+      const visible = ['needs-attention', 'calm-0', 'calm-1', 'calm-2', 'calm-3']
+        .filter(id => screen.findByTestId(`fit-fleet.machine.${id}`));
+      expect(visible.length).toBeLessThan(5);
+      await vi.waitFor(() => expect(new Set(watches.keys())).toEqual(new Set(visible)));
+    } finally { await screen.unmount(); restore(); }
+  });
+
   it('opens a needs-you block in its row and folds it back in place when the machine recovers (lab FL, MO)', async () => {
     const home = getActiveServerSnapshot().serverId;
     const memory = {

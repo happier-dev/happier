@@ -353,23 +353,32 @@ function FleetContent(props: FleetViewProps) {
     ? describeFleetTitle({ lookCount: ranked.length, lookSubject, reportingCount }) ?? undefined : undefined;
   const summaryHeight = useWidgetSummaryHeightPx(summaryShown ? { unit: true, sentence: sentence !== undefined } : null);
   const fit = React.useMemo(() => {
-    if (allowance === undefined || size === 'large') return { rows, offlineRows, omitted: 0 };
+    if (allowance === undefined || size === 'large') return { rows, offlineRows, omitted: 0, compact: false };
     const columnLayout = size === 'full' || size === 'wide';
     const columns = columnLayout && width !== undefined && width >= 2 * MACHINE_WIDGET_COLUMN_MIN_WIDTH + MACHINE_WIDGET_COLUMN_GAP ? 2 : 1;
     const onlineBands = Math.ceil(rows.length / columns);
     const baseRow = Math.max(ITEM_COMPACT_MIN_HEIGHT_PX, size === 'small' ? ITEM_COMPACT_MIN_HEIGHT_PX : quietLineHeight * 2);
     const attentionHeight = quietLineHeight * 3 + theme.space.s8 + theme.space.s2 * 2
       + theme.space.s6 + HAPPIER_PAGE_METRICS.smallControlHeightPx;
-    const result = fitWidgetBodyRows({ count: onlineBands + offlineRows.length, allowance,
-      leadingHeight: freshnessHeight + summaryHeight + foldedHeight + (columnLayout && columns === 1 && rows.length > 1 ? theme.space.s12 : 0),
-      overflowHeight: HAPPIER_PAGE_METRICS.controlHeightPx,
+    const gap = theme.space.s12;
+    const leadingHeight = (freshnessHeight > 0 ? freshnessHeight + gap : 0)
+      + (summaryHeight > 0 ? summaryHeight + gap : 0)
+      + (foldedHeight > 0 ? foldedHeight + gap : 0)
+      + (columnLayout && columns === 1 && rows.length > 1 ? gap : 0);
+    const fitRows = (compact: boolean) => fitWidgetBodyRows({ count: onlineBands + offlineRows.length, allowance,
+      leadingHeight,
+      overflowHeight: HAPPIER_PAGE_METRICS.smallControlHeightPx + gap,
       rowHeight: index => baseRow + (index < onlineBands
-        ? size !== 'small' && index < ranked.length ? attentionHeight : 0
+        ? !compact && size !== 'small' && index < ranked.length ? attentionHeight : 0
         : index === onlineBands ? quietLineHeight + theme.space.s4 : 0),
     });
+    const detailed = fitRows(false);
+    // Keep an attention-ranked meter row when its open detail would crowd out the entire roster.
+    const compact = size !== 'small' && onlineBands > 0 && ranked.length > 0 && detailed.count === 0;
+    const result = compact ? fitRows(true) : detailed;
     const visibleOnline = Math.min(rows.length, result.count * columns);
     const visibleOffline = Math.max(0, result.count - onlineBands);
-    return { rows: rows.slice(0, visibleOnline), offlineRows: offlineRows.slice(0, visibleOffline),
+    return { rows: rows.slice(0, visibleOnline), offlineRows: offlineRows.slice(0, visibleOffline), compact,
       omitted: rows.length + offlineRows.length - visibleOnline - visibleOffline };
   }, [allowance, foldedHeight, freshnessHeight, summaryHeight, offlineRows, quietLineHeight, ranked.length, rows, size, theme.space, width]);
   const overflow = React.useCallback((count: number) => count > 0 ? <SectionActionButton testID={`${props.testID}.more`}
@@ -425,7 +434,7 @@ function FleetContent(props: FleetViewProps) {
       <MachineWidgetColumn testID={props.testID}>
         {freshness}
         {summary}
-        <FleetRowSequence rows={fit.rows} columns compact={false} reasons={rowReasons}
+        <FleetRowSequence rows={fit.rows} columns compact={fit.compact} reasons={rowReasons}
           style={style} metrics={metrics} onOpen={openMachine} testID={props.testID}
           reportWindow={reportWindow} sequence="online" />
         {folded ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{folded}</Text> : null}
@@ -444,7 +453,7 @@ function FleetContent(props: FleetViewProps) {
     <MachineWidgetColumn testID={props.testID}>
       {freshness}
       {summary}
-      <FleetWindowedRows size={size} online={fit.rows} offline={fit.offlineRows} offlineText={folded} reasons={rowReasons} style={style}
+      <FleetWindowedRows size={size} online={fit.rows} offline={fit.offlineRows} offlineText={folded} compact={fit.compact} reasons={rowReasons} style={style}
         metrics={metrics} onOpen={openMachine} testID={props.testID} reportWindow={reportWindow} />
       {overflow(fit.omitted)}
     </MachineWidgetColumn>
@@ -558,14 +567,15 @@ const FleetWindowedRows = React.memo(function FleetWindowedRows(
     online: readonly FleetMachine[];
     offline: readonly FleetMachine[];
     offlineText: string | null;
+    compact: boolean;
     reasons: MachineAttentionRowReader;
     reportWindow: FleetWindowReport;
   }>,
 ) {
-  const { size, online, offline, offlineText, ...presentation } = props;
+  const { size, online, offline, offlineText, compact, ...presentation } = props;
   return (
     <>
-      <FleetRowSequence {...presentation} rows={online} sequence="online" columns={size === 'full'} compact={false} />
+      <FleetRowSequence {...presentation} rows={online} sequence="online" columns={size === 'full'} compact={compact} />
       {size !== 'tall' && offlineText ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{offlineText}</Text> : null}
       {size === 'tall' && offline.length > 0 ? (
         <>
@@ -680,7 +690,7 @@ function describeFleetUnreachable(
  * One machine: its mark, name, what it is doing and its strip (row-local reads). A machine that needs the person
  * opens its block in place — the reason in tone, one line of detail, its one action — through the shared
  * disclosure (height + opacity, instant under reduced motion); recovering folds it back, nothing else moves.
- * `compact` (Small) says only the reason, in a word, at the row's end.
+ * A compact row gives the reason in one word beside the name and keeps the meter.
  */
 const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPresentation & Readonly<{
   entry: FleetMachine;
@@ -703,15 +713,16 @@ const FleetMachineRow = React.memo(function FleetMachineRow(props: FleetRowPrese
   const strip = entry.online && props.metrics.length > 0
     ? <FleetMeters target={target} style={props.style} metrics={props.metrics} layout="under" testID={`${props.testID}.strip`} />
     : undefined;
-  const doing = entry.online && !props.compact
-    ? <Text numberOfLines={1} style={styles.doing}>{subtitle}</Text>
+  const compactReason = props.compact ? word : null;
+  const doing = entry.online
+    ? <Text numberOfLines={1} style={compactReason && tone ? [styles.word, { color: tone }] : styles.doing}>{compactReason ?? subtitle}</Text>
     : undefined;
   const header = (
     <Item testID={props.testID} title={entry.name} titleEllipsizeMode="middle" subtitle={doing ? undefined : subtitle} titleAccessory={doing}
       icon={<Icon name={resolveMachineKindGlyph({ isThisComputer: entry.thisComputer, platform: entry.machine.metadata?.platform })} color={entry.online ? theme.colors.text.secondary : theme.colors.text.tertiary} />}
       onPress={() => props.onOpen(target)} showChevron={false} accessoryLayout="adaptive"
       {...(word ? { accessibilityLabel: `${entry.name}, ${word}` } : {})}
-      rightElement={props.compact && word && tone ? <Text numberOfLines={1} style={[styles.word, { color: tone }]}>{word}</Text> : strip} />
+      rightElement={strip} />
   );
   if (props.compact) return header;
   const action = reason ? resolveMachineReasonAction(reason) : null;
