@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { RestrictedArmingDelegationV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
+    MachineInstallationBindingV2Schema,
     computeMachineInstallationPairingAccountDigestV1,
     readVerifiedMachineInstallationPairingCandidateV1,
     signMachineInstallationBindingV1,
@@ -170,6 +172,36 @@ describe('paired installation binding', () => {
         await store.updateMachineRegistration(async current => ({ ...current,
             accountMlDsa65PkByMachineId: { [machineId]: Buffer.from(await keyForSecret(22)).toString('base64url') } }));
         expect([await read(full), await read(restricted)]).toEqual([undefined, undefined]);
+    });
+
+    it('returns the installation keys a hosted first start is verified against', async () => {
+        const accountId = 'account-1';
+        const machineId = 'machine-1';
+        const { paired, store } = await setup({ accountId, machineId, confirmedByServer: true });
+        const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+        const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
+        const installation = await readOrCreateInstallationIdentity();
+        const installationPublicFacts = { installationEd25519Pk: installation.publicKey,
+            installationXWingPk: await readInstallationXWingPublicKey(installation) };
+        const scope = { v: 1 as const, homeId: HOME_ID, machineId, installationId: installation.installationId,
+            managedEnrollment: { managedId: 'managed-1', requestId: 'run-1' } };
+        const claims = { sub: accountId, sid: 'hosted-enrollment', restrictedMachine: scope,
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
+        const token = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+        const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(
+            deriveAccountSigningSeedV2(new Uint8Array(32).fill(21)))).toString('base64url');
+        const signature = Buffer.alloc(3309, 1).toString('base64url');
+        const delegation = RestrictedArmingDelegationV1Schema.parse({ v: 1, homeId: HOME_ID, accountId,
+            automationId: 'automation-1', templateVersion: 1, armingGrantId: randomUUID(), resources: [], presetId: 'preset-1',
+            capability: 'restrictedEnrollmentAndFirstRun', delegate: { kind: 'home', keyId: 'home-key', mlDsa65Pk: accountMlDsa65Pk },
+            accountSignature: signature });
+        const binding = MachineInstallationBindingV2Schema.parse({ homeId: HOME_ID, accountId, machineId,
+            installationId: installation.installationId, ...installationPublicFacts, v: 2, delegation, delegateSignature: signature });
+        await store.updateMachineRegistration(current => ({ ...current,
+            installationBindingByMachineId: { [machineId]: binding }, accountMlDsa65PkByMachineId: { [machineId]: accountMlDsa65Pk } }));
+
+        expect(await paired.readConfirmedRestrictedMachineInstallation({ scope, token }))
+            .toEqual({ accountId, installation, hostedDelegation: delegation, installationPublicFacts });
     });
 
     it('drops the prior binding when a successful pairing supplies no binding', async () => {

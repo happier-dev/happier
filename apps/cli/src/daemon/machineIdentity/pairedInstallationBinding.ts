@@ -9,6 +9,7 @@ import {
     verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
     type MachineInstallationPairingCandidateV1,
+    type MachineInstallationPublicFactsV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -208,8 +209,11 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
 }>): Promise<Readonly<{
     accountId: string;
     installation: MachineInstallationIdentityV1;
-    hostedDelegation?: RestrictedArmingDelegationV1;
-}> | null> {
+}> & (
+    | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
+        installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
+    | Readonly<{ hostedDelegation?: never }>
+) | null> {
     const { scope } = params;
     const accountId = readAccountIdFromToken(params.token);
     if (!accountId) return null;
@@ -229,6 +233,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
         // Only the authenticated Home registration receipt may populate this
         // entry. The subsequent scoped Home read enforces live credential state.
         const facts = hosted.data;
+        const installationPublicFacts = { installationEd25519Pk: installation.publicKey, installationXWingPk };
         if (facts.delegation.delegate.kind === 'teamController') {
             const run = registration.restrictedRunGrant;
             const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
@@ -238,16 +243,16 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
             const { v: _version, originProof: _proof, sealedContent: _content, ...runScope } = run;
             const verified = await verifyMachineInstallationBindingV1({ binding: facts, accountMlDsa65Pk,
                 expected: { v: 1, homeId: scope.homeId, accountId, machineId: scope.machineId,
-                    installationId: scope.installationId, installationEd25519Pk: installation.publicKey, installationXWingPk },
-                delegated: { scope: { ...runScope, installationEd25519Pk: installation.publicKey, installationXWingPk },
+                    installationId: scope.installationId, ...installationPublicFacts },
+                delegated: { scope: { ...runScope, ...installationPublicFacts },
                     currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
                     presetId: facts.delegation.presetId, delegate } });
-            return verified ? { accountId, installation, hostedDelegation: facts.delegation } : null;
+            return verified ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
         }
         return scope.managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
-            ? { accountId, installation, hostedDelegation: facts.delegation } : null;
+            ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
     }
     if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({
