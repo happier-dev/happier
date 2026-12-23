@@ -61,6 +61,7 @@ vi.mock('@happier-dev/cli-common/process', async (importOriginal) => {
 const jobsCgroup = '/user.slice/user-1000.slice/user@1000.service/happier.slice/happier-jobs.slice';
 
 function readFixtureCgroup(path: string): string | undefined {
+  if (path === '/proc/self/cgroup') return '0::/\n';
   if (path === '/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers') return 'cpu memory pids\n';
   const pid = path.match(/^\/proc\/(\d+)\/cgroup$/)?.[1];
   const unit = pid ? osBoundary.processUnits.get(Number(pid)) : undefined;
