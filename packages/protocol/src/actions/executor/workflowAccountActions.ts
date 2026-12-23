@@ -13,6 +13,7 @@ import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../aut
 import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -103,6 +104,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : sessionSnapshotUnavailable ? { code: 'target_unavailable', reason: 'session_unavailable' }
     : rawCode === 'account_role_overrides_unavailable' ? { reason: rawCode }
     : rawCode === 'event_contribution_not_current' ? { reason: rawCode }
+    : error instanceof AccountRecipientKeyUnavailableError && error.reason !== 'update_required' ? { reason: error.reason }
     : error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined;
   const sourceCause = thrown && 'failureCause' in thrown && thrown.failureCause !== undefined
     ? readActionFailureCauseV1(thrown.failureCause) : undefined;

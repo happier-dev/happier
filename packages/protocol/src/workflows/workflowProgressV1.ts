@@ -1124,7 +1124,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
   // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
   'automation_hosted_escrow_not_supported',
-  'ineligible_state', 'custody_pending', 'requester_custody_unavailable',
+  'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'requester_account_material_unavailable',
   'access_denied',
   'source_unavailable',
   'github_webhook_home_unreachable',
@@ -1264,6 +1264,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   ineligible_state: workflowProblemCopy.ineligible,
   custody_pending: workflowProblemCopy.custodyPending,
   requester_custody_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
+  requester_account_material_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
   recipient_key_unavailable: workflowProblemCopy.recipientKeyUnavailable,
   content_unavailable: workflowProblemCopy.contentUnavailable,
   history_not_readable: workflowProblemCopy.historyBody,

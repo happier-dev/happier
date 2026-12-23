@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -53,9 +54,8 @@ describe('workflowProblemPresentation', () => {
     });
 
     it('explains why a Plain Account cannot open an encrypted Workflow', () => {
-        const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('recipient_key_unavailable'), {
-            code: 'recipient_key_unavailable', details: { reason: 'plain_account' },
-        }), undefined, true, 'workflow.definition.get');
+        const failure = normalizeWorkflowActionThrownError(new AccountRecipientKeyUnavailableError('plain_account'),
+            undefined, true, 'workflow.run.start');
         const presentation = resolveWorkflowProblemPresentation(new WorkflowActionError({
             message: failure.error, rawCode: failure.errorCode, failure,
         }));

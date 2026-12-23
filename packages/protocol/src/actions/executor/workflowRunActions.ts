@@ -565,9 +565,7 @@ async function assertAcceptedAuthorizationCurrent(
  * a storage failure would claim a refusal the owner never confirmed.
  */
 function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWrite?: WorkflowOperationErrorCodeV1 }> = {}): never {
-  if (error instanceof AccountRecipientKeyUnavailableError) {
-    throw workflowError(error.code, { reason: error.reason });
-  }
+  if (error instanceof AccountRecipientKeyUnavailableError) throw error;
   // Admission validation belongs to the Start failure owner; a malformed stored
   // projection retains the existing storage-read classification.
   if (error instanceof zodMiniCore0.core.$ZodError) {
