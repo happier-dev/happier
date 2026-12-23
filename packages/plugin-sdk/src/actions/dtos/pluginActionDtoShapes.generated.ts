@@ -17620,29 +17620,6 @@ export type ActionDtoShape_488608d84174ac13 = [
         pet?: ActionDtoShape_f66eb8f67121a583;
     }
 ][0];
-export type ActionDtoShape_4891dba262bf2c34 = [
-    {
-        header: Record<string, JsonValue>;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        artifactId: string;
-        createdAt: number;
-        updatedAt: number;
-        seq: number;
-        publicAudience: 'none' | 'retained' | 'unknown';
-        body: ActionDtoShape_c1e23f91831b23bd;
-        revision: ActionDtoShape_968a7793d24a089b;
-        owner?: ActionDtoShape_7329bd0273040256;
-        availability?: ActionDtoShape_43ff8ea337fa3619;
-        ownerAccountId?: string | undefined;
-        canManageGrants?: boolean | undefined;
-        canDelete?: boolean | undefined;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        storedSizeBytes?: number | undefined;
-        hasBinaryBody?: true | undefined;
-        provenance?: ActionDtoShape_13967b31fb9c1bf7;
-        shared?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_4896c74ee8bf97d1 = [
     (ActionDtoShape_7550b0b7846f7a81)[] | undefined
 ][0];
@@ -52504,6 +52481,30 @@ export type ActionDtoShape_d750b08624d58889 = [
     {
         ok: false;
         code: 'catalog_unavailable' | 'conflict' | 'not_found' | 'replace_needs_one_item';
+    }
+][0];
+export type ActionDtoShape_d75175c4b8a890d7 = [
+    {
+        header: Record<string, JsonValue>;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        artifactId: string;
+        createdAt: number;
+        updatedAt: number;
+        seq: number;
+        publicAudience: 'none' | 'retained' | 'unknown';
+        body: ActionDtoShape_c1e23f91831b23bd;
+        revision: ActionDtoShape_968a7793d24a089b;
+        owner?: ActionDtoShape_7329bd0273040256;
+        availability?: ActionDtoShape_43ff8ea337fa3619;
+        ownerAccountId?: string | undefined;
+        canManageGrants?: boolean | undefined;
+        canDelete?: boolean | undefined;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        ownerDisplayName?: null | string | undefined;
+        storedSizeBytes?: number | undefined;
+        hasBinaryBody?: true | undefined;
+        provenance?: ActionDtoShape_13967b31fb9c1bf7;
+        shared?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_d753be15859e6bbb = [

@@ -50,6 +50,7 @@ export type CrewsActionResultById = {
             }[];
             crewId: string;
             owner?: ActionDtoShape_7329bd0273040256;
+            ownerDisplayName?: null | string | undefined;
             canManageGrants?: boolean | undefined;
             canDelete?: boolean | undefined;
             description?: string | undefined;
@@ -72,6 +73,7 @@ export type CrewsActionResultById = {
         crewId: string;
         storeCopy?: ActionDtoShape_a0c6b088e1f31f5a;
         owner?: ActionDtoShape_7329bd0273040256;
+        ownerDisplayName?: null | string | undefined;
         canManageGrants?: boolean | undefined;
         canDelete?: boolean | undefined;
     };
