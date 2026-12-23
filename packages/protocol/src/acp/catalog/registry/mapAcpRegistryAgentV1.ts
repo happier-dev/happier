@@ -1,6 +1,7 @@
 import type { AcpRegistryAgentV1, RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
-import { deriveRegistrySourceIdV1 } from '../../../registries/registrySourcesV1.js';
+import { BUILT_IN_REGISTRY_SOURCES_V1, deriveRegistrySourceIdV1 } from '../../../registries/registrySourcesV1.js';
 import { PinnedArchiveAssetsByPlatformSchema } from '../../../installables/sourceKind.js';
+import type { AgentSessionModeDescriptor } from '../../../plugins/contributions/agentSessionCapabilities.js';
 import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1, type AcpBackendLaunchV1 } from '../settingsV1.js';
 
 /**
@@ -9,6 +10,46 @@ import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1, type AcpBack
  * drawn in theme ink.
  */
 export const ACP_REGISTRY_ICONS_MONOCHROME_V1 = true;
+
+function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string): string {
+  return `registry-${deriveRegistrySourceIdV1(sourceUrl).slice('registry:'.length)}-${itemId}`;
+}
+
+const GOOSE_PERMISSION_MODE_MAPPING = Object.freeze({
+  default: null,
+  'read-only': 'approve',
+  'safe-yolo': 'smart_approve',
+  yolo: 'auto',
+});
+
+const GOOSE_MODE_DESCRIPTOR = Object.freeze({
+  source: 'acp', semantics: 'policy-presets', runtimeSwitch: 'acp-setSessionMode',
+} satisfies AgentSessionModeDescriptor);
+
+/** Registry identity and native defaults stay together when the definition is installed or loaded. */
+export function resolveAcpRegistryRuntimeV1(definition: AcpBackendDefinitionV1): Readonly<{
+  definition: AcpBackendDefinitionV1;
+  registryRuntime?: 'goose';
+}> {
+  const source = BUILT_IN_REGISTRY_SOURCES_V1.find(entry => entry.format === 'acp-registry');
+  const provenance = definition.origin?.provenance;
+  if (!source || definition.launch.kind === 'command' || provenance?.sourceId !== source.id || provenance.sourceUrl !== source.url
+    || provenance.format !== source.format || provenance.itemId !== 'goose' || provenance.ref.kind !== 'version'
+    || definition.id !== deriveAcpRegistryDefinitionId(source.url, provenance.itemId)) return { definition };
+
+  return {
+    registryRuntime: 'goose',
+    definition: {
+      ...definition,
+      capabilities: { ...definition.capabilities, supportsLoadSession: true },
+      runtime: { ...definition.runtime, permissionModeMapping: definition.runtime?.permissionModeMapping ?? GOOSE_PERMISSION_MODE_MAPPING },
+    },
+  };
+}
+
+export function readAdmittedAcpRegistrySessionModeDescriptor(runtime: 'goose' | undefined): AgentSessionModeDescriptor | null {
+  return runtime === 'goose' ? GOOSE_MODE_DESCRIPTOR : null;
+}
 
 /** One distribution choice for admission and previews; it never varies by machine. */
 export function selectAcpRegistryDistributionV1(distributions: AcpRegistryAgentV1['distributions']) {
@@ -55,7 +96,7 @@ export function mapAcpRegistryAgentToDefinitionV1(input: Readonly<{
     launch = { kind: selected.kind, package: distribution.package, version: distribution.version, args: distribution.args };
     env = Object.fromEntries(Object.entries(distribution.env).map(([key, value]) => [key, { t: 'literal' as const, v: value }]));
   }
-  const id = `registry-${deriveRegistrySourceIdV1(input.provenance.sourceUrl).slice('registry:'.length)}-${input.agent.id}`;
+  const id = deriveAcpRegistryDefinitionId(input.provenance.sourceUrl, input.agent.id);
   const definition = AcpBackendDefinitionV1Schema.safeParse({
     id, name: id, title: input.agent.name, description: input.agent.description, env,
     createdAt: input.nowMs, ...input.existing, launch, updatedAt: input.nowMs,
@@ -66,5 +107,6 @@ export function mapAcpRegistryAgentToDefinitionV1(input: Readonly<{
       ...(input.agent.repository ? { repository: input.agent.repository } : {}),
       ...(input.agent.website ? { website: input.agent.website } : {}) },
   });
-  return definition.success ? { ok: true, definition: definition.data } : { ok: false, code: 'no_supported_distribution' };
+  return definition.success ? { ok: true, definition: resolveAcpRegistryRuntimeV1(definition.data).definition }
+    : { ok: false, code: 'no_supported_distribution' };
 }

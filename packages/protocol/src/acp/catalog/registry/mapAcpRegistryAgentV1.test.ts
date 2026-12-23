@@ -16,6 +16,17 @@ async function agent(id: string) {
   return { agent: item.payload.agent, provenance: { sourceId: source.id, format: 'acp-registry' as const, sourceUrl: source.url, itemId: id, ref: { kind: 'version' as const, version: item.summary.version! }, importedAt: 10 }, nowMs: 10 };
 }
 describe('registry Agent mapping', () => {
+  it('enables native resume and approval presets for Goose from the built-in registry', async () => {
+    const input = await agent('goose');
+    expect(mapAcpRegistryAgentToDefinitionV1(input)).toMatchObject({ ok: true, definition: {
+      capabilities: { supportsLoadSession: true },
+      runtime: { permissionModeMapping: { default: null, 'read-only': 'approve', 'safe-yolo': 'smart_approve', yolo: 'auto' } },
+    } });
+    expect(mapAcpRegistryAgentToDefinitionV1({ ...input, provenance: {
+      ...input.provenance, sourceId: 'registry:custom', sourceUrl: 'https://example.com/registry.json',
+    } })).toMatchObject({ ok: true, definition: { capabilities: { supportsLoadSession: false } } });
+  });
+
   it('maps real producer output into strict definitions with optional digests, paths, env and pinned launches', async () => {
     const goose = mapAcpRegistryAgentToDefinitionV1(await agent('goose'));
     expect(goose).toMatchObject({ ok: true, definition: { origin: { provenance: { itemId: 'goose', ref: { version: '1.54.0' } } }, launch: { kind: 'archive', assetsByPlatform: {

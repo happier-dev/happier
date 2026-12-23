@@ -205,7 +205,7 @@ export function createAcpClientHandlers(params: Readonly<{
 
       try {
         if (!planReview) {
-          const inferenceInput = buildAcpToolNameResolverInput(input, toolCall?.title, toolCall?.kind);
+          const inferenceInput = buildAcpToolNameResolverInput(input, toolCall?.title, toolCall?.kind, toolCall?._meta);
           const toolNameHint = refinePermissionToolNameWithInput(
             extractPermissionToolNameHint(extendedParams as PermissionRequestLike), input,
           );

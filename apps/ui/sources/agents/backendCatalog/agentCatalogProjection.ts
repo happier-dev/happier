@@ -10,6 +10,7 @@ import type {
     PluginProjectionInstalledPackageV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { readAdmittedAcpRegistrySessionModeDescriptor, resolveAcpRegistryRuntimeV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 import { AGENT_IDS, getAgentCore, getBundledAgentDeclaration, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
@@ -432,6 +433,8 @@ export function resolveConfiguredAcpAgentCatalogProjection(definition: AcpBacken
             canonicalTargetKey: backendTargetKey }),
         isBuiltIn: false,
         identity,
+        sessionModeDescriptor: readAdmittedAcpRegistrySessionModeDescriptor(resolveAcpRegistryRuntimeV1(definition).registryRuntime)
+            ?? presentation.sessionModeDescriptor,
     };
 }
 

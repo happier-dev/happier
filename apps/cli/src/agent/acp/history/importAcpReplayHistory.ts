@@ -336,7 +336,8 @@ async function importFullReplay(
       const kind = typeof record.kind === 'string' ? record.kind : null;
       const title = typeof record.title === 'string' ? record.title : null;
       const rawInput = record.rawInput ?? {};
-      const name = (kind ?? title ?? 'tool').trim() || 'tool';
+      const semanticName = typeof record.toolName === 'string' ? record.toolName : null;
+      const name = (semanticName ?? kind ?? title ?? 'tool').trim() || 'tool';
       if (isThinkingToolName(name)) {
         suppressedThinkToolCallIds.add(toolCallId);
         const text = extractThinkingTextFromThinkToolInput(rawInput);

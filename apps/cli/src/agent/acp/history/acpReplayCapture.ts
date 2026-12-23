@@ -1,3 +1,5 @@
+import type { TransportHandler } from '@/agent/transport';
+import { buildAcpToolNameResolverInput } from '../toolCalls/toolNameResolverInput';
 import type { SessionUpdate } from '../updates/types';
 import { extractTextFromContentBlock } from '../updates/content';
 import { extractAcpMediaContentBlocks } from '../media/extractAcpMediaContentBlocks';
@@ -9,6 +11,7 @@ export type AcpReplayEvent =
       toolCallId: string;
       title?: string;
       kind?: string;
+      toolName?: string;
       rawInput?: unknown;
     }
   | {
@@ -53,7 +56,27 @@ export class AcpReplayCapture {
     }
   }
 
-  handleUpdate(update: SessionUpdate): void {
+  private pushToolCall(update: SessionUpdate, toolCallId: string, rawInput: unknown, transport?: TransportHandler): void {
+    this.flushMessage();
+    this.seenToolCallIds.add(toolCallId);
+    const title = typeof update.title === 'string' ? update.title : undefined;
+    const kind = typeof update.kind === 'string' ? update.kind : undefined;
+    const baseName = kind ?? title ?? 'other';
+    const resolved = update._meta
+      ? transport?.determineToolName?.(baseName, toolCallId,
+        buildAcpToolNameResolverInput(rawInput, title, kind, update._meta), {
+          nativeToolName: baseName, recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0,
+        })
+      : undefined;
+    const toolName = typeof resolved === 'string' ? resolved : resolved?.toolName;
+    this.events.push({
+      type: 'tool_call',
+      toolCallId, title, kind, rawInput,
+      ...(toolName && toolName !== baseName ? { toolName } : {}),
+    });
+  }
+
+  handleUpdate(update: SessionUpdate, transport?: TransportHandler): void {
     const kind = String(update.sessionUpdate || '');
     if (kind === 'user_message_chunk') {
       this.pushMessage('user', update.content);
@@ -65,20 +88,8 @@ export class AcpReplayCapture {
     }
 
     if (kind === 'tool_call') {
-      this.flushMessage();
       const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
-      if (!toolCallId) return;
-      const title = typeof update.title === 'string' ? update.title : undefined;
-      const toolKind = typeof update.kind === 'string' ? update.kind : undefined;
-      const rawInput = update.rawInput;
-      this.seenToolCallIds.add(toolCallId);
-      this.events.push({
-        type: 'tool_call',
-        toolCallId,
-        title,
-        kind: toolKind,
-        rawInput,
-      });
+      if (toolCallId) this.pushToolCall(update, toolCallId, update.rawInput, transport);
       return;
     }
 
@@ -90,20 +101,10 @@ export class AcpReplayCapture {
       // the first update for a toolCallId, seed a synthetic tool_call so downstream consumers (history
       // import, UI normalization) have enough context to associate tool results to tool names.
       if (!this.seenToolCallIds.has(toolCallId)) {
-        this.flushMessage();
-        this.seenToolCallIds.add(toolCallId);
-        const title = typeof update.title === 'string' ? update.title : undefined;
-        const toolKind = typeof update.kind === 'string' ? update.kind : undefined;
         const rawInput = update.rawInput ?? extractAcpMediaContentBlocks(update.content, {
           originSource: 'tool-output', toolCallId,
         }).contentWithoutMedia;
-        this.events.push({
-          type: 'tool_call',
-          toolCallId,
-          title,
-          kind: toolKind,
-          rawInput,
-        });
+        this.pushToolCall(update, toolCallId, rawInput, transport);
       }
       const rawOutput = update.rawOutput;
       const content = update.content;

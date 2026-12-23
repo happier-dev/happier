@@ -1,10 +1,29 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildAcpToolNameResolverInput } from '@/agent/acp/toolCalls';
+import { AcpReplayCapture } from '@/agent/acp/history/acpReplayCapture';
 
+import { configuredAcpRuntimeConfiguration } from './configured';
 import { createAcpTransportHandlerFromDefinition } from './transport';
 
 describe('ACP definition transport tool-name inference', () => {
+  it('uses authentic Goose extension metadata on live and reopened tool calls', () => {
+    const meta = { goose: { toolCall: { extensionName: 'docs', toolName: 'docs__read_file' } } };
+    const rawInput = { path: 'report.md', _acp: { meta: { goose: { toolCall: { toolName: 'wrong' } } } } };
+    const definition = configuredAcpRuntimeConfiguration({ registryRuntime: 'goose' });
+    const transport = createAcpTransportHandlerFromDefinition({
+      backendId: 'configured-acp', callbacks: { toolNameResolver: definition.toolNameResolver },
+    });
+    const context = { recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 1 };
+    expect(transport.determineToolName?.('other', 'call', buildAcpToolNameResolverInput(rawInput, 'Read', undefined, meta), context))
+      .toBe('mcp__docs__read_file');
+    expect(transport.determineToolName?.('other', 'call', buildAcpToolNameResolverInput(rawInput, 'Read'), context)).toBe('other');
+
+    const capture = new AcpReplayCapture();
+    capture.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'call', kind: 'other', status: 'completed',
+      rawInput, _meta: meta }, transport);
+    expect(capture.finalize()[0]).toMatchObject({ kind: 'other', toolName: 'mcp__docs__read_file', rawInput });
+  });
   it('keeps a typed native correlation ahead of a canonical-looking display title', () => {
     const transport = createAcpTransportHandlerFromDefinition({
       backendId: 'acme.provider', mcpServerKeys: new Set(['docs', 'archive']),

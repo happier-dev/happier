@@ -25,6 +25,7 @@ export const ConfiguredAcpLaunchFactsV1Schema = lazyZodSchema(() => z.strictObje
   defaultMode: z.optional(text),
   defaultModel: z.optional(text),
   runtime: z.optional(AcpConfiguredRuntimeV1Schema),
+  registryRuntime: z.optional(z.literal('goose')),
 }));
 export type ConfiguredAcpLaunchFactsV1 = z.infer<typeof ConfiguredAcpLaunchFactsV1Schema>;
 
@@ -57,6 +58,7 @@ export function projectConfiguredAcpLaunchFacts(definitionId: string, backend: R
     ...(backend.defaultMode ? { defaultMode: backend.defaultMode } : {}),
     ...(backend.defaultModel ? { defaultModel: backend.defaultModel } : {}),
     ...(backend.runtime ? { runtime: backend.runtime } : {}),
+    ...(backend.registryRuntime ? { registryRuntime: backend.registryRuntime } : {}),
   });
 }
 

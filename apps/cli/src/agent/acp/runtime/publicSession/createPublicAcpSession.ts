@@ -2246,6 +2246,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
                 : undefined,
               typeof sanitized.title === 'string' ? sanitized.title : undefined,
               sanitized.kind,
+              sanitized._meta,
             );
             const resolved = await awaitableAdapter.resolveToolName({
               toolName,

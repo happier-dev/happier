@@ -1,4 +1,5 @@
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { resolveAcpRegistryRuntimeV1 } from '@happier-dev/protocol/acp/catalog/registry/mapAcpRegistryAgentV1';
 export { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type {
   AcpBackendAuthConfigV1,
@@ -34,11 +35,13 @@ export type ResolvedConfiguredAcpBackend = Readonly<{
   defaultMode?: string;
   defaultModel?: string;
   runtime?: AcpConfiguredRuntimeV1;
+  registryRuntime?: 'goose';
 }>;
 
 function materializeConfiguredAcpBackendFromAccountSettingsEntry(
-  backend: AcpBackendDefinitionV1,
+  entry: AcpBackendDefinitionV1,
 ): ResolvedConfiguredAcpBackend {
+  const { definition: backend, registryRuntime } = resolveAcpRegistryRuntimeV1(entry);
   const backendRecord = backend as Record<string, unknown>;
   const defaultMode = typeof backendRecord.defaultMode === 'string' ? backendRecord.defaultMode : undefined;
   const defaultModel = typeof backendRecord.defaultModel === 'string' ? backendRecord.defaultModel : undefined;
@@ -56,6 +59,7 @@ function materializeConfiguredAcpBackendFromAccountSettingsEntry(
     defaultMode,
     defaultModel,
     runtime: backend.runtime,
+    ...(registryRuntime ? { registryRuntime } : {}),
   };
 }
 

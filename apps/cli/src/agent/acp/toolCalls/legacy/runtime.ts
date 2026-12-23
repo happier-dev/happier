@@ -120,7 +120,7 @@ export class LegacyAcpToolRuntime {
         const activeBefore = this.activeCallCount();
         let resolvedName = baseName;
         if (this.options.transport.determineToolName) {
-            const inferenceInput = buildAcpToolNameResolverInput(rawInput, title, update.kind ?? known?.kind);
+            const inferenceInput = buildAcpToolNameResolverInput(rawInput, title, update.kind ?? known?.kind, update._meta);
             const resolved = this.options.transport.determineToolName(
                 baseName,
                 update.toolCallId,

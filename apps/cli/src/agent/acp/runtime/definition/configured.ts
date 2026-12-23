@@ -1,23 +1,41 @@
 import type { ResolvedConfiguredAcpBackend } from '@/agent/acp/catalog/configured/resolveBackend';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { isRecord } from '@happier-dev/plugin-sdk';
 
 /** The non-secret definition fields a runtime definition reads; env, launch and auth are resolved elsewhere. */
 export type ConfiguredAcpDefinitionShape = Pick<ResolvedConfiguredAcpBackend,
-  'backendId' | 'name' | 'title' | 'description' | 'capabilities' | 'defaultMode' | 'defaultModel' | 'runtime'>;
+  'backendId' | 'name' | 'title' | 'description' | 'capabilities' | 'defaultMode' | 'defaultModel' | 'runtime' | 'registryRuntime'>;
 import type { AcpLaunchResolution } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 
 import type {
   AcpRuntimeDefinitionInit,
   AcpRuntimeDefinition,
+  HostAcpToolNameResolver,
 } from './_types';
 import { createAcpRuntimeDefinition } from './create';
 
 type ConfiguredSupportFlag = boolean | 'yes' | 'no' | 'unknown';
 
-export function configuredAcpRuntimeConfiguration(backend: Pick<ResolvedConfiguredAcpBackend, 'runtime'>) {
+const resolveGooseAcpToolName: HostAcpToolNameResolver = ({ input }) => {
+  if (!isRecord(input._acp) || !isRecord(input._acp.meta) || !isRecord(input._acp.meta.goose)) return null;
+  const toolCall = input._acp.meta.goose.toolCall;
+  if (!isRecord(toolCall) || typeof toolCall.toolName !== 'string') return null;
+  const name = toolCall.toolName.trim();
+  if (!name) return null;
+  const extension = typeof toolCall.extensionName === 'string' ? toolCall.extensionName.trim() : '';
+  if (!extension) return name;
+  const prefix = `${extension}__`;
+  const tool = name.startsWith(prefix) ? name.slice(prefix.length) : name;
+  if (!tool) return null;
+  return extension === 'developer' ? tool : formatMcpToolWireNameV1(extension, tool);
+};
+
+export function configuredAcpRuntimeConfiguration(backend: Pick<ResolvedConfiguredAcpBackend, 'runtime' | 'registryRuntime'>) {
   return {
     mcp: { policy: 'pass_through' as const },
     ...(backend.runtime?.stderrRules ? { stderrRules: backend.runtime.stderrRules } : {}),
     ...(backend.runtime?.permissionModeMapping ? { permissionModeMapping: backend.runtime.permissionModeMapping } : {}),
+    ...(backend.registryRuntime === 'goose' ? { toolNameResolver: resolveGooseAcpToolName } : {}),
   };
 }
 
@@ -37,6 +55,7 @@ function buildConfiguredDefinitionInit(params: Readonly<{
   launchEnv?: Readonly<Record<string, string>>;
 }>): AcpRuntimeDefinitionInit {
   const capabilities = params.backend.capabilities;
+  const { toolNameResolver, ...configuration } = configuredAcpRuntimeConfiguration(params.backend);
   return {
     backendId: params.backend.backendId,
     source: { kind: 'account_configured' },
@@ -70,7 +89,8 @@ function buildConfiguredDefinitionInit(params: Readonly<{
       supportsToolUse: true,
       supportsPermissionRequests: true,
     },
-    ...configuredAcpRuntimeConfiguration(params.backend),
+    ...configuration,
+    ...(toolNameResolver ? { callbacks: { toolNameResolver } } : {}),
   };
 }
 

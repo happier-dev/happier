@@ -150,7 +150,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
 
     if (params.replayCapture) {
       try {
-        params.replayCapture.handleUpdate(update as SessionUpdate);
+        params.replayCapture.handleUpdate(update as SessionUpdate, params.transport);
       } catch (error) {
         logger.debug('[AcpBackend] Replay capture failed (non-fatal)', { error });
       }
