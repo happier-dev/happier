@@ -774,6 +774,17 @@ async function readAccountEncryptionCurrentness(
     return currentness;
 }
 
+/**
+ * The Home a captured request is bound to. A Home reached through a carrier or a client certificate is left out:
+ * the request keeps only that route's id, and a Home upgraded from 0.2 is saved as a plain address.
+ */
+function readCapturedRepairHome(request: object) {
+    const { serverId, endpointUrl, runtimeOrigin, homeCarrierEndpointId } = readHttpConditionalTransportScope(request) ?? {};
+    if (!serverId || !endpointUrl || homeCarrierEndpointId) return null;
+    return { serverId, serverUrl: endpointUrl, runtimeOrigin, generation: undefined, homeCarrier: null,
+        serverIdentityId: getServerProfileById(serverId)?.serverIdentityId ?? null };
+}
+
 async function readReportedAccountEncryptionCurrentness(
     credentials: AuthCredentials,
     options: AccountEncryptionCurrentnessReadOptions,
@@ -849,14 +860,12 @@ async function readReportedAccountEncryptionCurrentness(
                 await response.json().catch(() => null),
             );
             if (recovery.success) {
-                if (
-                    recovery.data.recipientEnvelopeReadiness.reason === 'encryption_setup_required'
-                    && 'secret' in credentials
-                    // A captured request cannot authorize recovery through the
-                    // independently selected Home and its stored credentials.
-                    && !options.request
-                ) {
-                    const target = getActiveServerSnapshot();
+                // The repair answers only the Home this read asked. A captured request names its own Home and
+                // never recovers through the independently selected one; without that address there is no repair.
+                const target = recovery.data.recipientEnvelopeReadiness.reason === 'encryption_setup_required'
+                    ? options.request ? readCapturedRepairHome(options.request) : { ...getActiveServerSnapshot(), homeCarrier: getActiveServerHomeCarrier(), serverIdentityId: null }
+                    : null;
+                if (target && 'secret' in credentials) {
                     const stored = target.serverUrl
                         ? await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }).catch(() => null)
                         : null;
@@ -873,7 +882,7 @@ async function readReportedAccountEncryptionCurrentness(
                     if (secret?.length === 32 && expectedAccountId && target.serverUrl) {
                         try {
                             const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
-                            const homeCarrier = getActiveServerHomeCarrier();
+                            const { homeCarrier } = target;
                             // The missing-binding repair uses requireExistingAccount;
                             // compare the issued Account with the stored bearer below.
                             const repaired = await authGetTokenAtEndpoint({
@@ -881,6 +890,7 @@ async function readReportedAccountEncryptionCurrentness(
                                 ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
                                 ...(homeCarrier ? { homeCarrier } : {}),
                                 serverId: target.serverId,
+                                ...(target.serverIdentityId ? { serverIdentityId: target.serverIdentityId } : {}),
                                 addressAnchorUrl: target.serverUrl,
                                 secret,
                                 requireExistingAccount: true,
@@ -891,9 +901,9 @@ async function readReportedAccountEncryptionCurrentness(
                             const current = getActiveServerSnapshot();
                             if (
                                 parseToken(repaired.token) === expectedAccountId
-                                && current.serverId === target.serverId
-                                && current.serverUrl === target.serverUrl
-                                && current.generation === target.generation
+                                && (options.request || current.serverId === target.serverId
+                                    && current.serverUrl === target.serverUrl
+                                    && current.generation === target.generation)
                             ) {
                                 response = await readCurrentness(undefined);
                             }
