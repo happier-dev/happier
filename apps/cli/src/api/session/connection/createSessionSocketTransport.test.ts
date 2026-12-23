@@ -4,11 +4,13 @@ import type { TransportDisconnectEvent } from '@happier-dev/connection-superviso
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import axios from 'axios';
+import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getHttpsProxyAgent } from '@/utils/proxy/agents';
 import { HttpStatusError } from '@/api/client/httpStatusError';
+import { createDeferred } from '@/testkit/async/deferred';
 import {
     bindApiSessionSocketMock,
     bindApiSessionSocketSequenceMock,
@@ -45,24 +47,29 @@ describe('createSessionSocketTransport', () => {
         expect((socket as typeof socket & { auth?: unknown }).auth).toMatchObject({ token: 'later' });
     });
     it('retains the Account transport Session proxy when a callback creates its socket outside scope', async () => {
-        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        const sockets = [createApiSessionSocketStub(), createApiSessionSocketStub()] as const;
+        bindApiSessionSocketSequenceMock(mockIo, sockets);
         const transports = await Promise.all(['http://proxy-a.test:8080', 'http://proxy-b.test:8080'].map((proxy, index) =>
             runInHostedSessionScope({ environment: { NODE_ENV: 'test', HTTPS_PROXY: proxy,
                 HAPPIER_SESSION_SOCKET_CONNECT_TIMEOUT_MS: String(1200 + index),
                 HAPPIER_SOCKET_FORCE_WEBSOCKET: index === 0 ? '1' : '0',
             } }, async () => {
                 await Promise.resolve();
-                return createAccountSessionClientTransport('token');
+                return runWithServerHttpBaseUrl('https://home-transport.example.test', () => createAccountSessionClientTransport('token'));
             })));
-        for (const [index, transport] of transports.entries()) {
-            transport.createSessionSocketTransport({ sessionId: `s${index}` });
+        const connections = transports.map((transport, index) =>
+            transport.createSessionSocketTransport({ sessionId: `s${index}` }).transport);
+        try {
+            await Promise.all(connections.map(connection => connection.connect()));
+            expect(sockets.map(socket => socket.io.opts.agent)).toEqual([
+                getHttpsProxyAgent('http://proxy-a.test:8080'), getHttpsProxyAgent('http://proxy-b.test:8080'),
+            ]);
+            expect(sockets.map(socket => socket.io.timeout())).toEqual([1200, 1201]);
+            const options = mockIo.mock.calls.slice(-2).map(([, opts]) => opts as Record<string, unknown>);
+            expect(options.map(opts => opts.transports)).toEqual([['websocket'], ['polling', 'websocket']]);
+        } finally {
+            await Promise.all(connections.map(connection => connection.destroy()));
         }
-        const options = mockIo.mock.calls.slice(-2).map(([, opts]) => opts as Record<string, unknown>);
-        expect(options.map(opts => opts.agent)).toEqual([
-            getHttpsProxyAgent('http://proxy-a.test:8080'), getHttpsProxyAgent('http://proxy-b.test:8080'),
-        ]);
-        expect(options.map(opts => opts.timeout)).toEqual([1200, 1201]);
-        expect(options.map(opts => opts.transports)).toEqual([['websocket'], ['polling', 'websocket']]);
     });
     it('creates a non-reconnecting socket transport and reports manual disconnects as intentional', async () => {
         const socket = createApiSessionSocketStub({ disconnectReason: 'io client disconnect' });
@@ -271,12 +278,8 @@ describe('createSessionSocketTransport', () => {
         vi.mocked(axios.get).mockReset();
         vi.mocked(axios.post).mockReset();
 
-        let resolveAccessKey: (value: unknown) => void = () => {};
-        vi.mocked(axios.get).mockImplementation(
-            () => new Promise((resolve) => {
-                resolveAccessKey = resolve;
-            }) as never,
-        );
+        const accessKey = createDeferred<AxiosResponse<{ accessKey: { id: string } }>>();
+        vi.mocked(axios.get).mockImplementation(async () => await accessKey.promise);
 
         const { createSessionSocketTransport } = await import('./createSessionSocketTransport');
         const first = createSessionSocketTransport({
@@ -294,12 +297,15 @@ describe('createSessionSocketTransport', () => {
 
         const firstConnect = first.transport.connect();
         const secondConnect = second.transport.connect();
-        await Promise.resolve();
-
-        expect(axios.get).toHaveBeenCalledTimes(1);
-        resolveAccessKey({ status: 200, data: { accessKey: { id: 'existing-key' } } });
+        try {
+            await vi.waitFor(() => expect(axios.get).toHaveBeenCalledTimes(1));
+        } finally {
+            accessKey.resolve({ status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
+                data: { accessKey: { id: 'existing-key' } } });
+        }
         await Promise.all([firstConnect, secondConnect]);
 
+        expect(axios.get).toHaveBeenCalledTimes(1);
         expect(axios.post).not.toHaveBeenCalled();
         expect(socket1.connect).toHaveBeenCalledTimes(1);
         expect(socket2.connect).toHaveBeenCalledTimes(1);

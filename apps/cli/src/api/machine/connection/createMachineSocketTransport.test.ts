@@ -31,7 +31,7 @@ describe('createMachineSocketTransport', () => {
             env: {},
         });
 
-        expect(ioMock).toHaveBeenLastCalledWith('https://api.example.com', expect.objectContaining({
+        expect(ioMock).toHaveBeenLastCalledWith('https://api.example.com/', expect.objectContaining({
             auth: expect.objectContaining({
                 accountStoredContentCompatibility: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
             }),
@@ -61,7 +61,7 @@ describe('createMachineSocketTransport', () => {
             env: {},
         });
 
-        expect(ioMock).toHaveBeenCalledWith('https://api.example.com', expect.objectContaining({
+        expect(ioMock).toHaveBeenCalledWith('https://api.example.com/', expect.objectContaining({
             auth: expect.objectContaining({
                 clientType: 'machine-scoped',
                 machineId: 'machine-1',

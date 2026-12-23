@@ -109,20 +109,18 @@ vi.mock('socket.io-client', () => ({
   io: ioMock,
 }));
 
-vi.mock('@/configuration', () => ({
-  configuration: {
+vi.mock('@/configuration', async importOriginal => {
+  const { configuration } = await importOriginal<typeof import('@/configuration')>();
+  return { configuration: {
+    ...configuration,
     serverUrl: 'https://example.test',
     apiServerUrl: 'https://example.test',
     activeServerId: 'connect-order-home',
     currentCliVersion: '0.0.0-test',
     socketForceWebsocketOnly: false,
     socketIoTransports: ['polling', 'websocket'],
-    activeServerDir: '/private/tmp/happier-api-machine-connect-order',
-    happyHomeDir: '/private/tmp/happier-api-machine-connect-order-home',
-    installationIdentityFile: '/private/tmp/happier-api-machine-connect-order-home/installation-identity.json',
-    organizationPolicy: { status: 'absent' },
-  },
-}));
+  } };
+});
 
 
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({

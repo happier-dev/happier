@@ -60,14 +60,18 @@ vi.mock('socket.io-client', () => ({
   io: mockIo,
 }));
 
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return {
+    ...actual,
+    default: {
+      ...actual.default,
+      isAxiosError: mockAxiosIsAxiosError,
+      post: mockAxiosPost,
+    },
     isAxiosError: mockAxiosIsAxiosError,
-    post: mockAxiosPost,
-  },
-  isAxiosError: mockAxiosIsAxiosError,
-}));
+  };
+});
 
 // Configuration is the environment boundary; use its canonical finite-transfer defaults.
 vi.mock('@/configuration', async () => {
@@ -98,6 +102,7 @@ vi.mock('@/persistence', () => ({
   readStoredCredentialsForServerId: vi.fn(async () => null),
   readSavedHttpHomeIdentityId: vi.fn(() => null),
   readSettingsSync: vi.fn(() => ({})),
+  readSettingsWithServerProfileObservations: vi.fn(async () => ({})),
 }));
 vi.mock('./client/loopbackUrl', () => ({ resolveLoopbackHttpUrl: (value: string) => value }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({
@@ -295,14 +300,14 @@ describe('ApiMachineClient transports', () => {
 
       client.connect({ prepareServerTransportForReconnect });
       expect(mockIo).toHaveBeenCalledTimes(1);
-      expect(mockIo.mock.calls[0]?.[0]).toBe('http://127.0.0.1:43235');
+      expect(mockIo.mock.calls[0]?.[0]).toBe('http://127.0.0.1:43235/');
 
       expect(client.requestServerTransportReconnect()).toBe(true);
       await vi.advanceTimersByTimeAsync(300);
 
       expect(prepareServerTransportForReconnect).toHaveBeenCalledOnce();
       expect(mockIo).toHaveBeenCalledTimes(2);
-      expect(mockIo.mock.calls[1]?.[0]).toBe('http://127.0.0.1:40109');
+      expect(mockIo.mock.calls[1]?.[0]).toBe('http://127.0.0.1:40109/');
     } finally {
       await client?.shutdown();
       for (const release of releases.reverse()) release();
@@ -1348,11 +1353,13 @@ describe('ApiMachineClient transports', () => {
       roleActivations = createMachineRoleActivationRuntime({
         rpcHandlerManager: client.getMachineRoleRpcHandlerManager(),
         roles: { activeRoles: () => new Set(['voice']), subscribe: () => () => {} },
-        context: { machineId: machine.id, accountId: null,
-          startMemoryWorkerForMachine: async () => null,
-          startVoiceInferenceWorkerForMachine: async () => voiceInference,
-          memorySessionEvents: { onSessionDeletedChange: () => () => {}, onSessionAccessRevoked: () => () => {},
-            onSessionAccessReset: () => () => {}, onSessionArchivedStateChange: () => () => {} } },
+        contexts: {
+          voice: {
+            machineId: machine.id,
+            accountId: null,
+            startVoiceInferenceWorkerForMachine: async () => voiceInference,
+          },
+        },
       });
       await roleActivations.start();
 
