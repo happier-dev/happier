@@ -5123,6 +5123,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
     await steer;
+    expect(steerSettled).toHaveBeenCalledTimes(1);
+  });
+
   it('interrupts a current native queued input on a holder PTY that declares an Escape interrupt', async () => {
     vi.useFakeTimers();
     const terminalHost = createTerminalHostFixture();
@@ -5263,11 +5266,6 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       vi.useRealTimers();
     }
   });
-
-
-    expect(steerSettled).toHaveBeenCalledTimes(1);
-  });
-
   it('refuses to steer when the screen shows a user draft (fail-closed veto)', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
