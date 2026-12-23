@@ -21,6 +21,7 @@ import type {
     TeamInvitationPostAuthContinuationV1,
 } from '@happier-dev/protocol/teams/invitation';
 
+import { omitRepeatedCertificateSignUp } from '@/auth/capabilities/authMethodCapabilities';
 import { fetchAuthEntry } from '@/auth/entry/authEntryClient';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
@@ -747,7 +748,9 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const switchAccountOffered = !meetingSignInRule && projection.state === 'admission_required'
             && projection.actions.some((action) => action.kind === 'switch_account');
         const entryActions = invitationProjection
-            ? leadWithHomeSignUp(projection.actions)
+            ? leadWithHomeSignUp(omitRepeatedCertificateSignUp(projection.actions, (action) => (
+                action.kind === 'authenticate' && action.origin === 'home'
+                    ? { methodId: action.methodId, actionId: action.action, mode: action.mode } : null)))
             : meetingSignInRule
                 // Creating an Account would not meet this member's rule; only the accepted sign-ins remain.
                 ? projection.actions.filter((action) => action.kind !== 'switch_account'

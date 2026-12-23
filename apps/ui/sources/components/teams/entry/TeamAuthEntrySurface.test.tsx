@@ -347,6 +347,9 @@ describe('TeamAuthEntrySurface', () => {
             homeAction('key_challenge', 'provision', 'keyed', 'Device key'),
             homeAction('email_password', 'login', 'keyless', 'Email and password'),
             homeAction('email_password', 'provision', 'keyless', 'Email and password'),
+            homeAction('mtls', 'login', 'keyless', 'Certificate'),
+            homeAction('mtls', 'provision', 'keyed', 'Certificate'),
+            homeAction('mtls', 'provision', 'keyless', 'Certificate'),
         ];
         endpointFetch.mockImplementation(async (path: string) => (
             String(path).includes('/team-invitations/preview')
@@ -369,14 +372,16 @@ describe('TeamAuthEntrySurface', () => {
                 && typeof (node.props as { title?: unknown }).title === 'string',
             { deep: true },
         ).map((node) => node.props as { testID: string; title: string; primary?: boolean });
-        const unique = cards.filter((card, index) => cards.findIndex((other) => other.testID === card.testID) === index);
+        const unique = cards.filter((card, index) => cards.findIndex((other) => other.testID === card.testID && other.title === card.title) === index);
         expect(unique.map((card) => card.title)).toEqual([
             t('welcome.welcomePrimaryButton'),
             t('welcome.continueWithKey'),
             t('settingsAccount.nativePassword.title'),
             t('settingsAccount.nativePassword.signUpWithEmail'),
+            t('welcome.signInWithCertificate'),
+            t('addFlows.signInNewAccountSubmit'),
         ]);
-        expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false]);
+        expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false, false, false]);
     });
 
     it('renders the provider icon hint the Home projected for a Team action', async () => {

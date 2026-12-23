@@ -2,7 +2,7 @@ import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/aut
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
 import type { AccountDirectoryAuthenticationAction, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import type { HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import { omitRepeatedCertificateSignUp, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 
 type CatalogMethod = ProjectedAuthenticationCatalog['methods'][number];
@@ -246,10 +246,10 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ? homeProvision.find((row) => row.execution.kind === 'generated_key')
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
-    // Certificate sign-in creates the Account when there is none, so an unencrypted certificate sign-up is that same way in.
-    const certificateSignIn = homeDirect.some((row) => row.execution.kind === 'mtls');
-    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision
-        && !(certificateSignIn && row.execution.kind === 'mtls' && row.action.mode !== 'keyed'));
+    const listedOnce = omitRepeatedCertificateSignUp(input.homeMethods, (row) => ({
+        methodId: row.method.id, actionId: row.action.id, mode: row.action.mode,
+    }));
+    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision && listedOnce.includes(row));
     const certificateEnrollment = remainingProvision.find((row) =>
         row.execution.kind === 'mtls' && row.execution.mode === 'keyed');
     const alternateProvision = remainingProvision.filter((row) => {

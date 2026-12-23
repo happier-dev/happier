@@ -75,6 +75,22 @@ export function resolveEmailPasswordProvisionDefault(
     return recommended && permitted.includes(recommended) ? recommended : permitted[0]!;
 }
 
+/**
+ * Certificate sign-in creates the Account when there is none, so a Home's unencrypted
+ * certificate sign-up is that same way in and no list of ways offers both.
+ */
+export function omitRepeatedCertificateSignUp<Row>(
+    rows: readonly Row[],
+    read: (row: Row) => Readonly<{ methodId: string; actionId: string; mode: string }> | null,
+): readonly Row[] {
+    const isCertificate = (row: Row, actionId: string) => {
+        const action = read(row);
+        return action?.methodId === 'mtls' && action.actionId === actionId ? action : null;
+    };
+    if (!rows.some((row) => isCertificate(row, 'login'))) return rows;
+    return rows.filter((row) => isCertificate(row, 'provision')?.mode !== 'keyless');
+}
+
 export type HomeAuthenticationAction = Readonly<{
     method: ProjectedAuthenticationMethod;
     action: ProjectedAuthenticationAction;
