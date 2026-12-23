@@ -208,7 +208,7 @@ function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
-    return { ...source, ...context };
+    return { ...source, material: context.material };
   });
   const mutateCatalog = async (value: Readonly<{ catalog: ProviderConnectionsCatalogV1; expectedRevision: number | 'absent';
     sourceSettingsVersion?: number; selectedMachineSavedSecretId?: string | null }>) => (async () => {

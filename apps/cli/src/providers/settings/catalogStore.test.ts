@@ -21,6 +21,9 @@ import { createCliAccountProviderActionExecuteV1 } from '@/providers/connections
 import * as persistence from '@/persistence';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from './hydrate';
 import { logger } from '@/ui/logger';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -1159,6 +1162,24 @@ it.each(['empty', 'retained', 'personal'] as const)('uses personal-reference dem
   expect(resourceReads).toBe(0);
   expect(unrelatedProfileReads).toBe(sourceKind === 'personal' ? 1 : 0);
   expect(getActiveAccountSettingsSnapshot()?.scopeKey).toBe('unrelated-ambient-account');
+});
+
+it('retains the admitted write rule on an encrypted Provider source snapshot', async () => {
+  const credentials: persistence.Credentials = { token: 'provider-source-policy', encryption: { type: 'legacy', secret: Buffer.alloc(32, 7) } };
+  setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+  const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+  const content = sealAccountSettingsV2RawContent({ credentials, raw: {}, envelopeKind: 'encrypted', writePolicy,
+    randomBytes: n => Buffer.alloc(n, 9) });
+  vi.spyOn(axios, 'get').mockImplementation(async input => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/account/encryption/currentness') return readCurrentness();
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content } };
+    return emptyAccountSettingsHistoryCaptureResponse(path) ?? { status: 404, data: {} };
+  });
+  await expect(createCliProviderConnectionsStore({ credentials }).readSourceSnapshot())
+    .resolves.toMatchObject({ mode: 'e2ee', writePolicy });
 });
 
 it('uses the admitted Provider catalog mode for opening an absent row source while retaining its guarded activation', async () => {
