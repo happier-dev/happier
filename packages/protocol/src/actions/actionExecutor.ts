@@ -16,7 +16,7 @@ import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
-import { deriveActionActorV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -53,6 +53,7 @@ import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1,
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
+import { readActionAccountChangeRefusalV1 } from './executor/accountChangeRefusal.js';
 import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restoresTypedArtifactV1 } from './executor/typedArtifactWrite.js';
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
@@ -3758,9 +3759,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // Decided before anything is prepared or anyone is asked, also for an Ask an Agent files itself.
       const asks = actionId === 'approval.request.create';
       const requestedEffect = asks ? ActionIdSchema.safeParse(readRecord(input).actionId).data : actionId;
-      const changesAccount = requestedEffect && getActionSpec(requestedEffect).changesAccount;
-      const accountChangeRefusal = (typeof changesAccount === 'function' ? changesAccount(asks ? readRecord(input).actionArgs : input) : changesAccount)
-        ? readAccountChangeRefusalV1(ctx) : null;
+      const accountChangeRefusal = requestedEffect
+        ? readActionAccountChangeRefusalV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx) : null;
       if (accountChangeRefusal) return accountChangeRefusal;
       const authorityFailure = requiredAuthorityFailure(spec, ctx, input);
       if (authorityFailure) {

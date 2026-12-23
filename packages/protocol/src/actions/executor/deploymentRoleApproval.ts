@@ -2,6 +2,7 @@ import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '../../j
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { MachineSetupPlanResultV1Schema } from '../../machines/managed/actionsV1.js';
+import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
@@ -205,6 +206,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   }
   const policies: HostReviewedChildPolicyV1[] = [];
   for (const child of plan?.children ?? []) {
+    // The child would be refused when it runs, after its parent already made something.
+    const accountChangeRefusal = typeof child.action === 'string'
+      ? readActionAccountChangeRefusalV1(child.action, child.input ?? child.scopeInput, context) : null;
+    if (accountChangeRefusal) return accountChangeRefusal;
     const qualifiedId = typeof child.action === 'string' ? null : formatQualifiedPluginActionId(child.action);
     const definition = qualifiedId && isDeploymentDomainDnsVerifyActionIdV1(actionId)
       ? deps.listContributedActionDefinitions?.({ id: qualifiedId }).find(candidate => candidate.id === qualifiedId)

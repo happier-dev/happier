@@ -111,4 +111,29 @@ describe('Actions that change what belongs to the executing Account', () => {
     expect(reached).toEqual([]);
     expect(isRefusal(await recordingExecutor().executor.execute('approval.request.create', input, turnOf('owner')))).toBe(false);
   });
+
+  it('creates no preview Environment when setting its values would be refused afterwards', async () => {
+    const input = { serverId: 'home', projectSourceId: 'source', requestKey: 'preview-create', contentArtifactId: 'content',
+      contentHeaderVersion: 1, contentBodyVersion: 1, protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
+      controllerMachineId: 'machine', preview: { templateEnvironmentId: 'template', expectedTemplateRevision: 1,
+        pullRequestId: 'pull-request', runtimeTargetLinkId: 'runtime' } };
+    const run = async (requester: 'owner' | 'guest', withValues: boolean, overrides: Partial<ActionExecutorContext> = {}) => {
+      const reached: string[] = [];
+      const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'deployments.environments.create': ['agent'] } }),
+        resolveEnvironmentApprovalScope: async () => ({ environmentId: 'template' }),
+        prepareHostReviewedChildren: async () => withValues
+          ? { children: [{ action: 'deployments.bindings.set', role: 'preview.bindings' }] } : null,
+        deploymentAction: async () => { reached.push('create'); return { ok: false, errorCode: 'reached', error: 'reached' }; },
+        approvalsCreate: async () => { reached.push('ask'); return { artifactId: 'ask' }; } } as unknown as ActionExecutorDeps);
+      return { result: await executor.execute('deployments.environments.create', input, turnOf(requester, { machineId: 'machine', ...overrides })), reached };
+    };
+    const refused = await run('guest', true);
+    expect(refused.result).toMatchObject(refusal);
+    expect(refused.reached).toEqual([]);
+    for (const other of [await run('guest', false), await run('owner', true)]) {
+      expect(isRefusal(other.result)).toBe(false);
+      expect(other.reached, JSON.stringify(other.result)).not.toEqual([]);
+    }
+  });
 });
