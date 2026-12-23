@@ -21,8 +21,7 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
     /** The page's scroller (`ItemList` with the page's anatomy) for `Collection scroll="page"`. */
     renderPageScroller?: (children: React.ReactNode) => React.ReactNode;
     renderCollectionRowPresentation?: PluginUiPresentationHost['renderCollectionRowPresentation'];
-    /** The plugin whose public presenters the page renders. */
-    translationPluginId?: string;
+    translationNamespace?: string;
     children: React.ReactNode;
 }>) {
     // Mounted on a core page's column, the page's own sections already sit on the sheet edge (the Collection a
@@ -36,7 +35,7 @@ export const CoreCollectionScope = React.memo(function CoreCollectionScope(props
     const sidePaneTextEdge = useSidePaneTextEdge();
     const inner = (
         <CorePluginUiPresentationScope renderPageScroller={props.renderPageScroller}
-            translationPluginId={props.translationPluginId}
+            translationNamespace={props.translationNamespace}
             renderCollectionRowPresentation={props.renderCollectionRowPresentation}>
             {props.children}
         </CorePluginUiPresentationScope>

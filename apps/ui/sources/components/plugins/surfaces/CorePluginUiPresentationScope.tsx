@@ -10,43 +10,37 @@ import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresenta
 import { readPluginUiHostTypography, usePluginUiHostPalette } from './pluginUiThemeProjection';
 import { usePluginUiMediaStage } from './usePluginUiMediaStage';
 import { renderCoreDestinationRow } from '@/components/appShell/workspace/usePluginDestinationRowRenderer';
-import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { usePluginUiTranslationBundle } from '@/sync/domains/plugins/ui/i18n';
+import { DEFAULT_LANGUAGE, resolveSupportedLanguageFromTag } from '@/text';
+import { readLocaleBundle } from '@/text/localeBundlesSync';
 
-type CorePluginUiPresentationScopeProps = Readonly<{
+/** Core uses the same public presenters and real platform bindings as an installed plugin, without plugin state. */
+export function CorePluginUiPresentationScope(props: Readonly<{
   renderPageScroller?: (children: React.ReactNode) => React.ReactNode;
   renderCollectionRowPresentation?: PluginUiPresentationHost['renderCollectionRowPresentation'];
-  /** The plugin whose public presenters this core page renders: they read its own copy, as on its surfaces. */
-  translationPluginId?: string;
+  /**
+   * A core page that renders one plugin's public presenters runs the App's own copy of them, so it reads the
+   * App's own words for them. The installed plugin's words leave with its Machine: an offline Machine's kept
+   * rows would lose their language.
+   */
+  translationNamespace?: string;
   /** Core modal chrome fills a missing host without replacing a mounted plugin's presentation. */
   inherit?: boolean;
   children: React.ReactNode;
-}>;
-
-const NO_PLUGIN_TRANSLATIONS: Readonly<Record<string, string>> = Object.freeze({});
-
-/** Core uses the same public presenters and real platform bindings as an installed plugin, without plugin state. */
-export function CorePluginUiPresentationScope(props: CorePluginUiPresentationScopeProps) {
-  // Only a page that renders a plugin's presenters follows that plugin's declarations.
-  return props.translationPluginId === undefined
-    ? <PresentationScope {...props} pluginTranslations={NO_PLUGIN_TRANSLATIONS} />
-    : <PluginTranslatedPresentationScope {...props} translationPluginId={props.translationPluginId} />;
-}
-
-function PluginTranslatedPresentationScope(props: CorePluginUiPresentationScopeProps & Readonly<{ translationPluginId: string }>) {
-  const projection = useAppShellPluginUiDeclarationProjection();
-  const pluginTranslations = usePluginUiTranslationBundle({ projection, pluginId: props.translationPluginId });
-  return <PresentationScope {...props} pluginTranslations={pluginTranslations} />;
-}
-
-function PresentationScope(props: CorePluginUiPresentationScopeProps & Readonly<{ pluginTranslations: Readonly<Record<string, string>> }>) {
+}>) {
   const { theme } = useUnistyles();
   const surface = usePluginSurfaceEnvironment(Platform.OS);
-  const { pluginTranslations } = props;
-  // Framework words come last, so a plugin's own key can't replace a fixed host action.
-  const translations = React.useMemo(() => ({ ...pluginTranslations, ...resolvePluginUiFrameworkTranslations() }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the framework words follow the surface's locale.
-    [pluginTranslations, surface.locale]);
+  const { translationNamespace } = props;
+  const translations = React.useMemo(() => {
+    const framework = resolvePluginUiFrameworkTranslations();
+    if (!translationNamespace) return framework;
+    const language = resolveSupportedLanguageFromTag(surface.locale) ?? DEFAULT_LANGUAGE;
+    const prefix = `${translationNamespace}.`;
+    const localized: Record<string, string> = {};
+    for (const [key, value] of Object.entries(readLocaleBundle(language)?.plugins ?? {})) {
+      if (key.startsWith(prefix) && typeof value === 'string') localized[key] = value;
+    }
+    return { ...localized, ...framework };
+  }, [surface.locale, translationNamespace]);
   const environment = React.useMemo(
     () => projectHappierUiEnvironment({ ...surface, translations }),
     [surface, translations],
