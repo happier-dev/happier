@@ -827,9 +827,14 @@ The projection retains its existing retry and ordering behavior.
 interrupting the agent. The server claims it as `send` when the foreground is
 ready and `steer` while a turn is active. An idle live runner accepts it through
 its ordinary prompt path. If active steering is unavailable before provider
-effect, the runner retains the same prompt and identity in its existing queue
-for the next safe input slot. **Send now** retains its separate interrupt-and-send
+effect, the runner refuses the row as `steering_unavailable`: it stays in Pending
+with that reason and can be sent again from there. A turn that ended before the
+hand-over leaves nothing to steer, so the prompt is sent as an ordinary one. **Send now** retains its separate interrupt-and-send
 behavior.
+
+An execution Run refuses **Steer now** the same way. Every `pending-changed` publication for a Run's row (enqueue, claim, admission,
+acceptance, block) names that Run in `recipient`, because the client reads the
+Run's queue again only for a publication that names it.
 
 The server's existing requested action accompanies the claimed provider action
 through the runner queue. This preserves the distinction from automatic

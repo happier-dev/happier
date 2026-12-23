@@ -4,7 +4,7 @@ import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '../../../../../cli/src/api/apiMachine';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { registerMachineOperationCapabilitiesHandler } from '@/app/api/socket/machineOperationCapabilities';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -9928,37 +9928,47 @@ describe("pendingMessageService (shared sessions)", () => {
         sessionUpdateHandler(owner.id, socket as unknown as Parameters<typeof sessionUpdateHandler>[1], {
             connectionType: "session-scoped", socket, userId: owner.id, sessionId: session.id,
         } as unknown as Parameters<typeof sessionUpdateHandler>[2], { presence: publisher.presence, binding });
-        const claim = { v: 2, sessionId: session.id, recipient: { kind: "execution_run", runId: "run-a" }, sidechainId: "sidechain-a", foregroundState: "ready", deliveryTiming: "after_runtime_idle" };
-        let response: unknown;
-        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2)({ ...claim, authorAccountId: owner.id }, (value: unknown) => { response = value; });
-        expect(response).toMatchObject({ v: 2, ok: false, error: "invalid-params" });
-        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2)(claim, (value: unknown) => { response = value; });
-        expect(response).toMatchObject({ v: 2, ok: true, didMaterialize: true, recipient: claim.recipient, sidechainId: "sidechain-a", authorAccountId: collaborator.id, pendingCount: 1, message: { localId: "target-http" } });
-        expect(protocol.SessionPendingExecutionRunMaterializeNextResponseV2Schema.safeParse(response).success).toBe(true);
-        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 0 });
-        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2)(claim, (value: unknown) => { response = value; });
-        expect(response).toMatchObject({ ok: true, didMaterialize: true, message: { localId: "target-http" } });
-        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
         const { eventRouter } = await import("@/app/events/eventRouter");
         const subscriberSocket = createFakeSocket({
             data: { authAuthority: "present_user", clientType: "user-scoped", userId: collaborator.id },
         });
         const subscriber = { connectionType: "user-scoped", socket: subscriberSocket, userId: collaborator.id } as unknown as Parameters<typeof eventRouter.addConnection>[1];
         eventRouter.addConnection(collaborator.id, subscriber);
+        onTestFinished(() => eventRouter.removeConnection(collaborator.id, subscriber));
+        /** The queues the App was told changed since the last look: a Run's row is only read again when Home names that Run. */
+        const readChangedQueues = () => vi.mocked(subscriberSocket.emit).mock.calls.splice(0)
+            .flatMap(([, update]) => update?.body?.t === "pending-changed" ? [update.body.recipient ?? "main"] : []);
+        const claim = { v: 2, sessionId: session.id, recipient: { kind: "execution_run", runId: "run-a" }, sidechainId: "sidechain-a", foregroundState: "ready", deliveryTiming: "after_runtime_idle" };
+        let response: unknown;
+        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2)({ ...claim, authorAccountId: owner.id }, (value: unknown) => { response = value; });
+        expect(response).toMatchObject({ v: 2, ok: false, error: "invalid-params" });
+        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2)(claim, (value: unknown) => { response = value; });
+        expect(response).toMatchObject({ v: 2, ok: true, didMaterialize: true, recipient: claim.recipient, sidechainId: "sidechain-a", authorAccountId: collaborator.id, pendingCount: 1, message: { localId: "target-http" } });
+        expect(readChangedQueues()).toEqual([claim.recipient]);
+        expect(protocol.SessionPendingExecutionRunMaterializeNextResponseV2Schema.safeParse(response).success).toBe(true);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 0 });
+        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2)(claim, (value: unknown) => { response = value; });
+        expect(response).toMatchObject({ ok: true, didMaterialize: true, message: { localId: "target-http" } });
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+        readChangedQueues();
+        await getSocketHandler(socket, protocol.SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1)({ v: 1, sessionId: session.id, localId: "target-http",
+            decision: { kind: "admit", finalContent: { t: "encrypted", c: "admitted-target-http" }, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } } },
+        (value: unknown) => { response = value; });
+        expect(response).toEqual({ v: 1, result: { status: "accepted", localId: "target-http" } });
+        expect(readChangedQueues()).toEqual([claim.recipient]);
         const acceptedDelivery = { t: "encrypted", c: "sealed-target-acceptance" } as const;
-        try {
-            await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2)({ v: 2, sessionId: session.id, localId: "target-http", recipient: claim.recipient, sidechainId: "sidechain-a", acceptedDelivery }, (value: unknown) => { response = value; });
-            expect.soft(subscriberSocket.emit).toHaveBeenCalledWith("update", expect.objectContaining({ body: expect.objectContaining({ t: "new-message", message: expect.objectContaining({ sidechainId: "sidechain-a", localId: "target-http" }) }) }));
-        } finally {
-            eventRouter.removeConnection(collaborator.id, subscriber);
-        }
+        await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2)({ v: 2, sessionId: session.id, localId: "target-http", recipient: claim.recipient, sidechainId: "sidechain-a", acceptedDelivery }, (value: unknown) => { response = value; });
+        expect.soft(subscriberSocket.emit).toHaveBeenCalledWith("update", expect.objectContaining({ body: expect.objectContaining({ t: "new-message", message: expect.objectContaining({ sidechainId: "sidechain-a", localId: "target-http" }) }) }));
+        expect(readChangedQueues()).toEqual([claim.recipient]);
         expect(response).toMatchObject({ v: 2, recipient: claim.recipient, sidechainId: "sidechain-a", result: { ok: true, didResolve: true } });
         expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "target-http" } } })).toMatchObject({ sidechainId: "sidechain-a", authorAccountId: collaborator.id,
             deliveryResolution: { v: 1, kind: "provider_accepted", content: acceptedDelivery },
         });
         await route("POST").invoke({ userId: collaborator.id, params, body: { ...body, localId: "target-unavailable" } });
+        expect(readChangedQueues()).toEqual([claim.recipient]);
         await getSocketHandler(socket, protocol.SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2)({ v: 2, sessionId: session.id, recipient: claim.recipient, localId: "target-unavailable", reason: "session_input_target_unavailable" }, (value: unknown) => { response = value; });
         expect(response).toMatchObject({ v: 2, recipient: claim.recipient, localId: "target-unavailable", result: { ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1 } });
+        expect(readChangedQueues()).toEqual([claim.recipient]);
         expect(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "target-unavailable" } } })).toMatchObject({ targetExecutionRunId: "run-a", deliveryState: "blocked", providerAction: null });
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 0, pendingBlockedCount: 0 });
 

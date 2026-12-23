@@ -15099,7 +15099,7 @@ describe('runHostSessionRuntime', () => {
     });
   });
 
-  it('queues unavailable nonconditional steer and settles conditional steer exactly once without queue fallback', async () => {
+  it('refuses unavailable "Steer now" and settles conditional steer exactly once without queue fallback', async () => {
     const harness = createHarness();
     let userMessageHandler: ((message: unknown) => boolean | void) | null = null;
     let providerRejectedHandler: ((info: Readonly<{
@@ -15148,11 +15148,11 @@ describe('runHostSessionRuntime', () => {
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      expect(params.messageQueue.size()).toBe(1);
-      expect(observeProviderInputSettlement).not.toHaveBeenCalled();
-      expect(await params.messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
-        message: { text: 'exact steer only', localId: 'local-exact-steer-unavailable' },
-      });
+      expect(params.messageQueue.size()).toBe(0);
+      expect(observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        kind: 'rejected_before_effect', localId: 'local-exact-steer-unavailable', reason: 'steering_unavailable',
+      }));
+      observeProviderInputSettlement.mockClear();
 
       userMessageHandler?.({
         role: 'user',

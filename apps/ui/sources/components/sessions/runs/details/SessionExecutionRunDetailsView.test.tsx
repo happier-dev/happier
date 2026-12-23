@@ -42,6 +42,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createScmRunActionHttpBoundary } from '@/dev/testkit/harness/scmActionTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHostActionDiscoveryDefinition } from '@happier-dev/protocol/actions/actionCatalog';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -187,11 +188,15 @@ let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeo
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
 let loseRunSendReply: boolean;
 let waitReply: (() => Promise<unknown>) | undefined;
+let pendingVersion = 1;
+/** Holds the App's next read of the Run's queue: Home has answered, the answer is still on its way. */
+let delayedPendingRead: Readonly<Record<'asked' | 'answer', ReturnType<typeof createDeferred<void>>>> | undefined;
 let sidechainHistory: ReturnType<typeof SessionMessagesPageV1Schema.parse> | undefined;
 const pendingRows: Array<Readonly<{
     localId: string; recipient: { kind: 'execution_run'; runId: string }; messageRole: 'user';
     content: ReturnType<typeof SessionStoredMessageContentSchema.parse>;
-    status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' }>;
+    requestedAction?: PendingRequestedActionV1;
+    status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' | 'steering_unavailable' }>;
     position: number; createdAt: number; updatedAt: number;
 }>> = [];
 const mutationMethods = [SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
@@ -367,6 +372,8 @@ beforeEach(async ({ task }) => {
     pendingActionApproval = undefined;
     sidechainHistory = undefined;
     pendingRows.length = 0;
+    pendingVersion = 1;
+    delayedPendingRead = undefined;
     runState = createRun();
     getReply = async () => wireResult();
     stopReply = async () => ({ ok: true });
@@ -452,7 +459,7 @@ beforeEach(async ({ task }) => {
                 if (request.path.includes('/messages') && initialHistoryResponse) return initialHistoryResponse;
                 return Response.json(request.path.endsWith('/pending')
                     ? { pending: request.path.includes('/execution-runs/run_1/') ? pendingRows : [],
-                        discarded: [], pendingVersion: 1, pendingCount: pendingRows.length }
+                        discarded: [], pendingVersion, pendingCount: pendingRows.length }
                     : SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false, nextBeforeSeq: null }));
             }
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
@@ -501,7 +508,13 @@ beforeEach(async ({ task }) => {
                     kind: 'approval_request_created', artifactId: pendingActionApproval.artifactId, actionId: 'execution.run.send',
                 } } });
             }
-            return response ?? sessionReads.handle(request);
+            const read = request.path.endsWith('/execution-runs/run_1/pending') ? delayedPendingRead : undefined;
+            if (!read) return response ?? sessionReads.handle(request);
+            delayedPendingRead = undefined;
+            const answer = await sessionReads.handle(request);
+            read.asked.resolve();
+            await read.answer.promise;
+            return answer;
         },
     });
     const { resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
@@ -1557,6 +1570,38 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).toContain('sessionWork.notify.runFinished');
         expect(screen.findByType(PendingMessagesTranscriptBlock).props.pendingMessages)
             .toEqual([expect.objectContaining({ localId: 'refused-1', text: 'Keep it short' })]);
+    });
+
+    it('keeps a "Steer now" message in view when the Run cannot take it', async () => {
+        runState = liveRun({ intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
+        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
+        observeMachinePresenceForTest({ serverId, accountId: 'account-1' }, ['m1']);
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
+        getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
+        await selectRunDelivery('steer_now');
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Also check the links' }));
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+        const recipient = { kind: 'execution_run' as const, runId: 'run_1' };
+        expect(sentMessages[0]).toMatchObject({ message: 'Also check the links', recipient, requestedAction: { v: 1, kind: 'steer_now' } });
+
+        // Home hands it to the Run at once and the Run can't take it: each step is told before the App has read the one before.
+        const row = { localId: 'steer-1', recipient, messageRole: 'user' as const, requestedAction: { v: 1 as const, kind: 'steer_now' as const },
+            content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
+                role: 'user', content: { type: 'text', text: 'Also check the links' }, meta: {},
+            } }), status: 'queued' as const, position: 0, createdAt: 1, updatedAt: 1 };
+        const accountSocket = boundary.accountSockets.find(socket => socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected())!;
+        const tellChanged = () => accountSocket.trigger('update', { id: `pending-${++pendingVersion}`, seq: pendingVersion, createdAt: pendingVersion,
+            body: { t: 'pending-changed', sid: 's1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion, recipient } });
+        const read = { asked: createDeferred<void>(), answer: createDeferred<void>() };
+        delayedPendingRead = read;
+        pendingRows.push(row);
+        await act(async () => { tellChanged(); await read.asked.promise; });
+        pendingRows.splice(0, 1, { ...row, deliveryStatus: { status: 'blocked', reason: 'steering_unavailable' } });
+        await act(async () => { tellChanged(); tellChanged(); read.answer.resolve(); });
+        await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.pendingMessages).toEqual([
+            expect.objectContaining({ text: 'Also check the links', pendingDeliveryStatus: 'blocked' })]));
     });
 
     it('hydrates both retained Run turns from the canonical sidechain on a cold open', async () => {

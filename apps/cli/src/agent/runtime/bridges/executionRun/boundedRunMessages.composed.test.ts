@@ -108,9 +108,9 @@ it('handles waiting messages in order after the current turn, before the task co
     });
 });
 
-it('gives an added message to the working Agent', { timeout: 90_000 }, async () => {
+it.each(['steer_if_active', 'steer_now'] as const)('gives an added message to the working Agent (%s)', { timeout: 90_000 }, async action => {
     await withHandedOffTask({ steer: true }, async task => {
-        await task.send('also check the links', 'steer_if_active');
+        await task.send('also check the links', action);
         await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
         expect(task.native.inputs[1]).toMatchObject({ inputIds: ['also check the links'], delivery: { kind: 'steer' } });
         await task.accepted('also check the links');
@@ -132,6 +132,18 @@ it('lets an added message wait when the Agent cannot take it while working', { t
         task.native.complete(answer('Links checked.'));
         await task.waitForEnd();
         expect(task.readRun()).toMatchObject({ status: 'succeeded' });
+    });
+});
+
+it('refuses "Steer now" with its reason when the Agent cannot take it while working', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({}, async task => {
+        await task.send('also check the links', 'steer_now');
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
+            deliveryStatus: { status: 'blocked', reason: 'steering_unavailable' } }]), { timeout: 10_000 });
+        task.native.complete(answer('First draft.'));
+        await task.waitForEnd();
+        expect(task.readRun()).toMatchObject({ status: 'succeeded' });
+        expect(task.native.inputs).toHaveLength(1);
     });
 });
 

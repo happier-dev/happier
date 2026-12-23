@@ -11346,6 +11346,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             manualUserHandled: 'Отмечено как обработанное',
             attemptExpiredBeforeWrite: 'Попытка доставки истекла до записи',
             providerRejectedBeforeAcceptance: 'Провайдер отклонил сообщение',
+            steeringUnavailable: 'Не отправлено: агент не может принять его в текущем ходе',
             payloadTooLarge: 'Сообщение слишком большое',
             deliveryOutcomeUncertain: 'Это сообщение, возможно, уже дошло до агента — проверьте перед повторной отправкой',
             initialCloudDeliveryUncertain: "Первый диалог может ещё продолжаться. Проверьте сайт агента, прежде чем отправлять новое сообщение: оно может начать второй диалог.",

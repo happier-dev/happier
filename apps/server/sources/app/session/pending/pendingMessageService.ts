@@ -2270,6 +2270,8 @@ export type SettlePendingInputAdmissionResult =
     | Readonly<{
         ok: true;
         result: SessionInputAdmissionResultV1;
+        /** The Run whose queue held the input; absent for the Session's own queue. */
+        executionRunId?: string;
         pendingVersion: number;
         pendingCount: number;
         pendingBlockedCount: number;
@@ -2860,8 +2862,9 @@ export async function settlePendingInputAdmission(params: Readonly<{
     const localId = readPendingLocalId(params.localId) ?? "";
     if (!actorUserId || !sessionId || !localId) return { ok: false, error: "invalid-params" };
 
+    const target: { executionRunId?: string | null } = {};
     try {
-        return await inTx(async (tx) => pendingPublicationResult<SettlePendingInputAdmissionResult>(async () => {
+        const settled = await inTx(async (tx) => pendingPublicationResult<SettlePendingInputAdmissionResult>(async () => {
             // Custody-only recovery has no caller-authored request/validation.
             // Fence the actual retained original's publication audience before
             // any Account/Session write, just as ordinary admission does. The
@@ -2904,6 +2907,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     ...SETTLEMENT_ORIGINAL_PROJECTION,
                 },
             });
+            target.executionRunId = existing?.targetExecutionRunId;
             if (!existing) {
                 const committed = await tx.sessionMessage.findUnique({
                     where: { sessionId_localId: { sessionId, localId } },
@@ -3321,6 +3325,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 ...(readyProjection ? { readyProjection } : {}),
             } as const;
         }));
+        return settled.ok && target.executionRunId ? { ...settled, executionRunId: target.executionRunId } : settled;
     } catch {
         return { ok: false, error: "internal" };
     }

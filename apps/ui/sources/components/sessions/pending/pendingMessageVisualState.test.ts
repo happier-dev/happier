@@ -375,6 +375,14 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('says why a refused "Steer now" was not sent', () => {
+        const { deliveryBlockedPresentation } = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'steering_unavailable',
+        }));
+        expect(deliveryBlockedPresentation).toEqual({ isUnknown: false,
+            labelKey: 'session.pendingMessages.deliveryBlockedReasons.steeringUnavailable' });
+    });
+
     it('shows the provider authentication refusal on the exact blocked input', () => {
         const state = getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'blocked',

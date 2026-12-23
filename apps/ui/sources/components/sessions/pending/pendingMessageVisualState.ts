@@ -275,7 +275,7 @@ const blockedReasonLabelKeys = {
     manual_user_handled: 'session.pendingMessages.deliveryBlockedReasons.manualUserHandled',
     attempt_expired_before_write: 'session.pendingMessages.deliveryBlockedReasons.attemptExpiredBeforeWrite',
     provider_rejected_before_acceptance: 'session.pendingMessages.deliveryBlockedReasons.providerRejectedBeforeAcceptance',
-    steering_unavailable: 'session.pendingMessages.deliveryBlockedReasons.unknown',
+    steering_unavailable: 'session.pendingMessages.deliveryBlockedReasons.steeringUnavailable',
     conditional_steer_unavailable: 'session.pendingMessages.deliveryBlockedReasons.unknown',
     unsupported_action: 'session.pendingMessages.deliveryBlockedReasons.unknown',
     payload_too_large: 'session.pendingMessages.deliveryBlockedReasons.payloadTooLarge',

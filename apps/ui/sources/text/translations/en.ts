@@ -11621,6 +11621,7 @@ const enSession = {
       manualUserHandled: 'Marked handled',
       attemptExpiredBeforeWrite: 'Delivery attempt expired before writing',
       providerRejectedBeforeAcceptance: 'Provider rejected the message',
+      steeringUnavailable: 'Not sent: the agent can’t take it into this turn',
       payloadTooLarge: 'Message is too large',
       deliveryOutcomeUncertain:
         'This may already have reached the agent — check before resending',

@@ -561,16 +561,16 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
           reason: exactSteerRejectionReason,
         });
-        if (exactSteerRejectionReason === 'conditional_steer_unavailable') {
-          releaseHandledUserPromptIdentity(localId, userMessageSeq);
-        }
+        // The Agent never got it, so Home's next hand-over of the same message is not a repeat.
+        releaseHandledUserPromptIdentity(localId, userMessageSeq);
       } catch {
         // Evidence publication must not crash the session input consumer.
       }
     };
 
     const queueUnavailableSteer = (): void => {
-      if (isExactClaimedSteer && exactSteerRejectionReason === 'conditional_steer_unavailable') {
+      // "Steer now" is refused where the person sees it; once the turn has ended there is nothing left to steer, and it is sent.
+      if (isExactClaimedSteer && (exactSteerRejectionReason === 'conditional_steer_unavailable' || opts.inFlightSteer?.isTurnInFlight())) {
         rejectExactSteerBeforeProvider();
       } else {
         try {
@@ -600,7 +600,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // - and the message either does NOT alter permission mode, or the backend exposes the
     //   `applyConfigDeltaInFlight` capability (lane Q) so it can own the mode change mid-turn.
     //   Without the capability, ambient mode changes keep the queue path (handled by the main
-    //   loop). Explicit non-interrupting input also uses that queue when steering is unavailable.
+    //   loop).
     const steer = opts.inFlightSteer;
     const canSteerCurrentProviderTurn = Boolean(
       steer &&

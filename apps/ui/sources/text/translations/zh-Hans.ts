@@ -10487,6 +10487,7 @@ export const zhHans: TranslationStructure = {
           manualUserHandled: '已标记为已处理',
           attemptExpiredBeforeWrite: '递送尝试在写入前已过期',
           providerRejectedBeforeAcceptance: '提供方已拒绝该消息',
+          steeringUnavailable: '未发送：代理无法在当前轮次接收这条消息',
           payloadTooLarge: '消息过大',
           deliveryOutcomeUncertain: '这条消息可能已经送达代理，请先确认再重新发送',
           initialCloudDeliveryUncertain: "第一个对话可能仍在进行。发送新消息前，请先查看代理自己的站点，因为新消息可能会开启第二个对话。",

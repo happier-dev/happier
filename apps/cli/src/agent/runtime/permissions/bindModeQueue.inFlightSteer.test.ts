@@ -254,11 +254,10 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
   });
 
   it.each([
-    ['the provider is idle', { isTurnInFlight: () => false }],
     ['steer capability is unavailable', { supportsInFlightSteer: () => false }],
     ['the active turn is no longer steerable', { canSteerPrompt: () => false }],
     ['provider input is not admitted', { isProviderInputAdmitted: () => false }],
-  ] as const)('queues a non-interrupting explicit steer when %s', async (_label, override) => {
+  ] as const)('refuses "Steer now" with its reason when %s, and takes the message when the person sends it again', async (_label, override) => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue } = createQueue();
     const steerText = vi.fn(async () => {});
@@ -292,11 +291,55 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
 
     expect(steerText).not.toHaveBeenCalled();
-    expect(queue.size()).toBe(1);
-    const next = await queue.waitForMessagesAndGetAsString();
-    expect(next?.message).toMatchObject({
+    expect(queue.size()).toBe(0);
+    expect(rejectPromptBeforeProvider).toHaveBeenCalledExactlyOnceWith({
+      localIds: ['exact-steer-unavailable'],
+      userMessageSeq: 71,
+      userMessageSeqs: [71],
+      reason: 'steering_unavailable',
+    });
+
+    // The person sends the refused message once more from its row: it reaches the Agent.
+    emitUserMessage({
+      content: { text: 'exact steer only' },
+      localId: 'exact-steer-unavailable',
+      meta: {},
+      pendingProviderAction: 'send',
+      pendingRequestedAction: { v: 1, kind: 'send_now' },
+    });
+    expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({
       text: 'exact steer only', localId: 'exact-steer-unavailable', userMessageSeq: 71,
     });
+  });
+
+  it('sends a "Steer now" message whose turn ended before it arrived', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const rejectPromptBeforeProvider = vi.fn();
+
+    registerPermissionModeMessageQueueBinding({
+      session,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => false,
+        supportsInFlightSteer: () => true,
+        steerText: vi.fn(async () => {}),
+        rejectPromptBeforeProvider,
+        registerProviderAcceptedEffect: () => undefined,
+      },
+    } as any);
+
+    emitUserMessage({
+      content: { text: 'too late to steer' },
+      localId: 'steer-after-turn',
+      meta: {},
+      pendingProviderAction: 'steer',
+      pendingRequestedAction: { v: 1, kind: 'steer_now' },
+    });
+
+    expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({ text: 'too late to steer', localId: 'steer-after-turn' });
     expect(rejectPromptBeforeProvider).not.toHaveBeenCalled();
   });
 
@@ -471,6 +514,14 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
 
     expect(steerText).not.toHaveBeenCalled();
+    if (pendingProviderAction) {
+      // The person reads on the row that it was not sent.
+      expect(queue.size()).toBe(0);
+      expect(rejectPromptBeforeProvider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        localIds: [`admission-race-${label}`], reason: 'steering_unavailable',
+      }));
+      return;
+    }
     expect(queue.size()).toBe(1);
     expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({
       text: 'admission changed before dispatch', localId: `admission-race-${label}`,

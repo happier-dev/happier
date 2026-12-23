@@ -90,7 +90,7 @@ The app uses your Session composer preference when the run is busy. Use the **De
 
 - **Add to turn** adds your message to the active turn when the Run supports steering. Otherwise, your message waits for the turn to finish. A background Run can have different steering capabilities from an interactive Session with the same agent.
 - **Wait for turn** waits for the active turn to finish before sending.
-- **Steer now** asks the agent to accept your message into the active turn immediately. If the agent cannot steer, the Run reports that and leaves your message unsent.
+- **Steer now** asks the agent to accept your message into the active turn immediately. If the agent cannot steer, your message stays on the run's page marked as not sent, with the reason. A detached run keeps your text in the box instead.
 - **Stop and send** stops the active turn and sends your message as a new turn.
 
 A handed-off task takes messages for as long as it works. Waiting messages are handled one after another before the run counts as finished, and the result comes from the last turn. A review, and any task that requires a fixed result, keeps its one answer and shows no message box. If a run finishes before it could take your message, the message stays on the run's page marked as not delivered, and text you had not sent stays in the box.

@@ -18,9 +18,10 @@ export async function emitPublicationSafePendingChanged(params: Readonly<{
 export async function publishPendingMaterializationState(params: Readonly<{
     actorUserId: string;
     sessionId: string;
+    executionRunId?: string;
     result: Extract<MaterializeNextPendingMessageResult, { ok: true }>;
 }>): Promise<void> {
-    const { actorUserId, sessionId, result } = params;
+    const { actorUserId, sessionId, executionRunId, result } = params;
     const state = result.sessionPendingStateForPublication ?? result;
     await emitPublicationSafePendingChanged({
         data: {
@@ -29,6 +30,7 @@ export async function publishPendingMaterializationState(params: Readonly<{
             pendingBlockedCount: state.pendingBlockedCount,
             pendingVersion: state.pendingVersion,
             changedByAccountId: actorUserId,
+            ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
             ...(result.didMaterialize ? { meaningfulActivityAt: result.meaningfulActivityAt } : {}),
         },
         recipientCursors: result.recipientCursorsPending ?? [],
@@ -42,9 +44,10 @@ export async function publishPendingMaterializationState(params: Readonly<{
 export async function publishAcceptedPendingSettlement(params: Readonly<{
     actorUserId: string;
     sessionId: string;
+    executionRunId?: string;
     result: ResolveAcceptedPendingDeliveryResult;
 }>): Promise<void> {
-    const { result } = params;
+    const { result, executionRunId } = params;
     if (!result.ok) {
         if (result.error !== "transcript-conflict" || result.pendingStateChanged !== true) return;
         const recipientCursors = result.recipientCursors ?? [];
@@ -55,6 +58,7 @@ export async function publishAcceptedPendingSettlement(params: Readonly<{
                 ...(typeof result.pendingBlockedCount === "number" ? { pendingBlockedCount: result.pendingBlockedCount } : {}),
                 pendingVersion: result.pendingVersion ?? 0,
                 changedByAccountId: params.actorUserId,
+                ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
             },
             recipientCursors,
         });
@@ -98,6 +102,7 @@ export async function publishAcceptedPendingSettlement(params: Readonly<{
             pendingBlockedCount: result.pendingBlockedCount,
             pendingVersion: result.pendingVersion,
             changedByAccountId: params.actorUserId,
+            ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
         },
         recipientCursors: recipientCursorsPending,
     });
@@ -144,6 +149,7 @@ export async function publishPendingInputAdmissionSettlement(params: Readonly<{
             pendingBlockedCount: result.pendingBlockedCount,
             pendingVersion: result.pendingVersion,
             changedByAccountId: params.actorUserId,
+            ...(result.executionRunId ? { recipient: { kind: "execution_run" as const, runId: result.executionRunId } } : {}),
         },
         recipientCursors: result.recipientCursorsPending,
     });

@@ -11111,6 +11111,7 @@ localTailscale: {
           manualUserHandled: '処理済みとしてマーク',
           attemptExpiredBeforeWrite: '書き込み前に配信試行が期限切れになりました',
           providerRejectedBeforeAcceptance: 'プロバイダーがメッセージを拒否しました',
+          steeringUnavailable: '未送信：エージェントは実行中のターンでこのメッセージを受け取れません',
           payloadTooLarge: 'メッセージが大きすぎます',
           deliveryOutcomeUncertain: 'このメッセージはすでにエージェントに届いている可能性があります。再送する前に確認してください',
           initialCloudDeliveryUncertain: "最初の会話はまだ進行中かもしれません。新しいメッセージを送ると別の会話が始まる可能性があるため、送信前にエージェントの公式サイトを確認してください。",

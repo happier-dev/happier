@@ -1667,7 +1667,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 ),
                 isTurnInFlight: () => {
                     try {
-                        return publications.readActiveInputBinding()?.isTurnInFlight() ?? isRuntimeSteerAvailable();
+                        return publications.readActiveInputBinding()?.isTurnInFlight() ?? (invariant.read().activeTurnId ?? readPendingNewTurnId()) !== null;
                     } catch {
                         return false;
                     }

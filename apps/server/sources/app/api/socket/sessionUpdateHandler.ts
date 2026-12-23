@@ -72,8 +72,8 @@ import {
     settlePendingInputAdmission,
 } from "@/app/session/pending/pendingMessageService";
 import {
-    emitPublicationSafePendingChanged,
     publishAcceptedPendingSettlement,
+    publishBlockedPendingDelivery,
     publishPendingInputAdmissionSettlement,
     publishPendingMaterializationState,
 } from '@/app/session/pending/publishPendingSettlement';
@@ -2239,11 +2239,7 @@ export function sessionUpdateHandler(
                 if (!result) { respond({ ok: false, error: "forbidden" }); return; }
                 if (!result.ok) { respond({ ok: false, error: result.error }); return; }
                 try {
-                    await emitPublicationSafePendingChanged({
-                        data: { sessionId, changedByAccountId: userId, ...toPendingSocketState(result) },
-                        recipientCursors: result.recipientCursors,
-                    });
-                    scheduleTrackedSessionBadgeRefresh({ sessionId, badgeAttentionChanged: result.badgeAttentionChanged });
+                    await publishBlockedPendingDelivery({ actorUserId: userId, sessionId, executionRunId: recipient.runId, result });
                 } catch (error) {
                     logError({ module: "websocket", event: SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, err: error }, "Target pending block committed but publication failed");
                 }
@@ -2303,7 +2299,8 @@ export function sessionUpdateHandler(
                         return;
                     }
                     try {
-                        await publishAcceptedPendingSettlement({ actorUserId: userId, sessionId, result });
+                        await publishAcceptedPendingSettlement({ actorUserId: userId, sessionId, result,
+                            ...("recipient" in parsed.data ? { executionRunId: parsed.data.recipient.runId } : {}) });
                     } catch (error) {
                         log(
                             { module: "accepted-pending-settlement", level: "warn", sessionId, localId },
@@ -2441,6 +2438,7 @@ export function sessionUpdateHandler(
                         });
                         return;
                     }
+                    const executionRunId = targetRequest?.success ? targetRequest.data.recipient.runId : undefined;
                     const { custodyDeliveryStatuses } = result;
                     const custody = custodyDeliveryStatuses ? { custodyDeliveryStatuses } : {};
 
@@ -2458,7 +2456,7 @@ export function sessionUpdateHandler(
                         respond(response);
                         if (result.pendingStateChanged) {
                             await publishSessionAfterCommit(sid, "Pending materialization", () =>
-                                publishPendingMaterializationState({ actorUserId: userId, sessionId: sid, result }));
+                                publishPendingMaterializationState({ actorUserId: userId, sessionId: sid, executionRunId, result }));
                         }
                         return;
                     }
@@ -2505,7 +2503,7 @@ export function sessionUpdateHandler(
                         });
                     }
 
-                    await publishPendingMaterializationState({ actorUserId: userId, sessionId: sid, result });
+                    await publishPendingMaterializationState({ actorUserId: userId, sessionId: sid, executionRunId, result });
                     });
                 } catch (error) {
                     if (
