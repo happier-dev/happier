@@ -57,8 +57,9 @@ export function classifyTransferFailure(failure: Readonly<{ errorCode?: string |
     if (code === undefined) return 'other';
     if (code === 'attachment_source_unavailable') return 'sourceUnavailable';
     if (code === 'attachment_session_unavailable') return 'sessionUnavailable';
-    if (code === 'machine_carrier_unavailable') return 'carrierUnavailable';
-    if (code === 'machine_carrier_transport_failed') return 'carrierInterrupted';
+    if (code === 'machine_carrier_unavailable' || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return 'carrierUnavailable';
+    // The Home connection broke while the request was out.
+    if (code === 'machine_carrier_transport_failed' || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return 'carrierInterrupted';
     if (REACHABILITY_CODES.has(code)) return 'unreachable';
     if ((isActionApprovalDeclinedErrorCode(code) || code === 'approval_stale')) return 'declined';
     if (ACCESS_REFUSED_CODES.has(code)) return 'accessRefused';

@@ -97,6 +97,18 @@ describe('uploadAttachmentDraftsToSession', () => {
         expect(applyDraftPatch).toHaveBeenLastCalledWith('image', { status: 'error', error: humanReason, errorCode: 'EADDRINUSE' });
     });
 
+    it.each([
+        ['RPC_OUTCOME_UNKNOWN', 'carrierInterrupted'], ['RPC_TRANSPORT_UNAVAILABLE', 'carrierUnavailable'],
+    ] as const)('names a lost connection (%s) as that, never as a refusal by the Machine', async (errorCode, reason) => {
+        sessionAttachmentsUploadFileSpy.mockResolvedValue({ success: false, error: 'socket has been disconnected', errorCode });
+        const failure = await uploadAttachmentDraftsToSession({ sessionId: 's1', messageLocalId: 'm1',
+            drafts: [{ id: 'note', status: 'pending', source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array([1]) } }],
+            config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none',
+                vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch: () => {},
+        }).catch((error: unknown) => error);
+        expect(failure).toMatchObject({ message: describeUploadFailure(reason, t('common.machine')), rpcErrorCode: errorCode });
+    });
+
     it('retains the issued attachment handle in message metadata and on uploaded-draft retry', async () => {
         const { uploadAttachmentDraftsToSession, buildSessionAttachmentIngressMeta } = await import('./uploadAttachmentDraftsToSession');
         const { RawIngressStructuredInputV1Schema } = await import('@happier-dev/protocol/runtime/input/structuredInputV1');
