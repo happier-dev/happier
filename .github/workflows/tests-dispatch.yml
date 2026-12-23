@@ -128,6 +128,8 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/tests.yml
     with:
+      # Each manual run is asked for on its own, so it must not wait for an earlier one to finish.
+      artifact_namespace: ${{ format('manual-{0}', github.run_id) }}
       select_jobs_explicitly: true
       run_ui_e2e: ${{ needs.resolve.outputs.run_ui_e2e == 'true' }}
       ui_e2e_specs: ${{ needs.resolve.outputs.ui_e2e_specs }}

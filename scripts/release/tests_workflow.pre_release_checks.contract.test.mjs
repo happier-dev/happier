@@ -199,3 +199,13 @@ test('a newer push replaces an approved contributor run, while a push rerun keep
   const pullRequest = { event_name: 'pull_request', ref: 'refs/pull/7/merge' };
   assert.equal(group({ ...pullRequest, run_attempt: '2', run_id: '30' }), group({ ...pullRequest, run_attempt: '1', run_id: '31' }));
 });
+
+test('manual test runs do not wait for each other', () => {
+  const dispatch = YAML.parse(readFileSync(new URL('../../.github/workflows/tests-dispatch.yml', import.meta.url), 'utf8'));
+  const group = (run_id) => {
+    const github = { workflow: 'Tests (manual)', event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3', run_attempt: '1', run_id };
+    const artifact_namespace = evaluate(dispatch.jobs.tests.with.artifact_namespace, {}, {}, github);
+    return workflow.concurrency.group.replace(/\$\{\{.*?\}\}/g, (expression) => evaluate(expression, { artifact_namespace }, {}, github));
+  };
+  assert.notEqual(group('40'), group('41'));
+});
