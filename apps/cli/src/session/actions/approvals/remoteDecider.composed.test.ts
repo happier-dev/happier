@@ -64,7 +64,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); transport.mockRes
 const managerSessionId = 'c123456789012345678901234';
 
 describe('signed SDK Design upload approval', () => {
-  it.each(['approve', 'approve PAT', 'approve create', 'approve unsigned', 'approve in the originating App', 'approve without waiter or forwarding port', 'reject', 'reject unsigned', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
+  it.each(['approve', 'approve PAT', 'approve create', 'approve unsigned', 'save unsigned without a daemon', 'approve in the originating App', 'approve without waiter or forwarding port', 'reject', 'reject unsigned', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
     'keeps one reviewed upload with its requesting Account through %s', async decision => {
       await withConfiguredDaemonTestHome({ prefix: 'happier-design-upload-review-' }, async () => {
         const signal = new AbortController();
@@ -74,7 +74,13 @@ describe('signed SDK Design upload approval', () => {
         const privateKey = decodeBase64(installation.privateKey, 'base64url');
         const requester = 'requester';
         // An Agent Session's save reaches the Artifact through an unsigned parent; the installed Account is the requester.
-        const unsigned = decision.endsWith('unsigned');
+        const unsigned = decision.endsWith('unsigned') || decision === 'save unsigned without a daemon';
+        // Only the daemon can receive an Approve for an Agent's save; a Session in its own process has no route for it.
+        const daemonHolds = decision !== 'save unsigned without a daemon';
+        const processRole = configuration as { isDaemonProcess: boolean };
+        const previousRole = processRole.isDaemonProcess;
+        processRole.isDaemonProcess = daemonHolds;
+        onTestFinished(() => { processRole.isDaemonProcess = previousRole; });
         const custodian = decision === 'approve PAT' ? requester : 'machine-owner';
         const patIds = { principalId: 'design-principal', credentialId: '11111111-1111-4111-8111-111111111111' } as const;
         const home = 'srv_design';
@@ -182,6 +188,15 @@ describe('signed SDK Design upload approval', () => {
         }).finally(releaseReader);
         const outcome = invocation.then(result => ({ result }), failure => ({ failure }));
         const first = await Promise.race([waiting.promise.then(() => 'waiting' as const), outcome]);
+        if (decision === 'save unsigned without a daemon') {
+          // No process here can receive the Approve, so the call ends at once with a deferred Ask and writes nothing.
+          expect(first).not.toBe('waiting');
+          // Design's own wrapper turns this created-approval result into design_artifact_approval_required.
+          expect(await outcome).toMatchObject({ result: { kind: 'approval_request_created', actionId: effectActionId } });
+          expect(stored).toMatchObject({ status: 'open', approval: { flow: 'deferred' } });
+          expect((await store.read(artifactId))?.revision).toEqual({ headerVersion: 1, bodyVersion: 1 });
+          return;
+        }
         expect(first).toBe('waiting');
         expect(stored).toMatchObject({ status: 'open', executionOriginV1: {
           accountId: requester, ...(unsigned ? {} : { target }), caller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
@@ -222,7 +237,9 @@ describe('signed SDK Design upload approval', () => {
               if (args.request.status !== 'rejected') throw new Error('Inbox must forward an Approve to the live daemon');
               return await deps.approvalsUpdate(args);
             },
-            approvalsResolveBlockingDecision: deps.approvalsResolveBlockingDecision,
+            // The deciding Inbox has no waiter of its own; only the daemon's coordinator can resume the save.
+            approvalsResolveBlockingDecision: choice === 'approve' ? createBlockingApprovalCoordinator().resolveBlockingDecision
+              : deps.approvalsResolveBlockingDecision,
             approvalRequestApprovedReplay: async ({ artifactId, decision: replayed }) =>
               daemon.execute('approval.request.decide', { artifactId, decision: replayed }, {
                 surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' },

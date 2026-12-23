@@ -21,13 +21,14 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { DESIGN_ACTION_IDS } from '../../../../packages/plugins/design/src/actions/designActionIds';
 import { PLUGIN_MANIFEST } from '../../../../packages/plugins/design/src/manifest';
+import { configuration } from '@/configuration';
 import { createHappierMcpServer } from './createHappierMcpServer';
 
 const tokenFor = (subject: string) => `e30.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`;
 
 // The in-Session Agent's Design save reaches the Artifact upload through an
 // unsigned plugin parent: it has no signed ingress authorization of its own.
-it('keeps an Agent Session Design save with its invocation through Artifact approval', async () => {
+it.each([true, false])('answers an Agent Session Design save through Artifact approval (daemon holds the waiter: %s)', async daemonHolds => {
   const projectRoot = join(import.meta.dirname, '../../../../packages/plugins/design');
   const happyHomeDir = await mkdtemp(join(projectRoot, '.design-upload-session-'));
   const home = fastify();
@@ -98,10 +99,20 @@ it('keeps an Agent Session Design save with its invocation through Artifact appr
   });
   onTestFinished(() => runtime.mcp.close());
 
+  // Set after the runtime is built, as only the Design call asks which process this is. The daemon is the one process that can receive the Approve; a Session running plugins in its own process cannot.
+  const processRole = configuration as { isDaemonProcess: boolean };
+  const previousRole = processRole.isDaemonProcess;
+  processRole.isDaemonProcess = daemonHolds;
+  onTestFinished(() => { processRole.isDaemonProcess = previousRole; });
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>').toString('base64');
   const outcome = runWithServerHttpBaseUrl(homeUrl, () => runtime.executeTool({ toolName: 'action_execute', args: {
     actionId, input: { title: 'Agent upload', images: [{ label: 'Logo', mime: 'image/svg+xml', svgMode: 'keep-original', data: svg }] },
   } })).then(result => ({ result }));
+  if (!daemonHolds) {
+    // Nothing can end a wait here, so the Agent hears the typed refusal at once.
+    expect(await outcome).toMatchObject({ result: { ok: false, errorCode: 'design_artifact_approval_required' } });
+    return;
+  }
   const first = await Promise.race([approvalOpened.promise.then(() => 'approval' as const), outcome]);
   expect(first, JSON.stringify({ created, first })).toBe('approval');
   // The Ask holds the Agent's call. A deferred Ask would end it at once as design_artifact_approval_required.

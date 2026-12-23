@@ -17,6 +17,7 @@ import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { configuration } from '@/configuration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readPressedSessionDestinationV1 } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
@@ -911,14 +912,15 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ? params.seed.finiteOperation : undefined;
         // Approval settlement belongs to the invocation even when its caller
         // does not observe operation progress.
-        // A signed installed Design save keeps its requester and one-use upload
-        // reader on this invocation until its Approval settles.
-        // Any installed Design save keeps its one-use upload reader on this invocation
-        // until its Approval settles; a signed one also keeps its admitted requester.
+        // An installed Design save keeps its one-use upload reader on this invocation until its Approval
+        // settles, where the Approve can reach it: a signed invocation always runs in the daemon that
+        // receives it, an Agent's unsigned one only when this process is that daemon. A Session that
+        // runs plugins in its own process gets the immediate typed refusal instead of a wait nobody can end.
         const designUpload = Boolean(options?.artifactBinaryTransfer?.consume)
             && isDesignWorkArtifactUploadV1(actionId, parsedPluginInput.data);
         const signedDesignUpload = designUpload
             && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
+        const retainsDesignUpload = signedDesignUpload || designUpload && configuration.isDaemonProcess;
         // A Session's own private capture keeps its opened view until the parent consumes it
         // or withdraws, so Approval resumes inside this invocation.
         const browserOpen = actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && executionSurface === 'plugin'
@@ -929,7 +931,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
         const retainsInput = isScmReviewWorkspaceMaterializationActionIdV1(actionId)
             || isPluginRetainedInputActionIdV1(actionId)
-            || designUpload || retainsCapture;
+            || retainsDesignUpload || retainsCapture;
         const invocationRetirement = retainsInput && !retainsCapture ? new AbortController() : null;
         const executionSignal = invocationRetirement ? AbortSignal.any([signal, invocationRetirement.signal]) : signal;
         const invocationExecutor = retainsInput
