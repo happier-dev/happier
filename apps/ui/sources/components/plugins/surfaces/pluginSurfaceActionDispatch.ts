@@ -2698,11 +2698,10 @@ async function executeHostAction(
         && isPluginActionInputRecord(input.input) && isPluginActionInputRecord(input.input.input)
         && input.input.input.mediaSource !== undefined;
     const origin = readActionOriginSurface(input);
-    const reviewedUiMachineList = actionId === MACHINE_LIST_ACTION_ID_V1 && origin === 'ui'
-        && binding.context?.surface === 'ui' && isPresentUserHostInvocation(binding.context)
-        && readHostAdmittedReviewedParentV1(binding.context.hostReviewedChild)?.actionId === ACTION_INVOKE_ACTION_ID_V1;
+    // A press can run through several plugin Actions before one of them reads the person's Machines.
+    const pressedMachineList = actionId === MACHINE_LIST_ACTION_ID_V1 && origin === 'ui';
     const originSurface = opensNativeMedia && !isDirectActiveMountedUi(input, binding.context) ? null
-        : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 || reviewedUiMachineList
+        : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 || pressedMachineList
         ? origin : null;
     let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     // The Machine gives a pressed Action's own host effects the same answer.

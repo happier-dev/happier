@@ -5332,7 +5332,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
-    it.each(['health Notice', 'failed Receipt'] as const)('carries the %s investigation origin to the native failure Action catalog', async scenario => {
+    it.each(['health Notice', 'failed Receipt', 'platform Notice'] as const)('carries the %s investigation origin to the native failure Action catalog', async scenario => {
         const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
         const { handleTriageNativeFailure } = await import('../../../../../../packages/plugins/triage/src/actions/nativeFailure');
         const { createAccountNoticeInvestigation } = await import('@/hooks/inbox/accountNoticeInvestigation');
@@ -5343,7 +5343,33 @@ describe('Account Action placement through the executable dispatcher', () => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         const { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionRunProtocol');
         await prepareSessionDraftPersistenceStorage();
-        const lifetime = clientAccountLifetime();
+        const platformNotice = scenario === 'platform Notice';
+        const machineId = CLIENT_ACTION_HOST_ORIGIN.machineId;
+        const accountId = 'test-account';
+        const { MACHINE_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { createTriageConfiguredActionHost } = await import('../../../../../../packages/plugins/triage/src/actions/configuredActionHost');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const machineRow = createPlainMachineRowFixture({ id: machineId, accountId,
+            machine: createMachineFixture({ id: machineId, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }) });
+        const restoredHome = platformNotice ? await serveAccountHomes({ homes: [{ key: 'investigate',
+            serverUrl: 'https://server-client-action', serverIdentityId: 'srv_client_action', accountId,
+            accountMode: 'plain', currentAccount: true, settings: { voice: { privacy: { shareDeviceInventory: true } } } }],
+            route: request => {
+                if (request.accountId === accountId) {
+                    if (request.path === '/v1/machines' && request.method === 'GET') return Response.json([machineRow]);
+                    if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
+                        return createMachineReadBatchResponseFixture(request.body, id => id === machineId ? machineRow : null);
+                    }
+                    if (request.path === `/v1/machines/${machineId}` && request.method === 'GET') {
+                        return Response.json({ machine: machineRow });
+                    }
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.path) ?? undefined;
+            } }) : null;
+        if (restoredHome) onTestFinished(restoredHome.dispose);
+        const lifetime = clientAccountLifetime(restoredHome?.homes.investigate?.id, accountId);
         const scope = lifetime.scope;
         const pluginId = 'acme.notice-origin';
         const catalogId = 'actions/read-v1';
@@ -5351,8 +5377,9 @@ describe('Account Action placement through the executable dispatcher', () => {
         const custody = { kind: 'managed', immutableGenerationId: 'triage-generation', installSource: 'localPath' } as const;
         const choice = { configuredActionId: 'deployments.investigate', sessionChoice: { kind: 'new' },
             agentChoice: { kind: 'configured' }, delivery: 'compose' } as const;
-        const catalogAnswer = { v: 1, kind: 'choices' as const, defaultActionId: receipt ? choice.configuredActionId : null,
-            actions: receipt ? [{ label: 'Investigate', selection: choice }] : [] };
+        const hasConfiguredAction = receipt || platformNotice;
+        const catalogAnswer = { v: 1, kind: 'choices' as const, defaultActionId: hasConfiguredAction ? choice.configuredActionId : null,
+            actions: hasConfiguredAction ? [{ label: 'Investigate', selection: choice }] : [] };
         const parent = createClientActionActivation({ pluginId, localId: 'native-failure/handle-v1', accountLifetime: lifetime,
             machineSourceCustody: custody, handler: handleTriageNativeFailure });
         const accountDeclaration = (id: string, invokingUi?: true): import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2 => ({
@@ -5365,7 +5392,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             accountLifetime: lifetime, surfaces: ['ui', 'plugin'], readOnly: true,
             artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
                 digest: `sha256:${'b'.repeat(64)}` }),
-            ...(receipt ? {
+            ...(hasConfiguredAction ? {
                 accountManifest: { ...authoredAccountManifest, id: pluginId, contributes: { actions: [
                     { ...accountDeclaration(catalogId), readOnly: true },
                     accountDeclaration(TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, true),
@@ -5374,6 +5401,15 @@ describe('Account Action placement through the executable dispatcher', () => {
                     api.actions.register(catalogId, () => catalogAnswer);
                     api.actions.register(TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, async (input, context) => {
                         const launch = TriageRunConfiguredActionInputV1Schema.parse(input);
+                        if (platformNotice) {
+                            if (launch.handoff.context.kind !== 'healthAlert' || launch.handoff.context.target.kind !== 'host'
+                                || launch.handoff.context.target.page !== 'environment' || launch.handoff.delivery !== 'compose') {
+                                throw new Error('Expected the platform Notice to reach the configured Review Action');
+                            }
+                            const { serverId } = launch.handoff.context.target.environment;
+                            await createTriageConfiguredActionHost(context).executeAction(MACHINE_LIST_ACTION_ID_V1, { serverId, refresh: true });
+                            return { v: 1, handoff: { kind: 'placement_choice_required', reason: 'controller_required', candidates: [], agents: [] } };
+                        }
                         if (launch.handoff.context.kind !== 'failure' || launch.handoff.context.subject.kind !== 'deploymentReceipt') {
                             throw new Error('Expected the failed Receipt to reach the configured Action');
                         }
@@ -5394,6 +5430,16 @@ describe('Account Action placement through the executable dispatcher', () => {
         });
         let catalogCaller: unknown;
         let catalogAuthority: unknown;
+        const appExecutor = platformNotice ? createDefaultActionExecutor() : null;
+        let inventoryResult: unknown;
+        const executeHost: PluginSurfaceHostActionExecute = async (action, input, context) => {
+            if (appExecutor && action === MACHINE_LIST_ACTION_ID_V1) {
+                const result = await appExecutor.execute(action, input, context);
+                inventoryResult = result;
+                return result;
+            }
+            return executor.execute(action, input, context);
+        };
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             listContributedActionDefinitions: () => createPort('ui').listCurrentContributedActionDefinitions?.('allSurfaces') ?? [],
             invokeContributedAction: request => {
@@ -5402,19 +5448,28 @@ describe('Account Action placement through the executable dispatcher', () => {
                     catalogAuthority = request.context.authority;
                 }
                 // Admission at the Machine Action transport is the boundary where the launch can refuse.
-                if (receipt && request.action.localId === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1) {
+                if (hasConfiguredAction && request.action.localId === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1) {
                     const invocation = resolveOriginalAccountPluginInvocation(request.context.actionCaller);
                     if (!invocation.ok) return Promise.resolve(invocation);
                 }
                 return executeCurrentUiContextContributedAction(request, {
-                    execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: request.context,
+                    execute: Object.assign(appExecutor ? executeHost : executor.execute, { prepare: executor.prepare }),
+                    context: request.context,
                 });
             },
         }));
         const execute = createFrontDoorActionExecute(executor);
         const unregister = registerCurrentUiContextActionPort(createPort);
         const withdrawProjection = publishCommittedAppShellPluginUiProjection(() => projection);
-        const artifact = createServiceHealthNoticeArtifactFixture(scope.serverId, { ownerAccountId: scope.accountId });
+        const artifact = createServiceHealthNoticeArtifactFixture(scope.serverId, { ownerAccountId: scope.accountId,
+            ...(platformNotice ? { header: {
+                type: 'blocked',
+                source: { kind: 'host', topic: 'service_health',
+                    subject: { kind: 'platformTarget', environmentId: 'environment', targetLinkId: 'platform-link' } },
+                page: { kind: 'host', page: 'environment', targetLinkId: 'platform-link',
+                    environment: { serverId: scope.serverId, projectSourceId: 'project', environmentId: 'environment' } },
+            } } : {}),
+        });
         const entry = receipt ? { kind: 'deploymentReceipt' as const, serverId: scope.serverId,
             environmentId: 'receipt-environment', deploymentId: 'failed-receipt' }
             : { artifact, header: readAccountNoticeArtifactHeader(artifact, scope.accountId)! };
@@ -5427,8 +5482,17 @@ describe('Account Action placement through the executable dispatcher', () => {
             await expect(execute('action.invoke', { action: { pluginId, localId: catalogId }, input: {} },
                 { surface: 'ui', serverId: scope.serverId })).resolves.toMatchObject({ ok: true, result: catalogAnswer });
             expect(investigation.isEligible(entry)).toBe(true);
+            if (appExecutor) {
+                const input = { serverId: scope.serverId, refresh: true };
+                const context = { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId } as const;
+                await expect(appExecutor.execute(MACHINE_LIST_ACTION_ID_V1, input, context))
+                    .resolves.toMatchObject({ ok: true, result: { items: [
+                        { serverId: scope.serverId, machineId, presence: 'online' },
+                    ] } });
+            }
             newSessionNavigation.mockClear();
-            const outcome = await investigation.launch(entry, receipt ? { delivery: 'compose' } : {});
+            const beforeInvestigation = restoredHome?.httpRequests.length;
+            const outcome = await investigation.launch(entry, hasConfiguredAction ? { delivery: 'compose' } : {});
             if (receipt) {
                 expect(outcome, JSON.stringify(outcome)).toMatchObject({ kind: 'started', handoff: { kind: 'composed' } });
                 const route = newSessionNavigation.mock.calls[0]?.[0] as { pathname: string; params: { draftId: string } } | undefined;
@@ -5438,6 +5502,19 @@ describe('Account Action placement through the executable dispatcher', () => {
                     .toMatchObject({ input: 'Investigate Receipt failed-receipt.' });
                 expect(catalogCaller).toMatchObject({ contributionLocalId: parent.action.id,
                     occurrenceId: parent.action.occurrenceId, sourceCustody: custody });
+            } else if (platformNotice) {
+                expect(scope.serverId).toBe('srv_client_action');
+                expect(restoredHome?.homes.investigate?.profileId).not.toBe(scope.serverId);
+                expect(daemonRpc, JSON.stringify(outcome)).toHaveBeenCalledWith(expect.objectContaining({
+                    machineId, method: RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ,
+                    payload: expect.objectContaining({ qualifiedActionId: `${pluginId}/${parent.action.id}` }),
+                }));
+                expect(inventoryResult, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { items: [
+                    { serverId: scope.serverId, machineId, presence: 'online' },
+                ] } });
+                expect(restoredHome?.httpRequests.slice(beforeInvestigation).some(
+                    request => request.path === '/v1/machines' && request.accountId === accountId)).toBe(true);
+                expect(newSessionNavigation).not.toHaveBeenCalled();
             } else {
                 expect(outcome).toMatchObject({ kind: 'unavailable', code: 'configuredActionUnavailable', recovery: 'configure' });
             }
