@@ -356,11 +356,11 @@ export function HappierApprovalFieldEntries<TSource = never>(
           }}
         >
           {entry.value === null ? (
-            text(
-              'entryGroup',
-              entry.label,
-              page ? styles.pageEntryGroup : styles.entryGroup,
-            )
+            // A heading the host can name (a Group) reads by that name; otherwise by its own label.
+            <ResolvedText Resolve={props.Resolve} source={entry.source} label={entry.label} value="">
+              {(resolved) => text('entryGroup', resolved.named && resolved.value ? resolved.value : entry.label,
+                page ? styles.pageEntryGroup : styles.entryGroup)}
+            </ResolvedText>
           ) : (
             <ResolvedText
               Resolve={props.Resolve}

@@ -3018,6 +3018,7 @@ export const pt: TranslationStructure = {
   approvals: {
     publicLinkFields: { document: "Documento", audience: "Público", anonymous: "Qualquer pessoa com o link", signedIn: "Pessoas com sessão iniciada", consent: "Exigir consentimento", networkOff: "Desativar acesso à rede", preserveExisting: "Manter publicação existente" },
     deploymentDefaults: { content: "Padrões de implantação", summary: "Os novos padrões estão neste documento preparado. Os ambientes existentes mantêm os seus valores." },
+    teamFields: { group: "Grupo" },
     projectFields: { project: "Projeto", checkout: "Worktree", yourDefaults: "Os seus padrões", sharedDefaults: "Padrões partilhados", profileNotSet: "Nenhum definido aqui. Se antes foi definido um perfil aqui, é removido.", profileEachAccount: "As definições da conta de cada pessoa" },
     defaultsFields: { thenAccount: "Depois aplicam-se as definições da conta de cada pessoa.", thenHome: "Depois aplica-se a predefinição da Home ou, se não houver, as definições da conta de cada pessoa.", thenTeam: "Depois aplica-se uma predefinição de outro grupo, da equipa ou da Home ou, se não houver, as definições da conta de cada pessoa.", otherGroups: "Outros grupos", unlistedGroups: "Qualquer grupo que não esteja listado aqui perde todas as suas predefinições, incluindo o perfil de aprovação.", others: "Outras predefinições", othersRemoved: "Qualquer predefinição que não esteja listada aqui é removida, como os modos de permissões ou uma máquina." },
     requesterRunsAs: "Executa como",

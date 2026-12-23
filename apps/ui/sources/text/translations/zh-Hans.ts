@@ -2794,6 +2794,7 @@ export const zhHans: TranslationStructure = {
   approvals: {
     publicLinkFields: { document: "文档", audience: "访问对象", anonymous: "拥有链接的任何人", signedIn: "已登录的访问者", consent: "要求同意", networkOff: "禁用网络访问", preserveExisting: "保留现有发布" },
     deploymentDefaults: { content: "部署默认值", summary: "新的默认值在这份准备好的文档中。现有环境保留其值。" },
+    teamFields: { group: "群组" },
     projectFields: { project: "项目", checkout: "Worktree", yourDefaults: "你的默认设置", sharedDefaults: "共享默认设置", profileNotSet: "此处未设置。如果之前在此设置过配置文件，它将被移除。", profileEachAccount: "每个人自己的账户设置" },
     defaultsFields: { thenAccount: "之后将应用每个人自己的账户设置。", thenHome: "之后将应用 Home 默认值；如果没有，则应用每个人自己的账户设置。", thenTeam: "之后将应用其他群组、团队或 Home 的默认值；如果没有，则应用每个人自己的账户设置。", otherGroups: "其他群组", unlistedGroups: "未在此列出的群组将失去其所有默认值，包括审批配置。", others: "其他默认值", othersRemoved: "未在此列出的默认值都将被移除，例如权限模式或机器。" },
     requesterRunsAs: "运行身份",

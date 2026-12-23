@@ -1,3 +1,4 @@
+import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { readUsageCoachReviewFacts } from '../usage/coach/coachRemedy.js';
 import { USAGE_COACH_APPLY_ACTION_ID } from '../usage/usageActionIdsV1.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
@@ -866,6 +867,29 @@ function appendApprovalStructuredEntries(
     ?? (field ? readApprovalSavedSecretReference('', undefined, value, field.inputType) : undefined);
   if (declaredReference) {
     output.push({ label, value: formatApprovalEntryValue(key, value), depth, reference: declaredReference });
+    return;
+  }
+  // The placement uses its ordinary name and keeps the address of the Home it belongs to.
+  const placement = key === 'placement' ? ManagedSessionPlacementV1Schema.safeParse(value) : undefined;
+  if (placement?.success && !placement.data.projectFiles && !placement.data.projectFilesSource) {
+    const target = placement.data;
+    const homeId = target.kind === 'machine' ? target.target.serverId : target.homeId;
+    const reference: ApprovalActionReference = target.kind === 'machine'
+      ? { kind: 'machine', id: target.target.machineId, serverId: homeId, unavailableWithoutName: true }
+      : { kind: 'machinePreset', id: target.presetId, homeId };
+    output.push({
+      label: target.kind === 'machine' ? 'teams.settings.memberDefaults.machine' : 'teams.settings.memberDefaults.preset',
+      value: reference.id, depth, reference,
+    });
+    output.push({ label: 'common.homeProductName', value: homeId, depth, reference: { kind: 'home', id: homeId } });
+    return;
+  }
+  const groupId = key === undefined && isRecord(value) && typeof value.teamGroupId === 'string' ? value.teamGroupId : null;
+  const groupReference = groupId !== null ? references?.referenceForField?.(`${references.path}.teamGroupId`, groupId, references.input, value) : undefined;
+  if (groupReference?.kind === 'group' && isRecord(value)) {
+    output.push({ label: 'approvals.teamFields.group', value: null, depth, reference: groupReference });
+    const { teamGroupId: _named, ...members } = value;
+    appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
     return;
   }
   const selectedOptions = field ? readApprovalSelectedOptions(field, [value]) : undefined;

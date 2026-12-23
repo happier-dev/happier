@@ -2796,6 +2796,7 @@ export const it: TranslationStructure = {
   approvals: {
     publicLinkFields: { document: "Documento", audience: "Pubblico", anonymous: "Chiunque abbia il link", signedIn: "Persone con accesso effettuato", consent: "Richiedi consenso", networkOff: "Disattiva accesso alla rete", preserveExisting: "Mantieni pubblicazione esistente" },
     deploymentDefaults: { content: "Valori predefiniti di distribuzione", summary: "I nuovi valori predefiniti sono in questo documento preparato. Gli ambienti esistenti mantengono i loro valori." },
+    teamFields: { group: "Gruppo" },
     projectFields: { project: "Progetto", checkout: "Worktree", yourDefaults: "I tuoi valori predefiniti", sharedDefaults: "Valori predefiniti condivisi", profileNotSet: "Qui non ne è impostato nessuno. Un eventuale profilo impostato qui in precedenza viene rimosso.", profileEachAccount: "Le impostazioni dell’account di ciascuno" },
     defaultsFields: { thenAccount: "Dopo valgono le impostazioni dell’account di ciascuno.", thenHome: "Dopo vale il predefinito della Home, altrimenti le impostazioni dell’account di ciascuno.", thenTeam: "Dopo vale un predefinito di un altro gruppo, del team o della Home, altrimenti le impostazioni dell’account di ciascuno.", otherGroups: "Altri gruppi", unlistedGroups: "Ogni gruppo non elencato qui perde tutti i suoi predefiniti, incluso il profilo di approvazione.", others: "Altri predefiniti", othersRemoved: "Ogni predefinito non elencato qui viene rimosso, come le modalità permessi o una macchina." },
     requesterRunsAs: "Eseguita come",

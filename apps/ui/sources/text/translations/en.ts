@@ -1795,6 +1795,7 @@ const enInbox = {
 const enApprovals = {
     publicLinkFields: { document: "Document", audience: "Audience", anonymous: "Anyone with the link", signedIn: "Signed-in viewers", consent: "Require consent", networkOff: "Disable network access", preserveExisting: "Keep existing publication" },
     deploymentDefaults: { content: "Deployment defaults", summary: "The new defaults are in this prepared document. Existing Environments keep their values." },
+    teamFields: { group: "Group" },
     projectFields: { project: "Project", checkout: "Worktree", yourDefaults: "Your defaults", sharedDefaults: "Shared defaults", profileNotSet: "None set here. Any profile set here before is removed.", profileEachAccount: "Each person's own Account settings" },
     defaultsFields: { thenAccount: "Each person's own Account settings then apply.", thenHome: "The Home default then applies, or else each person's own Account settings.", thenTeam: "A default from another Group, the Team or the Home then applies, or else each person's own Account settings.", otherGroups: "Other Groups", unlistedGroups: "Any Group not listed here loses all its defaults, including its approval profile.", others: "Other defaults", othersRemoved: "Any default not listed here is removed, such as permission modes or a Machine." },
     requesterRunsAs: "Runs as",

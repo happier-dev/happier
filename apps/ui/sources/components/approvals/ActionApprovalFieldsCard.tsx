@@ -657,9 +657,11 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
         // Structured entries read their references without the page's exact read, as Protocol lays them out.
         return { kind: 'entries', key: row.path, label: readApprovalFieldLabel(row.title), entries: readableApprovalEntries(row.entries).map((entry): HappierApprovalFieldEntry<ApprovalValueSource> => {
             const declaration = entry.homeSetting && homeSettingsRegistry?.get(entry.homeSetting.key);
+            // A heading that names a thing reads by its name; unnamed, it says what it is and its id (a Group).
+            const headingId = entry.value === null && entry.reference && 'id' in entry.reference ? entry.reference.id : null;
             return {
                 label: declaration ? homeSettingTitle(declaration) : entry.homeSetting ? homeServerSettingTitle(entry.homeSetting.key)
-                    : readApprovalFieldLabel(entry.label),
+                    : headingId ? `${readApprovalFieldLabel(entry.label)} ${headingId}` : readApprovalFieldLabel(entry.label),
                 depth: entry.depth,
                 value: entry.homeSetting?.cleared ? t('homeSettings.row.notSet')
                     : entry.value === null ? null

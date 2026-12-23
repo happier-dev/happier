@@ -728,9 +728,9 @@ it('identifies a Delete approval by Session title, Machine, and id tail', async 
     for (const anatomy of ['card', 'page'] as const) {
         const screen = await renderScreen(<ActionApprovalFieldsCard presentation={presentation} anatomy={anatomy} serverId={home.id} />);
         const text = screen.getTextContent();
-        expect(text).toContain('Release cleanup');
-        expect(text).toContain('QA workstation');
-        expect(text).toContain(sessionId.slice(-8));
+        expect(text.split('Release cleanup')).toHaveLength(2);
+        expect(text.split('QA workstation')).toHaveLength(2);
+        expect(text.split(sessionId.slice(-8))).toHaveLength(2);
     }
 });
 
@@ -1612,6 +1612,38 @@ describe('a Project deployment defaults change', () => {
             presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, content: null } })} />);
         expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: t('approvals.deploymentDefaults.content') }));
         await screen.unmount();
+    });
+});
+
+describe('managed member defaults in an approval', () => {
+    const groupId = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+    const read = async (managedDefaults: Record<string, unknown>) => {
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+            presentation={describeApprovalActionFields({ actionId: 'teams.policy.set', actionArgs: { v: 1, teamId: '3d703df7-5a51-4be7-91ec-dc877ae861ab', managedDefaults } })} />);
+        const text = screen.getTextContent();
+        await screen.unmount();
+        setPreferredLanguageFromSettings('en');
+        return text;
+    };
+    it('heads a Group by its name, or "Group" and its ID when it can\'t be read, never by its position', async () => {
+        const text = await read({ team: {}, groups: { [groupId]: { approvalProfileId: 'read-only' } } });
+        expect(text).toContain(`Gruppe ${groupId}`);
+        // The Group read as "1" over a "Team group: —" line (Team defaults card, German 390).
+        expect(text).not.toMatch(/Team group/);
+    });
+    it('shows a Machine and its Home, and preserves an unknown placement', async () => {
+        const machine = await read({ team: { placement: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-1' } } } });
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        const label = t('teams.settings.memberDefaults.machine');
+        setPreferredLanguageFromSettings('en');
+        expect(machine).toContain(label);
+        expect(machine).toContain('Home');
+        expect(machine).not.toMatch(/Placement|Kind|Target/);
+        const unknown = await read({ team: { placement: { kind: 'satellite', orbit: 'low' } } });
+        expect(unknown).toMatch(/[Ss]atellite/);
     });
 });
 
