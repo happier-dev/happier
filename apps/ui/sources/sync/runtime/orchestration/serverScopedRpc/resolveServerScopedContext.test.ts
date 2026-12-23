@@ -6,6 +6,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '../appliedActiveServerRuntime';
+import { Encryption } from '@/sync/encryption/encryption';
 import { resolveServerScopedContext } from './resolveServerScopedContext';
 
 // Home selection, credentials, Account encryption and transport run through their real owners.
@@ -32,6 +33,8 @@ async function resolve(params: Parameters<typeof resolveServerScopedContext>[0])
 
 describe('resolveServerScopedContext', () => {
     beforeEach(async () => {
+        // A background read can outlive its case. With no Home open it gets a refusal and never the real network.
+        vi.stubGlobal('fetch', async () => Response.json({ error: 'not_found' }, { status: 404 }));
         homes = await serveAccountHomes({ homes: [
             { key: 'b', serverUrl: 'https://server-b.example.test', accountId: 'account-b', accountMode: 'e2ee', credentials: accountB,
                 encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: secretOf(2) }) },
@@ -82,8 +85,10 @@ describe('resolveServerScopedContext', () => {
             targetServerId: homes.homes.b!.id, targetServerUrl: 'https://server-b.example.test',
             runtimeOrigin: 'https://server-b.example.test', targetAccountId: 'account-b', credentials: accountB });
         if (context.scope !== 'scoped' || !context.encryption) throw new Error('Expected the other Home\'s Account encryption');
-        const value = { private: 'home b' };
-        expect(await context.encryption.decryptRaw(await context.encryption.encryptRaw(value))).toEqual(value);
+        // It opens a Machine key that was sealed for this Account.
+        const key = new Uint8Array(32).fill(9);
+        const sealed = await (await Encryption.create(secretOf(2))).encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' });
+        expect(await context.encryption.decryptEncryptionKey(Buffer.from(sealed).toString('base64'), { dataKeyPurpose: 'machine' })).toEqual(key);
     });
 
     it('can force scoped context for the active server', async () => {

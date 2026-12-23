@@ -32,6 +32,8 @@ let token: string;
 
 describe('createEphemeralServerSocketClient', () => {
     beforeEach(async () => {
+        // A background read can outlive its case. With no Home open it gets a refusal and never the real network.
+        vi.stubGlobal('fetch', async () => Response.json({ error: 'not_found' }, { status: 404 }));
         homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl, accountId: 'self' }], route: () => undefined });
         token = (await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: homes.homes.home!.id }))!.token;
         await vi.waitFor(() => expect(sockets.some(socket => socket.connected)).toBe(true));

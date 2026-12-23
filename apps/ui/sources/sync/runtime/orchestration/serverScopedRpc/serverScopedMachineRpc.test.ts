@@ -133,6 +133,8 @@ async function readMachineRows(home: HomeKey, body: unknown, headers: Headers): 
 
 /** Home A is the applied one, as in the App; Home B is another saved Home. */
 async function openHomes(mode: Partial<Record<HomeKey, 'plain' | 'e2ee'>> = {}) {
+    // A background read can outlive its case. With no Home open it gets a refusal and never the real network.
+    vi.stubGlobal('fetch', async () => Response.json({ error: 'not_found' }, { status: 404 }));
     credentials = { a: { token: createAccountTokenForTests('account-a', { currentAccount: true }) }, b: { token: createAccountTokenForTests('account-b') } };
     for (const key of ['a', 'b'] as const) {
         if (mode[key] === 'e2ee') credentials[key] = { token: credentials[key].token, secret: Buffer.from(accountSecret[key]).toString('base64url') };
