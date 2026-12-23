@@ -64,6 +64,8 @@ vi.mock('@/modal', async () => {
 
 import { useSegments } from 'expo-router';
 import { buildWorkflowImportLink, takeWorkflowImportLink } from '@/components/workflows/preview/workflowImportLink';
+import { clearPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { RootLayoutRedirectGate, WebServerOverrideGate } from './RootLayoutRedirectGate';
 
 await initializeAuthRouteRuntimeForTests();
@@ -143,6 +145,26 @@ describe('RootLayoutRedirectGate', () => {
             expect(redirect.searchParams.get('server')).toBe(serverUrl);
         }
         finally { await screen.unmount(); }
+    });
+
+    it('leaves sign-in to a terminal link in hand instead of returning to the scanner', async () => {
+        authState.isAuthenticated = false;
+        setNav('/scan/terminal', ['(app)', 'scan', 'terminal']);
+        setPendingTerminalConnect({
+            publicKeyB64Url: 'A'.repeat(43),
+            serverUrl: getActiveServerSnapshot().serverUrl,
+            serverIdentityId: 'srv_terminal_home',
+            pairing: { secretB64Url: 'B'.repeat(43), createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 },
+        });
+        const screen = await renderGateScreen(<RootLayoutRedirectGate><></></RootLayoutRedirectGate>);
+        try {
+            const redirect = new URL(screen.findByType('Redirect').props.href, 'https://app.example.test');
+            expect(redirect.pathname).toBe('/');
+            expect(redirect.searchParams.get('onboardingDestination')).toBeNull();
+        } finally {
+            clearPendingTerminalConnect();
+            await screen.unmount();
+        }
     });
 
     it('resumes a signed-out referral at Plans after sign-in', async () => {

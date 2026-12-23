@@ -14,6 +14,7 @@ import {
 } from '@/hooks/session/sessionRouteAuthRecovery';
 import { useEndpointConnectivity, useSyncError } from '@/sync/domains/state/storage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { resolveWebServerUrlOverrideAction } from '@/sync/domains/server/url/resolveAuthenticatedWebServerUrlOverrideAction';
 import {
     commitWebServerUrlOverride,
@@ -234,7 +235,8 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
             ? readWebDestinationServerIdFromLocation()
             : homeIdInPath ? null : routeHomeId;
         const accountId = segments.includes('[accountId]') ? null : firstRouteParam(globalSearchParams.accountId) || null;
-        const path = admitProtectedPath(pathname);
+        // A terminal link in hand is what this sign-in is for: Home resumes it, so no other destination is kept.
+        const path = getPendingTerminalConnect() ? null : admitProtectedPath(pathname);
         const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? (activeServerSnapshot.serverId || null);
         const entry = resolveWebServerEntrySignInRoute();
         const value = admitDestinationValue(path, param => firstRouteParam(globalSearchParams[param]));
