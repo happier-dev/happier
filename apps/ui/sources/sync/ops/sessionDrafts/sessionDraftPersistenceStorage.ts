@@ -41,7 +41,13 @@ function isRecognizedDraftRecord(raw: string): boolean {
     }
 }
 
-const CONFLICT_MESSAGE = 'This draft changed in another tab. Stored drafts and your unsaved edits were preserved.';
+/** Another tab stored a newer copy of a draft; this tab's edits stay in memory, unsaved. */
+export class SessionDraftChangedInAnotherTabError extends Error {
+    constructor() {
+        super('This draft changed in another tab. Stored drafts and your unsaved edits were preserved.');
+        this.name = 'SessionDraftChangedInAnotherTabError';
+    }
+}
 
 /**
  * Browser draft records, one per draft (see `sessionDraftRowKey`). Writes are keyed, so an
@@ -144,7 +150,7 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                         // draft over the one this tab last saw.
                         if (!sessionDraftStoredRecordsEqual(stored, previousRequested.get(key))
                             && !sessionDraftStoredRecordsEqual(stored, value)) {
-                            throw new Error(CONFLICT_MESSAGE);
+                            throw new SessionDraftChangedInAnotherTabError();
                         }
                         changes.set(key, value);
                     }

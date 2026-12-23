@@ -18,7 +18,7 @@ import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontD
 import { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftCustody, flushSessionDraftLocally,
+import { readSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftCustody, saveSessionDraftsForSend,
     type SessionDraftRepository, type SessionMessagingDraftCustody } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 export type SessionComposerMessageIntent = SessionDraftSessionMessagingValueV1;
@@ -46,10 +46,10 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         execute: FrontDoorActionExecute; actionInput: Readonly<Record<string, unknown>>; context: Parameters<FrontDoorActionExecute>[2];
         /** Captured Home/Account authority survives presentation retirement, never Account retirement. */
         isAccountCurrent: () => boolean;
-        draftRepository?: Pick<SessionDraftRepository, 'readSessionMessagingDraftMutationAttempt' | 'retainSessionMessagingDraftCustody' | 'flushSessionDraftLocally'>;
+        draftRepository?: Pick<SessionDraftRepository, 'readSessionMessagingDraftMutationAttempt' | 'retainSessionMessagingDraftCustody' | 'saveSessionDraftsForSend'>;
     }>): Promise<ActionExecuteResult> {
     if (!input.isCurrent()) throw new Error('Composer submission retired');
-    const repository = input.draftRepository ?? { readSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftCustody, flushSessionDraftLocally };
+    const repository = input.draftRepository ?? { readSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftCustody, saveSessionDraftsForSend };
     const attempt = repository.readSessionMessagingDraftMutationAttempt(input);
     if (!attempt || attempt.localId !== input.localId) throw new Error('Composer draft attempt unavailable');
     let custody = attempt.custody;
@@ -75,7 +75,7 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
             custody = { targets: { actionId: 'session.message.send', field: 'sessionId', selector: false,
                 targets: [{ serverId: intent.launch.executionTarget.serverId, sessionId: spawn.result.sessionId }] }, results: [] };
             if (!repository.retainSessionMessagingDraftCustody({ ...input, custody })) throw new Error('Composer draft attempt retired');
-            await repository.flushSessionDraftLocally(input);
+            await repository.saveSessionDraftsForSend(input);
         }
         // The existing draft custody owns the created Session, including after reload.
         // No second launch record or new retry identity is needed for this recipe.
@@ -111,7 +111,7 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         },
     });
     if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
-        await repository.flushSessionDraftLocally(input);
+        await repository.saveSessionDraftsForSend(input);
         return result;
     }
     const fanout = result.ok ? ActionSessionFanoutResultV1Schema.safeParse(result.result) : null;
@@ -132,7 +132,7 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
         // Even if editing retired this draft while the send was in flight, the
         // real Action result still belongs in its source presentation entry.
         if (input.isAccountCurrent()) repository.retainSessionMessagingDraftCustody({ ...input, custody });
-        await repository.flushSessionDraftLocally(input);
+        await repository.saveSessionDraftsForSend(input);
         combined = custody.targets.selector ? { ok: true, result: { kind: 'fanout', results: custody.results } } : custody.results[0].result;
     }
     await recordSessionComposerMessageResult({ ...input, intent, result: combined, isCurrent: input.isAccountCurrent });

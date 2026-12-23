@@ -24,7 +24,7 @@ import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
 import { log } from '@/log';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage } from './sessionDraftPersistenceStorage';
+import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage, SessionDraftChangedInAnotherTabError } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { isSessionDraftEpochUnavailableError } from './sessionDraftEpochError';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
@@ -1861,6 +1861,18 @@ export class SessionDraftRepository {
         if (this.storage.flush) await this.flushStorage(params.scope);
     }
 
+    /**
+     * Save before and after a Send. What this tab shows goes out even when another tab stored a newer draft:
+     * that copy stays, and the failed save shows in the draft's status. Any other storage failure still refuses.
+     */
+    async saveSessionDraftsForSend(params: Readonly<{ scope: SessionDraftRepositoryScope }>): Promise<void> {
+        try {
+            await this.flushSessionDraftLocally(params);
+        } catch (error) {
+            if (!(error instanceof SessionDraftChangedInAnotherTabError)) throw error;
+        }
+    }
+
     /** Reacquire one presenter's persisted replica; sibling composers keep their live objects. */
     async reloadSessionDraftFromLocalPersistence(params: Readonly<{
         scope: SessionDraftRepositoryScope;
@@ -3462,6 +3474,7 @@ export const writeDiscussionSessionDraft = singleton.writeDiscussionSessionDraft
 export const writeNewSessionDraft = singleton.writeNewSessionDraft.bind(singleton);
 export const writeProjectOpenDraft = singleton.writeProjectOpenDraft.bind(singleton);
 export const flushSessionDraftLocally = singleton.flushSessionDraftLocally.bind(singleton);
+export const saveSessionDraftsForSend = singleton.saveSessionDraftsForSend.bind(singleton);
 export const reloadSessionDraftFromLocalPersistence = singleton.reloadSessionDraftFromLocalPersistence.bind(singleton);
 export const flushProjectOpenDraftForAdmission = singleton.flushProjectOpenDraftForAdmission.bind(singleton);
 export const writeSessionDraftLocalSupplement = singleton.writeSessionDraftLocalSupplement.bind(singleton);

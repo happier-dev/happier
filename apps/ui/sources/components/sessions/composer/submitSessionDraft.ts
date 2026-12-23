@@ -16,7 +16,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionComposerPresentationTargetAtAddress } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createExistingSessionComposerDocumentOwner } from './existingSessionComposerDocumentOwner';
-import { captureSessionDraftCurrentness, clearSessionMessagingDraftMutationAttempt, flushSessionDraftLocally,
+import { captureSessionDraftCurrentness, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend,
     getOrCreateSessionMessagingDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { resolveAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { sendableAttachmentDrafts } from '@/components/sessions/attachments/attachmentDraftModel';
@@ -133,7 +133,7 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
             const config = resolveAttachmentsUploadConfig(await account.readSettings());
             const execute = createSessionDraftMessageExecute({ sessionTarget, sourceComposerRef, drafts, config,
                 originalMessage: document.text, isCurrent, signal });
-            await flushSessionDraftLocally({ scope: sessionTarget });
+            await saveSessionDraftsForSend({ scope: sessionTarget });
             const result = readSessionDraftSubmitResult(await execute('session.message.send', {
                 sessionId: sessionTarget.sessionId, message: document.text, localId: attempt.localId,
                 requestedAction: { v: 1, kind: 'send_now' }, reply: 'none',

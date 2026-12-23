@@ -186,7 +186,7 @@ import { resolvePromptInvocationComposerSendAction } from "@/sync/domains/input/
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
-import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, flushSessionDraftLocally, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
+import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
 import { applyPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
@@ -7873,7 +7873,7 @@ export function useSessionComposerController({
                                     currentness: semanticDraftSnapshot.repositoryCurrentness, intent: sessionMessaging,
                                 });
                                 if (sessionMessaging.kind !== 'post_update' && !attempt) return;
-                                await flushSessionDraftLocally({ scope: outboundAccountLifetime.scope });
+                                await saveSessionDraftsForSend({ scope: outboundAccountLifetime.scope });
                                 if (!outboundAccountLifetime.isCurrent() || composerPluginActionScopeSignal.aborted) return;
                                 await submitComposerSnapshot({
                                     snapshot: sourceComposerSubmissionSnapshot,

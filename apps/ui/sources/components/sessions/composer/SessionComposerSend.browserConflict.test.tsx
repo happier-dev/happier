@@ -8,10 +8,9 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } from '@/utils/system/versionUtils';
-import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { createSessionDraftPrivatePayloadV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -30,10 +29,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/' }).module);
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
-vi.mock('react-native-safe-area-context', () => ({
-    initialWindowMetrics: { frame: { x: 0, y: 0, width: 0, height: 0 }, insets: { top: 0, bottom: 0, left: 0, right: 0 } },
-    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 vi.mock('expo-router/build/react-navigation/native/index', () => ({ ...createReactNavigationNativeMock(), useFocusEffect: () => {}, useIsFocused: () => true }));
 // The native input and unrelated transcript are presentation boundaries. The mounted
 // Session controller, draft repository, admission coordinator and submit owners are real.
@@ -56,32 +52,43 @@ vi.mock('@/components/sessions/agentInput', () => ({
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
 const admitted = createDeferred<void>();
 let rejectArchived = false;
-const submitted: Array<Readonly<{ localId: string; content: ReturnType<typeof SessionStoredMessageContentSchema.parse> }>> = [];
+const submitted: Array<Readonly<{ actionId: string; input: Record<string, unknown> }>> = [];
+// Loaded after the harness, which puts the browser record storage in place first.
+const { createScmRunActionHttpBoundary } = await import('@/dev/testkit/harness/scmActionTransport');
+const actions = await createScmRunActionHttpBoundary({
+    serverUrl: 'https://session-pane.test', serverIdentityId: 'srv_session_pane', accountId: 'account-a', machineId: 'm1',
+    actionIds: ['session.message.send'],
+    execute: async (actionId, input) => {
+        const message = input as Record<string, unknown>;
+        submitted.push({ actionId, input: message });
+        await admitted.promise;
+        if (rejectArchived) return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived' };
+        return { status: 'accepted', localId: message.localId };
+    },
+});
+/** Home keeps the line that shows the message in the sending Session. */
+function answerTranscriptEntry(path: string, init: RequestInit | undefined): Response | null {
+    if (path !== '/v2/sessions/s1/messages' || init?.method !== 'POST') return null;
+    const { localId } = JSON.parse(String(init.body)) as { localId: string };
+    return Response.json({ didWrite: true, message: { id: 'sent-entry', localId, seq: 1, createdAt: 1 } });
+}
 const runtime = installSessionPaneRuntimeTestHarness({
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     features: () => {
         const features = createRootLayoutFeaturesResponse();
         features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3 };
         return features;
     },
-    rpc: async () => { throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); },
-    request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
-        const machine = createPlainMachineReadHttpResponseFixture(path, init, 'account-a');
-        if (machine) return machine;
-        if (path !== '/v2/sessions/s1/pending') return null;
-        if ((init?.method ?? 'GET') === 'GET') return Response.json({ pending: [] });
-        if (init?.method !== 'POST') throw new Error('Unexpected Pending write method');
-        const body: unknown = JSON.parse(String(init.body));
-        if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string'
-            || !('content' in body) || !('requestedAction' in body)) throw new Error('Expected the real Pending submission envelope');
-        const message = { localId: body.localId, content: SessionStoredMessageContentSchema.parse(body.content),
-            requestedAction: PendingRequestedActionV1Schema.parse(body.requestedAction) };
-        submitted.push(message);
-        await admitted.promise;
-        if (rejectArchived) return Response.json({ error: 'session_input_archived', code: 'session_input_archived' }, { status: 409 });
-        return Response.json({ localId: message.localId, requestedAction: message.requestedAction,
-            pending: { ...message, messageRole: 'user', status: 'queued', createdAt: 1, updatedAt: 1, position: 1 } });
+    rpc: async (method, input) => {
+        if (method === 'session.update.post') {
+            submitted.push({ actionId: method, input: input as Record<string, unknown> });
+            return { sessionId: 's1', localId: 'update-1', persisted: true };
+        }
+        throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
     },
+    request: async (url, init) => await actions.handle(new URL(String(url)), init)
+        ?? answerTranscriptEntry(new URL(String(url)).pathname, init)
+        ?? createPlainMachineReadHttpResponseFixture(new URL(String(url)).pathname, init, 'account-a'),
 });
 const { storage } = await import('@/sync/domains/state/storage');
 await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
@@ -91,15 +98,15 @@ const records = await import('@/sync/domains/state/browserRecordStorage');
 const { createSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { createSessionDraftRepository, flushSessionDraftLocally, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 
-describe('mounted ordinary composer Send with a browser draft conflict', () => {
-    it('retains conflicting drafts through accepted and archived-refused Sends', async () => {
+describe('mounted composer Send with a browser draft conflict', () => {
+    it('sends what this tab shows and retains the other tab draft through accepted and archived-refused Sends', async () => {
         const scope = runtime.accountScope;
         if (!scope) throw new Error('Expected the restored Account');
         const ref = { kind: 'session', sessionId: 's1' } as const;
-        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true,
+        storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({ id, serverId: runtime.serverId, active: true,
             pendingVersion: 1, pendingCount: 0, agentState: { controlledByUser: true },
             metadata: { machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
-                version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } })]);
+                version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } })));
         storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: Date.now(),
             access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access })], true, { sourceServerId: runtime.serverId });
         await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
@@ -114,7 +121,11 @@ describe('mounted ordinary composer Send with a browser draft conflict', () => {
         };
         try {
             await act(async () => { input().props.onChangeText('shared browser baseline'); });
-            await flushSessionDraftLocally({ scope });
+            // The composer saves typed text after a short pause.
+            await vi.waitFor(async () => {
+                await flushSessionDraftLocally({ scope });
+                expect([...(await records.listBrowserRecords('session-drafts-repository-v1:')).values()].join()).toContain('shared browser baseline');
+            }, { timeout: 10_000 });
             const otherStorage = createSessionDraftPersistenceStorage({
                 legacy: { getAllKeys: () => [], getString: () => undefined, delete: () => {} },
                 records: { list: () => records.listBrowserRecords('session-drafts-repository-v1:'),
@@ -130,20 +141,31 @@ describe('mounted ordinary composer Send with a browser draft conflict', () => {
             await otherTab.flushSessionDraftLocally({ scope });
             const unsaved = 'send this current local text';
             await act(async () => { input().props.onChangeText(unsaved); });
+            await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, ref)?.status).toBe('error'), { timeout: 10_000 });
             await expect(flushSessionDraftLocally({ scope })).rejects.toThrow('This draft changed in another tab');
-            expect(getSessionDraftSnapshot(scope, ref)?.status).toBe('error');
             expect(text()).toBe(unsaved);
 
             let send: Promise<unknown> | undefined;
             await act(async () => { send = input().props.onSend(); });
             await vi.waitFor(() => expect(submitted).toHaveLength(1));
-            expect(submitted[0]).toMatchObject({ content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: unsaved } } } });
+            expect(submitted[0]).toMatchObject({ actionId: 'session.message.send', input: { sessionId: 's1', message: unsaved } });
             expect(text()).toBe(unsaved);
             admitted.resolve();
             await act(async () => { await send; });
-            await vi.waitFor(() => expect(text()).toBe(''));
+            await vi.waitFor(() => expect(text()).toBe(''), { timeout: 10_000 });
             const saved = [...(await records.listBrowserRecords('session-drafts-repository-v1:')).values()];
             expect(saved.some(value => value.includes('other tab saved text'))).toBe(true);
+
+            // The other tab's copy stays in the way until this tab is reloaded, so a message to another
+            // Session and a posted update must still carry what this tab shows.
+            await act(async () => { input().props.onChangeText('tell the other Session'); });
+            await act(async () => { await input().props.onSend({ sessionMessage: { kind: 'send', target: 's2' } }); });
+            expect(submitted[1]).toMatchObject({ actionId: 'session.message.send', input: { sessionId: 's2', message: 'tell the other Session' } });
+            await vi.waitFor(() => expect(text()).toBe(''), { timeout: 10_000 });
+            await act(async () => { input().props.onChangeText('post this update'); });
+            await act(async () => { await input().props.onSend({ sessionMessage: { kind: 'post_update' } }); });
+            expect(submitted[2]).toMatchObject({ actionId: 'session.update.post', input: { summary: 'post this update' } });
+            await vi.waitFor(() => expect(text()).toBe(''), { timeout: 10_000 });
 
             // The Home may archive the Session after it was painted. A refused
             // Send keeps the new draft and uses the existing admission label.
@@ -153,7 +175,7 @@ describe('mounted ordinary composer Send with a browser draft conflict', () => {
             vi.mocked(Modal.alert).mockClear();
             await act(async () => { input().props.onChangeText('keep this refused message'); });
             await act(async () => { await input().props.onSend(); });
-            expect(submitted).toHaveLength(2);
+            expect(submitted).toHaveLength(4);
             await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.map(call => call[1]))
                 .toContain(t('session.pendingMessages.admissionRejected.archived')));
             expect(text()).toBe('keep this refused message');
