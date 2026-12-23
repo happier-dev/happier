@@ -498,7 +498,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
 
         const spawnAndAttach = async (executionTarget: SessionExecutionTargetV1, attemptId: string): Promise<never> => {
           const [{ requestDaemonSignedRootActionExecution }, { readAgentCatalogSnapshot },
-            { SessionSpawnNewActionInputV2Schema }, { SessionSpawnNewActionResultV1Schema }, { handleAttachCommand }] = await Promise.all([
+            { SessionSpawnNewActionInputV2Schema }, { SessionSpawnNewMachineActionResultV1Schema }, { handleAttachCommand }] = await Promise.all([
             import('@/daemon/controlClient'), import('@/agent/catalog/snapshot'),
             import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2'),
             import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'), import('@/cli/commands/attach'),
@@ -531,7 +531,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           if (await tryHandleApprovalRequestCreated({ envelopeKind: 'session_create', json: false, result: execution.result })) {
             throw foregroundHandoffComplete;
           }
-          const result = SessionSpawnNewActionResultV1Schema.parse(execution.result);
+          const result = SessionSpawnNewMachineActionResultV1Schema.parse(execution.result);
           if (result.type === 'error') {
             if ('providerError' in result && result.providerError) throw createForegroundAdmissionError(result.providerError);
             if ('launchError' in result && result.launchError) throw createForegroundAdmissionError(result.launchError);

@@ -161,8 +161,11 @@ export function createCliRolesActionDeps(
             ?? (await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata')).resolveBackendTargetFromSessionMetadata(metadata)
           : baseline?.agentTarget;
         if (!target) throw new RoleActionRefusalV1('target_unavailable');
-        const modelSelection = baseline?.modelSelection && ('ref' in baseline.modelSelection
+        const baselineModel = baseline?.modelSelection && ('ref' in baseline.modelSelection
           ? baseline.modelSelection.ref : baseline.modelSelection);
+        // A Team model stays with its launch owner; Role engines name personal models only.
+        const modelSelection = baselineModel && 'source' in baselineModel && baselineModel.source === 'team_resource'
+          ? undefined : baselineModel;
         const appliedChildSelection = readAppliedSelection ? await readAppliedSelection() : baseline ? {
           status: 'applied' as const, modelId: modelSelection?.modelId ?? null,
           ...(modelSelection ? { modelSelection } : {}),

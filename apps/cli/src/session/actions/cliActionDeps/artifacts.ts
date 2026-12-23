@@ -237,7 +237,7 @@ export function createCliArtifactsActionDeps(
         : execute({ ...args, context });
     },
     sharedArtifactFolderAction: async ({ actionId, input, context }) => {
-      const wrongHome = await projectHomeAdmission(context.serverId, context);
+      const wrongHome = await projectHomeAdmission(context.serverId ?? undefined, context);
       if (wrongHome) return wrongHome;
       const authorization = context.externalActionExecutionAuthorization;
       const requester = authorization?.binding.accountId ?? context.externalActionCredential?.accountId

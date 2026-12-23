@@ -16,7 +16,7 @@ import { registerPreviewEnvHandler } from './previewEnv';
 import { registerBashHandler } from './bash';
 import { registerWorkspaceFileListHandler } from './workspaceFileList';
 import { registerWorkspaceFileSearchHandler } from './workspaceFileSearch';
-import { registerWorkspaceFileReplaceHandlers } from './workspaceFileReplace';
+import { registerWorkspaceFileReplaceHandlers, unavailableWorkspaceFileActionExecutor } from './workspaceFileReplace';
 import { registerDifftasticHandler } from './difftastic';
 import { registerSessionUserMessageSendHandler } from './sessionUserMessageSend';
 import { registerSessionControlHandlers, type SessionRuntimeControls } from './sessionControls';
@@ -310,13 +310,14 @@ export function registerSessionHandlers(
         resolveActionExecutor: opts?.resolveWorkspaceFileReplaceActionExecutor,
         machineId: opts?.workspaceFileReplaceMachineId,
     });
-    if (opts?.workspaceFileReplaceMachineId && opts.resolveWorkspaceFileReplaceActionExecutor) {
+    const resolveWorkspaceFileActionExecutor = opts?.resolveWorkspaceFileReplaceActionExecutor;
+    if (opts?.workspaceFileReplaceMachineId && resolveWorkspaceFileActionExecutor) {
         registerActionSpecRpcHandlers({
             rpcHandlerManager,
             actionIds: ['workspace.files.exec'],
             targetMachineId: opts.workspaceFileReplaceMachineId,
             defaultMachineTarget: true,
-            resolveActionExecutor: opts.resolveWorkspaceFileReplaceActionExecutor,
+            resolveActionExecutor: () => resolveWorkspaceFileActionExecutor() ?? unavailableWorkspaceFileActionExecutor,
             mapRequestForMethod: ({ input }) => {
                 if (!input || typeof input !== 'object' || Array.isArray(input)) return { accepted: true, input };
                 return { accepted: true, input: { ...input, machineId: opts.workspaceFileReplaceMachineId } };
@@ -333,7 +334,7 @@ export function registerSessionHandlers(
         revalidateExplicitUserRequest: opts?.revalidateExplicitUserRequest,
     });
     registerSessionControlHandlers(authorizedSessionRpcHandlerManager, {
-        sessionId: opts?.sessionId,
+        sessionId: opts?.sessionId ?? undefined,
         getSessionMetadata: opts?.getSessionMetadata ?? null,
         isUsageLimitRecoveryEnabled: opts?.isUsageLimitRecoveryEnabled ?? null,
         checkRuntimeAuthUsageLimitRecovery: opts?.checkRuntimeAuthUsageLimitRecovery ?? null,

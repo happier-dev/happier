@@ -85,6 +85,8 @@ class ExternalSessionMaterializeRecoverableInterruptionError extends Error {
 
 export class ExternalSessionMaterializeSourceInterruptionError
   extends ExternalSessionMaterializeRecoverableInterruptionError {
+  declare readonly code: ExternalSessionMaterializeSourceInterruptionCode;
+
   constructor(code: ExternalSessionMaterializeSourceInterruptionCode, message: string) {
     super(code, message);
     this.name = 'ExternalSessionMaterializeSourceInterruptionError';

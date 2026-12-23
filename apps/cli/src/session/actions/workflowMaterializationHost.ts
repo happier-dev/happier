@@ -8,6 +8,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
+import type { AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -53,7 +54,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
 
 export function projectWorkflowConversationRoleSelection(origin: WorkflowSessionConversation, machineId: string): RoleSelection {
   return projectWorkflowOriginRoleSelection({
-    machineId: origin.machineId, agentTarget: origin.agentTarget, sessionRoles: origin.sessionRoles,
+    machineId: origin.machineId, agentTarget: origin.agentTarget ?? undefined, sessionRoles: origin.sessionRoles,
     profileId: origin.runtimeSelection?.profileId, connectedServices: origin.runtimeSelection?.connectedServices,
     modelId: origin.runtimeSnapshot?.modelSelection?.value?.modelId,
     teamModelSelection: origin.runtimeSnapshot?.teamModelSelection,
@@ -250,10 +251,12 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
           const { readSessionStartConnectedServiceFacts } = await import('@/session/creation/readSessionStartConnectedServiceFacts');
           const selected = resolveSessionCreationAgentTarget(agentTarget);
           if (!selected) throw workflowMaterializationSourceUnavailable();
+          const fixedHome: AccountServerActionFixedHome = params.serverId && params.serverHttpBaseUrl
+            ? { serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl } : {};
           return readSessionStartConnectedServiceFacts({ choices, overrides, agentId: selected.agentId, credentials: params.credentials,
             operationContext: operation, purposeCatalog: readSnapshot()?.connectedPurposeCatalog,
             context: { surface: 'cli', signal: target.signal }, executionMachineId: target.machineId,
-            serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl });
+            ...fixedHome });
         },
         readLaunchProfile: (profileId) => params.serverHttpBaseUrl
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(profileId)) : readLaunchProfile(profileId),

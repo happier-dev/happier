@@ -30,7 +30,7 @@ export type IndexedExternalSessionCandidate = ExternalSessionCandidateV1 & Reado
 type LocalHistoryRequest<T> = Omit<T, 'source' | 'signal' | 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'logger' | 'readAccountSettings'> &
   Readonly<{ source: ExternalSessionsSource; signal?: AbortSignal }>;
 type LocalHistoryOperation<T> = NonNullable<T> extends (request: infer Request) => infer Result
-  ? (request: LocalHistoryRequest<Request>) => Promise<Extract<Awaited<Result>, { ok: true }>['value']>
+  ? (request: LocalHistoryRequest<Request>) => Promise<Extract<Awaited<Result>, { ok: true; value: unknown }>['value']>
   : never;
 
 export type ExternalSessionLocalHistoryOperations = Readonly<{

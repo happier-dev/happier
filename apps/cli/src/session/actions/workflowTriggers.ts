@@ -44,7 +44,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     code: 'requester_custody_unavailable',
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
-    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal } = {}) => {
+    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal }: Readonly<{ signal?: AbortSignal }> = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));

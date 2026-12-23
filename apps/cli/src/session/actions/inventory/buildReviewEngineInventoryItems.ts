@@ -207,7 +207,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const launchModelId = selection && !isNativeAutomaticModelSelectionInputV1(selection) ? selection.modelId : undefined;
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
       : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
-    let model: AgentModelDescriptor | undefined;
+    let model: Awaited<ReturnType<typeof import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission').readExecutionRunOfferedModel>> | AgentModelDescriptor;
     let endpointProtocol: string | null = null;
     if (!unavailableCode && params.includeNarrationCapabilities !== false) {
       try {

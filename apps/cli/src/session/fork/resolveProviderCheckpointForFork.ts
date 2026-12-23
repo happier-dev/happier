@@ -15,7 +15,7 @@ function containsTargetSeq(turn: SessionTurnV1, targetSeqInclusive: number): boo
 
 function resolvePreviousTurnEnd(turns: readonly SessionTurnV1[], selectedUserSeq: number): number | undefined {
   const selected = turns.filter((turn) => containsTargetSeq(turn, selectedUserSeq));
-  if (selected.length !== 1 || selected[0]?.transcriptAnchors?.startUserMessageSeq !== selectedUserSeq) return;
+  if (selected.length !== 1 || selected[0]?.transcriptAnchors?.startUserMessageSeq !== selectedUserSeq) return undefined;
 
   let previousStart = -1;
   let previousEnd: number | undefined;
@@ -23,11 +23,11 @@ function resolvePreviousTurnEnd(turns: readonly SessionTurnV1[], selectedUserSeq
     if (turn === selected[0]) continue;
     const anchors = turn.transcriptAnchors;
     const start = anchors?.startSeqInclusive ?? anchors?.startUserMessageSeq;
-    if (start === undefined || start < previousStart || start >= selectedUserSeq) continue;
-    previousEnd = start === previousStart ? undefined : anchors?.endSeqInclusive;
+    if (start == null || start < previousStart || start >= selectedUserSeq) continue;
+    previousEnd = start === previousStart ? undefined : anchors?.endSeqInclusive ?? undefined;
     previousStart = start;
   }
-  if (previousEnd !== undefined && previousEnd < selectedUserSeq) return previousEnd;
+  return previousEnd !== undefined && previousEnd < selectedUserSeq ? previousEnd : undefined;
 }
 
 export function resolveProviderCheckpointForFork(params: Readonly<{

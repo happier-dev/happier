@@ -327,16 +327,8 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
             && (execution.target === 'daemon' || execution.target === 'client')
             ? { executionPlacement: execution.target === 'daemon' ? 'machine' as const : 'client' as const } : {}) };
       if (readAccountDeclaration && declaration && execution.target === 'account') {
-        const intentProjectScope = selectionRead?.intent?.projectScope;
-        const unrestrictedProjectScope = !intentProjectScope || intentProjectScope.kind === 'allAccessible';
-        const hasPurposes = (selection.manifest.contributes.connectedAccountPurposes?.length ?? 0) > 0;
-        const requiredAccessById = new Map(
-          (selection.manifest.hostAccess?.required ?? []).map(entry => [entry.id, entry]),
-        );
-        const declarationAccessOnlyAccountStorage = (declaration.hostAccess ?? []).every(
-          accessId => requiredAccessById.get(accessId)?.capability === 'accountStorage',
-        );
-        if (unrestrictedProjectScope && !hasPurposes && declaration.availability === undefined && declarationAccessOnlyAccountStorage) {
+        if (!selectionRead?.intent?.projectScope && declaration.availability === undefined
+          && !declaration.hostAccess?.length) {
           const machineEnablement = !selection.release
             ? (await readCurrentPluginRegistryEnablement(resolvePluginStorePaths({
               ...(params.host.happyHomeDir ? { happyHomeDir: params.host.happyHomeDir } : {}),
@@ -492,7 +484,7 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
   }
   // This is an execution placement transfer. The answering App owns ordinary
   // Action admission, so a matching Agent request never executes here first.
-  const execution = selectedAction?.definition.execution;
+  const execution = selectedAction?.admittedTarget?.declaration.execution;
   const origin: WorkflowActionApprovalContext | undefined = params.context;
   const caller = origin?.actionCaller;
   const workflowInvocation = caller?.kind === 'workflowRun'

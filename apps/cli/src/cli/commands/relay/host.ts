@@ -3,13 +3,13 @@ export { showRelayHostHelp } from './hostHelp';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { ServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
 import type {
   RelayRuntimeStatusSnapshot,
   RelayRuntimeTaskChannel,
   RelayRuntimeTaskParams,
-  RelayRuntimeTaskRing,
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
@@ -435,7 +435,7 @@ function createMemoizedResolveRemoteReleaseTarget(runner: Awaited<ReturnType<typ
 
 async function createLocalRelayHostEngine(params: Readonly<{
   resolveLocalInstallVersion?: (params: Readonly<{
-    channel: RelayRuntimeTaskRing;
+    channel: PublicReleaseRingId;
     mode: 'user' | 'system';
     serverBinaryPath: string;
   }>) => Promise<string | null>;

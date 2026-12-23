@@ -75,7 +75,10 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     const digest = readDigest(bytes);
     let yaml: string;
     try { yaml = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
-    catch { return { ...identity, digest, failure: { ok: false as const, code: 'workflow_document_invalid_yaml' as const, issues: [] } }; }
+    catch {
+      const failure: Extract<WorkflowDocumentParseResultV1, { ok: false }> = { ok: false, code: 'workflow_document_invalid_yaml', issues: [] };
+      return { ...identity, digest, failure };
+    }
     const parsed = await parseWorkflowDocumentYamlIngressV1(yaml, params.ingress);
     return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, yaml, failure: parsed };
   };
@@ -123,7 +126,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           try {
             const file = await read(workflow);
             entries[index] = 'failure' in file
-              ? { workflow, path, status: 'invalid', failure: file.failure }
+              ? { workflow, path, status: 'invalid', failure: { ...file.failure, issues: [...file.failure.issues] } }
               : { workflow, path, status: 'available', digest: file.digest, consent: 'review_required' };
           } catch (error) {
             context.signal?.throwIfAborted();

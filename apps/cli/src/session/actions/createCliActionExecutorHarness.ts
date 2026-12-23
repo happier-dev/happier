@@ -547,8 +547,8 @@ export function createCliActionExecutorHarness(
       deploymentMoveToRepository: overrides?.deploymentMoveToRepository ?? params.deploymentMoveToRepository,
       deploymentTemplateInstantiate: overrides?.deploymentTemplateInstantiate ?? params.deploymentTemplateInstantiate,
       deploymentTelemetrySet: overrides?.deploymentTelemetrySet ?? params.deploymentTelemetrySet,
-      deploymentBackupAction: overrides?.deploymentBackupAction ?? params.deploymentBackupAction,
-      deploymentRestore: overrides?.deploymentRestore ?? params.deploymentRestore }, actionId, input, context);
+      deploymentBackupAction: overrides?.deploymentBackupAction,
+      deploymentRestore: overrides?.deploymentRestore }, actionId, input, context);
     if (!dispatch) return null;
     let result: Promise<ActionExecuteResult> | undefined;
     return { run: () => result ??= Promise.resolve().then(async (): Promise<ActionExecuteResult> => {
@@ -561,7 +561,7 @@ export function createCliActionExecutorHarness(
         : dispatch.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
         ? { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
         : isDeploymentBackupActionIdV1(dispatch.actionId)
-        ? { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
+        ? { backup: true as const, actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
         : { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) };
       if (!parsed.result.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       if (dispatch.caller === 'host') {
@@ -594,7 +594,7 @@ export function createCliActionExecutorHarness(
         const result = await baseDepsForRuntime.deploymentRestore!(parsed.result.data, dispatchContext);
         return 'errorCode' in result ? result : { ok: true, result };
       }
-      if (isDeploymentBackupActionIdV1(parsed.actionId)) {
+      if (parsed.backup) {
         const result = await baseDepsForRuntime.deploymentBackupAction!(parsed.actionId, parsed.result.data, dispatchContext);
         return 'errorCode' in result ? result : { ok: true, result };
       }

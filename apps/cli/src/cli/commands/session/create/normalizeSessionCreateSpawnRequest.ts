@@ -5,7 +5,7 @@ import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { assertProfileCompatibleWithBackendTarget, resolveAccountProfileForSessionStart } from '@/settings/profiles/resolveProfileForAgent';
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
-import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
@@ -377,7 +377,7 @@ export async function normalizeSessionCreateSpawnRequest(
     ...(profileId ? { profileId: selectedProfile?.id ?? profileId } : {}),
     ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
   };
-  const parsed = SessionSpawnNewActionInputV2Schema.safeParse(candidate);
+  const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(candidate);
   if (!parsed.success) {
     invalidSessionCreateArgument('the requested Session creation fields are invalid.');
   }

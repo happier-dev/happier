@@ -207,6 +207,11 @@ export async function previewWorkspaceFileReplace(
     }
 }
 
+/** Answers while the Machine's Action ingress is not installed or already closed. */
+export const unavailableWorkspaceFileActionExecutor: RpcActionExecutor = {
+  execute: async () => ({ ok: false, errorCode: 'workspace_file_replace_action_owner_unavailable', error: 'Workspace replacement Action admission is unavailable' }),
+};
+
 export function registerWorkspaceFileReplaceHandlers(
   registrar: RpcHandlerRegistrar,
   _workingDirectory: string,
@@ -217,9 +222,7 @@ export function registerWorkspaceFileReplaceHandlers(
     rpcHandlerManager: registrar,
     actionIds: ['workspace.files.replace.preview', 'workspace.files.replace'],
     ...(opts?.machineId ? { targetMachineId: opts.machineId, defaultMachineTarget: true } : {}),
-    resolveActionExecutor: () => opts?.resolveActionExecutor?.() ?? opts?.actionExecutor ?? {
-      execute: async () => ({ ok: false, errorCode: 'workspace_file_replace_action_owner_unavailable', error: 'Workspace replacement Action admission is unavailable' }),
-    },
+    resolveActionExecutor: () => opts?.resolveActionExecutor?.() ?? opts?.actionExecutor ?? unavailableWorkspaceFileActionExecutor,
     mapRequestForMethod: ({ input }) => {
       if (!opts?.machineId || !input || typeof input !== 'object' || Array.isArray(input)) return { accepted: true, input };
       return { accepted: true, input: { machineId: opts.machineId, ...input } };

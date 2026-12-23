@@ -231,6 +231,8 @@ export function createTransitionDepsHarness(
       calls.push('cutover');
       return { ok: true as const, dividerSeq: 77 };
     }),
+    // The Home's Team binding check is a network boundary; its cases supply their own answer.
+    validateSessionAgentTransitionTeamBindings: vi.fn(async () => ({ ok: true as const })),
     requestInactiveSessionResume: vi.fn(async () => {
       calls.push('resume');
       return { ok: true as const };

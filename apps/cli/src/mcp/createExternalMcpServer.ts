@@ -9,6 +9,7 @@ import { TeamCredentialQuotaReadResultSchema } from '@happier-dev/protocol/provi
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -299,7 +300,7 @@ export function createExternalMcpServer(params: Readonly<{
             if (isWorkspaceSyncStopAction(actionId)) {
               const placement = await prepareWorkspaceSyncStopPlacement({ rawInput: input,
                 credentials: params.credentials, serverId: serverIdentityId ?? serverId, serverHttpBaseUrl,
-                machineId: params.machineId, target: context?.externalActionTarget, signal: context?.signal,
+                ...(machineId ? { machineId } : {}), target: context?.externalActionTarget, signal: context?.signal,
               });
               if (!placement) return await pluginExecutor.execute(actionId, input, context);
               if (!placement.ok) return placement;
@@ -345,7 +346,7 @@ export function createExternalMcpServer(params: Readonly<{
             const controlControllerTarget = await resolveManagedControlControllerTarget({ actionId, rawInput: input,
               credentials: params.credentials, serverHttpBaseUrl, ...(context?.signal ? { signal: context.signal } : {}) });
             const sessionId = readCliActionBoundSessionId(context?.defaultSessionId ?? '');
-            let requestedTarget = context?.externalActionTarget ?? controlControllerTarget ?? undefined;
+            let requestedTarget: ExternalActionTargetV1 | undefined = context?.externalActionTarget ?? controlControllerTarget ?? undefined;
             if ((actionId === 'workflow.run.start' || actionId === 'machines.command.run' || repositoryWorkflow) && sessionId
               && !(requestedTarget?.kind === 'machine' && requestedTarget.project)) {
               // Focus supplies placement only; it never authenticates the MCP

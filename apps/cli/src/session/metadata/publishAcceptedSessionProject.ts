@@ -125,7 +125,7 @@ export async function publishSessionWithoutProject(input: Readonly<{
           code: 'session_publisher_authority_lost' as const, retryable: false as const,
         });
       }
-      if (input.checkoutWorkspaceId !== undefined && !hasSameSessionCheckout(next, input.observedMetadata)) {
+      if (input.checkoutWorkspaceId !== undefined && (!observed || !hasSameSessionCheckout(next, observed))) {
         throw Object.assign(new Error('Session checkout changed before checkout publication'), {
           code: 'session_publisher_authority_lost' as const, retryable: false as const,
         });

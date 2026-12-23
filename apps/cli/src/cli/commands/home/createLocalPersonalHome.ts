@@ -111,9 +111,9 @@ async function requestToken(endpoint: string, secret: Uint8Array, home: {
 
 async function probeEndpoint(endpoint: string) {
   const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: endpoint });
-  if (snapshot.status !== 'ready') return { status: snapshot.status === 'error' ? 'unreachable' as const : 'unknown' as const };
+  if (snapshot.status !== 'ready') return { status: snapshot.status === 'error' ? 'unreachable' as const : 'unsupported' as const };
   const serverIdentityId = String(snapshot.features.capabilities.serverIdentity.serverIdentityId ?? '').trim();
-  if (!serverIdentityId) return { status: 'unknown' as const };
+  if (!serverIdentityId) return { status: 'unsupported' as const };
   const anonymous = snapshot.features.capabilities.auth.signup.methods.find((method) => method.id === 'anonymous');
   const descriptor = snapshot.features.homeConnectionDescriptor;
   return {

@@ -22,7 +22,7 @@ export async function executeCliSettingMutationReversal(params: Readonly<{
   serverId?: string;
   signal?: AbortSignal;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
-  prepareMutation: (raw: Readonly<Record<string, unknown>>) => Promise<AccountSettingMutationV1>;
+  prepareMutation: (raw: Readonly<Record<string, unknown>>) => Promise<AccountSettingMutationV1 | null>;
   readValue: (settings: Readonly<Record<string, unknown>>) => unknown;
 }>) {
   const { declaration, requested } = params;
@@ -43,6 +43,7 @@ export async function executeCliSettingMutationReversal(params: Readonly<{
       const restore = async (raw: Readonly<Record<string, unknown>>) => {
         await assertCurrent();
         const mutation = await params.prepareMutation(raw);
+        if (!mutation) throw new SettingReversalRefused('invalid_setting_value');
         const restored = restoreSettingMutationV1(raw, mutation, reversal, params.readValue);
         if (restored.status !== 'prepared') throw new SettingReversalRefused(restored.status === 'conflict' ? 'account_settings_conflict' : 'invalid_setting_value');
         return restored.mutation;
@@ -55,13 +56,14 @@ export async function executeCliSettingMutationReversal(params: Readonly<{
       const snapshot = await readAccountSettingsV2Raw({ credentials: params.credentials, signal: params.signal });
       await assertCurrent();
       const mutation = await params.prepareMutation(snapshot.raw);
-      const captured = captureSettingMutationV1(snapshot.raw, mutation);
+      const captured = mutation && captureSettingMutationV1(snapshot.raw, mutation);
       if (!captured) return refuse('invalid_setting_value');
       result = await updateAccountSettingsV2Once({ credentials: params.credentials,
         expectedVersion: requested.expectedSettingsVersion ?? snapshot.version,
         prepareMutation: async raw => {
           await assertCurrent();
-          if (!sameStrictJsonValue(captureSettingMutationV1(raw, await params.prepareMutation(raw)), captured)) throw new SettingReversalRefused('account_settings_conflict');
+          const latest = await params.prepareMutation(raw);
+          if (!latest || !sameStrictJsonValue(captureSettingMutationV1(raw, latest), captured)) throw new SettingReversalRefused('account_settings_conflict');
           return mutation;
         }, signal: params.signal });
       receipt = { scope, beforeVersion: snapshot.version, appliedVersion: 'version' in result ? result.version : undefined, ...captured };

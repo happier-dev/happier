@@ -245,7 +245,7 @@ export function registerAutomationReplyHandoffRpcHandler(
         // instead of being re-narrowed at every later read.
         const resultContent = recipeKind === 'workflow-v2'
             ? await (async () => {
-                if (!workflowCensus) return { kind: 'unavailable' as const, causeCode: 'targetUnavailable' };
+                if (!workflowCensus) return { kind: 'unavailable' as const, causeCode: 'targetUnavailable' as const };
                 const resolved = await resolveWorkflowRunDataKeyV1({ encryption: encryptionAtOpen, census: workflowCensus });
                 if (resolved.kind !== 'available') return { kind: 'unavailable' as const, causeCode: resolved.reason };
                 const opened = openWorkflowFinalResultStoredEnvelopeV1({
@@ -256,7 +256,7 @@ export function registerAutomationReplyHandoffRpcHandler(
                 if (opened.kind !== 'available') return { kind: 'unavailable' as const, causeCode: opened.kind };
                 const text = projectWorkflowFinalResultDeliverableTextV1(opened.content);
                 return text === null
-                    ? { kind: 'unavailable' as const, causeCode: 'contractInvalid' }
+                    ? { kind: 'unavailable' as const, causeCode: 'contractInvalid' as const }
                     : { kind: 'available' as const, result: { v: 1 as const, kind: 'text' as const, text } };
             })()
             : (() => {
@@ -268,7 +268,7 @@ export function registerAutomationReplyHandoffRpcHandler(
                 if (opened.kind !== 'available') return { kind: 'unavailable' as const, causeCode: opened.kind };
                 return sameCorrespondence(opened.correspondence, expectedCorrespondence)
                     ? { kind: 'available' as const, result: opened.result }
-                    : { kind: 'unavailable' as const, causeCode: 'targetMismatch' };
+                    : { kind: 'unavailable' as const, causeCode: 'targetMismatch' as const };
             })();
         const contextContent = openAutomationConversationReplyContextStoredEnvelopeV1({
             mode: encryptionAtOpen.witness.mode,

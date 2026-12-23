@@ -253,6 +253,17 @@ describe('registered workspace replace transport', () => {
     expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
   });
 
+  it('refuses a workspace command with its typed cause while the Machine has no Action owner', async () => {
+    handlers.clear();
+    dispose = registerSessionHandlers({ registerHandler: (id, handler) => { handlers.set(id, handler); } }, root, {
+      resolveWorkspaceFileReplaceActionExecutor: () => null, workspaceFileReplaceMachineId: 'machine',
+      filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home' }),
+    }).dispose;
+    await expect(handlers.get(RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC)!({ rootPath: root, command: 'true' }, {
+      ...personContext(), localActionContext: { surface: 'ui', authority: 'present_user' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_file_replace_action_owner_unavailable' });
+  });
+
   it.each(['replace', 'restore'] as const)('keeps %s behind agent approval at the Action boundary', async kind => {
     await writeFile(join(root, 'a.txt'), kind === 'replace' ? 'old' : 'new');
     const requests: unknown[] = [];

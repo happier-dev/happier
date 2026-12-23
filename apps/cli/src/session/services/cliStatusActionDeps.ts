@@ -129,7 +129,7 @@ export function createCliSessionStatusActionDeps(
             const { readSpawnConnectedServicesTeamResources } = await import('./sessionTeamCredentialCatalog');
             return readSpawnConnectedServicesTeamResources({
               homeDomainAction: request => homeDomainAction({ ...request, context: context ?? request.context }),
-              teamIds: [teamId], resourceId, serverId, signal: operationSignal,
+              teamIds: [teamId], resourceId, serverId: serverId ?? undefined, signal: operationSignal,
             });
           },
           readReadinessCredential: async ({ machineId, purpose, machineAccess, teamSelection }) => {

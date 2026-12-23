@@ -140,7 +140,7 @@ export function createCliSessionHandoffActionDeps(
           }
           const { callExactMachineRpc, executionRunAuthorityCeiling } = await import('@/session/transport/rpc/machineRpc');
           raw = readMachineActionRpcResult(await callExactMachineRpc({ ...rpc, credentials: requester.credentials,
-            serverUrl: requester.serverHttpBaseUrl, requestId: context.actionRequestId,
+            serverUrl: requester.serverHttpBaseUrl, requestId: context.actionRequestId ?? undefined,
             ...executionRunAuthorityCeiling({ authority: context.authority }) }));
         } else {
           raw = await callMachineAction({ ...rpc, context, effectActionId, exactMachine: true });

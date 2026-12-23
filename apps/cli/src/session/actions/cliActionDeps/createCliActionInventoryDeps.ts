@@ -696,7 +696,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
           const response = params.projectModelsForAccount && selectedMachineId === params.localMachineId
             ? await params.projectModelsForAccount(request, context)
             : context.externalActionExecutionAuthorization ? undefined : await params.callMachineAction?.({
-              machineId: selectedMachineId, serverId: context.serverId, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+              machineId: selectedMachineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
               request, context, exactMachine: true, signal: context.signal,
             });
           const projection = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);
@@ -1109,8 +1109,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
                 ?? group.displayName ?? group.ref.groupId,
               activeProfileId: group.activeConnectedAccountId,
               memberProfileIds: group.members
-                .filter((member) => member.enabled)
-                .map((member) => member.connectedAccountId),
+                .flatMap((member) => member.enabled && 'connectedAccountId' in member ? [member.connectedAccountId] : []),
               generation: group.generation,
               enabledMemberCount: group.members.filter((member) => member.enabled).length,
               autoSwitch: group.policy.autoSwitch,

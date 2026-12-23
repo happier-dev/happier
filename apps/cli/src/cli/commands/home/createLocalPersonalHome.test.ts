@@ -369,6 +369,30 @@ describe('createLocalPersonalHome production adapter', () => {
     });
   }, 90_000);
 
+  it('asks for an update when the local Home answers without the features setup needs', async () => {
+    await withTempDir('happier-local-home-unsupported-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      const payloadRoot = join(homeDir, 'artifact');
+      await mkdir(payloadRoot, { recursive: true });
+      boundaries.prepareArtifact.mockResolvedValue({
+        componentId: 'happier-server', channel: 'publicdev', versionId: 'server-v0.3.0-dev', payloadRoot, source: null, cleanup: vi.fn(async () => undefined),
+      });
+      const [{ writePersonalHomeServerArtifactCapability }, { createLocalPersonalHome }] = await Promise.all([
+        import('@happier-dev/cli-common/firstPartyRuntime'),
+        import('./createLocalPersonalHome'),
+      ]);
+      await writePersonalHomeServerArtifactCapability(payloadRoot);
+      installRunner({
+        homeDir, mutations: [],
+        state: { installed: false, healthy: false, dataPresent: false, anonymousSignupEnabled: null },
+      });
+      boundaries.fetchFeatures.mockResolvedValue({ status: 'unsupported', reason: 'endpoint_missing' });
+
+      await expect(createLocalPersonalHome({ channel: 'dev', mode: 'user' }))
+        .rejects.toMatchObject({ code: 'personal_home_endpoint_update_required' });
+    });
+  });
+
   it('keeps credential and profile authority unchanged when account creation fails after runtime admission', async () => {
     await withTempDir('happier-local-home-account-failure-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });

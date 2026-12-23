@@ -26,7 +26,9 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     const { origin, request, signal } = args;
     if (origin.accountId !== undefined && origin.accountId !== readAccountIdFromToken(params.credentials.token)) return false;
     const authorization = origin.externalActionExecutionAuthorization;
-    if (authorization && (request.v !== 2 || !origin.machineId || !origin.target || !origin.externalActionInputSignature
+    const { machineId, target, externalActionInputSignature: signature } = origin;
+    const signed = authorization && machineId && target && signature ? { authorization, machineId, target, signature } : undefined;
+    if (authorization && (request.v !== 2 || !signed
       || origin.actionId !== request.actionId
       || (authorization.binding.actionId !== request.actionId && authorization.binding.actionId !== 'approval.request.create'
         // The origin owner admits a host child step under its root; its own
@@ -37,26 +39,26 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     if (signal?.aborted) return false;
     // Only the recorded daemon can recheck its signed Home root and live
     // custody; approved-Artifact replay does that before the effect.
-    const sourcePromise = authorization
+    const sourcePromise = signed
       ? readExternalActionInstalledMachine({ serverHttpBaseUrl: params.serverApiUrl,
-        machineId: origin.machineId!, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) })
+        machineId: signed.machineId, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) })
       : undefined;
     sourcePromise?.catch(() => undefined);
     const snapshot = await params.resolveServerFeaturesSnapshot();
     if (signal?.aborted || !snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
       || (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
         : origin.serverId !== params.serverId)) return false;
-    if (!authorization) return true;
+    if (!signed) return true;
     const source = await sourcePromise;
-    if (!source?.installationPublicKey || source.installationId !== authorization.binding.installationId) return false;
+    if (!source?.installationPublicKey || source.installationId !== signed.authorization.binding.installationId) return false;
     const publicKey = decodeBase64(source.installationPublicKey, 'base64');
     if (encodeBase64(publicKey, 'base64') !== source.installationPublicKey
       || !MachineInstallationPublicKeySchema.safeParse(encodeBase64(publicKey, 'base64url')).success) return false;
-    const current = verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-      actionId: request.actionId, target: origin.target,
+    const current = verifyExternalActionApprovalInputV1({ authorizationToken: signed.authorization.token,
+      actionId: request.actionId, target: signed.target,
       input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),
       ...(request.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
-      signature: origin.externalActionInputSignature, publicKey });
+      signature: signed.signature, publicKey });
     if (!current) args.reportStale?.('credential_changed');
     return current;
   };

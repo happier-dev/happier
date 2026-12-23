@@ -9,7 +9,7 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionErrorCode,
 } from '@/session/shared/spawnSessionContract';
-import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol';
+import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
 /**
  * The single place a Replay seed becomes Session-creation input.
@@ -84,7 +84,7 @@ export type BuildReplaySeededSpawnRecipeParams = Readonly<{
   maxSeedChars?: number;
   candidateLimit?: number;
   maxTextChars?: number;
-  summaryRunner?: LlmTaskRunnerConfigV1 | null;
+  summaryRunner?: LlmTaskRunnerChoiceV1 | null;
   /**
    * Media continuity references workspace paths that only exist on the machine
    * that will run the child. A creator that cannot prove the child runs on this

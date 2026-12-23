@@ -359,7 +359,7 @@ function readNonnegativeSafeInteger(value: number, fieldName: string): number {
 
 function normalizeJsonValue(
     value: unknown,
-    ancestors: ReadonlySet<object> = new Set<object>(),
+    ancestors: Set<object> = new Set<object>(),
 ): ExternalSessionStagingJsonValue {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') {
         return value;

@@ -1,7 +1,7 @@
 import type { StoredCredentials } from '@/persistence';
 import { SessionServerStartDispatchResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
 import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema,
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema,
     readSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -144,7 +144,7 @@ export function registerMachineSessionServerStartRpcHandler(
                 if (!execution.ok) {
                     return projectActionFailure(execution);
                 }
-                const result = SessionSpawnNewActionResultV1Schema.safeParse(execution.result);
+                const result = SessionSpawnNewMachineActionResultV1Schema.safeParse(execution.result);
                 return result.success
                     ? SessionServerStartDispatchResultV1Schema.parse(readSessionSpawnNewActionResultV1(result.data))
                     : { type: 'error', code: 'spawn_failed', retryable: true };

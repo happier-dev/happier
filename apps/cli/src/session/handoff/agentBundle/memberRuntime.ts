@@ -22,6 +22,8 @@ export type MemberSessionHandoffRuntimeDeps = Readonly<{
   agentIsolation?: HostAgentIsolationLaunchContext;
   nativeOperationRuntime?: Pick<ApiMachineClient, 'prepareNativeOperation'>;
   resolveHostHomeServerIdentityId?: () => Promise<string | null>;
+  /** Import reads the bound Session's connected-service identity; export already has its metadata. */
+  loadSessionMetadata?: (sessionId: string) => Promise<Record<string, unknown> | null>;
   platform?: NodeJS.Platform;
 }>;
 

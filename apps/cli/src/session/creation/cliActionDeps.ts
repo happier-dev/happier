@@ -4,7 +4,7 @@ import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '
 import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
@@ -299,8 +299,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       });
       return {
         ok: false,
-        // The strict update-required refusal carries no lower-layer cause.
-        result: failure.code === 'update_required' ? failure
+        // These strict refusals carry no lower-layer cause.
+        result: failure.code === 'update_required' || failure.code === 'session_team_credential_binding_rejected' ? failure
           : { ...failure, failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') },
       };
     }
@@ -1490,7 +1490,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(acquired ? { managedTargetPlacement: {
             managedId: acquired.managedCreation.managedId, workspaceRoot: normalizedDirectory,
             ...(projectFilesSource ? { projectFilesSource } : {}),
-            ...(openedSource?.ok ? { projectFilesSourceWorkspace: openedSource.sourceWorkspace } : {}),
+            ...(openedSource?.ok && !('kind' in openedSource.sourceWorkspace)
+              ? { projectFilesSourceWorkspace: openedSource.sourceWorkspace } : {}),
             ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}) } } : {}),
           ...(nativeSandbox !== undefined ? { nativeSandbox } : {}),
         };
@@ -1724,13 +1725,16 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             : {}),
           ...(directTargetTransport
             ? { directTransport: { ...directTargetTransport.spawnedSession,
-                spawn: (request, options) => directTargetTransport.spawnedSession.spawn(request, {
-                  ...options, ...(context ? { localActionContext: { ...context,
-                    ...(input.admittedInput ? { setupAutostart: {
-                      parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: input.admittedInput }, context,
+                spawn: (request, options) => {
+                  const parentInput = input.admittedInput ? projectNativeJsonValueForTransport(input.admittedInput) : undefined;
+                  return directTargetTransport.spawnedSession.spawn(request, {
+                    ...options, ...(context ? { localActionContext: { ...context,
+                      ...(isJsonObject(parentInput) ? { setupAutostart: {
+                        parent: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: parentInput }, context,
+                      } } : {}),
                     } } : {}),
-                  } } : {}),
-                }),
+                  });
+                },
               } }
             : {}),
           machineActionTransport: (method, request, options) => callMachineAction({

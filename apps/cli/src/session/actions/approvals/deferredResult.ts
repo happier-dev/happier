@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describeWorkflowApprovalRequestText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
-import { buildActionExecuteResultFromRecordedApprovalExecution, type createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestGetResultV1Schema, type ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
@@ -17,7 +17,11 @@ export type CliApprovalRequestedHandler = ((artifactId: string, signal: AbortSig
     presentPendingChild?: (approval: ActionApprovalRequestCreatedResult, requestId: string) => void;
   }>;
 
-async function readCliApprovalReceipt(execute: ReturnType<typeof createActionExecutor>['execute'], artifactId: string,
+/** Reading and deciding the pending request are the only Actions this owner runs. */
+type CliApprovalRequestExecute = (actionId: 'approval.request.get' | 'approval.request.decide', input: unknown,
+  context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
+
+async function readCliApprovalReceipt(execute: CliApprovalRequestExecute, artifactId: string,
   context: ActionExecutorContext | undefined, signal: AbortSignal) {
   const observed = await execute('approval.request.get', { artifactId }, { ...context, signal, actionRequestId: randomUUID() });
   if (!observed.ok) return observed;
@@ -37,7 +41,7 @@ function previewFromReceipt(receipt: Awaited<ReturnType<typeof readCliApprovalRe
 export async function executeLiveCliApprovalRequest<T extends ActionExecuteResult | null = ActionExecuteResult>(options: Readonly<{
   onApprovalRequested: CliApprovalRequestedHandler;
   actionId?: string;
-  execute: ReturnType<typeof createActionExecutor>['execute'];
+  execute: CliApprovalRequestExecute;
   context: ActionExecutorContext;
   run(signal: AbortSignal, onApprovalRequested: (approval: ActionApprovalRequestCreatedResult, preview?: unknown) => void): Promise<T>;
 }>): Promise<T | ActionExecuteResult> {
@@ -97,7 +101,7 @@ function readRecordedCliApprovalResult(request: ApprovalRequestPublicRead): Acti
 /** Consume the recorded outcome of the existing approval and its Action. */
 export async function consumeDeferredCliApprovalResult(result: ActionExecuteResult, options: Readonly<{
   onApprovalRequested?: CliApprovalRequestedHandler;
-  execute: ReturnType<typeof createActionExecutor>['execute'];
+  execute: CliApprovalRequestExecute;
   readRecordedExecution?: (artifactId: string, signal: AbortSignal) => Promise<ActionExecuteResult>;
   context?: ActionExecutorContext;
   token: string;

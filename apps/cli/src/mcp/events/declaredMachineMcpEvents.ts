@@ -1,5 +1,5 @@
 import { definePlugin, PluginError, type DefinedPlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
     admitDurablePushPluginEventObservationForSourcesV1,
     createPluginEventAutomationSetupResultV1JsonSchema,
@@ -10,7 +10,6 @@ import {
     type PluginEventAutomationHistoryGapResetActionResultV1,
 } from '@happier-dev/plugin-sdk/events';
 import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, type PluginWebhookActionResult } from '@happier-dev/plugin-sdk/webhooks';
-import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { buildSep3415EventSourceInstanceIdV1, McpEventEnvelopeV1Schema, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
     SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1, type McpEventDefinitionV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -41,7 +40,7 @@ type DeclaringMachineMcpEventSource = Readonly<{
     descriptors: readonly McpEventDefinitionV1[];
 }>;
 
-export type McpEventHistoryGapSource = Pick<AutomationEventSourceDefinitionV1,
+export type McpEventHistoryGapSource = Pick<Extract<PluginActionResultById['automation.event.sources.list'], { kind: 'page' }>['definitions'][number],
     'automationId' | 'triggerId' | 'triggerRevision' | 'sourceSelectorId' | 'eventRef' | 'sourceConfig' | 'observationTransport'>;
 
 export function readDeclaringMachineMcpEventSources(snapshot: ActiveAccountSettingsSnapshot | null, machineId: string): readonly DeclaringMachineMcpEventSource[] {

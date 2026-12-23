@@ -71,7 +71,7 @@ export type CreateMcpActionEnablementWithServerFeatureAvailabilityParams = Reado
   voiceActionTransport?: VoiceActionTransport;
   authorityScope?: 'account' | 'session';
   /** Supplied only by a bound Session host; evaluated again for each call. */
-  readSessionMemoryEnabled?: () => boolean;
+  readSessionMemoryEnabled?: () => boolean | undefined;
   readSessionWakeAvailable?: () => boolean;
   readAgentId?: () => string | null | undefined;
   sessionToolsBootstrap?: boolean;

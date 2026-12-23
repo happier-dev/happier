@@ -4,7 +4,7 @@ import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol
 import {
   readSessionSpawnNewActionResultV1,
   type SessionSpawnNewInitialInputDispositionV1,
-  SessionSpawnNewActionResultV1Schema,
+  SessionSpawnNewMachineActionResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -214,7 +214,7 @@ export async function cmdSessionCreate(
   })) {
     return;
   }
-  const parsedCreated = SessionSpawnNewActionResultV1Schema.safeParse(rawCreated);
+  const parsedCreated = SessionSpawnNewMachineActionResultV1Schema.safeParse(rawCreated);
   if (!parsedCreated.success) {
     throw new Error('session_create_failed');
   }

@@ -538,7 +538,7 @@ function projectTargetActivationFactsForCacheKey(params: Readonly<{
     // candidate (CLIENT_READ_INTROSPECTION_FAMILIES). Omitting no-op healthy
     // activations prevents lazy plugin starts from triggering full rebuilds.
     const targetsByPluginId = new Map(registry.activationTargets.map((target) => [target.pluginId, target]));
-    let clientReadCandidateHostsByPluginId: Map<string, Set<'daemon' | 'client'>> | undefined;
+    let clientReadCandidateHostsByPluginId: Map<string, Set<'account' | 'daemon' | 'client'>> | undefined;
     if (selection === undefined) {
         clientReadCandidateHostsByPluginId = new Map();
         for (const candidate of registry.introspectionContributions ?? []) {
@@ -608,7 +608,7 @@ function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly
             ? [...input.pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right))
             : [],
         targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey({
-            facts: input.targetActivationFacts,
+            facts: input.targetActivationFacts ?? null,
             registry: input.registry,
             selection: input.selection,
         }) : null,
@@ -3172,6 +3172,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             const described = registry.describeViewing({ pluginId: request.callerPluginId, reference: request.reference });
             if (!described.ok) return { ok: false, code: described.reasonCode };
+            if (!described.source.capabilities) return { ok: false, code: 'capture_source_unavailable' };
             return DaemonPluginUiCaptureSourceReadResponseSchema.parse({ ok: true, source: {
                 sourceId: described.source.sourceId, sourceOccurrenceId: described.source.sourceOccurrenceId,
                 streamFamily: described.source.streamFamily, supportedCodecs: described.source.capabilities.supportedCodecs,

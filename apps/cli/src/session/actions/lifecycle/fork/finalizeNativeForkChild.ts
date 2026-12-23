@@ -165,7 +165,7 @@ export async function spawnForkResultChild(params: Readonly<{
         ...inheritedForkOverrides.spawn,
         ...launchProfile,
         ...(launchProfile ? { spawnActionContext: { surface: 'rpc' as const } } : {}),
-        ...prepareForkSessionBirth(params, { directory, profile: launchProfile, permissionMode: inheritedForkOverrides.spawn.permissionMode }),
+        ...prepareForkSessionBirth(params, { directory, profile: launchProfile, permissionMode: params.inheritedForkOverrides.spawn.permissionMode }),
     } satisfies SpawnSessionOptions);
 
     if (isAmbiguousSpawnSessionFailure(result)) {

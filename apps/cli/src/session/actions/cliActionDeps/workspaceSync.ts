@@ -5,7 +5,7 @@ import type { CliProjectAdmission } from './projectAdmission';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { WorkspaceSyncRelationshipsListRpcResultV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipDisableActionOutputV1Schema, WorkspaceSyncRelationshipEnableActionOutputV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncRelationshipTerminateActionOutputV1Schema, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { resolveWorkspaceSyncReadControllerV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncReadControllerV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { forwardHandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
@@ -88,7 +88,7 @@ export function createCliWorkspaceSyncActionDeps(
       const source = resolveWorkspaceRefById(rows.workspaceRefs, input.sourceWorkspaceRefId, homeIdentityId);
       if (!source) throw Object.assign(new Error('workspace_ref_not_ready'), { code: 'workspace_ref_not_ready' });
       const { WorkspaceSyncRelationshipCreationObservationV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
-      return WorkspaceSyncRelationshipCreationObservationV1Schema.parse(await callMachineAction({ machineId: source.machineId,
+      return WorkspaceSyncRelationshipCreationObservationV1Schema.parse(await callMachineAction({ machineId: resolveWorkspaceSyncExecutionMachineIdV1(source),
         serverId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE,
         request: { v: 1, operationId, actionInput: input }, exactMachine: true, ...(signal ? { signal } : {}) }));
@@ -124,7 +124,7 @@ export function createCliWorkspaceSyncActionDeps(
       const sourceDenied = await projectHomeAdmission(source.serverId);
       if (sourceDenied) return sourceDenied;
       return await callMachineAction({
-        machineId: source.machineId,
+        machineId: resolveWorkspaceSyncExecutionMachineIdV1(source),
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE,
         request: {
           v: 1,

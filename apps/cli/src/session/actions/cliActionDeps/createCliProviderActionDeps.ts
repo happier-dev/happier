@@ -215,9 +215,11 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         // The dispatch owner routes here only with the operand's exact Machine.
         if (isProviderBatchActionRequestV1(request) || isProviderModelLoadActionRequestV1(request)
           || request.actionId === 'providers.connections.describe' || request.actionId === 'providers.connections.enabled.set'
-          || request.actionId === 'providers.models.list'
-          || request.actionId === 'providers.binding.status' && 'selection' in request.input) {
+          || request.actionId === 'providers.models.list') {
           return params.executeProviderForAccount!(request, context);
+        }
+        if (request.actionId === 'providers.binding.status' && 'selection' in request.input) {
+          return params.executeProviderForAccount!({ actionId: request.actionId, input: request.input }, context);
         }
         if (request.actionId === 'providers.probe' && !('kind' in request.input)) {
           return params.executeProviderForAccount!({ actionId: request.actionId, input: { ...request.input, machineId } }, context);

@@ -23,6 +23,8 @@ type SpawnFailureInput = Readonly<{
 /** Retain the daemon's typed cause and the Session identity it committed. */
 export function projectSessionSpawnFailure(input: SpawnFailureInput): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
   const result = classifySessionSpawnFailure(input);
+  // These strict refusals name no Session.
+  if (result.code === 'update_required' || result.code === 'session_team_credential_binding_rejected') return result;
   const sessionId = SessionIdSchema.safeParse(input.sessionId);
   return sessionId.success ? { ...result, sessionId: sessionId.data } : result;
 }
