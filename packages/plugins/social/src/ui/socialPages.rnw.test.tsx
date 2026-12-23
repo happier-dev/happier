@@ -1753,6 +1753,62 @@ describe('Growth → Social → New post', () => {
   const PNG = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82);
   const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+  it('uses the registered Preview for each destination and carries the same approved keys after editing', async () => {
+    const site = { id: 'launch-site', displayName: 'Lumen', baseUrl: 'https://lumen.dev',
+      serverId: 'server-1', environmentId: 'marketing', conversionGoalEvent: 'signup' };
+    const sitesList = vi.fn(async () => ({ items: [site], nextCursor: null }));
+    const owner = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      actions: { execute: async (action: string | { pluginId: string; localId: string }) => {
+        if (typeof action === 'object' && action.pluginId === 'happier.seo' && action.localId === 'sites/list') return sitesList();
+        throw new PluginError({ code: 'action_unavailable' });
+      } },
+    } as never });
+    mediaHosts.push(owner);
+    type Preview = { targets: { account: ReturnType<typeof accountFor>; publicToken: string; parts: { text: string }[] }[] };
+    const previews: Preview[] = [];
+    const approvalInputs: unknown[] = [];
+    const page = await liveComposer(['x', 'bluesky'], () => { throw new Error('Bypassed the approval boundary'); }, {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': sitesList,
+      [SOCIAL_ACTIONS.preview]: async input => {
+        const result = await owner.invokeAction(SOCIAL_ACTIONS.preview, input as JsonValue, { surface: 'ui' });
+        previews.push(result as Preview);
+        return result;
+      },
+      [SOCIAL_ACTIONS.publish]: input => {
+        approvalInputs.push(input);
+        return { kind: 'approval_request_created', artifactId: 'review', actionId: 'happier.social/actions/post-publish' };
+      },
+    }, { overlays: true });
+    expect(sitesList).toHaveBeenCalledTimes(0);
+    await vi.waitFor(() => expect(byTestId('social.compose.trackLinks')).not.toBeNull());
+    await page.press(await page.findByRole('button', { name: 'Track links for a Site' }));
+    // The Site picker replaces the Track links button once the Sites read settles.
+    await vi.waitFor(() => expect(byTestId('social.compose.trackLinks')).toBeNull());
+    const siteChoice = await buttonNamed(page, 'Site');
+    expect(sitesList).toHaveBeenCalledOnce();
+    await page.press(siteChoice);
+    await page.press(await page.findByRole('menuitemradio', { name: 'Lumen' }));
+    await enterText('Post text', 'https://lumen.dev/launch?utm_campaign=launch#guide');
+    await page.press(await page.findByRole('button', { name: 'Preview tracked links' }));
+    const issued = previews[0]!.targets.map(target => target.publicToken);
+    expect(new Set(issued).size).toBe(2);
+    expect(issued.every(key => typeof key === 'string' && key.length > 0)).toBe(true);
+    expect(approvalInputs).toHaveLength(0);
+    await enterText('Post text', 'https://lumen.dev/updated?utm_campaign=launch#guide');
+    await page.press(await page.findByRole('button', { name: 'Preview tracked links' }));
+    expect(previews.map(preview => preview.targets.map(target => target.publicToken))).toEqual([issued, issued]);
+    const revised = previews[1]!;
+    for (const [index, target] of revised.targets.entries()) {
+      const link = new URL(target.parts[0]!.text);
+      expect([link.pathname, link.searchParams.get('utm_campaign'), link.searchParams.get('happier_post'), link.hash])
+        .toEqual(['/updated', 'launch', issued[index], '#guide']);
+    }
+    expect(approvalInputs).toHaveLength(0);
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    expect(approvalInputs).toEqual([expect.objectContaining({ attributionSiteId: site.id, targets: revised.targets })]);
+  });
+
   it('reads a project file from the bound project through the real media/prepare and publishes its verified digest', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'social-attach-'));
     tempDirs.push(directory);
@@ -2456,48 +2512,68 @@ describe('Growth: Social live published posts', () => {
     expect(byTestId('social.replies.loadMore')).toBeNull();
   });
 
-  it('reads Sites once for Replies and waits to request site-scoped metrics for the selected post', async () => {
-    const sitePage = { items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null };
-    const pendingSites = Promise.withResolvers<typeof sitePage>();
-    const sites = vi.fn(() => pendingSites.promise);
+  it('reads the selected reply’s publication metrics once without a Site lookup', async () => {
+    const sites = vi.fn(() => ({ items: [], nextCursor: null }));
     const metrics = vi.fn((_input: unknown) => ({ status: 'unsupported', siteVisits: { status: 'available', count: 42 } }));
-    try {
-      const page = await livePublished({
-        'happier.seo/sites/list': sites,
-        'replies/inbox': () => ({
-          items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
-            status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
-          nextCursor: null,
-        }),
-        'published-metrics': metrics,
-      }, true);
-      expect(sites).toHaveBeenCalledTimes(0);
-      await page.press(await page.getByRole('tab', { name: 'Replies' }));
-      await page.press(await vi.waitFor(() => buttonNamed(page, 'Morgan')));
-      expect(metrics).toHaveBeenCalledTimes(0);
-      expect(sites).toHaveBeenCalledTimes(1);
-      pendingSites.resolve(sitePage);
-      await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
-      expect(metrics.mock.calls).toEqual([[{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
-        telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]]);
-      expect(sites).toHaveBeenCalledTimes(1);
-    } finally { pendingSites.resolve(sitePage); }
-  });
-
-  it('shows the site visits published-metrics measured for the site the post links to, and not measured otherwise', async () => {
-    const metrics: unknown[] = [];
-    const sites = vi.fn(() => ({ items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null }));
     const page = await livePublished({
       'happier.seo/sites/list': sites,
-      'published-metrics': (input) => { metrics.push(input); return { status: 'unsupported', siteVisits: { status: 'available', count: 42 } }; },
+      'replies/inbox': () => ({
+        items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+          status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
+        nextCursor: null,
+      }),
+      'published-metrics': metrics,
+    }, true);
+    expect(sites).toHaveBeenCalledTimes(0);
+    await page.press(await page.getByRole('tab', { name: 'Replies' }));
+    await page.press(await vi.waitFor(() => buttonNamed(page, 'Morgan')));
+    await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
+    expect(metrics).toHaveBeenCalledExactlyOnceWith({ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' });
+    expect(sites).toHaveBeenCalledTimes(0);
+  });
+
+  it('opens the exact attributed publication and reads its measured site visits once', async () => {
+    const publicationKey = 'post.exact.from.preview';
+    const metrics = vi.fn((_input: unknown) => ({ status: 'unsupported',
+      siteVisits: { status: 'available', count: 42, asOf: NOW, observedEntries: 45,
+        goals: [{ event: 'subscription', count: 0 }] } }));
+    const history = vi.fn(() => ({ items: [
+      { ...sent, id: 'other', publicToken: 'post.someone.else', outcome: { ...sent.outcome,
+        posts: [{ id: 'another-tweet', url: 'https://x.com/alice/status/other' }] } },
+      { ...sent, publicToken: publicationKey },
+    ], nextCursor: null }));
+    const page = await livePublished({
+      'scheduled-list': history,
+      'published-metrics': metrics,
+    }, true, { publicationKey });
+    await page.getByRole('tab', { name: 'Published', state: { selected: true } });
+    await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
+    expect(history).toHaveBeenCalledOnce();
+    expect(metrics).toHaveBeenCalledExactlyOnceWith({ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' });
+    expect(byTestId('social.performance')?.textContent).toMatch(/Conversions\s*0/i);
+    expect(byTestId('social.performance')?.textContent).toContain('subscription');
+    expect(byTestId('social.performance')?.textContent).toContain('45 site entries observed');
+  });
+
+  it('keeps network metrics available when a publication still needs a conversion goal', async () => {
+    const sites = vi.fn(() => ({ items: [], nextCursor: null }));
+    const reads: unknown[] = [];
+    const page = await livePublished({
+      'happier.seo/sites/list': sites,
+      'published-metrics': (input) => {
+        reads.push(input);
+        return { status: 'available', asOf: NOW, counts: { likes: 7 }, siteVisits: { status: 'goal_required' } };
+      },
     }, true);
     expect(sites).toHaveBeenCalledTimes(0);
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     await page.press(await buttonNamed(page, 'Shipped release'));
-    expect(sites).toHaveBeenCalledOnce();
-    expect(metrics).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
-      telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]);
-    expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42');
+    expect(reads).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent' }]);
+    const performance = byTestId('social.performance')?.textContent;
+    expect(performance).toContain('Choose a goal');
+    expect(byTestId('social.metric.siteClicks')?.textContent ?? '').not.toMatch(/\b0\b/);
+    expect(performance).toMatch(/Likes\s*7/);
+    expect(sites).toHaveBeenCalledTimes(0);
   });
 
   it('schedules the follow-up with social-auto-plug-schedule from the post\u2019s own project', async () => {

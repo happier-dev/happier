@@ -1,8 +1,10 @@
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+    type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
@@ -16,6 +18,8 @@ function liveWindow(until: number) {
 // Match the official ClickHouse HTTP client's default request timeout.
 const requestTimeoutMs = 30_000;
 const millisecond = 'toUnixTimestamp64Milli(at)';
+const referrerHostname = `lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
+    referrer, concat('https://', referrer)))))`;
 const eventColumns = {
     partition: 'LowCardinality(String)',
     id: 'String',
@@ -391,12 +395,26 @@ export function createClickHouseAnalyticsStore(options: {
             return projectWebVitalsPage(rows, limit);
         },
         async queryReferralChannels(input) {
+            const { attribution } = input;
+            if (attribution) {
+                const { where, params } = selection(input);
+                const source = `SELECT name, at AS observedAt, position AS observedOrder, id AS observedId,
+                    actor_id AS actor, utm_medium, ${referrerHostname} AS host,
+                    if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
+                    FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;
+                const { postKeys, goalEvents } = attribution;
+                const rows = await query<ReferralAttributionRow>(referralAttributionSql(source,
+                    "uniqExact(nullIf(actor, ''))", postKeys
+                        ? { predicate: 'has({postKeys:Array(String)}, attributedKey)' }
+                        : discoveredReferralPostLimit(attribution)),
+                { ...params, ...(postKeys ? { postKeys } : {}), goalEvents }, input.signal);
+                return projectReferralAttribution({ ...input, attribution }, rows);
+            }
             const { where, params } = selection({ ...input, event: pageview });
             const rows = await query<ReferralChannelRow>(`
                 SELECT channel, count() AS entries FROM (
                     SELECT ${referralChannelSql} AS channel FROM (
-                        SELECT utm_medium, lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
-                            referrer, concat('https://', referrer))))) AS host
+                        SELECT utm_medium, ${referrerHostname} AS host
                         FROM analytics_events FINAL WHERE ${where}
                     )
                 ) WHERE channel != '' GROUP BY channel`, params, input.signal);

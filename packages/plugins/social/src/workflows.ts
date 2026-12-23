@@ -3,14 +3,16 @@ import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreated
 import { input } from '@happier-dev/plugin-sdk/automations';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolUnion, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
-import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, scheduledPosts, scheduledProject, text } from './postRecords.js';
+import type { PublishComposeInput } from './composePublication.js';
+import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, savedPost, scheduledPosts, scheduledProject, text } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
-import { assertScheduledProject, savedPost } from './scheduled.js';
+import { assertScheduledProject } from './scheduled.js';
+import { previewPublication } from './posting.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -102,19 +104,31 @@ export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.
 const evergreenUnavailable = { status: 'skipped', reason: 'publication_unavailable' } as const;
 
 async function reviewEvergreenPost(value: Awaited<ReturnType<typeof savedPost>>['value'],
-    request: Partial<ReturnType<typeof reviewedEvergreenInput.parse>>, context: PluginInvocationContext) {
-    const accountInput = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+    request: Partial<ReturnType<typeof reviewedEvergreenInput.parse>>, context: PluginInvocationContext): Promise<ProtocolJsonValue | void> {
     const draft = resolveDraft(request.revisedParts ?? draftInput(value.parts), request, value.account);
     const unchanged = request.revisedParts === undefined && request.overridesByAccount === undefined && request.overridesByNetwork === undefined &&
         !value.parts.some(part => part.media?.some(media => media.mediaDeliveryUrl !== undefined));
-    return context.services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish }, {
-        [accountInput]: value.account,
-        parts: draft,
+    const content = { parts: draft,
         ...(unchanged && value.contentHash !== undefined ? { contentHash: value.contentHash } : {}),
         ...(request.publicToken === undefined ? {} : { publicToken: request.publicToken }),
+    };
+    const copy: PublishComposeInput['targets'][number] = value.account.service.pluginId === SOCIAL_PLUGIN_ID
+        ? { account: value.account, ...content }
+        : { contributedAccount: value.account, ...content };
+    const campaign = {
         ...(value.campaign ? { campaign: value.campaign } : {}),
         ...(value.keywordListIds ? { keywordListIds: value.keywordListIds } : {}),
-    }, { signal: context.signal });
+    };
+    const publishAction = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish };
+    if (value.attributionSiteId !== undefined) {
+        if (copy.publicToken !== undefined && copy.publicToken === value.publicToken) throw refusal('invalid_input');
+        const reviewedDraft = await previewPublication({ siteId: value.attributionSiteId, ...campaign,
+            targets: [copy],
+        }, context);
+        return context.services.actions.execute(publishAction, reviewedDraft, { signal: context.signal });
+    }
+    const publication: ProtocolJsonValue = { ...copy, ...campaign };
+    return context.services.actions.execute(publishAction, publication, { signal: context.signal });
 }
 
 export async function queueEvergreen(request: ReturnType<typeof evergreenInput.parse>, context: PluginInvocationContext) {

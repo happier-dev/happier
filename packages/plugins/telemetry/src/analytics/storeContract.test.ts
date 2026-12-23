@@ -281,6 +281,38 @@ function storeContract(open: () => Promise<StoreFixture>) {
         ] });
     });
 
+    it('groups two publications with the same campaign and reports covered goals within the admitted partition', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'x', at: start, name: '$pageview', actorId: 'visitor-x', utm_medium: 'social',
+                utm_campaign: 'spring', referrer: 'x.com', properties: { happier_post: 'target-x' } },
+            { id: 'linkedin', at: start + 1, name: '$pageview', actorId: 'visitor-linkedin', utm_medium: 'social',
+                utm_campaign: 'spring', properties: { happier_post: 'target-linkedin' } },
+            { id: 'paid', at: start + 2, name: 'subscription', actorId: 'visitor-x' },
+            { id: 'untagged', at: start + 3, name: '$pageview', actorId: 'visitor-referral', referrer: 'linkedin.com' },
+            { id: 'untagged-purchase', at: start + 4, name: 'subscription', actorId: 'visitor-referral' },
+        ]);
+        await store.ingest(other, [
+            { id: 'foreign', at: start, name: '$pageview', actorId: 'visitor-x',
+                utm_medium: 'social', properties: { happier_post: 'target-x' } },
+        ]);
+        const input = { ...window(), attribution: { postKeys: ['target-linkedin', 'target-x'], goalEvents: ['subscription'] } };
+        expect(await store.queryReferralChannels(input)).toEqual({
+            rows: [{ channel: 'social_referrals', entries: 3 }],
+            attribution: { since: start, until: now, observedEntries: 3, posts: [
+                { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
+                { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
+            ] },
+        });
+        await store.ingest(partition, [
+            { id: 'outside-selection', at: start + 5, name: '$pageview', actorId: 'visitor-x',
+                properties: { happier_post: 'target-unselected' } },
+            { id: 'paid-later', at: start + 6, name: 'subscription', actorId: 'visitor-x' },
+        ]);
+        expect((await store.queryReferralChannels(input)).attribution?.posts[1]?.goals)
+            .toEqual([{ event: 'subscription', count: 1 }]);
+    });
+
     it('groups pages, actor entry and exit, attribution, custom events, properties and client dimensions', async () => {
         const { store } = fixture;
         await store.ingest(partition, events);

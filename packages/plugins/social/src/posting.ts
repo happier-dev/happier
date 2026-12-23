@@ -1,23 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
+import { sanitizeAnalyticsCampaignLabel } from '@happier-dev/analytics/attribution';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
 import { draftInput, resolveDraft, type DraftOverrides } from './postDraft.js';
 import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
-import { collection, recordedPosts, recordPublication, type StoredPart } from './postRecords.js';
+import { collection, recordedPosts, recordPublication, savedPost, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
 import { nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
 import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
 import { asObject, refusal, type Adapter, type Replies, type Transport } from './providers/contract.js';
+import { composeAccount, exactComposeAccount, type previewPublicationInput, type PublishComposeInput } from './composePublication.js';
+import { readAuthorizedSite } from './siteSelection.js';
+import { tagGrowthLinks } from './utm.js';
 import { readBlueskyPostMetrics } from './providers/bluesky.js';
-import { composeAccount, exactComposeAccount, type PublishComposeInput } from './composePublication.js';
 
 type DraftPart = StoredPart;
 
@@ -73,8 +77,32 @@ export async function prepareContentHash(input: ProviderOperand & DraftOverrides
     return { contentHash: hashContent(await hashParts(parts, await localParts(parts, context))) };
 }
 
+export async function previewPublication(
+    input: ReturnType<typeof previewPublicationInput.parse>, context: PluginInvocationContext,
+): Promise<ProtocolJsonValue> {
+    if ('parts' in input) {
+        const { parts, tracking } = input;
+        return { parts: tracking ? parts.map(part => ({ ...part, text: tagGrowthLinks(part.text, tracking) })) : parts };
+    }
+    const { targets, siteId, ...metadata } = input;
+    const site = await readAuthorizedSite(siteId, context);
+    return { ...metadata, attributionSiteId: site.id, targets: targets.map(target => {
+        const account = exactComposeAccount(target);
+        const publicToken = target.publicToken ?? `post.${randomUUID().replaceAll('-', '.')}`;
+        if (sanitizeAnalyticsCampaignLabel(publicToken) !== publicToken) throw refusal('invalid_input');
+        const parts = target.parts.map(part => ({
+            ...part,
+            text: tagGrowthLinks(part.text, { site: site.baseUrl, network: account.service.localId, publicToken }),
+        }));
+        return { ...target, parts, publicToken,
+            ...(target.contentHash === undefined ? {} : { contentHash: hashContent(parts) }),
+        };
+    }) };
+}
+
 type ImmediatePublication = DraftOverrides & {
     parts: readonly DraftPart[]; contentHash?: string; campaign?: string; keywordListIds?: readonly string[]; publicToken?: string;
+    attributionSiteId?: string;
 };
 
 export async function publish(input: ProviderOperand & ImmediatePublication, context: PluginInvocationContext) {
@@ -84,7 +112,7 @@ export async function publish(input: ProviderOperand & ImmediatePublication, con
 async function publishToAccount(
     input: ImmediatePublication, account: QualifiedConnectedAccountRef, context: PluginInvocationContext, key?: string,
 ) {
-    const { contentHash, campaign, keywordListIds, publicToken } = input;
+    const { contentHash, campaign, keywordListIds, publicToken, attributionSiteId } = input;
     const parts = resolveDraft(input.parts, input, account);
     requireMediaDigest(parts, contentHash);
     const id = randomUUID();
@@ -98,7 +126,9 @@ async function publishToAccount(
     const outcome = await publishThread(() => provider(context, account), draft, [], { key: key ?? id, signal });
     const retainedParts = draftInput(storedParts);
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
-        id, account, parts: retainedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
+        id, account, parts: retainedParts, scheduledAt: invokedAtMs, automationId: null,
+        outcome: receipt,
+        ...(attributionSiteId === undefined ? {} : { attributionSiteId }),
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
         ...(publicToken === undefined ? {} : { publicToken }),
         ...(contentHash === undefined ? {} : { contentHash: hashContent(retainedParts) }),
@@ -114,6 +144,7 @@ export async function publishCompose(input: PublishComposeInput, context: Plugin
         const account = 'account' in target ? target.account : target.contributedAccount;
         const key = context.invocationId === undefined ? undefined : `${context.invocationId}:${index}`;
         const outcome = await publishToAccount({ ...metadata, parts: target.parts,
+            ...(target.publicToken === undefined ? {} : { publicToken: target.publicToken }),
             ...(target.contentHash === undefined ? {} : { contentHash: target.contentHash }) }, exactComposeAccount(target), context, key);
         return { account, outcome };
     }));
@@ -234,38 +265,45 @@ export async function reply(input: ProviderOperand & {
     return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);
 }
 
-type TelemetrySource = { serverId: string; environmentId: string };
-type SiteVisits = { status: 'available'; count: number } | { status: 'unavailable'; code?: string };
+type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries: number;
+    goals: readonly { event: string; count: number }[] }
+    | { status: 'goal_required' }
+    | { status: 'unavailable'; code?: string };
 type PublishedMetrics = { siteVisits: SiteVisits } & (
     | { status: 'unsupported' }
     | { status: 'available'; asOf: number; counts: Record<string, number> }
 );
-const trendAction = parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!;
 const unavailableVisits = { status: 'unavailable' } as const;
 
 async function siteVisits(
-    input: { postId: string; scheduledPostId?: string; telemetry?: TelemetrySource },
+    { scheduledPostId, postId }: { postId: string; scheduledPostId?: string },
     context: PluginInvocationContext, account: QualifiedConnectedAccountRef,
 ): Promise<SiteVisits> {
-    const { scheduledPostId, telemetry, postId } = input;
     const { services, signal, invokedAtMs } = context;
-    if (!scheduledPostId || !telemetry || !services.actions?.execute) return unavailableVisits;
-    const row = (await collection(context).get(scheduledPostId, { signal }))?.value;
-    if (!row?.publicToken || !sameQualifiedConnectedAccountRef(account, row.account)) return unavailableVisits;
-    const receipt = asObject(row.outcome);
-    const { publishedAt } = receipt;
-    if (typeof publishedAt !== 'number' || publishedAt > invokedAtMs ||
-        !recordedPosts(receipt).some(post => post.id === postId)) return unavailableVisits;
-    const until = invokedAtMs + 1;
+    if (!scheduledPostId) return unavailableVisits;
     try {
-        // Referral channels groups every pageview in the environment. The trend
-        // Action accepts the campaign filter needed to attribute this post.
-        const read = await services.actions.execute(trendAction, {
-            ...telemetry, since: publishedAt, until, bucketMs: until - publishedAt,
-            event: '$pageview', filters: [{ kind: 'utm_campaign', operator: 'is', value: row.publicToken }],
+        const { value: row } = await savedPost(scheduledPostId, context);
+        if (!row.publicToken || !sameQualifiedConnectedAccountRef(account, row.account)) return unavailableVisits;
+        const receipt = asObject(row.outcome);
+        const { publishedAt } = receipt;
+        const { attributionSiteId: siteId } = row;
+        if (!siteId || typeof publishedAt !== 'number' || publishedAt > invokedAtMs ||
+            !recordedPosts(receipt).some(post => post.id === postId)) return unavailableVisits;
+        const site = await readAuthorizedSite(siteId, context);
+        if (!site.conversionGoalEvent) return { status: 'goal_required' };
+        if (!site.environmentId) return unavailableVisits;
+        const read = await services.actions.execute('deployments.environments.analytics.query', {
+            operation: 'referralChannels', input: { serverId: site.serverId, environmentId: site.environmentId,
+                since: publishedAt, until: invokedAtMs + 1,
+                attribution: { postKeys: [row.publicToken], goalEvents: [site.conversionGoalEvent] } },
         }, { signal });
-        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(read);
-        return parsed.success ? { status: 'available' as const, count: parsed.data.totalEvents } : unavailableVisits;
+        if (isPluginActionApprovalRequestCreated(read)) return { ...unavailableVisits, code: 'approval_required' };
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(read.result);
+        const attribution = parsed.success ? parsed.data.attribution : undefined;
+        const measured = attribution?.posts.find(post => post.postKey === row.publicToken);
+        if (!attribution?.observedEntries || !measured) return unavailableVisits;
+        return { status: 'available', count: measured.siteClicks, asOf: invokedAtMs,
+            observedEntries: attribution.observedEntries, goals: measured.goals };
     } catch (error) {
         signal.throwIfAborted();
         if (!isPluginError(error)) throw error;
@@ -280,7 +318,7 @@ export async function readAdmittedPublicPostMetrics(account: QualifiedConnectedA
 }
 
 export async function publishedMetrics(
-    input: ProviderOperand & { postId: string; scheduledPostId?: string; telemetry?: TelemetrySource }, context: PluginInvocationContext,
+    input: ProviderOperand & { postId: string; scheduledPostId?: string }, context: PluginInvocationContext,
 ): Promise<PublishedMetrics> {
     const account = await selectedAccount(context, input);
     const readProviderMetrics = async () => {

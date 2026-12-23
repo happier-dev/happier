@@ -10,8 +10,8 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
-    recordPublication, retainedScheduledPublication, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
+    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, publicationFields, readScheduledCalendar, readScheduledPostHistoryPage, recordedPosts,
+    recordPublication, retainedScheduledPublication, savedPost, scheduledDraftContent, scheduledPosts, scheduledProject, scheduledPublicationClaim,
     selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp, withScheduledDraft, type ScheduledCalendarRange,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
@@ -20,12 +20,12 @@ import { composeAccount, composeTarget, exactComposeAccount, publishComposeInput
 import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
 import { publishThread, resumeRetainedPublication, validateParts, type PublishOutcome } from './providers.js';
 import { asObject, refusal, type Adapter, type Part, type Post } from './providers/contract.js';
-import type { StoredPart } from './postRecords.js';
+import type { SavedPost, SavedPostValue, StoredPart } from './postRecords.js';
 import { nativeProvider } from './providerRegistry.js';
 type ScheduledMediaHandoff = Parameters<NonNullable<NonNullable<NonNullable<ActionExecutionOptions['artifactBinaryTransfer']>['scheduledMediaHandoff']>['prepared']>>[0];
 
 const scheduleFields = {
-    scheduledAt: timestamp, ...campaignFields,
+    scheduledAt: timestamp, ...publicationFields,
     project: scheduledProject, siteId: text.optional(), cloudDisclosureAccepted: defineProtocolLiteral(true).optional(),
 };
 const singleScheduleInput = defineProtocolObject({
@@ -34,7 +34,8 @@ const singleScheduleInput = defineProtocolObject({
 }, closed);
 const composeScheduleInput = defineProtocolObject({
     ...scheduleFields, teamId: text.optional(),
-    targets: defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional(), cloudCredential: cloudCredential.optional() }), { minItems: 1 }),
+    targets: defineProtocolArray(composeTarget({ parts, contentHash: sha256.optional(), publicToken: text.optional(),
+        cloudCredential: cloudCredential.optional() }), { minItems: 1 }),
 }, closed);
 export const scheduleInput = defineProtocolUnion([singleScheduleInput, composeScheduleInput]);
 
@@ -93,16 +94,6 @@ function scheduledComposeWorkflow(): PluginWorkflowContributionV1['definition'] 
     };
 }
 
-export async function savedPost(id: string, context: PluginInvocationContext) {
-    const row = await collection(context).get(id, { signal: context.signal });
-    if (row) return row;
-    const cloud = await cloudPost(id, context);
-    if (!cloud) throw refusal('scheduled_post_not_found');
-    return cloud;
-}
-
-type SavedPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
-type SavedPost = { rowId: string; revision: number; value: SavedPostValue };
 type SingleScheduleInput = ReturnType<typeof singleScheduleInput.parse>;
 type ComposeScheduleInput = ReturnType<typeof composeScheduleInput.parse>;
 type ScheduleResult = { scheduledPostId: string; automationId: string };
@@ -111,18 +102,6 @@ type TargetFailure =
     | { status: 'failed'; cause: { code: string; details?: JsonValue } }
     | { status: 'outcome_unknown' };
 type ComposeScheduleResult = { targets: { account: QualifiedConnectedAccountRef; outcome: ScheduleTargetOutcome }[] };
-
-async function cloudPost(id: string, context: PluginInvocationContext): Promise<SavedPost | null> {
-    const openedRows: { value: JsonValue; revision: number }[] = [];
-    const result = await context.services.actions.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.get, { scheduledPostId: id }, {
-        signal: context.signal, cloudSocialPost: { opened: row => { if (row) openedRows.push(row); } },
-    });
-    if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
-    if (!result.found) return null;
-    const opened = openedRows[0];
-    if (!opened) throw refusal('social_storage_unavailable');
-    return { rowId: id, revision: opened.revision, value: scheduledPosts.schema.parse(opened.value) };
-}
 
 function cloudStore(context: PluginInvocationContext) {
     const { signal, services } = context;
@@ -178,9 +157,9 @@ function assertScheduleRequest(request: Pick<SingleScheduleInput, 'scheduledAt' 
 }
 
 async function prepareScheduleTarget(request: Pick<SingleScheduleInput, 'project' | 'siteId' | 'scheduledAt' | 'cloudCredential'
-    | 'campaign' | 'keywordListIds' | 'publicToken' | 'contentHash' | 'parts' | 'overridesByAccount' | 'overridesByNetwork'>,
+    | 'campaign' | 'keywordListIds' | 'publicToken' | 'attributionSiteId' | 'contentHash' | 'parts' | 'overridesByAccount' | 'overridesByNetwork'>,
     account: QualifiedConnectedAccountRef, teamId: string | null, context: PluginInvocationContext) {
-    const { project, siteId, scheduledAt, cloudCredential: selectedCredential, campaign, keywordListIds, publicToken } = request;
+    const { project, siteId, scheduledAt, cloudCredential: selectedCredential, campaign, keywordListIds, publicToken, attributionSiteId } = request;
     if (siteId !== undefined && selectedCredential === undefined) throw refusal('cloud_credential_missing');
     if (siteId !== undefined && (account.service.pluginId !== SOCIAL_PLUGIN_ID || !nativeProvider(account.service.localId)?.cloudEligible)) {
         throw refusal('unsupported_by_provider');
@@ -207,6 +186,7 @@ async function prepareScheduleTarget(request: Pick<SingleScheduleInput, 'project
         ...(selectedCredential === undefined ? {} : { cloudCredential: selectedCredential }),
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
         ...(publicToken === undefined ? {} : { publicToken }),
+        ...(attributionSiteId === undefined ? {} : { attributionSiteId }),
     };
     return { value, mediaHandoffs };
 }
@@ -839,6 +819,9 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     if (failure.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
     if (row.outcome !== null && !(editsCopy && canEditFailedScheduledPost(row.outcome))) throw refusal('already_settled');
     const account = await selectedRowAccount(row, context, request);
+    if (row.publicToken !== undefined && publicToken !== undefined && row.publicToken !== publicToken) {
+        throw refusal('invalid_input');
+    }
     if (!row.automationId) throw refusal('scheduled_automation_required');
     const automation = await readSchedule(row.automationId, context);
     if (isPluginActionApprovalRequestCreated(automation)) return automation;

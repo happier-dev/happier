@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface, ErrorState, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows } from './model.js';
 import { SeoSiteForm } from './SiteForm.js';
@@ -10,9 +10,8 @@ import { errorCode, errorMessage } from './useSeoRead.js';
 
 const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
-const scheduledList = { pluginId: 'happier.social', localId: 'scheduled-list' };
+const scheduledList = { pluginId: socialPostsView.pluginId, localId: 'scheduled-list' };
 const SCHEDULED_LIST_ACTION_ID = 'happier.social/actions/scheduled-list';
-const postsView = { pluginId: scheduledList.pluginId, localId: 'posts' };
 /** The Posts page's tabs a person reaches from the column; each opens the page on that tab. */
 const SOCIAL_VIEWS = [
   { id: 'queue', title: 'Queue', icon: 'list' },
@@ -108,7 +107,7 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
         rows: SOCIAL_VIEWS.map((view) => ({ ...view,
           ...(view.id === 'queue' && social.needYou ? { attention: `${social.needYou} need you` } : {}) })),
         selectedId: null,
-        onSelect: (view) => void host.openSurface(postsView, { view }).catch(() => undefined),
+        onSelect: (view) => void host.openSurface(socialPostsView, { view }).catch(() => undefined),
       }}
     />
     {adding ? <SeoSiteForm

@@ -1681,6 +1681,140 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
   });
 
+  it.each([
+    { scenario: 'without a Site goal', goal: null, socialMissing: false },
+    { scenario: 'with a Site goal and Social', goal: 'subscription', socialMissing: false },
+    { scenario: 'with a Site goal and Social unavailable at navigation', goal: 'subscription', socialMissing: true },
+  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing }) => {
+    const boundary = handlers(false, []);
+    const openSurface = vi.fn(async () => {
+      if (socialMissing) throw new PluginError({ code: 'unavailable' });
+    });
+    const publicationKey = 'post.exact.from.preview';
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList)
+        return json({ items: [{ ...SITES[0], environmentId: 'referral-environment', ...(goal ? { conversionGoalEvent: goal } : {}) }] });
+      if (localId === SEO_ACTION_IDS.gscReport)
+        throw new PluginError({ code: 'seo_history_machine_unavailable' });
+      if (call.action === 'deployments.environments.analytics.query')
+        return json({
+          ok: true, result: { rows: [
+            { channel: 'ai_referrals', entries: 17 },
+            { channel: 'social_referrals', entries: 5 },
+          ], ...(goal ? { attribution: {
+            since: 0, until: 1, observedEntries: 5,
+            posts: [{ postKey: publicationKey, siteClicks: 3, cohortLandings: 2, goals: [{ event: goal, count: 0 }] }],
+          } } : {}) },
+        });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, openSurface }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => {
+      expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+      expect(mounted!.byTestId('seo-referrals-social')?.textContent).toContain('5');
+    });
+    expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
+    const analyticsCalls = executeAction.mock.calls.filter(([call]) => call.action === 'deployments.environments.analytics.query');
+    expect(analyticsCalls).toEqual([[expect.objectContaining({
+      action: 'deployments.environments.analytics.query',
+      input: { operation: 'referralChannels', input: {
+        serverId: SITES[0]!.serverId, environmentId: 'referral-environment',
+        since: expect.any(Number), until: expect.any(Number),
+        ...(goal ? { attribution: { goalEvents: [goal] } } : {}),
+      } },
+    })]]);
+    expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
+      .toHaveLength(0);
+    expect(openSurface).not.toHaveBeenCalled();
+    if (!goal) {
+      expect(mounted.text()).toContain('Choose a goal');
+      expect(mounted.byTestId('seo-referral-posts')?.textContent).not.toContain('Open post');
+    } else {
+      expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
+      await mounted.pressByName('Open post');
+      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey },
+      }));
+      if (socialMissing) {
+        expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
+        expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+        expect(mounted.byTestId('seo-referrals-social')?.textContent).toContain('5');
+        expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
+      }
+      expect(executeAction.mock.calls.filter(([call]) => call.action === 'deployments.environments.analytics.query')).toHaveLength(1);
+      expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
+        .toHaveLength(0);
+    }
+  });
+
+  it('requires an explicit goal for the newly selected Analytics Environment', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, environmentId: 'live', conversionGoalEvent: 'subscription' };
+    const readResource = vi.fn(async ({ resource }: { resource: unknown }) => {
+      if (typeof resource !== 'object' || resource === null || !('hostRead' in resource) ||
+        resource.hostRead !== 'deployments.environments.list') return boundary.readResource({ resource });
+      expect(resource).toEqual({ hostRead: 'deployments.environments.list', input: { serverId: site.serverId } });
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: [
+        { environment: { id: 'live' }, title: 'Live' },
+        { environment: { id: 'preview' }, title: 'Preview' },
+      ] }));
+      return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    });
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, ...(call.input as object) } });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, readResource }, { siteId: site.id });
+    await selectSiteAction(mounted, 'Edit site');
+    await vi.waitFor(() => expect(mounted!.text()).toContain('Deployment Environment'));
+    await mounted.pressByName('Deployment Environment: Live');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'Preview' })));
+    const writes = () => executeAction.mock.calls.filter(([{ action }]) =>
+      (action as { localId?: string }).localId === SEO_ACTION_IDS.siteSave);
+    expect(writes()).toHaveLength(0);
+    await mounted.pressByName('Save changes');
+    expect(writes()).toEqual([[expect.objectContaining({ input: expect.objectContaining({
+      id: site.id, environmentId: 'preview', conversionGoalEvent: null,
+    }) })]]);
+    expect(readResource.mock.calls.filter(([{ resource }]) =>
+      typeof resource === 'object' && resource !== null && 'hostRead' in resource,
+    )).toHaveLength(1);
+  });
+
+  it('chooses a conversion goal from Referrals through the existing Site editor', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, environmentId: 'referral-environment' };
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, conversionGoalEvent: 'subscription' } });
+      if (call.action === 'deployments.environments.analytics.query') return json({ ok: true, result: { rows: [] } });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await mounted.pressByName('Choose a goal');
+    await act(async () => {
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Conversion goal event"]');
+      expect(field).not.toBeNull();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'subscription');
+      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    const saveCalls = () => executeAction.mock.calls.filter(([{ action }]) => (action as { localId?: string }).localId === SEO_ACTION_IDS.siteSave);
+    expect(saveCalls()).toHaveLength(0);
+    await mounted.pressByName('Save changes');
+    expect(saveCalls()).toEqual([[expect.objectContaining({ input: expect.objectContaining({
+      id: site.id, environmentId: site.environmentId, conversionGoalEvent: 'subscription',
+    }) })]]);
+    await vi.waitFor(() => expect(mounted!.text()).toContain('Goal event: subscription'));
+  });
+
   it('shows the latest Hosted Analytics Web Vitals result across pages for the selected path', async () => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, baseUrl: 'https://example.test/guide', environmentId: 'vitals-environment' };

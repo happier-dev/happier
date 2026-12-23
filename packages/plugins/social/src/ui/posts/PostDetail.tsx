@@ -22,7 +22,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
 import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
-import { canRescheduleSocialPost } from '../model.js';
+import { canRescheduleSocialPost, formatSocialDateTime } from '../model.js';
 import type {
   SocialAccountFacts,
   SocialMediaFacts,
@@ -556,11 +556,14 @@ export function PerformanceFacts(
     ...COUNT_ORDER.filter((name) => counts[name] !== undefined),
     ...Object.keys(counts).filter((name) => !(COUNT_ORDER as readonly string[]).includes(name)),
   ];
+  const goalRequired = site.status === 'notMeasured' && site.reason === 'goalRequired';
   const siteDetail = site.status === 'measured'
     ? t('plugins.social.metric.site.source', 'Happier Analytics')
     : site.reason === 'analyticsMissing'
       ? t('plugins.social.metric.site.missing', 'Analytics not connected')
       : t('plugins.social.metric.site.none', 'No tagged visits yet');
+  const goal = site.status === 'measured' ? site.goal : undefined;
+  const goalCount = site.status === 'measured' ? goal?.count ?? site.signUps : undefined;
   const facts = [
     ...names.map((name) => ({
       key: name,
@@ -571,20 +574,27 @@ export function PerformanceFacts(
       key: 'siteClicks',
       label: t('plugins.social.metric.siteClicks', 'Site clicks'),
       value: site.status === 'measured' ? compactNumber(site.siteClicks, clock.locale) : notMeasured,
-      detail: siteDetail,
+      detail: goalRequired ? t('plugins.social.metric.site.chooseGoal', 'Choose a goal') : siteDetail,
       testID: 'social.metric.siteClicks',
     },
     {
       key: 'signUps',
-      label: t('plugins.social.metric.signUps', 'Sign-ups'),
-      value: site.status === 'measured' && site.signUps !== undefined ? compactNumber(site.signUps, clock.locale) : notMeasured,
-      detail: siteDetail,
+      label: goal ? t('plugins.social.metric.conversions', 'Conversions') : t('plugins.social.metric.signUps', 'Sign-ups'),
+      value: goalCount === undefined ? notMeasured : compactNumber(goalCount, clock.locale),
+      ...(goalRequired ? {} : { detail: goal?.event ?? siteDetail }),
       testID: 'social.metric.signUps',
     },
   ];
   return (
     <Stack gap="small" testID="social.performance">
       <FactStrip layout="columns" narrow={props.narrow} facts={facts} />
+      {site.status === 'measured' && site.observedEntries !== undefined ? (
+        <Text variant="meta" tone="secondary" value={t('plugins.social.metric.site.coverage',
+          '{count} site entries observed · {date}', {
+            count: compactNumber(site.observedEntries, clock.locale),
+            date: formatSocialDateTime(clock.locale, clock.timeZone, 'siteVisits', { dateStyle: 'medium' }, site.asOf),
+          })} />
+      ) : null}
       {metrics === 'unsupported' ? (
         <Text variant="meta" tone="secondary"
           value={t('plugins.social.metric.unsupported', 'This network shares no numbers per post.')} />

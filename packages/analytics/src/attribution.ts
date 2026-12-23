@@ -1,9 +1,12 @@
+export const ANALYTICS_PUBLICATION_CAMPAIGN_KEY = 'happier_post';
+
 export const ANALYTICS_CAMPAIGN_KEYS = [
   'utm_source',
   'utm_medium',
   'utm_campaign',
   'utm_content',
   'utm_term',
+  ANALYTICS_PUBLICATION_CAMPAIGN_KEY,
 ] as const;
 
 export type AnalyticsCampaignKey = typeof ANALYTICS_CAMPAIGN_KEYS[number];

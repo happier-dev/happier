@@ -4,9 +4,11 @@ import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, 
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
 import { attachment, type ScheduledCalendarRange } from '../postRecords.js';
+import { readSitePage, type SocialSeoSite } from '../siteSelection.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
@@ -15,7 +17,7 @@ import {
 import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
 export function providerOperand(account: HistoryRow['account']) {
-  return { [account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount']: account };
+  return account.service.pluginId === SOCIAL_PLUGIN_ID ? { account } : { contributedAccount: account };
 }
 
 export const socialRef = (localId: string) => ({ pluginId: SOCIAL_PLUGIN_ID, localId });
@@ -46,6 +48,7 @@ export type HistoryRow = Readonly<{
   contentHash?: string;
   campaign?: string;
   keywordListIds?: readonly string[];
+  publicToken?: string;
 }>;
 
 async function readScheduledPage(host: PluginUiHostApi, input: Record<string, JsonValue>, signal: AbortSignal) {
@@ -355,18 +358,10 @@ export async function readRepliesInbox(
   };
 }
 
-const SEO_SITES_LIST = { pluginId: 'happier.seo', localId: 'sites/list' } as const;
-export type SocialSeoSite = Readonly<{ id?: string; displayName?: string; baseUrl: string; serverId: string; environmentId?: string | null }>;
+export type { SocialSeoSite } from '../siteSelection.js';
 
-/** Happier SEO's sites, which say which Analytics environment measures each site; read only when both plugins are present. */
+/** Read the Sites eligible for the requested composer operation. */
 export async function readSeoSites(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialSeoSite[]> {
-  const result: JsonValue = await host.executeAction(SEO_SITES_LIST, {}, { signal, machineAvailability: 'current' });
-  if (!result || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) return [];
-  return result.items.flatMap(item => item && typeof item === 'object' && !Array.isArray(item)
-    && typeof item.baseUrl === 'string' && typeof item.serverId === 'string'
-    ? [{ ...(typeof item.id === 'string' ? { id: item.id } : {}),
-        ...(typeof item.displayName === 'string' ? { displayName: item.displayName } : {}),
-        baseUrl: item.baseUrl, serverId: item.serverId,
-        environmentId: typeof item.environmentId === 'string' ? item.environmentId : null }]
-    : []);
+  const result = await host.executeAction(seoSitesListRef, {}, { signal, machineAvailability: 'current' });
+  return readSitePage(result).items;
 }

@@ -49,8 +49,9 @@ Read the saved campaign's `keywordListIds` through the Social queue. Use
 current lists. Reuse relevant audience phrasing, topics, and site URLs. If
 the lists are unavailable, draft from the verified project context. When link
 tracking is configured, use `happier.social/actions/publication-preview` with
-the authorized site, provider, and public campaign token. Use the returned copy
-for the digest and approval. A campaign tag groups the saved posts.
+the authorized `siteId` and each target's Account, draft parts, and `publicToken`.
+Use the returned publication input for approval so the saved receipt records
+the selected Site and each target's post token. A campaign tag groups saved posts.
 
 For graphics or carousels, resolve the project's `DESIGN.md` through
 `happier.design`. Render the selected frames to Happier Artifacts. Show the

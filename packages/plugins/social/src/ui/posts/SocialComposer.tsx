@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   Checkbox,
+  Field,
   Heading,
   Item,
   ItemGroup,
@@ -34,6 +35,7 @@ import {
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { nativeProvider } from '../../providerRegistry.js';
 import type { SocialComposeMedia } from '../../composeLaunch.js';
+import { exactComposeAccount, type PublishComposeInput } from '../../composePublication.js';
 import type { StoredAttachment } from '../../postRecords.js';
 import { readCampaignKeywordLists, useSocialRead, type HostedCredentialChoice } from '../surfaceData.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
@@ -62,6 +64,7 @@ export type SocialComposerDraft = Readonly<{
   project?: SocialScheduleProject;
   /** Existing SEO site chosen for Home publication. The server verifies its current Cloud placement. */
   siteId?: string;
+  attributionSiteId?: string;
   cloudDisclosureAccepted?: true;
   cloudCredentials?: Readonly<Record<string, Readonly<{ resourceId: string; revision: number }>>>;
   /** Verified attachments (`media/prepare` digests) that go out with the text; absent when none is attached. */
@@ -102,10 +105,11 @@ function imageKey({ artifactId, revision }: ImageReceipt): string {
 
 export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
-  submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
+  submit: (draft: SocialComposerDraft, tracked?: PublishComposeInput) => Promise<SocialComposerSubmission>;
+  previewLinks?: (draft: SocialComposerDraft, keys: ReadonlyMap<string, string>) => Promise<PublishComposeInput | null>;
   requestScheduledSites?: () => void;
-  requestCloudCredentials?: () => void;
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
+  requestCloudCredentials?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
   designVisual: (draft: SocialComposerDraft) => void;
   /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
@@ -136,6 +140,8 @@ export type SocialComposerProps = Readonly<{
   networkMark: SocialNetworkMark;
   narrow: boolean;
   design: SocialOptionalPlugin;
+  /** Whether Happier SEO is present, so the composer can offer to track links for one of its Sites. */
+  seo: SocialOptionalPlugin;
   intents: SocialComposerIntents;
   contextHost?: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
   /** Images handed over with the new post (Happier Design's Send to Social). */
@@ -303,6 +309,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
   const [siteId, setSiteId] = useState<string | null>(null);
+  const [trackedPreview, setTrackedPreview] = useState<Readonly<{ input: string; value: PublishComposeInput }> | null>(null);
+  const [trackingBusy, setTrackingBusy] = useState(false);
+  const trackingKeys = useRef(new Map<string, string>());
+
   const [cloudDisclosureAccepted, setCloudDisclosureAccepted] = useState(false);
   const [selectedCredentials, setSelectedCredentials] = useState<Readonly<Record<string, string>>>({});
   const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
@@ -339,8 +349,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     if (selected) chosenCredentials[key] = { resourceId: selected.resourceId, revision: selected.revision };
   }
   const networks = [...new Set(chosen.map((target) => target.account.network))];
-  const sentOverrides = networkOverrides(overrideDrafts, networks);
   const { nextSlot } = props.intents;
+  const sentOverrides = networkOverrides(overrideDrafts, networks);
   const linkNeeded = chosen.some((target) => target.needsPublicMediaLink);
   const over = chosen.filter((target) => target.state === 'over');
   const missingRequirement = chosen.some((target) => target.requirement !== null);
@@ -392,6 +402,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       : {}),
     scheduledAt,
     ...(scheduledAt !== null && project ? { project } : {}),
+    ...(siteId && props.sites?.some(site => site.id === siteId) && props.intents.previewLinks ? { attributionSiteId: siteId } : {}),
     ...(scheduledAt !== null && sendFrom === 'cloud' && cloudSite && cloudDisclosureAccepted
       ? { siteId: cloudSite.id, cloudDisclosureAccepted: true as const, cloudCredentials: chosenCredentials } : {}),
     ...(media.length > 0 ? { media: media.map(sentMedia) } : {}),
@@ -399,6 +410,32 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
       : {}),
   };
+  const trackingInput = draft.attributionSiteId && JSON.stringify([draft.attributionSiteId, draft.accounts,
+    draft.text, draft.campaign, draft.keywordListIds, draft.media, draft.overridesByNetwork]);
+  const tracked = trackingInput && trackedPreview?.input === trackingInput ? trackedPreview.value : undefined;
+  const trackedPart = preview && tracked?.targets.find(target => {
+    const account = exactComposeAccount(target);
+    return accountKey(account.accountId, account.service.localId, account.service.pluginId) === targetKey(preview.account);
+  })?.parts;
+
+  async function prepareTracking() {
+    if (!trackingInput || !props.intents.previewLinks) return;
+    if (tracked) return tracked;
+    setTrackingBusy(true);
+    try {
+      const value = await props.intents.previewLinks(draft, trackingKeys.current);
+      if (!value) return;
+      for (const target of value.targets) {
+        if (!target.publicToken) continue;
+        const account = exactComposeAccount(target);
+        trackingKeys.current.set(accountKey(account.accountId, account.service.localId, account.service.pluginId), target.publicToken);
+      }
+      setTrackedPreview({ input: trackingInput, value });
+      return value;
+    } finally {
+      setTrackingBusy(false);
+    }
+  }
   const attach = async () => {
     const value = sourceValue.trim();
     if (!value || !props.intents.prepareMedia) return;
@@ -913,22 +950,39 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             testID="social.compose.delivery"
           />
         ) : null}
+        {props.seo === 'available' && props.intents.previewLinks && props.intents.requestScheduledSites && !props.sites?.length ? (
+          <Button
+            title={t('plugins.social.compose.trackLinks', 'Track links for a Site')}
+            variant="secondary"
+            size="small"
+            disabled={busy}
+            onPress={props.intents.requestScheduledSites}
+            testID="social.compose.trackLinks"
+          />
+        ) : null}
+        {props.sites?.length && (homeDelivery || props.intents.previewLinks) ? (
+          <Select
+            label={t('plugins.social.compose.cloud.site', 'Site')}
+            presentation="menu"
+            options={[
+              ...(homeDelivery ? [] : [{ value: '', label: t('plugins.social.compose.site.none', 'No Site') }]),
+              ...props.sites.map(site => ({ value: site.id, label: site.displayName })),
+            ]}
+            value={homeDelivery ? cloudSite?.id ?? '' : siteId ?? ''}
+            onChange={value => { if (typeof value === 'string') setSiteId(value || null); }}
+            testID="social.compose.cloud.site"
+          />
+        ) : null}
         {when === 'schedule' && sendFrom === 'cloud' && cloudSite ? (
           <Stack gap="xsmall" testID="social.compose.cloud">
-            <Select
-              label={t('plugins.social.compose.cloud.site', 'Site')}
-              presentation="menu"
-              options={(props.sites ?? []).map(site => ({ value: site.id, label: site.displayName }))}
-              value={cloudSite.id}
-              onChange={value => { if (typeof value === 'string') setSiteId(value); }}
-              testID="social.compose.cloud.site"
-            />
-            <Toggle
-              label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}
-              value={cloudDisclosureAccepted}
-              onChange={setCloudDisclosureAccepted}
-              testID="social.compose.cloud.disclosure"
-            />
+            <Field label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}>
+              <Toggle
+                label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}
+                value={cloudDisclosureAccepted}
+                onChange={setCloudDisclosureAccepted}
+                testID="social.compose.cloud.disclosure"
+              />
+            </Field>
             {chosen.map(target => {
               const key = targetKey(target.account);
               const choices = props.cloudCredentials?.[key] ?? [];
@@ -1015,6 +1069,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               testID="social.compose.previewNetwork"
             />
           ) : null}
+          {trackingInput ? <Button title={t('plugins.social.compose.previewLinks', 'Preview tracked links')}
+            variant="secondary" disabled={trackingBusy || busy || draft.text === ''}
+            onPress={async () => { await prepareTracking(); }} /> : null}
           {pendingImages.size ? <Button title={t('plugins.social.compose.previewImages', 'Preview images')}
             variant="secondary" disabled={imageStatus === 'loading'} onPress={loadImages} /> : null}
           {imageStatus === 'failed' && pendingImages.size ? <Text tone="warning"
@@ -1027,7 +1084,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               return uri ? <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: '100%' }}
                 accessibilityRole="image" accessibilityLabel={media.altText || fileName(media.path)} /> : undefined;
             }}
-            parts={[
+            parts={trackedPart ?? [
               {
                 text:
                   (overrides[preview.account.network]?.text ?? text) === ''
@@ -1105,11 +1162,13 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         </Stack>
         <Button
           title={primary}
-          disabled={!ready || busy || preparing}
+          disabled={!ready || busy || preparing || trackingBusy}
           onPress={async () => {
             setBusy(true);
             try {
-              const submission = await props.intents.submit(draft);
+              const preview = trackingInput ? await prepareTracking() : undefined;
+              if (trackingInput && !preview) return;
+              const submission = await props.intents.submit(draft, preview);
               const next = new Map([...settled, ...submission.settled]);
               setSettled(next);
               setHandedOff(submission.handoff === 'session');

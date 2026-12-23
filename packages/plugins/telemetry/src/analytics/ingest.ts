@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits, AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
-import { ANALYTICS_CAMPAIGN_KEYS as campaignKeys, sanitizeAnalyticsCampaignLabel as campaignLabel } from '@happier-dev/analytics/attribution';
+import { ANALYTICS_CAMPAIGN_KEYS as campaignKeys, ANALYTICS_PUBLICATION_CAMPAIGN_KEY as publicationKey,
+    sanitizeAnalyticsCampaignLabel as campaignLabel } from '@happier-dev/analytics/attribution';
 import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from './uaAndPrivacy.js';
 import type { AnalyticsEventV1 } from './types.js';
 import { pageview, referrerHost } from './attribution.js';
@@ -35,13 +36,14 @@ function campaignValue(explicit: unknown, query: URLSearchParams | undefined, ke
     return campaignLabel(explicit) ?? campaignLabel(query?.get(key));
 }
 
-function campaignProperties(properties: AnalyticsEventV1['properties'], query: URLSearchParams | undefined, spa: boolean) {
+function campaignProperties(properties: AnalyticsEventV1['properties'], query: URLSearchParams | undefined, spa: boolean, pageview: boolean) {
     if (!properties && !query) return undefined;
     let updated: AnalyticsEventV1['properties'];
     for (const key of campaignKeys) {
         const explicit = properties?.[key];
-        const detail = key === 'utm_content' || key === 'utm_term';
-        const label = detail && spa ? undefined : campaignValue(explicit, detail ? query : undefined, key);
+        const detail = key === 'utm_content' || key === 'utm_term' || key === publicationKey;
+        const label = (detail && spa) || (key === publicationKey && !pageview)
+            ? undefined : campaignValue(explicit, detail ? query : undefined, key);
         if (label === explicit) continue;
         updated ??= { ...properties };
         if (label === undefined) delete updated[key];
@@ -66,7 +68,7 @@ export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltS
             const isPageview = event.name === pageview;
             const spa = isPageview && event.properties?.navigationType === 'spa';
             const query = isPageview && !spa ? queryParameters(event.path) : undefined;
-            let properties = campaignProperties(event.properties, query, spa);
+            let properties = campaignProperties(event.properties, query, spa, isPageview);
             if (browser?.browserVersion) properties = { ...properties, browserVersion: browser.browserVersion };
             return [{
                 ...event, ...dimensions,

@@ -4,6 +4,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { deleteSiteHistory } from './database.js';
@@ -28,6 +29,8 @@ const checkPolicy = defineProtocolObject({
 const settings = {
     displayName: text, baseUrl: text, homeMachineId: text, serverId: text,
     environmentId: nullableText.optional(), gscProperty: nullableText.optional(),
+    conversionGoalEvent: defineProtocolUnion([TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.conversionGoalEvent,
+        defineProtocolLiteral(null)]).optional(),
     gscConnectedAccountId: nullableText.optional(),
     cloudGscSecret: cloudGscSecret.optional(),
     bingProperty: nullableText.optional(), bingConnectedAccountId: nullableText.optional(),
@@ -52,7 +55,10 @@ export const sites = defineAccountCollection({
 export const saveSiteInput = defineProtocolObject({ ...settings, id: text.optional(),
     expectedMachineId: text.optional() }, { policy: 'closed' });
 export const siteInput = defineProtocolObject({ siteId: text }, { policy: 'closed' });
-export const listSitesInput = defineProtocolObject({ cursor: text.optional() }, { policy: 'closed' });
+export const listSitesInput = defineProtocolUnion([
+    siteInput,
+    defineProtocolObject({ cursor: text.optional() }, { policy: 'closed' }),
+]);
 export type Site = ReturnType<typeof siteSchema.parse>;
 type SiteActionContext = PluginInvocationContext | PluginAccountActionContext;
 type GrowthPlacementService = NonNullable<SiteActionContext['services']['growthPlacement']>;
@@ -80,7 +86,12 @@ async function readSitePage(collection: ReturnType<typeof accountSites>, cursor:
 }
 
 export async function listSites(input: ReturnType<typeof listSitesInput.parse>, context: SiteActionContext) {
-    return readSitePage(siteCollection(context), input.cursor, context.signal);
+    const collection = siteCollection(context);
+    if ('siteId' in input) {
+        const row = await collection.get(input.siteId, { signal: context.signal });
+        return { items: row ? [row.value] : [], nextCursor: null };
+    }
+    return readSitePage(collection, input.cursor, context.signal);
 }
 
 export const sitesResource: PluginDynamicResourceRuntime = {

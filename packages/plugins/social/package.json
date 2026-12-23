@@ -52,8 +52,10 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@happier-dev/analytics": "0.1.0",
     "@happier-dev/plugin-sdk": "0.0.0",
-    "@happier-dev/plugin-ui": "0.0.0"
+    "@happier-dev/plugin-ui": "0.0.0",
+    "@happier-dev/seo-protocol": "0.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.3",

@@ -3,6 +3,7 @@ import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActi
   useExecutePluginAction, usePluginHostApi, usePluginResource } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { formatSharedSavedSecretRefV1, GROWTH_INDEXNOW_KEY_PATTERN, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -41,6 +42,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const [syncGscDaily, setSyncGscDaily] = useState(site?.syncGscDaily ?? false);
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');
   const [indexNowKey, setIndexNowKey] = useState(site?.indexNowKey ?? '');
+  const [conversionGoal, setConversionGoal] = useState(site?.conversionGoalEvent ?? '');
   const [environmentId, setEnvironmentId] = useState(site?.environmentId ?? null);
   const [crawlAfterDeploy, setCrawlAfterDeploy] = useState(site?.crawlAfterDeploy ?? false);
   const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
@@ -73,6 +75,9 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const keyValid = !key || GROWTH_INDEXNOW_KEY_PATTERN.test(key);
   const keyLocation = key && keyValid ? indexNowKeyLocation(url, key) : null;
 
+  const goal = conversionGoal.trim();
+  const goalValid = !environmentId || !goal || TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.conversionGoalEvent.safeParse(goal).success;
+
   async function submit() {
     if (!machine || !canSave) return;
     const old = site && (({ createdAt, updatedAt, workflowTriggers, keywordAttachments, latestLearningArtifactId, ...settings }) => settings)(site);
@@ -83,6 +88,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
       syncGscDaily,
       indexNowKey: key || null,
       environmentId, crawlAfterDeploy: wantsDeployCrawl,
+      conversionGoalEvent: environmentId ? goal || null : null,
       workspaceTarget: directory.trim()
         ? { machineId, directory: directory.trim(), ...(site?.workspaceTarget?.directory === directory.trim()
             && site.workspaceTarget.workspaceRefId ? { workspaceRefId: site.workspaceTarget.workspaceRefId } : {}) }
@@ -134,6 +140,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
     : !url.trim() ? 'Enter the site\u2019s address to add it.'
     : !machine ? 'Choose the Machine that keeps its history.'
     : !keyValid ? 'Fix the IndexNow key to save.'
+    : !goalValid ? 'Enter a valid conversion event name.'
     : !directory.trim() && wantsDeployCrawl ? 'Enter the project directory to crawl after each deploy.'
     : !directory.trim() && syncGscDaily ? 'Enter the project directory to sync Search Console daily.'
     : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? 'Choose a Search Console account and enter its property to sync daily.'
@@ -180,7 +187,18 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
                 ? [{ value: environmentId, label: 'Current Environment' }] : []),
               ...environmentOptions.map(item => ({ value: item.id, label: item.label })),
             ]}
-            value={environmentId ?? ''} onChange={value => setEnvironmentId(String(value) || null)} /> : null)}
+            value={environmentId ?? ''} onChange={value => {
+              const next = String(value) || null;
+              if (next === environmentId) return;
+              setEnvironmentId(next);
+              setConversionGoal(next === site?.environmentId ? site?.conversionGoalEvent ?? '' : '');
+            }} /> : null)}
+        {environmentId ? <Field label="Conversion goal event"
+          description="Enter the exact custom event name sent to Happier Analytics."
+          issue={goalValid ? undefined : 'Enter a valid conversion event name.'}>
+          <TextField label="Conversion goal event" value={conversionGoal} onChange={setConversionGoal}
+            autoCapitalize="none" autoCorrect={false} />
+        </Field> : null}
         {environmentId ? <Toggle label="Crawl after each deploy" value={crawlAfterDeploy} onChange={setCrawlAfterDeploy} /> : null}
         <TextField label="Project directory" value={directory} onChange={setDirectory} placeholder="~/code/example"
           autoCapitalize="none" autoCorrect={false} />

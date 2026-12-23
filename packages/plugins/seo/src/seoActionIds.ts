@@ -1,4 +1,4 @@
-import { SEO_PLUGIN_ID, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
+import { SEO_PLUGIN_ID, seoRedirectSuggestionsRef, seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 
 export { SEO_PLUGIN_ID };
 export const GSC_SERVICE = 'gsc';
@@ -7,8 +7,9 @@ export const GSC_OAUTH_SCOPE = 'https://www.googleapis.com/auth/webmasters.reado
 export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_SITES_RESOURCE_ID = 'site-list';
+export const socialPostsView = { pluginId: 'happier.social', localId: 'posts' } as const;
 export const SEO_ACTION_IDS = {
-    sitesList: 'sites/list', siteSave: 'sites/save', siteMove: 'sites/move', sitePlacement: 'sites/placement', siteRemove: 'sites/remove',
+    sitesList: seoSitesListRef.localId, siteSave: 'sites/save', siteMove: 'sites/move', sitePlacement: 'sites/placement', siteRemove: 'sites/remove',
     historyExport: 'sites/history-export', historyImportBegin: 'sites/history-import-begin',
     historyImport: 'sites/history-import', historyImportFinish: 'sites/history-import-finish',
     siteRemoveLocal: 'sites/remove-local',

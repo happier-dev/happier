@@ -3,6 +3,7 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defin
 
 const text = defineProtocolString({ minLength: 1 });
 export const SEO_PLUGIN_ID = 'happier.seo';
+export const seoSitesListRef = { pluginId: SEO_PLUGIN_ID, localId: 'sites/list' } as const;
 export const seoRedirectSuggestionsRef = { pluginId: SEO_PLUGIN_ID, localId: 'redirects/suggest' } as const;
 export const dataForSeoAccountRef = { pluginId: 'happier.seo.dataforseo', localId: 'dataforseo' } as const;
 export const dataForSeoKeywordIdeasRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/ideas' } as const;

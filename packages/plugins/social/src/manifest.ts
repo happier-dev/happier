@@ -3,8 +3,8 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject } from
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledCalendarRange, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
-import { accountInfo, accountInfoList, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
-import { composeAccount } from './composePublication.js';
+import { accountInfo, accountInfoList, listProviders, prepareContentHash, previewPublication, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
+import { composeAccount, previewPublicationInput } from './composePublication.js';
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
 import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
@@ -16,7 +16,6 @@ import { registerSocialProviderPoint } from './contributedProviders.js';
 import { nativeProviders } from './providerRegistry.js';
 import { socialProviderProtocol } from './providerProtocol.js';
 import { autoPlugInput, creatorWorkflows, evergreenInput, learningInput, queueEvergreen, scheduleAutoPlug, weeklyLearning } from './workflows.js';
-import { tagGrowthLinks } from './utm.js';
 import { DEVTO_ORIGIN } from './providers/devto.js';
 import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from './providers/metaGraph.js';
 
@@ -58,12 +57,7 @@ export const actions = {
     },
     [ids.preview]: {
         ...safe, title: 'Preview tracked links in a social draft',
-        inputSchema: defineProtocolObject({
-            parts, tracking: defineProtocolObject({ site: text, network: text, publicToken: text }, closed).optional(),
-        }, closed),
-        run: ({ parts: draft, tracking }: { parts: ReturnType<typeof parts.parse>; tracking?: Parameters<typeof tagGrowthLinks>[1] }) => ({
-            parts: tracking ? draft.map(part => ({ ...part, text: tagGrowthLinks(part.text, tracking) })) : draft,
-        }),
+        inputSchema: previewPublicationInput, run: previewPublication,
     },
     [ids.autoPlug]: {
         ...effect, hostAccess: [storage], title: 'Schedule a follow-up reply', inputSchema: autoPlugInput, run: scheduleAutoPlug,
@@ -75,6 +69,7 @@ export const actions = {
         ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: 'Read published post metrics',
         inputSchema: defineProtocolObject({
             ...providerOperand, postId: text, scheduledPostId: text.optional(),
+            // Older callers still supply this field. The retained Site owns attribution.
             telemetry: defineProtocolObject({ serverId: text, environmentId: text }, closed).optional(),
         }, closed), run: publishedMetrics,
     },

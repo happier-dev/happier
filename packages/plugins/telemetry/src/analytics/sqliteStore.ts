@@ -2,10 +2,12 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
+import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+    type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
@@ -72,6 +74,10 @@ function selection(input: AnalyticsWindow & { event?: string }) {
 type Counts = { events: number; actors: number };
 const counts = 'COUNT(*) AS events, COUNT(DISTINCT actorId) AS actors';
 const distinctActors = (actors: number) => actors || null;
+const referrerAuthority = `CASE WHEN instr(referrer, '://') > 0
+    THEN substr(referrer, instr(referrer, '://') + 3) ELSE referrer END`;
+const referrerAddress = `substr(authority, 1, instr(authority || '/', '/') - 1)`;
+const referrerHostname = `lower(rtrim(substr(address, 1, instr(address || ':', ':') - 1), '.'))`;
 
 async function readTimeBucketPages<Row extends { at: number }>(
     input: AnalyticsWindow & { bucketMs: number },
@@ -221,17 +227,36 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             return projectWebVitalsPage(rows, limit);
         },
         async queryReferralChannels(input) {
+            const { attribution } = input;
+            if (attribution) {
+                const { where, params } = selection(input);
+                const keyPath = '$.' + ANALYTICS_PUBLICATION_CAMPAIGN_KEY;
+                const source = `SELECT name, at AS observedAt, sourceOrder AS observedOrder, id AS observedId,
+                    COALESCE(actorId, '') AS actor, utm_medium, ${referrerHostname} AS host,
+                    CASE WHEN name = '${pageview}' AND json_type(properties, '${keyPath}') = 'text'
+                        THEN json_extract(properties, '${keyPath}') ELSE '' END AS landingKey
+                    FROM (SELECT *, ${referrerAddress} AS address FROM (
+                        SELECT *, rowid AS sourceOrder, ${referrerAuthority} AS authority FROM analyticsEvents
+                        WHERE ${where} AND (name = '${pageview}' OR name IN (SELECT value FROM json_each(?)))
+                    ))`;
+                const { postKeys, goalEvents } = attribution;
+                const rows = await database.query<ReferralAttributionRow>(referralAttributionSql(source,
+                    "COUNT(DISTINCT NULLIF(actor, ''))", postKeys
+                        ? { predicate: 'attributedKey IN (SELECT value FROM json_each(?))' }
+                        : discoveredReferralPostLimit(attribution)),
+                [...params, JSON.stringify(goalEvents), ...(postKeys ? [JSON.stringify(postKeys)] : [])]);
+                return projectReferralAttribution({ ...input, attribution }, rows);
+            }
             const { where, params } = selection({ ...input, event: pageview });
             const rows = await database.query<ReferralChannelRow>(`
                 WITH entries AS (
-                    SELECT utm_medium, CASE WHEN instr(referrer, '://') > 0
-                        THEN substr(referrer, instr(referrer, '://') + 3) ELSE referrer END AS authority
+                    SELECT utm_medium, ${referrerAuthority} AS authority
                     FROM analyticsEvents WHERE ${where}
                 ), hosts AS (
-                    SELECT utm_medium, substr(authority, 1, instr(authority || '/', '/') - 1) AS address FROM entries
+                    SELECT utm_medium, ${referrerAddress} AS address FROM entries
                 ), classified AS (
                     SELECT ${referralChannelSql} AS channel FROM (
-                        SELECT utm_medium, lower(rtrim(substr(address, 1, instr(address || ':', ':') - 1), '.')) AS host FROM hosts
+                        SELECT utm_medium, ${referrerHostname} AS host FROM hosts
                     )
                 )
                 SELECT channel, COUNT(*) AS entries FROM classified WHERE channel != '' GROUP BY channel`, params);

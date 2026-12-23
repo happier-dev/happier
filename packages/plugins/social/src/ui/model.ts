@@ -159,8 +159,9 @@ export type SocialPostMetrics = Readonly<{
  * installed, `noAttribution` when it is but holds no measurement for this post.
  */
 export type SocialSiteAttribution =
-  | Readonly<{ status: 'measured'; siteClicks: number; signUps?: number; asOf: number }>
-  | Readonly<{ status: 'notMeasured'; reason: 'analyticsMissing' | 'noAttribution' }>;
+  | Readonly<{ status: 'measured'; siteClicks: number; signUps?: number; asOf: number; observedEntries?: number;
+      goal?: Readonly<{ event: string; count: number }> }>
+  | Readonly<{ status: 'notMeasured'; reason: 'analyticsMissing' | 'noAttribution' | 'goalRequired' }>;
 
 /** Whether an optional plugin's Actions were discovered at runtime (the degradation matrix's typed `unavailable`). */
 export type SocialOptionalPlugin = 'available' | 'unavailable';
@@ -179,6 +180,7 @@ export type SocialPublishedPost = Readonly<{
   replies: readonly SocialReply[];
   campaign?: string;
   keywordListIds?: readonly string[];
+  publicToken?: string;
 }>;
 
 const DAY = 86_400_000;
@@ -336,6 +338,7 @@ export function projectSocialPublished(input: Readonly<{
     outcome: SocialOutcome | null;
     campaign?: string;
     keywordListIds?: readonly string[];
+    publicToken?: string;
   }>[];
   accounts: readonly SocialAccountFacts[];
   /** Whether Happier Analytics is installed; absent, the post's site numbers read as not measured by Analytics. */
@@ -371,7 +374,8 @@ export function projectSocialPublished(input: Readonly<{
           text: reply.text, at: publishedAt, ...(postText === undefined ? {} : { postText }) }));
       }),
       ...(post.campaign === undefined ? {} : { campaign: post.campaign }),
-      ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }) }];
+      ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }),
+      ...(post.publicToken === undefined ? {} : { publicToken: post.publicToken }) }];
   }).sort((left, right) => right.publishedAt - left.publishedAt);
 }
 
@@ -900,31 +904,19 @@ export function socialDraftTargets(input: Readonly<{
 
 // ---- site visits: Happier Analytics' count for a post's tagged link, read through `published-metrics` ----
 
-/** `published-metrics`' `siteVisits`: a measured count becomes the post's site clicks; anything else keeps `fallback`. */
+/** Project the publication Action's measurement or the reason that needs the person's input. */
 export function socialSiteFromVisits(visits: unknown, fallback: SocialSiteAttribution, asOf: number): SocialSiteAttribution {
-  if (!visits || typeof visits !== 'object' || !('status' in visits) || visits.status !== 'available') return fallback;
-  return 'count' in visits && typeof visits.count === 'number' ? { status: 'measured', siteClicks: visits.count, asOf } : fallback;
-}
-
-export type SocialTelemetrySource = Readonly<{ serverId: string; environmentId: string }>;
-
-/**
- * The Analytics environment of the site a post links to: an SEO site whose address is the host of a link in the post.
- * A site without an Analytics environment, or a post with no such link, has no source.
- */
-export function socialTelemetrySource(
-  parts: readonly Readonly<{ text: string }>[],
-  sites: readonly Readonly<{ baseUrl: string; serverId: string; environmentId?: string | null }>[],
-): SocialTelemetrySource | undefined {
-  const hosts = new Set(parts.flatMap((part) => [...part.text.matchAll(/https?:\/\/[^\s)>\]]+/gu)].flatMap(([link]) => {
-    try { return [new URL(link).host]; } catch { return []; }
-  })));
-  for (const site of sites) {
-    let host: string;
-    try { host = new URL(site.baseUrl).host; } catch { continue; }
-    if (site.environmentId && hosts.has(host)) return { serverId: site.serverId, environmentId: site.environmentId };
-  }
-  return undefined;
+  if (!visits || typeof visits !== 'object' || !('status' in visits)) return fallback;
+  if (visits.status === 'goal_required') return { status: 'notMeasured', reason: 'goalRequired' };
+  if (visits.status !== 'available' || !('count' in visits) || typeof visits.count !== 'number') return fallback;
+  const goal: unknown = 'goals' in visits && Array.isArray(visits.goals) ? visits.goals[0] : undefined;
+  return {
+    status: 'measured', siteClicks: visits.count,
+    asOf: 'asOf' in visits && typeof visits.asOf === 'number' ? visits.asOf : asOf,
+    ...('observedEntries' in visits && typeof visits.observedEntries === 'number' ? { observedEntries: visits.observedEntries } : {}),
+    ...(goal && typeof goal === 'object' && 'event' in goal && 'count' in goal && typeof goal.event === 'string'
+      && typeof goal.count === 'number' ? { goal: { event: goal.event, count: goal.count } } : {}),
+  };
 }
 
 // ---- the provider catalog: every network Social can post to, from `providers-list` ----

@@ -43,14 +43,15 @@ export default defineConfig({
   root: import.meta.dirname,
   resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
   plugins: [
-    createWorkspacePackageSourcesPlugin(
-      ['plugin-sdk', 'plugin-ui', 'cli-common', 'protocol', 'agents', 'seo-protocol'].map(
+    createWorkspacePackageSourcesPlugin([
+      { packageName: '@happier-dev/plugins-social', packageSourceRoot: resolve(import.meta.dirname, 'src') },
+      ...['plugin-sdk', 'plugin-ui', 'cli-common', 'protocol', 'agents', 'seo-protocol', 'analytics'].map(
         (name) => ({
           packageName: `@happier-dev/${name}`,
           packageSourceRoot: resolve(import.meta.dirname, '../..', name, 'src'),
         }),
       ),
-    ),
+    ]),
   ],
   test: {
     ...resolveVitestWorkers(),

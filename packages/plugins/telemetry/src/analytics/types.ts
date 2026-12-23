@@ -18,6 +18,11 @@ export type AnalyticsWindow = Readonly<{
     serviceName?: string;
     signal?: AbortSignal;
 }>;
+
+/** A referral read, optionally attributing tagged publications to the goal events their visitors reached. */
+export type ReferralQuery = AnalyticsWindow & Readonly<{
+    attribution?: ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1['referralChannels']['input']['parse']>['attribution'];
+}>;
 export type Page = Readonly<{ limit: number; offset?: number }>;
 
 export type AnalyticsExportInput = AnalyticsWindow & Page & { format?: 'json' | 'ndjson' };
@@ -49,7 +54,7 @@ export interface AnalyticsStore {
         previous: AnalyticsVisitMetrics;
     }>;
     queryWebVitals(input: WebVitalsQuery): Promise<{ rows: WebVitalsRow[]; hasMore: boolean }>;
-    queryReferralChannels(input: AnalyticsWindow): Promise<Result<'referralChannels'>>;
+    queryReferralChannels(input: ReferralQuery): Promise<Result<'referralChannels'>>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;
     queryOverviewBreakdowns?(input: AnalyticsWindow & { limit: number; kinds: readonly OverviewBreakdownKind[] }): Promise<
         Partial<Record<OverviewBreakdownKind, Result<'breakdown'>>>

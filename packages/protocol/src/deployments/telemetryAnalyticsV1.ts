@@ -54,11 +54,20 @@ const range = <T extends { since: number; until: number }>() => z.refine<T>(valu
 const webVitalMetrics = ['LCP', 'INP', 'CLS', 'TTFB', 'FCP'] as const;
 const webVitalMetric = z.enum(webVitalMetrics);
 const referralChannels = ['organic_search', 'ai_referrals', 'social_referrals'] as const;
+const conversionGoalEvent = boundedText(128).check(z.refine(name => name !== '$pageview'));
+const maximumAttributionPosts = (goalEvents: readonly string[]) => Math.floor(
+    (PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - referralChannels.length - 1) / (1 + new Set(goalEvents).size),
+);
 const webVitalsInput = {
     ...address, ...time, bucketMs: positive, metric: z.optional(webVitalMetric),
     limit: z.optional(page.limit), offset: page.offset,
 };
-const referralChannelsInput = z.strictObject({ ...address, ...time });
+const referralAttribution = z.strictObject({
+    postKeys: z.optional(z.array(boundedText(128)).check(z.minLength(1))),
+    goalEvents: z.array(conversionGoalEvent).check(z.minLength(1)),
+}).check(z.refine(({ postKeys, goalEvents }) =>
+    maximumAttributionPosts(goalEvents) >= (postKeys ? new Set(postKeys).size : 1)));
+const referralChannelsInput = z.strictObject({ ...address, ...time, attribution: z.optional(referralAttribution) });
 export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
     z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit, includeVisitMetrics: z.optional(z.literal(true)) })
         .check(range(), z.refine(({ since, until }) => since - (until - since) >= 0)),
@@ -195,10 +204,16 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
     },
     referralChannels: {
         channels: referralChannels,
+        conversionGoalEvent: projectZodProtocolSchema(conversionGoalEvent),
+        maximumAttributionPosts,
         input: projectZodProtocolSchema(referralChannelsInput),
         hostedInput: projectZodProtocolSchema(referralChannelsInput.check(range())),
         result: projectZodProtocolSchema(z.strictObject({
             rows: z.array(z.strictObject({ channel: z.enum(referralChannels), entries: positive })),
+            attribution: z.optional(z.strictObject({ ...time, observedEntries: integer, hasMorePosts: z.optional(z.literal(true)), posts: z.array(z.strictObject({
+                postKey: text, siteClicks: integer, cohortLandings: integer,
+                goals: z.array(z.strictObject({ event: text, count: integer })),
+            })) })),
         })),
     },
     breakdown: {

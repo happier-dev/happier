@@ -88,6 +88,7 @@ export type SocialPostsPageProps = Readonly<{
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
+  initialPublicationKey?: string;
   onTabChange?: (tab: SocialPostsTab) => void;
   historyState?: ReactNode;
   accountsUnavailable?: boolean;
@@ -607,7 +608,9 @@ const PUBLISHED_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
 function PublishedTab(props: TabProps): ReactElement {
   const t = usePluginTranslation();
   const { clock, intents, networkMark } = props;
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>();
+  const initialPost = props.initialPublicationKey === undefined ? undefined
+    : props.published.find(post => post.publicToken === props.initialPublicationKey);
   const fields = useMemo(
     () => [accountField(t, props.accounts), repliesField(t)],
     [props.accounts, t],
@@ -647,12 +650,12 @@ function PublishedTab(props: TabProps): ReactElement {
   );
   const model = useHappierCollection({
     items: props.published,
-    keyOf: (post) => post.id,
+    keyOf: (post) => post.recordId,
     groups,
     filter: matches,
     order: (left, right) => right.publishedAt - left.publishedAt,
     selection: 'single',
-    openKey,
+    openKey: openKey === undefined ? initialPost?.recordId ?? null : openKey,
     onOpenChange: setOpenKey,
   });
   const anatomy = useMemo<CollectionAnatomy<SocialPublishedPost>>(
@@ -707,7 +710,7 @@ function PublishedTab(props: TabProps): ReactElement {
     [clock, networkMark, props.narrow, t],
   );
   const byKey = useMemo(
-    () => new Map(props.published.map((post) => [post.id, post])),
+    () => new Map(props.published.map((post) => [post.recordId, post])),
     [props.published],
   );
   return (
@@ -1099,6 +1102,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           networkMark={props.networkMark}
           narrow={narrow}
           design={plugins.design}
+          seo={plugins.seo}
           intents={{ ...composer, close: (result) => { showComposer(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
           {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}

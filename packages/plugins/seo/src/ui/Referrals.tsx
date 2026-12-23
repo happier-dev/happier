@@ -42,15 +42,19 @@ export type SeoReferralsProps = Readonly<{
   columns: readonly SeoReferralColumn[];
   /** Null until a grouped per-post attribution read is available for this site. */
   posts: readonly SeoReferralPost[] | null;
+  hasMorePosts?: boolean;
   /** False when runtime discovery reports Social unavailable: totals stay, post links go. */
   socialAvailable: boolean;
   analyticsMissing: boolean;
+  goalEvent?: string | null;
+  onChooseGoal?: () => void;
+  openPostError?: string;
   onOpenPost: (targetKey: string) => void;
   onAddAnalytics: () => void;
 }>;
 
 function Column(
-  props: Readonly<{ column: SeoReferralColumn; onAddAnalytics: () => void }>,
+  props: Readonly<{ column: SeoReferralColumn; onAddAnalytics: () => void; conversionLabel: string }>,
 ) {
   const { column } = props;
   const conversion = rate(column.signups, column.total);
@@ -109,8 +113,8 @@ function Column(
         tone="secondary"
         value={
           column.signups.kind === 'measured'
-            ? `${measureText(column.signups)} sign-ups${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value)}` : ''}`
-            : `Sign-ups ${measureText(column.signups)}`
+            ? `${measureText(column.signups)} ${props.conversionLabel.toLowerCase()}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value)}` : ''}`
+            : `${props.conversionLabel} ${measureText(column.signups)}`
         }
       />
     </Stack>
@@ -118,6 +122,7 @@ function Column(
 }
 
 export function SeoReferrals(props: SeoReferralsProps) {
+  const conversionLabel = props.goalEvent ? 'Conversions' : 'Sign-ups';
   return (
     <Stack gap="large" testID="seo-referrals">
       <ItemGroup
@@ -130,6 +135,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
               key={column.id}
               column={column}
               onAddAnalytics={props.onAddAnalytics}
+              conversionLabel={conversionLabel}
             />
           ))}
         </Row>
@@ -140,21 +146,29 @@ export function SeoReferrals(props: SeoReferralsProps) {
           props.analyticsMissing
             ? SOURCE_SETUP.analytics.line
             : props.socialAvailable
-              ? 'Visits and sign-ups that started from one of your posts.'
+              ? 'Visits and conversions that started from one of your posts.'
               : SOURCE_SETUP.social.line
         }
         testID="seo-referral-posts"
       >
-        {props.posts === null ? (
+        {props.onChooseGoal ? (
+          <Row align="center" gap="small">
+            {props.goalEvent ? <Text variant="meta" tone="secondary" value={`Goal event: ${props.goalEvent}`} /> : null}
+            <Button title={props.goalEvent ? 'Change goal' : 'Choose a goal'} variant="secondary" size="small"
+              onPress={props.onChooseGoal} />
+          </Row>
+        ) : null}
+        {props.openPostError ? <Text tone="danger" variant="meta" value={props.openPostError} /> : null}
+        {props.posts === null && (!props.onChooseGoal || props.goalEvent) ? (
           <Text variant="meta" tone="secondary" value="Visits by post appear once Social shares its publication links with Analytics." />
-        ) : props.posts.length === 0 ? (
+        ) : props.posts?.length === 0 ? (
           <Text
             variant="meta"
             tone="secondary"
             value="No tagged post has sent a visit in this window."
           />
         ) : (
-          props.posts.map((post) => (
+          props.posts?.map((post) => (
             <Item
               key={post.targetKey ?? 'unlinked'}
               title={post.targetKey ? post.title : 'Not linked to a post'}
@@ -163,7 +177,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
                   ? [
                       post.when,
                       `${measureText(post.visits)} visits`,
-                      `${measureText(post.signups)} sign-ups`,
+                      `${measureText(post.signups)} ${conversionLabel.toLowerCase()}`,
                     ]
                       .filter(Boolean)
                       .join(' · ')
@@ -184,6 +198,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
             />
           ))
         )}
+        {props.hasMorePosts ? <Text variant="meta" tone="secondary" value="More tagged posts were observed in this window." /> : null}
       </ItemGroup>
     </Stack>
   );

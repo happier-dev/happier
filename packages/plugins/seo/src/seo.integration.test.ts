@@ -151,6 +151,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const artifacts: JsonValue[] = [];
     const siteWrites: string[] = [];
     const siteReads: string[] = [];
+    let sitePageReads = 0;
     const triggers = new Map<string, JsonValue>();
     const fail = { search: false, dailyTrigger: false };
     const deploymentEvent = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
@@ -178,7 +179,10 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     if (definition.id === 'sites') siteReads.push(id);
                     return sites.get(id) ?? null;
                 },
-                async query() { return { rows: [...sites.values()], changeCursor: 0 }; },
+                async query() {
+                    if (definition.id === 'sites') sitePageReads++;
+                    return { rows: [...sites.values()], changeCursor: 0 };
+                },
                 async put(value: Record<string, JsonValue>) {
                     const rowId = String(value.id);
                     const row = { rowId, revision: (sites.get(rowId)?.revision ?? 0) + 1, value };
@@ -299,7 +303,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         } },
     };
     return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads,
-        notifications, siteReads, siteWrites, triggers, fail, auditContributors, auditCalls, placementState };
+        notifications, siteReads, siteWrites, readSitePageCount: () => sitePageReads, triggers, fail, auditContributors, auditCalls, placementState };
 }
 
 async function createSeoTestHost(services: PluginTestServicesFixture) {
@@ -412,6 +416,20 @@ it('lists Account SEO sites and keywords from the Growth page without a Machine'
     const bytes = await sites.read(createTestResourceInvocationContext({ accountStorage }));
     expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes)))
         .toMatchObject({ items: [{ id: site.id }] });
+});
+
+it('looks up only the selected Site and avoids recency paging for a publication', async () => {
+    const { host, site, siteReads, readSitePageCount } = await hostFixture('https://publication-site.example', { cloudPlacement: true });
+    const withoutMachine = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' } };
+    siteReads.length = 0;
+    const beforeExactReads = readSitePageCount();
+    await expect(host.invokeAction(SEO_ACTION_IDS.sitesList, { siteId: site.id }, withoutMachine)).resolves.toMatchObject({
+        items: [expect.objectContaining({ id: site.id })], nextCursor: null,
+    });
+    await expect(host.invokeAction(SEO_ACTION_IDS.sitesList, { siteId: 'unavailable-site' }, withoutMachine))
+        .resolves.toEqual({ items: [], nextCursor: null });
+    expect(siteReads).toEqual([site.id, 'unavailable-site']);
+    expect(readSitePageCount() - beforeExactReads).toBe(0);
 });
 
 it('roundtrips a mounted Move without re-approving site settings when no workflows need reconciliation', async () => {

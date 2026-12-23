@@ -109,6 +109,10 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (indexNowKey && !GROWTH_INDEXNOW_KEY_PATTERN.test(indexNowKey)) throw new PluginError({ code: 'seo_invalid_indexnow_key' });
     const bingProperty = input.bingProperty === undefined ? old?.bingProperty : input.bingProperty;
     const bingConnectedAccountId = input.bingConnectedAccountId === undefined ? old?.bingConnectedAccountId : input.bingConnectedAccountId;
+    const sameEnvironment = old?.serverId === input.serverId && old.environmentId === (input.environmentId ?? null);
+    const conversionGoalEvent = input.environmentId
+        ? input.conversionGoalEvent === undefined && sameEnvironment ? old?.conversionGoalEvent : input.conversionGoalEvent
+        : undefined;
     const site: Site = {
         id: previous?.rowId ?? randomUUID(), displayName: input.displayName, baseUrl: url.href,
         homeMachineId: input.homeMachineId, serverId: input.serverId,
@@ -126,6 +130,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         ...(old?.latestLearningArtifactId ? { latestLearningArtifactId: old.latestLearningArtifactId } : {}),
         ...(bingProperty === undefined ? {} : { bingProperty }),
         ...(bingConnectedAccountId === undefined ? {} : { bingConnectedAccountId }),
+        ...(conversionGoalEvent === undefined ? {} : { conversionGoalEvent }),
         createdAt: old?.createdAt ?? now, updatedAt: old?.updatedAt ?? now,
     };
     const project = site.workspaceTarget;

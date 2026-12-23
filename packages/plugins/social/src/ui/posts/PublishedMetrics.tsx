@@ -10,14 +10,12 @@ import {
   socialSiteFromVisits,
   type SocialPostMetrics,
   type SocialPublishedPost,
-  type SocialSiteAttribution,
-  type SocialTelemetrySource,
 } from '../model.js';
 import { providerOperand, socialRef, useSocialRead } from '../surfaceData.js';
 import { PerformanceFacts } from './PostDetail.js';
 import type { SocialClock } from './postWords.js';
 
-type MetricsRead = Readonly<{ metrics: SocialPostMetrics | 'unsupported'; site: SocialSiteAttribution }>;
+type MetricsRead = Readonly<{ metrics: SocialPostMetrics | 'unsupported'; siteVisits?: Readonly<{ visits: unknown; asOf: number }> }>;
 
 /**
  * The network's own numbers for one published post, read when its detail opens, and the site visits Happier Analytics
@@ -29,39 +27,40 @@ export function PublishedMetrics(
     post: SocialPublishedPost;
     clock: SocialClock;
     narrow: boolean;
-    /** The Analytics environment of the site the post links to; absent, `published-metrics` cannot count visits. */
-    telemetry?: SocialTelemetrySource;
     onAddAnalytics?: () => void;
   }>,
 ) {
   const t = usePluginTranslation();
-  const { post, telemetry } = props;
+  const { post } = props;
   const { network, id: accountId, service } = post.account;
-  const serverId = telemetry?.serverId;
-  const environmentId = telemetry?.environmentId;
+  const servicePluginId = service?.pluginId;
+  const serviceLocalId = service?.localId;
+  // Keyed by the publication's identity, so a re-projected post list does not read the same numbers again.
   const read = useCallback(
     async (host: PluginUiHostApi, signal: AbortSignal): Promise<MetricsRead> => {
       const result = await host.executeAction(
         socialRef(SOCIAL_ACTIONS.metrics),
         {
-          ...providerOperand({ service: service ?? socialRef(network), accountId }),
+          ...providerOperand({
+            service: servicePluginId && serviceLocalId ? { pluginId: servicePluginId, localId: serviceLocalId } : socialRef(network),
+            accountId,
+          }),
           postId: post.id,
           scheduledPostId: post.recordId,
-          ...(serverId && environmentId ? { telemetry: { serverId, environmentId } } : {}),
         },
         { signal, machineAvailability: 'current' },
       );
       if (!result || typeof result !== 'object' || Array.isArray(result) || !('status' in result)) {
-        return { metrics: 'unsupported', site: post.site };
+        return { metrics: 'unsupported' };
       }
       // The plugin's own Action result: `{ status, asOf?, counts?, siteVisits }` from `posting.ts` `publishedMetrics`.
       const available = result.status === 'available' ? result as unknown as SocialPostMetrics : null;
       return {
         metrics: available ? { asOf: available.asOf, counts: available.counts } : 'unsupported',
-        site: socialSiteFromVisits(result.siteVisits, post.site, available?.asOf ?? Date.now()),
+        siteVisits: { visits: result.siteVisits, asOf: available?.asOf ?? Date.now() },
       };
     },
-    [service, network, accountId, post.id, post.recordId, post.site, serverId, environmentId],
+    [servicePluginId, serviceLocalId, network, accountId, post.id, post.recordId],
   );
   const [measured, reload] = useSocialRead(props.host, read);
   const title = t('plugins.social.detail.performance', 'Performance');
@@ -81,7 +80,9 @@ export function PublishedMetrics(
   return (
     <PerformanceFacts
       metrics={measured.value.metrics}
-      site={measured.value.site}
+      site={measured.value.siteVisits
+        ? socialSiteFromVisits(measured.value.siteVisits.visits, post.site, measured.value.siteVisits.asOf)
+        : post.site}
       clock={props.clock}
       narrow={props.narrow}
       {...(props.onAddAnalytics
