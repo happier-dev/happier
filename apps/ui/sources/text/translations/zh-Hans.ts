@@ -12308,8 +12308,8 @@ export const zhHans: TranslationStructure = {
       askedLead: '已提问',
       offlineRetry: '无法连接到此 Home。请重试以发送答案。',
       replyInOwnWords: '或用你自己的话回复…',
-      trayAsks: ({ name }: { name: string }) => `${name} 在提问 · 它的回合在等你`,
-      trayWaits: '它的回合在等你',
+      trayAsks: ({ name }: { name: string }) => `${name} 在提问 · 正在等你回答`,
+      trayWaits: '正在等你回答',
       suggested: '建议',
     },
     exitPlanMode: {

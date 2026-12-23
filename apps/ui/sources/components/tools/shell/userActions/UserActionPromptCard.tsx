@@ -34,7 +34,7 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
     questionPresentation?: QuestionPresentation;
-    /** The composer tray's line under the title: who asks and that its turn waits on this (lab R6 A1). */
+    /** The composer tray's line under the title: who asks and that an answer is awaited (lab R6 A1). */
     waitsLine?: string;
 }>;
 

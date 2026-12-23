@@ -12894,8 +12894,8 @@ localTailscale: {
       askedLead: '質問',
       offlineRetry: 'この Home に接続できません。回答を送信するには、もう一度お試しください。',
       replyInOwnWords: 'または自分の言葉で返信…',
-      trayAsks: ({ name }: { name: string }) => `${name} が質問中 · このターンは回答待ち`,
-      trayWaits: 'このターンは回答待ち',
+      trayAsks: ({ name }: { name: string }) => `${name} が質問中 · 回答を待っています`,
+      trayWaits: '回答を待っています',
       suggested: '提案',
     },
     exitPlanMode: {

@@ -311,7 +311,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         };
     }, [shownRequests.length, cardHeights, trayMaxHeightPx, reportCardHeights, focusFacts]);
 
-    // A question's header says who asks and that its turn waits on the answer (lab R6 A1).
+    // A question's header says who asks; what the answer does next is the footer's line (lab R6 A1).
     const askerAddresses = React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId ?? null }],
         [props.serverId, props.sessionId]);
     const askerName = useSessionDisplayTitles(askerAddresses)[0] ?? null;
