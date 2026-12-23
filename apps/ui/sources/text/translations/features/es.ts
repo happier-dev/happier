@@ -22876,6 +22876,7 @@ const es: WorkflowTriggersCopy = {
             admittedRan: "Admitido → Ejecutado",
             filterRejected: "Rechazado por el filtro",
             noMatch: "Ningún evento coincidente",
+            observationGap: "Los archivos que llegaron mientras esta carpeta no se vigilaba no iniciaron este flujo de trabajo",
             openSourceMachine: "Abrir la máquina que observa",
             sourceUnavailable: "Fuente no disponible",
             failed: "Falló",

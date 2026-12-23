@@ -22872,6 +22872,7 @@ const ja: WorkflowTriggersCopy = {
             admittedRan: "受付 → 実行",
             filterRejected: "フィルターで除外",
             noMatch: "一致するイベントなし",
+            observationGap: "このフォルダーが監視されていない間に届いたファイルは、このワークフローを開始しませんでした",
             openSourceMachine: "監視しているマシンを開く",
             sourceUnavailable: "ソースを利用できません",
             failed: "失敗",

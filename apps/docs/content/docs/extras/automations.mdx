@@ -885,8 +885,11 @@ section. The **Summarize an arrived file** starter watches the selected folder. 
 already there establish the starting point. While the watch is active, a new
 file or an editor save that replaces an existing file can start the Workflow
 once the file settles. An in-place edit to the same file does not start it.
-If the Machine missed part of the watch, check the trigger's **History** for an
-observation gap. When Folder Watch is paused, choose **Open observing Machine**
+Files added while the observing daemon is stopped do not create Events. On the
+next start, Folder Watch compares the directory once with its retained checkpoint.
+If it finds newly arrived files, the trigger’s **History** retains a dated
+observation gap, including after later arrivals and restarts. An unchanged
+restart and files present before the watch began add no gap. When Folder Watch is paused, choose **Open observing Machine**
 from the warning to inspect the Machine that watches the folder.
 
 #### MCP events in 0.3 development source

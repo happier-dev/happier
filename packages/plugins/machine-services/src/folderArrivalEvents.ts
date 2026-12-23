@@ -201,6 +201,11 @@ function snapshotFile(info: BigIntStats): FileSnapshot {
     };
 }
 
+function isNewFolderFile(previous: FileSnapshot | undefined, current: FileSnapshot): boolean {
+    // Older checkpoints and filesystems without a file ID retain name-based baselining.
+    return previous === undefined || Boolean(previous.fileIdentity && current.fileIdentity && previous.fileIdentity !== current.fileIdentity);
+}
+
 async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
     const fileEntries = entries.filter((entry) => entry.isFile());
@@ -485,9 +490,6 @@ export function createFolderArrivalEventSourceAdapter(
             // Reconcile unknown entries on a gap while preserving pending named arrivals on the live watcher.
             const reconcile = newlyAttached || state.observationGap;
             state.observationGap = false;
-            const status = watcherDegraded
-                ? { state: 'attention' as const, code: 'watcher_error' }
-                : reconcile ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
             let nextFiles: Map<string, FileSnapshot> | null = null;
             try {
                 if (reconcile) {
@@ -513,6 +515,11 @@ export function createFolderArrivalEventSourceAdapter(
                     else nextFiles.delete(name);
                 }
             }
+            const missedFiles = nextFiles !== null && [...nextFiles].some(([name, file]) =>
+                isNewFolderFile(Object.hasOwn(stored.files, name) ? stored.files[name] : undefined, file));
+            const status = watcherDegraded
+                ? { state: 'attention' as const, code: 'watcher_error' }
+                : missedFiles ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
             const observations: PluginEventObservationV1[] = [];
             let subjectContexts: PluginEventObservationV1['subjectContexts'];
             const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
@@ -530,7 +537,7 @@ export function createFolderArrivalEventSourceAdapter(
                     (nextFiles ??= new Map(Object.entries(stored.files))).set(relativePath, file);
                 }
                 // Older checkpoints and filesystems without a file ID retain the existing name-based baseline.
-                if (previous && (!previous.fileIdentity || !file.fileIdentity || previous.fileIdentity === file.fileIdentity)) {
+                if (!isNewFolderFile(previous, file)) {
                     continue;
                 }
                 if (subjectContexts === undefined) {

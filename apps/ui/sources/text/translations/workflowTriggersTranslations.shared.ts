@@ -77,6 +77,7 @@ export const en = {
             admittedRan: "Admitted → Ran",
             filterRejected: "Filter rejected",
             noMatch: "No matching event",
+            observationGap: "Files that arrived while this folder wasn't being watched didn't start this Workflow",
             sourceUnavailable: "Source unavailable",
             openSourceMachine: "Open observing Machine",
             failed: "Failed",

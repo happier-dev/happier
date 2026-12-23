@@ -21,6 +21,8 @@ import {
     type AutomationEventCallerV1,
 } from "./automationEventCurrentness";
 
+import { appendAutomationTriggerDispositionsInTx } from "./automationTriggerDispositionStore";
+
 import { readAutomationEventCatalogRevisionTx } from "./automationEnabledTransition";
 
 const MAX_DATABASE_INT = 2_147_483_647;
@@ -358,6 +360,14 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
             if (isPrismaErrorCode(error, "P2002")) throw new TransactionReplayRequiredError("automation-event-source-status-conflict");
             throw error;
         }
+    }
+    if (params.input.code === 'observation_gap' && currentRevisionStatus?.code !== 'observation_gap') {
+        await appendAutomationTriggerDispositionsInTx(params.tx, {
+            accountId: params.accountId,
+            observedAt: new Date(),
+            entries: [{ automationId: params.input.automationId, triggerId: params.input.triggerId,
+                disposition: 'source_unavailable', reasonCode: 'observation_gap' }],
+        });
     }
     await markAutomationSourceStatusChangedTx(params);
 }

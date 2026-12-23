@@ -22975,6 +22975,7 @@ const ru: WorkflowTriggersCopy = {
             admittedRan: "Принято → Выполнено",
             filterRejected: "Отклонено фильтром",
             noMatch: "Нет подходящего события",
+            observationGap: "Файлы, поступившие, пока эта папка не отслеживалась, не запустили этот рабочий процесс",
             openSourceMachine: "Открыть машину, которая отслеживает события",
             sourceUnavailable: "Источник недоступен",
             failed: "Сбой",

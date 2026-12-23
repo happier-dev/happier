@@ -22812,6 +22812,7 @@ const zhHans: WorkflowTriggersCopy = {
             admittedRan: "已接受 → 已运行",
             filterRejected: "被筛选器拒绝",
             noMatch: "没有匹配的事件",
+            observationGap: "此文件夹未被监视期间到达的文件未启动此工作流",
             openSourceMachine: "打开正在监控的计算机",
             sourceUnavailable: "来源不可用",
             failed: "失败",

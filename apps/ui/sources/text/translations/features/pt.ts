@@ -22922,6 +22922,7 @@ const pt: WorkflowTriggersCopy = {
             admittedRan: "Admitido → Executado",
             filterRejected: "Rejeitado pelo filtro",
             noMatch: "Nenhum evento correspondente",
+            observationGap: "Os ficheiros que chegaram enquanto esta pasta não estava a ser monitorizada não iniciaram este fluxo de trabalho",
             openSourceMachine: "Abrir a máquina que está a observar",
             sourceUnavailable: "Origem indisponível",
             failed: "Falhou",

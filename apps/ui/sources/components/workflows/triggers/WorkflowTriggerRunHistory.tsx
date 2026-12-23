@@ -57,7 +57,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
 function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
-            return t('workflows.triggers.activity.history.sourceUnavailable');
+            return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap' : 'workflows.triggers.activity.history.sourceUnavailable');
         case 'filter_rejected':
             return t('workflows.triggers.activity.history.filterRejected');
         case 'no_matching_event':

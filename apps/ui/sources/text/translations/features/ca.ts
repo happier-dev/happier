@@ -22954,6 +22954,7 @@ const ca: WorkflowTriggersCopy = {
             admittedRan: "Admès → Executat",
             filterRejected: "Rebutjat pel filtre",
             noMatch: "Cap esdeveniment coincident",
+            observationGap: "Els fitxers que han arribat mentre aquesta carpeta no es vigilava no han iniciat aquest flux de treball",
             openSourceMachine: "Obre la màquina que fa l’observació",
             sourceUnavailable: "Font no disponible",
             failed: "Ha fallat",

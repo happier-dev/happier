@@ -340,7 +340,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('PINE-R6: surfaces observation_gap on reconnect even when the directory snapshot is identical to the retained checkpoint', async () => {
+    it('does not report a downtime gap when no new file remains in the retained directory snapshot', async () => {
         const dir = await makeTempWatchDir();
         await writeFile(join(dir, 'existing.pdf'), 'original');
         const { context } = createMemoryStorageContext();
@@ -380,13 +380,51 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(reconnectResult.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(reconnectResult.status).toBeUndefined();
             expect(reconnectResult.observations).toHaveLength(0);
             expect(reconnectResult.complete).toBe(true);
             expect(reconnectResult.nextEligibleAt).toBeNull();
         } finally {
             sub2.dispose();
         }
+    });
+
+    it.each([1, 2])('reports one downtime observation_gap only for %i newly found files, not another restart or metadata edit', async missed => {
+        const directoryPath = await makeTempWatchDir();
+        await writeFile(join(directoryPath, 'pre-watch.txt'), 'already here');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath);
+        const first = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: first.decode(definition)!, isCurrent: async () => true };
+        const firstSubscription = first.subscribeWake!(async () => {});
+        try {
+            const baseline = await first.observe(args);
+            expect(baseline.observations).toEqual([]);
+            expect(baseline.status).toBeUndefined();
+            await first.save({ ...args, checkpoint: baseline.checkpoint! });
+        } finally { firstSubscription.dispose(); }
+        for (let i = 0; i < missed; i++) await writeFile(join(directoryPath, `offline-${i}.txt`), 'arrived while stopped');
+        const restarted = createFolderArrivalEventSourceAdapter();
+        const restartedSubscription = restarted.subscribeWake!(async () => {});
+        try {
+            vi.mocked(readdir).mockClear();
+            const gap = await restarted.observe(args);
+            expect(gap.observations).toEqual([]);
+            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            await restarted.save({ ...args, checkpoint: gap.checkpoint! });
+            expect((await restarted.observe(args)).status).toBeUndefined();
+            expect(vi.mocked(readdir)).toHaveBeenCalledTimes(1);
+        } finally { restartedSubscription.dispose(); }
+        // Same files and an in-place metadata/content edit do not represent newly missed arrivals.
+        await writeFile(join(directoryPath, 'pre-watch.txt'), 'edited while stopped, same file');
+        const again = createFolderArrivalEventSourceAdapter();
+        const againSubscription = again.subscribeWake!(async () => {});
+        try {
+            const unchanged = await again.observe(args);
+            expect(unchanged.observations).toEqual([]);
+            expect(unchanged.status).toBeUndefined();
+            await again.save({ ...args, checkpoint: unchanged.checkpoint! });
+        } finally { againSubscription.dispose(); }
     });
 
     it('wakes and re-baselines on a native event with no filename', async () => {
@@ -422,7 +460,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             watcher.emit('change', 'rename', 'identified.pdf');
             watcher.emit('change', 'rename', null);
             const overlappingGap = await adapter.observe(args);
-            expect(overlappingGap.status?.code).toBe('observation_gap');
+            expect(overlappingGap.status).toBeUndefined(); // The named pending live arrival still settles through its watcher.
             expect(overlappingGap.checkpoint?.value.files).not.toHaveProperty(['identified.pdf']);
             if (overlappingGap.checkpoint) await adapter.save({ ...args, checkpoint: overlappingGap.checkpoint });
             await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(3));

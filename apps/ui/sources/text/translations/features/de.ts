@@ -22448,6 +22448,7 @@ const de: WorkflowTriggersCopy = {
             admittedRan: "Zugelassen → Ausgeführt",
             filterRejected: "Vom Filter abgelehnt",
             noMatch: "Kein passendes Ereignis",
+            observationGap: "Dateien, die ankamen, während dieser Ordner nicht überwacht wurde, haben diesen Workflow nicht gestartet",
             openSourceMachine: "Beobachtenden Rechner öffnen",
             sourceUnavailable: "Quelle nicht verfügbar",
             failed: "Fehlgeschlagen",

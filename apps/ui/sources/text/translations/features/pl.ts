@@ -22964,6 +22964,7 @@ const pl: WorkflowTriggersCopy = {
             admittedRan: "Przyjęto → Uruchomiono",
             filterRejected: "Odrzucone przez filtr",
             noMatch: "Brak pasującego zdarzenia",
+            observationGap: "Pliki, które dotarły, gdy ten folder nie był obserwowany, nie uruchomiły tego przepływu pracy",
             openSourceMachine: "Otwórz maszynę obserwującą",
             sourceUnavailable: "Źródło niedostępne",
             failed: "Niepowodzenie",

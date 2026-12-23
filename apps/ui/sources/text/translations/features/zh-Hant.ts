@@ -22832,6 +22832,7 @@ const zhHant: WorkflowTriggersCopy = {
             admittedRan: "已接受 → 已執行",
             filterRejected: "遭篩選器拒絕",
             noMatch: "沒有相符的事件",
+            observationGap: "此資料夾未受監視期間到達的檔案未啟動此工作流程",
             openSourceMachine: "開啟正在監控的機器",
             sourceUnavailable: "來源無法使用",
             failed: "失敗",

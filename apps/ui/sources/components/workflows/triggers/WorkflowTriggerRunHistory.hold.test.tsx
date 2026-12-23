@@ -681,3 +681,16 @@ it('explains when Retry cannot reopen the exact failed Run', async () => {
     expect.objectContaining({ operation: 'list' }), expect.objectContaining({ operation: 'get', runId: run.id }),
   ]);
 });
+
+it('keeps the dated offline-files explanation in trigger History after an ordinary refresh', async () => {
+  const entry: AutomationTriggerDispositionEntryV1 = { v: 1, id: 'offline-gap', automationId: 'hourly', triggerId,
+    disposition: 'source_unavailable', reasonCode: 'observation_gap', observedAt: Date.now() - 2 * 24 * 60 * 60 * 1000, contentLocked: false };
+  answerDispositions([entry]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const sentence = "Files that arrived while this folder wasn't being watched didn't start this Workflow";
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
+  expect(screen.getTextContent()).toContain(formatMoment(entry.observedAt, Date.now()));
+  answerDispositions([entry]);
+  await act(async () => { publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }); });
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
+});
