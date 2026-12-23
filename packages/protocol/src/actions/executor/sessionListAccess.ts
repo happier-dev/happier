@@ -109,6 +109,9 @@ export function resolveActionSessionListAccessFailure(
   if (actionId !== 'session.list') return null;
   if (!isAutonomousSessionListSurface(context?.surface)) return null;
   if (hasMountedUiPluginOrigin(context)) return null;
+  // A connected assistant lists for its Account. Home admits the call and refuses it to a target-restricted key.
+  if (context?.surface === 'mcp' && context.externalActionCredential && context.actionCaller?.kind === 'host'
+    && context.sessionListAccess === undefined) return null;
 
   const defaultSessionId = context?.defaultSessionId?.trim() ?? '';
   return context?.sessionListAccess !== 'unavailable'

@@ -11,6 +11,7 @@ import { API_TOKEN_FULL_GRANT_V1, signAccountContentKeyBindingV1 } from '@happie
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -68,6 +69,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { createDaemonExternalActionExecution } from './execution';
+import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 import { createSignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -116,7 +118,8 @@ async function createEncryptedAccount(seed: number) {
 // running daemon's does, and no test code writes an answer of the Home or daemon.
 async function withRemoteAssistantHome(run: (home: Readonly<{
   serverId: string; accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
-  connect: (token: string) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
+  /** `encryptedContent` is the person's choice to let this assistant read what this computer can open. */
+  connect: (token: string, encryptedContent?: true) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
   requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
   seedSavedSecret: () => Promise<{ resourceId: string; revision: number }>;
@@ -243,7 +246,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       externalActionMachineRequestPrivateKey: installation.secretKey,
       verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
         privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
-      resolveEncryption: async () => ({ serverIdentityId, material: { type: 'dataKey', machineKey: account.encryption.machineKey },
+      // The daemon's own producer: consent is checked against the content root it holds.
+      resolveEncryption: async () => ({ ...projectInstalledAccountEncryption(installed)!, serverIdentityId,
         resolveAuthenticatedOwnAccountId: async () => account.id }),
       resolveTarget: async () => ({ kind: 'machine', machineId }),
       approvalAcknowledgement,
@@ -276,12 +280,15 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     expect(JSON.stringify(await own('session.list', {}))).toContain(TITLE_CANARY);
     expect(JSON.stringify(await own('artifact.get', { artifactId }))).toContain(ARTIFACT_CANARY);
 
-    const connect = async (token: string) => {
+    const connect = async (token: string, encryptedContent?: true) => {
+      const tokenId = randomUUID();
       const verifier = `mcp-session-pkce-verifier-${randomUUID()}-${randomUUID()}`;
       const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: { authorization: `Bearer ${token}` },
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-          scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1 } });
+          scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1,
+          ...(encryptedContent ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV1({
+            accountContentRoot: account.encryption.contentRoot, serverIdentityId, accountId: account.id, tokenId }) } : {}) } });
       expect(approved.statusCode, approved.body).toBe(200);
       const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
@@ -380,6 +387,7 @@ it('refuses a remote assistant the encrypted content its own Machine can open', 
       ['memory.search', { machineId, query: { v: 1, query: 'canary', scope: { type: 'global' }, mode: 'deep' } }],
       ['execution.run.get', { sessionId: null, runId: 'detached-run', includeStructured: true }],
       ['session.status.get', { sessionId }],
+      ['session.list', {}],
     ];
     const before = await readApprovals(accountId);
     for (const [actionId, input] of refused) {
@@ -401,6 +409,15 @@ it('refuses a remote assistant the encrypted content its own Machine can open', 
     expect(Buffer.from(row.body).toString('latin1')).not.toContain('canary-held-write-5b1d');
     expect(await call('approval.request.get', { artifactId: ask })).not.toContain('canary-held-write-5b1d');
     expect(await own('approval.request.decide', { artifactId: ask, decision: 'approve' })).toMatchObject({ ok: true });
+  });
+});
+
+it('lists Sessions for a remote assistant whose person allowed encrypted content', async () => {
+  await withRemoteAssistantHome(async ({ token, sessionId, connect }) => {
+    const call = await connect(token, true);
+    const listed = await call('session.list', {});
+    expect(listed).toContain(sessionId);
+    expect(listed).toContain(TITLE_CANARY);
   });
 });
 
@@ -435,7 +452,7 @@ it('keeps a held call waiting on its own Ask and settles it', async () => {
     // Its input stays with the admitting daemon invocation; the token caller
     // gets its own pending Ask (d1418ca5400, signedRootActionApproval).
     const pending = await save.result;
-    expect(pending).toContain('approval_request_created');
+    expect(pending).toContain('approval_required');
     expect(pending).toContain(save.ask);
     expect(reached).toEqual([]);
     expect(await own('approval.request.decide', { artifactId: save.ask, decision: 'approve' })).toMatchObject({ ok: true });
