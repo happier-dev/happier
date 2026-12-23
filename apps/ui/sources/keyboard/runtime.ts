@@ -470,6 +470,16 @@ export function isKeyboardTargetHidden(target: EventTarget | null): boolean {
     return false;
 }
 
+const ENTER_PRESSES = ['button', 'a', ...['button', 'link', 'tab', 'switch', 'radio', 'checkbox', 'menuitem', 'option'].map(role => `[role="${role}"]`)].join(',');
+
+/**
+ * Whether Enter presses the control in focus. A surface that takes Enter for itself (a story's next page) leaves
+ * it to such a control. Wider than `isInteractiveTarget`: J and K still move the list after a tab was clicked.
+ */
+export function isEnterPressTarget(target: EventTarget | null): boolean {
+    return (target as Element | null)?.closest?.(ENTER_PRESSES) != null;
+}
+
 export function readKeyboardContextFromEventTarget(target: EventTarget | null): KeyboardContext {
     const element = target as HTMLElement | null;
     const tagName = String(element?.tagName ?? '').toLowerCase();
