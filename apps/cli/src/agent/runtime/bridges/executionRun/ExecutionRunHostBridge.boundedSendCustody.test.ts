@@ -95,7 +95,7 @@ describe('ExecutionRunHostBridge bounded send custody', () => {
     const adopted = controller.admittedLiveInterventions.shift();
     expect(adopted).toBeDefined();
     expect(adopted?.actionRequestAttributionV1).toEqual(attribution);
-    expect(retainedRun()?.launch?.actionRequestAttributionV1).toEqual(attribution);
+    expect(retainedRun()?.launch?.actionRequestAttributionV1).toBeUndefined();
 
     vi.advanceTimersByTime(120_001);
     await Promise.resolve();
@@ -103,12 +103,6 @@ describe('ExecutionRunHostBridge bounded send custody', () => {
 
     adopted!.resolve();
     await expect(send).resolves.toEqual({ ok: true });
-
-    // Input the Run refuses gives it no work, so its result still belongs to the person above.
-    await expect(bridge.send(runId, { message: 'Start over.', delivery: 'prompt',
-      actionRequestAttributionV1: { ...attribution, requester: { serverId: 'home', accountId: 'dave' } },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
-    expect(retainedRun()?.launch?.actionRequestAttributionV1).toEqual(attribution);
   });
 
   it('keeps an admitted intervention available until caller cancellation', async () => {

@@ -20,6 +20,7 @@ import {
   throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
+import { takeExecutionRunInput } from '../takeExecutionRunInput';
 import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
 import { isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
@@ -245,8 +246,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     if (action === 'steer') {
       try {
-        const result = await ctrl2.backend.steerInput!(
-          ctrl2.runtimeId,
+        const result = await takeExecutionRunInput(args.runs, args.runId, args.params.actionRequestAttributionV1, () => ctrl2.backend.steerInput!(
+          ctrl2.runtimeId!,
           {
             text: args.params.message,
             ...(args.params.structuredInput
@@ -258,7 +259,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
                 ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
                 ...(args.params.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}) }
             : undefined,
-        );
+        ));
         if (result.status !== 'admitted') {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
@@ -423,7 +424,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const text = [initialContext, args.params.message, resultPrompt].filter(Boolean).join('\n\n');
     const outputSchema = profile.buildNativeOutputSchema?.(run);
     providerSendInvoked = true;
-    return await ctrl2.backend.deliverInput(
+    return await takeExecutionRunInput(args.runs, args.runId, args.params.actionRequestAttributionV1, () => ctrl2.backend.deliverInput(
       ctrl2.runtimeId!,
       {
         text,
@@ -446,13 +447,14 @@ export async function sendBackendLongLivedRun(args: Readonly<{
               ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}),
           }
         : undefined,
-    );
+    ));
   });
 
   const runCompletionLoop = async (): Promise<void> => {
     const admitNextInput = async ({ instructions, localId }: Readonly<{ instructions: string; localId: string }>) => {
+      const actionRequestAttributionV1 = args.runs.get(args.runId)?.launch?.actionRequestAttributionV1;
       const result = await sendBackendLongLivedRun({ ...args,
-        params: { message: instructions, localInputId: localId,
+        params: { message: instructions, localInputId: localId, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
           ...(args.params.causalPermissionAuthority ? { causalPermissionAuthority: args.params.causalPermissionAuthority } : {}),
           ...(args.params.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}) },
       });

@@ -8,7 +8,7 @@ import {
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunManagerStartParams } from '../executionRunTypes';
 import type { ExecutionRunState } from '../executionRunTypes';
-import type { ExecutionRunController, ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunController, ExecutionRunBackendController, ExecutionRunLiveIntervention } from '@/agent/executionRuns/controllers/types';
 import {
   readExecutionRunControllerHostBarrier,
   readExecutionRunControllerHeldChildTerminal,
@@ -33,6 +33,7 @@ import { isExecutionRunControllerCurrent, settleExecutionRunController } from '.
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { takeExecutionRunInput } from '../takeExecutionRunInput';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 
 export async function executeBoundedBackendRun(args: Readonly<{
@@ -132,6 +133,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }>,
       effectiveCallerPermissionMode?: string,
       managedChildJobWake?: true,
+      actionRequestAttributionV1?: ExecutionRunLiveIntervention['actionRequestAttributionV1'],
     ): Promise<void> {
       backendCtrl.turnCount += 1;
       backendCtrl.turnEpoch += 1;
@@ -140,19 +142,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.turnResultContract = exactInput?.resultContract ?? params.resultContract;
       backendCtrl.sidechainStreamBuffer = '';
       backendCtrl.sidechainStreamKey = '';
-      const result = await backendCtrl.backend.deliverInput(
+      const result = await takeExecutionRunInput(args.runs, runId, actionRequestAttributionV1, () => backendCtrl.backend.deliverInput(
         backendCtrl.runtimeId!,
         { ...input, ...(outputSchema ? { outputSchema } : {}) },
-        causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined || managedChildJobWake
+        causalPermissionAuthority || exactInput || effectiveCallerPermissionMode !== undefined || managedChildJobWake || actionRequestAttributionV1
           ? {
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(exactInput ? { localId: exactInput.localInputId } : {}),
               ...(exactInput?.resultContract ? { resultContract: exactInput.resultContract } : {}),
               ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}),
               ...(managedChildJobWake ? { managedChildJobWake } : {}),
+              ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
             }
           : undefined,
-      );
+      ));
       if (result.status !== 'admitted') {
         throw createExecutionRunDiagnosticError(result.diagnostic, args.getNowMs());
       }
@@ -188,6 +191,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
+    let continuing = false;
+
     async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
@@ -203,7 +208,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
           : undefined,
         undefined,
         managedChildJobWake,
+        // The host's own later turns go on for the person the Run belongs to by then.
+        (continuing ? args.runs?.get(runId)?.launch?.actionRequestAttributionV1 : undefined) ?? params.actionRequestAttributionV1,
       );
+      continuing = true;
       let completionPromise: Promise<void> = waitForTurnComplete(sendPromptPromise);
 
       while (true) {
@@ -246,17 +254,18 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (action === 'steer') {
           try {
-            const result = await backendCtrl.backend.steerInput!(
+            const result = await takeExecutionRunInput(args.runs, runId, next.actionRequestAttributionV1, () => backendCtrl.backend.steerInput!(
               backendCtrl.runtimeId!,
               {
                 text: next.message,
                 ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
               },
-              next.causalPermissionAuthority || next.effectiveCallerPermissionMode !== undefined
+              next.causalPermissionAuthority || next.actionRequestAttributionV1 || next.effectiveCallerPermissionMode !== undefined
                 ? { ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
+                    ...(next.actionRequestAttributionV1 ? { actionRequestAttributionV1: next.actionRequestAttributionV1 } : {}),
                     ...(next.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: next.effectiveCallerPermissionMode } : {}) }
                 : undefined,
-            );
+            ));
             if (result.status !== 'admitted') {
               const refusal = projectExecutionRunError(createExecutionRunDiagnosticError(
                 result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
@@ -314,7 +323,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           const updatedSendPromise = sendTurnPrompt({
             text: updatedPrompt,
             ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
-          }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode);
+          }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1);
           await updatedSendPromise;
           completionPromise = waitForTurnComplete(updatedSendPromise);
           next.resolve();

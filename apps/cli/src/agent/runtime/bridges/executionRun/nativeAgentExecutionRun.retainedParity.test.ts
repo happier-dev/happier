@@ -352,7 +352,7 @@ describe('native Session Run parity', () => {
             admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
             terminalPromise: Promise.resolve(), resolveTerminal() {},
         };
-        const delivery = createRetainedExecutionRunInputDelivery({ runId: 'run-cause', controller,
+        const delivery = createRetainedExecutionRunInputDelivery({ runId: 'run-cause', runs: new Map(), controller,
             authorizeProviderEffect: async () => ({ ok: true }) });
         try {
             await host.provisionRuntime({ resumeRuntimeId: 'registry-native-session' });
@@ -388,7 +388,7 @@ describe('native Session Run parity', () => {
             admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
             terminalPromise: Promise.resolve(), resolveTerminal() {},
         };
-        const delivery = createRetainedExecutionRunInputDelivery({ runId, controller,
+        const delivery = createRetainedExecutionRunInputDelivery({ runId, runs: new Map(), controller,
             authorizeProviderEffect: async () => ({ ok: true }) });
         try {
             await host.provisionRuntime({ resumeRuntimeId: 'registry-native-session' });

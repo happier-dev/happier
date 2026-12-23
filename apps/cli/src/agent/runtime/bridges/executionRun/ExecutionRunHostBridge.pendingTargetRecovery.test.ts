@@ -1265,8 +1265,10 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         await publication;
       }
     });
+    const contributor = { requestRef: 'contributor-turn', requester: { serverId: 'home', accountId: 'contributor' },
+        persona: { serverId: 'home', sessionId: 'session-1' }, origin: null };
     const started = await original.manager.start({ sessionId: 'session-1', cwd: directory, intent: 'review',
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelSelection: null,
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelSelection: null, actionRequestAttributionV1: contributor,
       instructions: 'Review.', permissionMode: 'read_only',
       ...(comparison ? { intentInput: { comparisonId: comparison.comparison.id, outputs: ['walkthrough'] } } : {}),
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', localInputId: 'review-initial' });
@@ -1278,6 +1280,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       localId: 'review-initial', authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true));
     if (narration) {
       await vi.waitFor(() => expect(original.enqueueSessionUserMessageWithDisposition.mock.calls).toHaveLength(2));
+      // The host's own inputs stay with the person the Run works for.
+      expect(original.enqueueSessionUserMessageWithDisposition.mock.calls).toMatchObject([contributor, contributor]
+        .map(actionRequestAttributionV1 => [{ inputAdmission: { request: { actionRequestAttributionV1 } } }]));
       await initialController.pendingHostBarrier;
       // Native findings have finished, but their admitted walkthrough has not
       // reached the provider. A capability refresh must retain this host.
@@ -1830,7 +1835,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     else await vi.waitFor(() => expect(nativeSend).toHaveBeenCalledOnce());
   });
 
-  it('delivers attached Review JSON guidance and prepares a findings-first detached review using the same runtime fixture', async () => {
+  it('delivers attached Review JSON guidance and prepares a findings-first detached review using the same runtime fixture', async () => runWithScmAccountScope('account-1', async () => {
     {
       execFileSync('git', ['init', directory], { stdio: 'ignore' });
       execFileSync('git', ['-C', directory, 'config', 'user.name', 'Review fixture']);
@@ -1855,7 +1860,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           sessionId: 'session-parent', emittedAtMs: 1 }); return { dispose() {} }; }, send: sent, async dispose() {},
       }));
       const harness = createHarness(true);
-      const started = await harness.manager.start({ sessionId: null, cwd: directory, intent: 'review',
+      const contributor = { requestRef: 'contributor-turn', requester: { serverId: 'home', accountId: 'contributor' },
+          persona: { serverId: 'home', sessionId: 'shared-session' }, origin: null };
+      const started = await harness.manager.start({ sessionId: null, cwd: directory, intent: 'review', actionRequestAttributionV1: contributor,
         resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
         backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: getAgentStaticModels('claude', { catalogOnly: true })[0]!.id,
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', instructions: 'Review.',
@@ -1867,6 +1874,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         const turnId = request.delivery.turnId;
         emit!({ kind: 'input-accepted', sessionId: 'session-parent', sequence: ++sequence, emittedAtMs: sequence, inputIds: request.inputIds, delivery: request.delivery });
         emit!({ kind: 'turn-start', sessionId: 'session-parent', sequence: ++sequence, emittedAtMs: sequence, turnId, startedBy: 'host' });
+        const { backend } = harness.controllers.get(started.runId) as ExecutionRunBackendController;
+        expect(backend.readActiveTurnAdmissionWitness?.()).toMatchObject({ actionRequestAttributionV1: contributor });
         emit!({ kind: 'message-delta', sessionId: 'session-parent', sequence: ++sequence, emittedAtMs: sequence, turnId, channel: 'assistant', text });
         emit!({ kind: 'turn-complete', sessionId: 'session-parent', sequence: ++sequence, emittedAtMs: sequence, turnId });
       };
@@ -1920,7 +1929,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(text).toContain('"findings": Array<');
       expect(text).toContain('"overviewMarkdown": string');
     }
-  });
+  }));
   it.each([
     ['continued_review', 'admitted'],
     ['seeded_narrator', 'admitted'],

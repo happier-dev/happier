@@ -312,17 +312,45 @@ describe('execution.run.start correlation freedom', () => {
     }
   });
 
-  it('takes the person behind a Run from the admitted caller, not from the start input', async () => {
+  it.each(['bounded', 'long_lived'] as const)('keeps a %s Run on the admitted request whose input its Agent took last', async runClass => {
     const { manager, executor } = createDetachedStartHarness();
-    const named = (accountId: string) => ({ requestRef: `turn-${accountId}`, requester: { serverId: 'home', accountId },
+    let endTurn!: () => void;
+    let turnOpen = false;
+    const turn = new Promise<void>(resolve => { endTurn = resolve; });
+    const steer = vi.fn<NonNullable<ExecutionRunHostRuntime['steerInput']>>(async () => ({ status: 'admitted' }));
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => ({ ...createTestExecutionRunHostRuntime({
+      onWaitForTurnCompletion: () => { turnOpen = true; return turn; }, onCancel: () => endTurn(), onDispose: () => endTurn(),
+    }), steerInput: steer }));
+    const from = (requestRef: string) => ({ surface: 'rpc' as const, actionRequestAttributionV1: named(requestRef),
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' } });
+    const named = (requestRef: string, accountId = 'owner') => ({ requestRef, requester: { serverId: 'home', accountId },
       persona: { serverId: 'home', sessionId: 'shared-session' }, origin: null });
     try {
-      const started = await executor.execute('execution.run.start', {
-        ...createDetachedTaskStartInput({ instructions: 'Bounded task.' }), actionRequestAttributionV1: named('owner'),
-      }, { surface: 'rpc', actionRequestAttributionV1: named('contributor') });
+      const started = await executor.execute('execution.run.start', { sessionId: null, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Keep working.', permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass, ioMode: 'request_response', actionRequestAttributionV1: named('first', 'someone-else'),
+      }, from('first'));
       expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
-      expect(manager.get(manager.listPublic()[0]!.runId)?.launch?.actionRequestAttributionV1?.requester?.accountId).not.toBe('owner');
+      const { runId } = manager.listPublic()[0]!;
+      const current = () => manager.get(runId)?.launch?.actionRequestAttributionV1;
+      expect(current()).toEqual(named('first'));
+      if (runClass === 'long_lived') void executor.execute('execution.run.send', { sessionId: null, runId, message: 'Begin.' },
+        from('first'));
+      await vi.waitFor(() => expect(turnOpen).toBe(true));
+      const send = (requestRef: string) => executor.execute('execution.run.send', { sessionId: null, runId, message: 'One more thing.',
+        delivery: 'steer_if_supported' }, from(requestRef));
+      const sent = await send('second');
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      expect(current()).toEqual(named('second'));
+      // Input the Agent refuses leaves the Run as it was; a lost answer counts as taken.
+      steer.mockResolvedValueOnce({ status: 'rejected', diagnostic: { code: 'refused', severity: 'error' }, retryable: false });
+      expect(await send('refused')).toMatchObject({ ok: false });
+      expect(current()).toEqual(named('second'));
+      steer.mockRejectedValueOnce(new Error('connection lost'));
+      expect(await send('unanswered')).toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown' });
+      expect(current()).toEqual(named('unanswered'));
     } finally {
+      endTurn();
       await manager.dispose();
     }
   });

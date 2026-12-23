@@ -16,6 +16,8 @@ import {
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
+import type { ExecutionRunState } from '../executionRunTypes';
+import { takeExecutionRunInput } from '../takeExecutionRunInput';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 
@@ -56,6 +58,7 @@ export type RetainedExecutionRunInputDelivery = Readonly<{
 
 export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runId: string;
+    runs: Map<string, ExecutionRunState>;
     agentId?: string;
     controller: ExecutionRunBackendController;
     onInputTurnUpdated?: () => void;
@@ -356,11 +359,9 @@ export function createRetainedExecutionRunInputDelivery(
                 contextInputLocalId = localId;
             }
             let outcome: ExecutionRunRuntimeDeliveryOutcome;
-            if (wantsSteer && steer) {
-                outcome = await steer(runtimeId, runtimeInput, meta);
-            } else {
-                outcome = await controller.backend.deliverInput(runtimeId, runtimeInput, meta);
-            }
+            outcome = await takeExecutionRunInput(options.runs, runId, input.actionRequestAttributionV1, () => wantsSteer && steer
+                ? steer(runtimeId, runtimeInput, meta)
+                : controller.backend.deliverInput(runtimeId, runtimeInput, meta));
             if (contextInputLocalId === localId && (
                 outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported'
             )) {

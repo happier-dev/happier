@@ -7,6 +7,7 @@ import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/s
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
@@ -142,9 +143,9 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       expect(await promote({ ...person, surface: 'mcp' }))
         .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
       const mainRows = () => observations.filter(row => row.sidechainId == null);
-      const send = () => executor.execute('execution.run.send', {
+      const send = (context: Parameters<typeof executor.execute>[2] = {}) => executor.execute('execution.run.send', {
         sessionId, runId: started.runId, message: 'Elaborate', localInputId: 'side-question-follow-up', resume: true,
-      }, person);
+      }, { ...person, ...context });
       expect(await send()).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
       expect(mainRows()).toHaveLength(0);
       const promoted = await promote(phase === 'running' ? relayedPerson : person);
@@ -172,7 +173,9 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
             runId: started.runId, askerAccountId: requester.accountId, startedAtMs: expect.any(Number), question: 'Why?',
           } }),
         }) }));
-      const followUp = send();
+      const contributor = { requestRef: 'contributor-turn', requester: { serverId: requester.serverId, accountId: 'contributor' },
+        persona: { serverId: requester.serverId, sessionId }, origin: null };
+      const followUp = send({ actionRequestAttributionV1: contributor });
       await Promise.race([
         native.waitForInputs(2),
         followUp.then(result => { throw new Error(`Input settled before reaching the provider: ${JSON.stringify(result)}`); }),
@@ -182,6 +185,7 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       expect(await followUp).toMatchObject({ ok: true });
       await bridge.waitForTerminal(started.runId);
       expect(bridge.getPublic(started.runId)).toMatchObject({ runId: started.runId, promoted: true, status: 'succeeded' });
+      expect((await readRetainedExecutionRunRecord(started.runId))?.state?.launch?.actionRequestAttributionV1).toEqual(contributor);
     },
   });
 });

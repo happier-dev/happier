@@ -756,6 +756,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         params.context.runtimeAccountId ?? null, params.context.serverId);
       const started = await params.manager.start({
         ...runStartRequest,
+        ...(actionOptions?.runtimeAccountContext?.actionRequestAttributionV1 ? { actionRequestAttributionV1: actionOptions.runtimeAccountContext.actionRequestAttributionV1 } : {}),
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
@@ -1029,6 +1030,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         message: parsed.message,
         resume: parsed.resume,
         delivery: parsed.delivery,
+        ...(actionOptions?.runtimeAccountContext?.actionRequestAttributionV1 ? { actionRequestAttributionV1: actionOptions.runtimeAccountContext.actionRequestAttributionV1 } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
         ...(parsed.localInputId ? { localInputId: parsed.localInputId } : {}),
         ...(actionOptions?.actionRequestId ? { actionRequestId: actionOptions.actionRequestId } : {}),

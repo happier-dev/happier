@@ -1131,7 +1131,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         };
         const authorizeProviderEffect = vi.fn(async () => ({ ok: true }));
         const delivery = createRetainedExecutionRunInputDelivery({
-            runId: 'run-pending', controller, authorizeProviderEffect,
+            runId: 'run-pending', runs: new Map(), controller, authorizeProviderEffect,
             beforeProviderInput: async () => undefined,
         });
         const outcomes: unknown[] = [];
@@ -1340,7 +1340,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             let preparationGate = Promise.resolve();
             let onPreparationStarted: (() => void) | undefined;
             const options = {
-                runId: 'run-context', controller, authorizeProviderEffect: async () => ({ ok: authorized }),
+                runId: 'run-context', runs: new Map(), controller, authorizeProviderEffect: async () => ({ ok: authorized }),
                 beforeProviderInput: async (localId: string) => {
                     if (!publicationReady) throw new Error('Result revision is unavailable');
                     preparedInputs.push(localId);

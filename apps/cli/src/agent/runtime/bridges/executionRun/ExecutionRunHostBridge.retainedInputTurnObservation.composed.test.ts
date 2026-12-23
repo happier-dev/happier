@@ -1068,7 +1068,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             );
             const controller = internals.controllers.get('run-1')!;
             const { delivery, dispose } = createRetainedExecutionRunInputDelivery({
-                runId: 'run-1', controller, authorizeProviderEffect: async () => ({ ok: true }),
+                runId: 'run-1', runs: new Map(), controller, authorizeProviderEffect: async () => ({ ok: true }),
             });
             try {
                 const replacement = delivery.deliver({

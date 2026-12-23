@@ -51,6 +51,8 @@ describe('ExecutionRunHostBridge retained structured input', () => {
             terminalPromise: Promise.resolve(),
             resolveTerminal: () => undefined,
         } satisfies ExecutionRunBackendController;
+        const contributor = { requestRef: 'contributor-turn', requester: { serverId: 'home', accountId: 'contributor' },
+            persona: { serverId: 'home', sessionId: 'session-1' }, origin: null };
         const input = {
             role: 'user',
             content: { type: 'text', text: 'Inspect this context.' },
@@ -58,6 +60,7 @@ describe('ExecutionRunHostBridge retained structured input', () => {
             authorAccountId: 'account-1',
             inputAdmissionReceipt: null,
             pendingProviderAction: 'send',
+            actionRequestAttributionV1: contributor,
             meta: {
                 happierStructuredInputV1: {
                     v: 1,
@@ -185,6 +188,7 @@ describe('ExecutionRunHostBridge retained structured input', () => {
             },
             signal: runtimeLifetime.signal,
         });
+        await vi.waitFor(() => expect(runs.get('run-1')?.launch?.actionRequestAttributionV1).toEqual(contributor));
         await release?.release();
     });
 });
