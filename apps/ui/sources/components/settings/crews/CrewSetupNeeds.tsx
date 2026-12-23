@@ -15,47 +15,57 @@ import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/conne
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import type { CrewNeedReadinessByKind } from './crewRecipientSetup';
+
 /**
  * What a Crew works best with. It never blocks saving or starting. Whether an account is connected is read from the
  * reader's own Home and nothing here is remembered, so what is left to do is always what is really missing.
  */
-export function CrewSetupNeeds({ needs, scope, title, description, connect = false, missingOnly = false, onLater, testID }: Readonly<{
+export function CrewSetupNeeds({ needs, scope, title, description, connect = false, missing, onLater, testID }: Readonly<{
     needs: SetupNeedsV1;
     scope: ServerAccountScope | null;
     title: string;
     description?: string;
     /** Offers Connect on an account that is not connected yet. */
     connect?: boolean;
-    /** Only the accounts still missing: nothing reads whether software or tools are already set up. */
-    missingOnly?: boolean;
+    /** A saved Crew: only what this reader really misses, each with its own way to set it up. */
+    missing?: Readonly<{
+        readiness: CrewNeedReadinessByKind;
+        installing: ReadonlySet<string>;
+        retryAccounts: () => void;
+        onSetUp: (kind: 'software' | 'mcpServers', key: string) => void;
+    }>;
     /** Puts the section away for now; what is missing shows again once the Crew is saved. */
     onLater?: () => void;
     testID: string;
 }>) {
-    const accounts = useScopedConnectedAccounts(scope, needs.connectedAccounts.length > 0);
+    const accounts = useScopedConnectedAccounts(scope, !missing && needs.connectedAccounts.length > 0);
     const rows = SETUP_NEED_KINDS.flatMap(({ kind, icon }) => needs[kind].map(need => {
         const service = 'serviceId' in need
             ? parseQualifiedPluginContributionKey(resolveQualifiedConnectedAccountServiceKey(need.serviceId)) : null;
-        const connected = service && accounts.status === 'ready' ? accounts.accounts.some(({ ref, status }) =>
+        const connected = missing ? false : service && accounts.status === 'ready' ? accounts.accounts.some(({ ref, status }) =>
             status === 'connected' && ref.service.pluginId === service.pluginId && ref.service.localId === service.localId) : null;
-        return { key: `${kind}.${need.key}`, icon, need, service, connected };
-    })).filter(row => !missingOnly || row.connected === false);
+        return { key: `${kind}.${need.key}`, kind, icon, need, service, connected };
+    })).filter(({ kind, need }) => !missing || missing.readiness[kind][need.key] === 'missing');
     if (rows.length === 0) return null;
     return <ItemGroup title={title} description={description} action={onLater
         ? <SectionActionButton testID={`${testID}.later`} title={t('crews.setUpLater')} onPress={onLater} /> : undefined}>
-        {rows.map(({ key, icon, need, service, connected }) => {
+        {rows.map(({ key, kind, icon, need, service, connected }) => {
             const offer = connect && connected === false;
+            const installing = kind === 'software' && missing?.installing.has(need.key);
             return <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
                 title={need.name} subtitle={botTemplateNeedLine(need)} subtitleLines={0}
                 icon={'serviceId' in need ? <ConnectedServiceMark legacyServiceId={need.serviceId} service={service} size="card" />
                     : <Icon name={icon} />}
-                detail={connected === null || offer ? undefined : t(connected ? 'crews.connected' : 'crews.notConnected')}
+                detail={installing ? t('machineAgents.installing') : connected === null || offer ? undefined : t(connected ? 'crews.connected' : 'crews.notConnected')}
                 rightElement={offer && service ? <RoundButton testID={`${testID}.${key}.connect`} size="small" display="secondary"
                     title={t('botTemplateRecipient.connect')} onPress={() => {
                         void presentConnectSheet({ scope, service, intent: 'link' }).then(result => {
-                            if (result.kind !== 'dismissed') accounts.retry();
+                            if (result.kind !== 'dismissed') (missing?.retryAccounts ?? accounts.retry)();
                         });
-                    }} /> : undefined} />;
+                    }} /> : missing && kind !== 'connectedAccounts' && !installing ? <RoundButton testID={`${testID}.${key}.setUp`}
+                        size="small" display="secondary" title={t('machineAgents.setUp')}
+                        accessibilityLabel={`${t('machineAgents.setUp')}: ${need.name}`} onPress={() => missing.onSetUp(kind, need.key)} /> : undefined} />;
         })}
     </ItemGroup>;
 }

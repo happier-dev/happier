@@ -92,6 +92,14 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     // next remaining grant, then the previous one, then the search field. A republished or failed
     // row is still present, so it is left alone.
     const previousGrants = React.useRef(model.grants);
+    // Once the person added from the search has access, the search is done: who has access leads again, and Enter
+    // never lands on whatever else matched. Until then the row stays, because a refusal is said on it.
+    const adding = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (adding.current === null || !model.grants.some(row => row.principal.key === adding.current)) return;
+        adding.current = null;
+        actions.setQuery('');
+    }, [actions, model.grants]);
     React.useEffect(() => {
         const previous = previousGrants.current;
         previousGrants.current = model.grants;
@@ -139,7 +147,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const peopleComposition = presentation !== 'inline' && (linkTab !== null || adapter.composition === 'people');
     const rosterAdapter = React.useMemo(() => peopleComposition ? { ...adapter, publicLink: undefined, publishToStore: undefined, description: undefined }
         : adapter, [adapter, peopleComposition]);
-    const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded, expandedKey: expanded, idPrefix, revealSuggestions,
+    const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded, onAdd: (key: string) => { adding.current = key; }, expandedKey: expanded, idPrefix, revealSuggestions,
         tabbed: peopleComposition, headerHosted, ...(copyLink ? { copyLink } : {}) };
     // Keep the signed-in Copy link in the menu when the phone already has a guest Link tab.
     const latest = React.useRef({ copyLink, setExpanded, expanded });

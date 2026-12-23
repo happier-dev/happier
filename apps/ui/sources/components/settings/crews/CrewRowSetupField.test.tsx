@@ -5,7 +5,7 @@ import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutat
     ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowV1Schema,
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
-import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -35,7 +35,7 @@ const CREW: CrewArtifactV1 = {
 };
 
 /** One Home whose crews and presets are stored by its own HTTP routes; only what the app writes ever appears there. */
-async function openCrew({ background = false, saved = [], gonePreset }: { background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string } = {}) {
+async function openCrew({ background = false, saved = [], gonePreset, goneCrew }: { background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string; goneCrew?: string } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     const store = (id: string, crew: CrewArtifactV1) => artifacts.replaceStoredRow({
@@ -44,8 +44,9 @@ async function openCrew({ background = false, saved = [], gonePreset }: { backgr
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     });
-    store('delivery', gonePreset ? { ...CREW, members: CREW.members.map(row => row.rowId === 'build'
-        ? { ...row, setup: { kind: 'preset', presetId: 'gone', presetName: gonePreset } } : row) } : CREW);
+    const goneSetup: CrewRowV1['setup'] = gonePreset ? { kind: 'preset', presetId: 'gone', presetName: gonePreset }
+        : goneCrew ? { kind: 'crew', crewId: 'gone', crewName: goneCrew } : undefined;
+    store('delivery', goneSetup ? { ...CREW, members: CREW.members.map(row => row.rowId === 'build' ? { ...row, setup: goneSetup } : row) } : CREW);
     store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
     const presets: ProfileRowV1[] = [...saved];
     const state = { refusePresets: false };
@@ -207,8 +208,8 @@ it('names the presets that start this crew, and opens one', async () => {
     expect(f.find('crew.usedBy.site-prep')).toBeFalsy();
 });
 
-it('says on the closed row that its preset is gone, and opens the row to choose another', async () => {
-    const f = await openCrew({ gonePreset: 'Quick fix' });
+it.each([{ gonePreset: 'Quick fix' }, { goneCrew: 'Website crew' }])('says on the closed row that what it starts with is gone, and opens the row to choose another: %o', async gone => {
+    const f = await openCrew(gone);
     await vi.waitFor(() => expect(f.find('crew.row.build.setupProblem')).toBeTruthy());
     await f.press('crew.row.build.setupProblem.action');
     await f.press('crew.row.build.setup.trigger');
@@ -222,6 +223,9 @@ it('offers a crew only where the row can lead it', async () => {
     const website = (rowId: string) => `crew.row.${rowId}.setup:crew:website`;
     await f.openRow('build');
     await f.press('crew.row.build.setup.trigger');
+    await vi.waitFor(() => expect(f.find(website('build'))).toBeTruthy());
+    // Not itself: a crew can't be led from inside.
+    expect(f.find('crew.row.build.setup:crew:delivery')).toBeFalsy();
     await f.press(website('build'));
     await vi.waitFor(() => expect(f.row('build')?.setup).toEqual({ kind: 'crew', crewId: 'website', crewName: 'Website' }));
 

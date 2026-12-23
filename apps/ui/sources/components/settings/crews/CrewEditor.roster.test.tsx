@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -12,6 +12,8 @@ import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildRoleCatalog, parseRolesListOutput } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
+import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
+import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 
 import { CrewEditField } from './CrewEditField';
 import { CrewEditor } from './CrewEditor';
@@ -256,4 +258,38 @@ it('says which Role is gone or turned off, and only the lead’s own stops Start
     expect(loading.getTextContent()).toContain('Orchestrator');
     expect(loading.getTextContent()).toContain(t('common.loading'));
     expect(loading.getTextContent()).not.toContain(t('roles.rail.unavailableRole'));
+});
+
+it('asks before a new Crew that holds something is left, and never about the one just created', async () => {
+    const leaving: (boolean | undefined)[] = [];
+    const asks = () => {
+        const guard = getActiveUnsavedChangesGuard();
+        return Boolean(guard?.isDirtyRef.current && !guard.ignoreRef?.current);
+    };
+    const api = { update: vi.fn(), remove: vi.fn(), get: vi.fn(),
+        create: vi.fn(async () => ({ ok: true as const, value: { crewId: 'new', revision: { headerVersion: 1, bodyVersion: 1 } } })) };
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+        onCreated={() => { leaving.push(asks()); }} onClose={() => {}}
+        initial={{ crew: { name: '', lead: { rowId: 'lead', as: 'session', label: 'Lead', job: '' }, members: [] }, saved: null }} />);
+    expect(asks()).toBe(false);
+    await act(async () => { view.changeTextByTestId('crew.name', 'Release crew'); });
+    expect(asks()).toBe(true);
+    await view.pressByTestIdAsync('crew.create');
+    await vi.waitFor(() => expect(leaving).toEqual([false]));
+});
+
+it('moves a row to whom it reports to: one line per other member that can have one', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} scope={{ serverId: 'home', accountId: 'me' }} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { ...valid, members: [...valid.members, { rowId: 'check', as: 'subagent', parentRowId: 'writer', label: 'Check', job: '' }] },
+            saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    const { getCurrent } = await renderHook(() => useEntityDragDropRuntime());
+    const { editorId } = view.findAllByType(CrewRosterRow)[0]!.props.dragContext;
+    const destinations = (rowId: string) => getCurrent().getDestinations(JSON.stringify(['crew-row', editorId, rowId]))
+        .map(({ label, group }) => [group, label]);
+    const reportTo = (...names: string[]) => names.map(name => [t('crews.reportTo'), name]);
+    // Not itself, not what hangs from it, not a Subagent, and not where it already is.
+    expect(destinations('writer')).toEqual(reportTo('Planner', 'Builder'));
+    expect(destinations('check')).toEqual(reportTo('Orchestrator', 'Planner', 'Builder'));
 });

@@ -15,6 +15,8 @@ export type OpenSessionListMoveSheetParams = Readonly<{
     /** Limits the sheet to the destinations one operation offers (a list's own Move to section). */
     includeDestination?: (destination: Readonly<{ targetId: string; destination?: unknown }>) => boolean;
     folderChoices?: SessionListFolderMoveChoices;
+    /** What the search looks through, when it isn't sections and folders. */
+    searchPlaceholder?: string;
 }>;
 export type UseSessionListMoveSheetResult = Readonly<{ openMoveSheet: (params: OpenSessionListMoveSheetParams) => Promise<EntityDropOutcomeV1 | null> }>;
 
@@ -42,7 +44,8 @@ export function useSessionListMoveSheet(): UseSessionListMoveSheetResult {
                     chrome: { kind: 'card', title: params.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: params.sourceLabel }) },
                     closeOnBackdrop: true, onRequestClose: () => settle(null),
                     props: { sourceLabel: params.sourceLabel, runtime: params.runtime, sourceId, composerOnly: params.composerOnly,
-                        includeDestination: params.includeDestination, folderChoices: params.folderChoices, onComplete: settle, onCancel: () => settle(null) },
+                        includeDestination: params.includeDestination, folderChoices: params.folderChoices,
+                        searchPlaceholder: params.searchPlaceholder, onComplete: settle, onCancel: () => settle(null) },
                 });
             });
         } catch (error) {

@@ -32,8 +32,8 @@ const crewChoiceId = (id: string) => `crew:${id}`;
  *
  * `unsavedPresets` are the ones a copied crew brings: they are saved with it, so until then only its draft lists them.
  */
-export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, inheritedEngine, startedBySession, unsavedPresets = [] }: React.ComponentProps<CrewRowSetupControl>
-    & Readonly<{ unsavedPresets?: readonly LaunchProfileV2[] }>) {
+export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, inheritedEngine, startedBySession, unsavedPresets = [], crewId }: React.ComponentProps<CrewRowSetupControl>
+    & Readonly<{ unsavedPresets?: readonly LaunchProfileV2[]; /** The Crew this row is in, which it can't lead as well. */ crewId?: string | null }>) {
     const { setup } = row;
     const [open, setOpen] = React.useState(false);
     const testID = `crew.row.${row.rowId}.setup`;
@@ -74,7 +74,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
         ...(presets.hasCompleteData ? [] : [stateRow('presets-state',
             t(presets.status === 'unavailable' || presets.status === 'partial' ? 'common.unavailable' : 'common.loading'), presetsTitle)]),
         ...(offersCrews ? [
-            ...crews.items.filter(crew => crew.startable).map(crew => ({ id: crewChoiceId(crew.crewId), title: crew.name, category: crewsTitle,
+            ...crews.items.filter(crew => crew.startable && crew.crewId !== crewId).map(crew => ({ id: crewChoiceId(crew.crewId), title: crew.name, category: crewsTitle,
                 icon: <Icon name="users" size={14} />, ...(crew.description ? { subtitle: crew.description } : {}) })),
             ...(crews.pending ? [stateRow('crews-state', t('common.loading'), crewsTitle)]
                 : crews.failure ? [stateRow(crews.items.length ? CREWS_MORE : CREWS_RETRY, t('common.retry'), crewsTitle, false)]

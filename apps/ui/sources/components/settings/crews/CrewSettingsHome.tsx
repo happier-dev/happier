@@ -7,6 +7,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RegistryShelf, type RegistryShelfProjection } from '@/components/capabilities/add/RegistryShelf';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -29,13 +30,6 @@ import { useOpenCrewDraft } from './useOpenCrewDraft';
 import { crewRosterNames } from './crewRowPresentation';
 import { CrewCopyMark, crewCopyRosterNames } from './PortableCrewContents';
 import { useBrowseCrews } from './useBrowseCrews';
-
-const projection: RegistryShelfProjection<CrewSummary> = {
-    keyOf: item => item.crewId,
-    title: item => item.name,
-    description: item => item.description ?? null,
-    testID: item => item.crewId,
-};
 
 type Starter = (typeof BUNDLED_CREW_STARTERS)[number];
 const starterProjection: RegistryShelfProjection<Starter> = {
@@ -60,13 +54,20 @@ export function CrewSettingsHome() {
     const browse = useBrowseCrews();
     const starterRosters = React.useMemo(() => new Map(BUNDLED_CREW_STARTERS.map(({ id, copy }) => [id, crewCopyRosterNames(copy)])), []);
     if (!catalog) return null;
-    const { binding } = catalog;
+    const { binding, leadProblem } = catalog;
+    // A Crew that can't start says why where its description stands, and offers no Start.
+    const projection: RegistryShelfProjection<CrewSummary> = {
+        keyOf: item => item.crewId,
+        title: item => item.name,
+        description: item => leadProblem(item) ?? item.description ?? null,
+        testID: item => item.crewId,
+    };
     // A starter opens as an unsaved crew of your own; nothing is written until Create.
     const makeOwn = (starter: Starter) => { if (binding) openDraft(preparePortableCrewDraft(starter.copy, binding.scope), binding.scope); };
     const failure = catalog.failure ? presentActionExecutionFailure(catalog.failure, t('crews.loadFailed')) : null;
     const empty = !catalog.pending && !failure && catalog.items.length === 0;
     // The card's own action target (never the relationship preview slot): Start session on a crew you can start.
-    const startControl = (item: CrewSummary) => item.startable
+    const startControl = (item: CrewSummary) => item.startable && !leadProblem(item)
         ? <RoundButton testID={`settings.crews.${item.crewId}.start`} size="small" display="secondary"
             title={t('crews.start')} onPress={() => catalog.start(item.crewId)} /> : null;
     const glyph = (item: CrewSummary) => <CrewMark icon={item.icon} size={22}
@@ -85,7 +86,7 @@ export function CrewSettingsHome() {
             action={failure ? { label: t('common.retry'), onPress: catalog.refresh } : undefined} /> : null}
         {picker}
         {/* Owner groups (lab crewsHome:many): Yours, From <Team> per owning Team, Shared with you. */}
-        {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={roster} testID="settings.crews.row" onOpen={open} />
+        {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => leadProblem(item) ?? roster(item)} testID="settings.crews.row" page onOpen={open} />
             : groups.map(group => <RegistryShelf key={group.key} testID={`settings.crews.group.${group.key}`} title={group.title}
             count={group.items.length} items={group.key === 'yours' && !allYours ? group.items.slice(0, YOURS_SHOWN) : group.items} projection={projection} glyph={glyph} loading={false}
             where={roster} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
@@ -93,10 +94,23 @@ export function CrewSettingsHome() {
                 label: t('crews.showAllCrews', { count: group.items.length }), onPress: () => setAllYours(true),
             } : undefined} />)}
         {catalog.cursor ? <ItemAddRow testID="settings.crews.more" title={t('crews.more')} onPress={() => { void catalog.more(); }} /> : null}
-        {binding ? <RegistryShelf testID="settings.crews.starters" title={t('crews.fromHappier')}
+        {binding && phone ? <>
+            <CollectionListGroupLabel title={t('crews.fromHappier')} />
+            <CollectionRows>
+                {BUNDLED_CREW_STARTERS.map(starter => <CollectionNavigationRow key={starter.id} surface="page"
+                    testID={`settings.crews.starter.${starter.id}`} title={starter.copy.crew.name}
+                    subtitle={starter.copy.crew.description ?? starterRosters.get(starter.id)}
+                    icon={<HappierCollectionListMark><CrewCopyMark copy={starter.copy} size={20} /></HappierCollectionListMark>}
+                    onPress={() => makeOwn(starter)} />)}
+                {browse ? <CollectionNavigationRow key="store" surface="page" testID="settings.crews.starters.browse"
+                    title={t('crews.browseStore')} icon={<HappierCollectionListMark><Icon name="magnifying-glass" size={20} /></HappierCollectionListMark>}
+                    onPress={browse} /> : null}
+            </CollectionRows>
+        </> : null}
+        {binding && !phone ? <RegistryShelf testID="settings.crews.starters" title={t('crews.fromHappier')}
             description={t('crews.startersDescription')} count={BUNDLED_CREW_STARTERS.length}
             items={BUNDLED_CREW_STARTERS} projection={starterProjection} loading={false}
-            glyph={({ copy }) => <CrewCopyMark copy={copy} size={22} />}
+            glyph={({ copy }) => <CrewCopyMark copy={copy} size={22} presentation="stack" />}
             where={starter => starterRosters.get(starter.id) ?? null} onOpen={makeOwn} columnTitle={t('crews.title')} showAll
             action={starter => <RoundButton testID={`settings.crews.starter.${starter.id}.own`} size="small"
                 display="secondary" title={t('crews.makeMyOwn')} onPress={() => makeOwn(starter)} />}
@@ -109,17 +123,19 @@ const NO_CREWS: readonly CrewSummary[] = Object.freeze([]);
 const YOURS_SHOWN = 6;
 
 /** The owner groups as rows: the rail beside a crew, and the whole list on a phone (lab crewsHome:p). */
-function CrewGroupRows({ groups, markId, roster, selectedId, testID, onOpen }: Readonly<{
+function CrewGroupRows({ groups, markId, roster, selectedId, testID, page, onOpen }: Readonly<{
     groups: readonly CrewOwnerGroup[];
     markId: NonNullable<ReturnType<typeof useCrewSettingsCollection>>['markId'];
     /** Who is in each crew, under its name: on the phone list, which has no cards. */
     roster?: (item: CrewSummary) => string | null;
     selectedId?: string | null;
     testID: string;
+    /** The whole phone page: its first group keeps a section's gap from the header above. */
+    page?: boolean;
     onOpen: (item: CrewSummary) => void;
 }>) {
     return groups.map((group, index) => <React.Fragment key={group.key}>
-        <CollectionListGroupLabel title={group.title} first={index === 0} />
+        <CollectionListGroupLabel title={group.title} first={!page && index === 0} />
         <CollectionRows>{group.items.map(item => <CollectionNavigationRow key={item.crewId} surface="page"
             testID={`${testID}.${item.crewId}`} title={item.name} subtitle={roster?.(item) ?? undefined} selected={selectedId === item.crewId}
             icon={<HappierCollectionListMark>

@@ -259,6 +259,24 @@ describe('ShareSheet full presentation', () => {
         expect(screen.findAll(node => typeof node.props.testID === 'string'
             && node.props.testID.includes('option-selected-mark'))).toEqual([]);
     });
+    it('empties the search once the person added from it has access', async () => {
+        vi.useFakeTimers();
+        const maya = { ref: { kind: 'account' as const, accountId: 'maya' }, key: 'account:maya', displayName: 'Maya', accessibilityLabel: 'Maya' };
+        const searching: ShareSheetModel = { ...model, grants: [], directory: { query: 'may', sections: [{
+            kind: 'account', title: 'People', status: 'idle', cursor: null, hasMore: false, loadingMore: false,
+            candidates: [{ principal: maya, addition: { kind: 'allowed' }, operation: { kind: 'idle' } }],
+        }] } };
+        const setQuery = vi.fn();
+        const sheet = (current: ShareSheetModel) => <ShareSheet host={SHARE_SHEET_HOST} model={current} actions={{ ...actions, setQuery }}
+            adapter={adapter} presentation="full" testID="document-share-editor" />;
+        const screen = await renderScreen(sheet(searching));
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        await screen.pressByTestIdAsync('document-share-add:account:maya');
+        expect(setQuery).not.toHaveBeenCalled();
+        await screen.update(sheet({ ...searching, grants: [{ grant: maya.ref, principal: maya,
+            level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' }, operation: { kind: 'idle' } }] }));
+        expect(setQuery).toHaveBeenCalledExactlyOnceWith('');
+    });
     it('announces adapter readiness and responsibility as part of the principal row', () => {
         const roster: ShareSheetModel = { ...model, grants: [{
             grant: { kind: 'account', accountId: 'bob' },

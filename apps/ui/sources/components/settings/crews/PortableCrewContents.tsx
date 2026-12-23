@@ -40,9 +40,12 @@ function useCrewCopyRoster(copy: PortableCrewV1) {
         markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), copy.crew.lead === undefined) };
 }
 
-export function CrewCopyMark({ copy, size }: Readonly<{ copy: PortableCrewV1; size: number }>) {
+/** Fits any leading slot; a card, with room beside its title, asks for the full stack. */
+export function CrewCopyMark({ copy, size, presentation }: Readonly<{
+    copy: PortableCrewV1; size: number; presentation?: 'slot' | 'stack';
+}>) {
     const { rows, agentIdForRow } = useCrewCopyRoster(copy);
-    return <CrewMark icon={copy.crew.icon} size={size} presentation="stack"
+    return <CrewMark icon={copy.crew.icon} size={size} presentation={presentation}
         agentIds={rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row)))} />;
 }
 

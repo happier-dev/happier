@@ -27,6 +27,7 @@ export type SessionListMoveSheetProps = Readonly<{
     composerOnly?: boolean;
     includeDestination?: (destination: Readonly<{ targetId: string; destination?: unknown }>) => boolean;
     folderChoices?: SessionListFolderMoveChoices;
+    searchPlaceholder?: string;
 }>;
 
 /** The mounted Session source offers every current applicable destination, with its owner's reason. */
@@ -106,7 +107,7 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
         });
         return {
             id: 'root', title: props.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: props.sourceLabel }),
-            inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
+            inputPlaceholder: props.searchPlaceholder ?? t('sessionsList.moveSheetSearchPlaceholder'), emptyStateLabel: t('sessionsList.moveSheetEmpty'),
             sections: sections.map((section, index) => ({ kind: 'static', id: String(index), title: section.title,
                 options: section.options.map(option => {
                     const destination = destinations[Number(option.id)]?.destination;
@@ -116,7 +117,7 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
                         && typeof destination.depth === 'number' ? destination.depth : undefined);
                 }) })),
         };
-    }, [destinations, folderChoices, props.composerOnly, props.sourceLabel, readFolderDestination]);
+    }, [destinations, folderChoices, props.composerOnly, props.searchPlaceholder, props.sourceLabel, readFolderDestination]);
     const handleSelect = React.useCallback((id: string) => {
         if (folderChoices?.onCreate && readSessionSectionMoveMenuChoice(id)?.kind === 'new') {
             onOpenChange(false);

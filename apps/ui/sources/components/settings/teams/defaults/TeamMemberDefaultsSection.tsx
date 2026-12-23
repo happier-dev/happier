@@ -293,6 +293,7 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
           testID: `${props.testID}-retry`, disabled: props.busy } : undefined,
         accessibilityLiveRegion: 'assertive',
       } : null}
+      title={t('projects.sessionDefaults.machineAndAgent')}
       placementConflict={false}
       projectAgent={{ current: defaults.defaultAgentTarget, onSelect: selectAgent }}
       approvalProfile={{
@@ -313,7 +314,8 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
 
 /**
  * The editor's one assembly for every scope: an attention banner when a save failed, then one section with the
- * Machine first, a project's Agent row, the Approval profile (not on the Home's page), and one row per Agent.
+ * Machine first, a project's Agent row and the Approval profile (not on the Home's page), then a section of Agents.
+ * Two sections, because the Agents' marks need a leading column the setting rows have nothing to put in.
  */
 function DefaultsEditor(props: Readonly<{
   testID: string;
@@ -347,9 +349,9 @@ function DefaultsEditor(props: Readonly<{
             onSelect={props.projectAgent.onSelect} testID={`${testID}-agent`} />
         ) : null}
         {props.approvalProfile ? <ApprovalProfileDefaultRow {...props.approvalProfile} testID={`${testID}-approvalProfile`} /> : null}
-        <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
-          conflictsFor={props.conflictsFor} testID={testID} />
       </ItemGroup>
+      <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
+        conflictsFor={props.conflictsFor} testID={testID} />
     </>
   );
 }
@@ -414,8 +416,9 @@ const AgentDefaultsList = React.memo(function AgentDefaultsList(props: Readonly<
       conflicts={props.conflictsFor(item.entry.backendTargetKey!)} summary={item.summary}
       initiallyExpanded={initiallyExpanded} testID={`${props.testID}-agent:${item.entry.agentId}`} />
   );
+  if (groups.lead.length + groups.valued.length === 0 && !(groups.others.length > 0 && props.state.editable)) return null;
   return (
-    <>
+    <ItemGroup testID={`${props.testID}-agents`} title={t('profiles.agentDefaults.title')}>
       {groups.lead.map((item) => row(item, true))}
       {groups.valued.map((item) => row(item))}
       {/* Nothing to say about unset Agents when read-only; editable, they are one press away. */}
@@ -432,7 +435,7 @@ const AgentDefaultsList = React.memo(function AgentDefaultsList(props: Readonly<
           {othersOpen ? groups.others.map((item) => row(item)) : null}
         </ExpandableItem>
       ) : null}
-    </>
+    </ItemGroup>
   );
 });
 
@@ -978,14 +981,18 @@ export const ProjectSessionDefaultsLoadingSection = React.memo(function ProjectS
       rightElementPassive showChevron={false} rightElement={field} />
   );
   return (
-    <ItemGroup testID={props.testID} accessibilityLabel={t('common.loading')}>
+    <>
+    <ItemGroup testID={props.testID} title={t('projects.sessionDefaults.machineAndAgent')} accessibilityLabel={t('common.loading')}>
       {fieldRow(`${props.testID}-machine`, t('teams.settings.memberDefaults.machine'), line)}
       {/* The Agent row always carries a line (its inherited source or its description), so its bar holds it. */}
       {fieldRow(`${props.testID}-agent`, t('projects.sessionDefaults.agent'), line)}
       {fieldRow(`${props.testID}-approvalProfile`, t('teams.settings.memberDefaults.approvalProfile'),
         props.shared ? t('teams.settings.memberDefaults.approvalProfileProject') : line)}
+    </ItemGroup>
+    <ItemGroup testID={`${props.testID}-agents`} title={t('profiles.agentDefaults.title')}>
       <Item testID={`${props.testID}-otherAgents`} icon={<Icon name="stack" />}
         title={t('teams.settings.memberDefaults.otherAgents')} />
     </ItemGroup>
+    </>
   );
 });

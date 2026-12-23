@@ -7,6 +7,7 @@ import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactK
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createCrewEditorActions, type CrewEditorActions, type CrewSummary } from './crewEditorActions';
 import { crewRowTitle } from './crewRowPresentation';
+import { useCrewLeadProblem } from './useCrewLeadProblem';
 import { useStartCrewSession } from './useStartCrewSession';
 
 export function useScopedCrewActions(serverId?: string | null, enabled = true) {
@@ -88,7 +89,8 @@ export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<type
     const roleById = React.useMemo(() => new Map(roles.entries.map(role => [role.roleId, role])), [roles.entries]);
     const rowTitle = React.useCallback((mark: CrewSummary['marks'][number]) =>
         crewRowTitle(mark, mark.roleId ? roleById.get(mark.roleId) : undefined, roles.status), [roleById, roles.status]);
-    return { ...collection, serverId, binding, start, markId: useCrewMarkIds(roles.entries), rowTitle };
+    return { ...collection, serverId, binding, start, markId: useCrewMarkIds(roles.entries), rowTitle,
+        leadProblem: useCrewLeadProblem(binding?.scope ?? null, roles) };
 }
 export const CrewCollectionContext = React.createContext<ReturnType<typeof useCrewCatalog> | null>(null);
 export const useCrewSettingsCollection = () => React.useContext(CrewCollectionContext);

@@ -14,7 +14,7 @@ import type { TreeInstruction } from '@/components/ui/treeDragDrop/treeDragDropT
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
-import { resolveCrewMove, type CrewRows } from './crewRows';
+import { acceptsCrewChildren, crewBranch, resolveCrewMove, type CrewRows } from './crewRows';
 import type { CrewActionFailure } from './crewEditorActions';
 
 type Place = 'before' | 'inside' | 'after';
@@ -80,9 +80,19 @@ export function useCrewRowDrag(context: CrewRowDragContext, rowId: string, title
     useEntityDropTarget(runtime, {
         id: sourceId, scope, acceptedKinds: KINDS, getBounds, measureBounds: measure,
         isCurrent: () => enabled,
-        listDestinations: item => item.kind === 'crew-row' && item.editorId === context.editorId && item.rowId !== rowId
-            ? (isLead ? ['inside'] as const : PLACES).map(place => ({ destination: place, label: labels[place](title) })) : [],
+        // Move to… chooses whom a row reports to: one line per member that can have one. Only a list without a lead,
+        // where no row stands for its top, still names the places around each row.
+        listDestinations: item => {
+            if (item.kind !== 'crew-row' || item.editorId !== context.editorId) return [];
+            if (crewBranch(context.rows, item.rowId).some(entry => entry.row.rowId === rowId)) return [];
+            if (context.rows.ordered[0]?.depth !== 0) return PLACES.map(place => ({ destination: place, label: labels[place](title) }));
+            const own = context.rows.byId.get(rowId)?.row;
+            return own && acceptsCrewChildren(own) ? [{ destination: 'inside', label: title, group: t('crews.reportTo') }] : [];
+        },
         resolve: dropContext => {
+            const moved = dropContext.item.kind === 'crew-row' ? context.rows.byId.get(dropContext.item.rowId) : undefined;
+            if (dropContext.destination === 'inside' && moved && (moved.row.parentRowId ?? context.rows.ordered[0]?.row.rowId) === rowId)
+                return blocked('same-position', t('crews.cannotMove'));
             const instruction = resolve(dropContext);
             if (!instruction || !isMove(instruction)) {
                 if (instruction?.kind === 'blocked' && instruction.reason === 'max-depth-exceeded')
@@ -110,7 +120,7 @@ export function useCrewRowDrag(context: CrewRowDragContext, rowId: string, title
 
     const open = () => {
         if (!canDrag) return;
-        void openMoveSheet({ runtime, sourceLabel: title, prepareSource: () => ({ sourceId, dispose: () => {} }) });
+        void openMoveSheet({ runtime, sourceLabel: title, searchPlaceholder: t('crews.searchCrew'), prepareSource: () => ({ sourceId, dispose: () => {} }) });
     };
     return {
         setHostRef, onLayout, dragRef,

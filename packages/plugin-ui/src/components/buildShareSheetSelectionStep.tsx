@@ -52,6 +52,8 @@ export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{
     adapter: ShareSheetAdapter<TRow>;
     presentation: ShareSheetPresentation;
     onExpand(key: string | null): void;
+    /** Someone is being given access from the search or a suggestion. */
+    onAdd?(key: string): void;
     /** The open row (a grant, the public link or Details), so a disclosure row can close again. */
     expandedKey?: string | null;
     /** Set when a directory kind is browsed on its own pushed step. */
@@ -180,6 +182,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             // A candidate the Home refuses reads as unavailable: a short state instead of Add, and pressing the row
             // explains it in full. The reason itself is not repeated on every row; a refusal shared by the whole
             // sheet (an archived context Team) is said once by the adapter, and a row's own reason is one press away.
+            const add = () => { input.onAdd?.(row.principal.key); actions.addPrincipal(row.principal.ref); };
             return [{ id: row.principal.key, testID: `${idPrefix}${ns}-candidate-${row.principal.key}`,
                 label: row.principal.displayName,
                 subtitle: subtitle(row.principal, undefined, [
@@ -192,7 +195,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
                 ...(details != null ? { expandedContent: details, expandedContentInset: 'text' as const,
                     expandedContentVisibility: 'always' as const } : {}),
                 ...(resolution ? { subtitleLines: 0 } : {}),
-                onSelect: () => resolution ? resolution.onPress() : reason ? actions.explain(reason) : actions.addPrincipal(row.principal.ref),
+                onSelect: () => resolution ? resolution.onPress() : reason ? actions.explain(reason) : add(),
                 ...(resolution ? { rightAccessoryOutsidePressable: true,
                     rightAccessory: () => <ShareRowAction useHost={host.useGrantRowPresentation} label={resolution.label}
                         testID={`${idPrefix}${ns}-candidate-action:${row.principal.key}`} onPress={resolution.onPress} /> }
@@ -200,7 +203,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
                     rightAccessory: () => <ShareRowAction useHost={host.useGrantRowPresentation} label={host.text('common.add')}
                         testID={`${idPrefix}${ns}-add:${row.principal.key}`}
                         disabled={row.operation.kind === 'saving'}
-                        onPress={() => actions.addPrincipal(row.principal.ref)}
+                        onPress={add}
                         trailing={<host.Icon name="plus" />} /> }),
             }];
         });

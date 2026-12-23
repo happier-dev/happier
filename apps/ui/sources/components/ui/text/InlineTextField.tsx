@@ -13,6 +13,8 @@ export type InlineTextEditor = Readonly<{
     onCommit?: () => void;
     onFocus?: () => void;
     editable?: boolean;
+    /** The field a new document starts in. */
+    autoFocus?: boolean;
     controlRef?: React.RefObject<NativeTextInput | null>;
     testID?: string;
 }>;
@@ -100,6 +102,7 @@ export function InlineTextField(props: Readonly<{
             placeholder={editor.placeholder}
             placeholderTextColor={props.placeholderTone === 'ink' ? theme.colors.text.primary : theme.colors.text.tertiary}
             editable={editor.editable !== false}
+            autoFocus={editor.autoFocus}
             multiline
             {...(Platform.OS === 'web' ? { numberOfLines: 1, onContentSizeChange: handleContentSizeChange, onLayout: handleLayout } : {})}
             submitBehavior={singleLine ? 'blurAndSubmit' : 'newline'}

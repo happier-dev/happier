@@ -9,6 +9,7 @@ import type { CrewEditorActions, CrewSummary } from '@/components/settings/crews
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
 import { CrewRosterList } from '@/components/settings/crews/CrewRosterList';
 import { crewRowSetupLabel } from '@/components/settings/crews/crewRowPresentation';
+import { useCrewLeadProblem } from '@/components/settings/crews/useCrewLeadProblem';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -37,10 +38,11 @@ export function useStartAsCrewSource(
   onNewCrew: () => void,
   serverId?: string | null,
 ): StartAsCrewSource {
-  const { api, ready } = useScopedCrewActions(serverId, selection !== undefined);
+  const { api, ready, scope } = useScopedCrewActions(serverId, selection !== undefined);
   const crews = useCrewCollection(api, ready);
   const roles = useRoleCatalog(serverId);
   const markId = useCrewMarkIds(roles.entries);
+  const leadProblem = useCrewLeadProblem(scope, roles);
   const roleNames = React.useMemo(
     () => new Map(roles.entries.map((entry) => [entry.roleId, roleDisplayName(entry.role)])),
     [roles.entries],
@@ -53,7 +55,10 @@ export function useStartAsCrewSource(
   const homeAccount = useServerCredentialAccountScopeResolution(unlistedCrewIds.length > 0 ? serverId : null);
   const references = useProjectCrewReferences(homeAccount.kind === 'bound' ? homeAccount.scope : null, unlistedCrewIds);
 
-  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks'>): StartAsRow => ({
+  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks'>): StartAsRow => {
+    const problem = leadProblem({ marks: crew.marks, startable: true });
+    return {
+    ...(problem ? { unavailable: { reason: problem } } : {}),
     kind: 'crew',
     id: crew.crewId,
     title: crew.name,
@@ -69,7 +74,8 @@ export function useStartAsCrewSource(
           selection={selection?.value === crew.crewId ? selection : undefined} />,
       }],
     },
-  }), [api, markId, ready, roleNames, selection]);
+    };
+  }, [api, leadProblem, markId, ready, roleNames, selection]);
 
   const { failure, items, pending, refresh } = crews;
   // One failure is one source object: the picker's Retry asks again only for a failure it has already shown.

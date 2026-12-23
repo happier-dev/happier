@@ -17,7 +17,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { Text } from '@/components/ui/text/Text';
-import { crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
+import { crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -40,7 +40,7 @@ export const acceptsCrewRole = (entry: RoleCatalogEntry, as: CrewRowV1['as']) =>
 export const isCrewRoleUsed = (crew: CrewArtifactV1, roleId: string, exceptRowId?: string) =>
     [crew.lead, ...crew.members].some(row => row !== undefined && row.rowId !== exceptRowId && row.roleId === roleId);
 /** Why a row's Role can't run: gone from the catalog, or turned off. The resolver refuses both the same way. */
-export function crewRoleProblem(row: CrewRowV1, role: RoleCatalogEntry | undefined, rolesStatus: RoleCatalogState['status']): 'gone' | 'off' | null {
+export function crewRoleProblem(row: Pick<CrewRowV1, 'roleId'>, role: RoleCatalogEntry | undefined, rolesStatus: RoleCatalogState['status']): 'gone' | 'off' | null {
     if (!row.roleId || rolesStatus !== 'ready') return null;
     return role === undefined ? 'gone' : role.role.enabled ? null : 'off';
 }
@@ -61,7 +61,7 @@ export function CrewRosterRow(props: Readonly<{
     role?: RoleCatalogEntry;
     rolesStatus: RoleCatalogState['status'];
     roleProblem: 'gone' | 'off' | null;
-    /** The name of its preset, when this person can't open it. */
+    /** The name of its preset or crew, when this person can't open it. */
     setupProblem?: string | null;
     agentId?: string | null;
     /** Its model and effort, beside the Agent's mark. */
@@ -102,7 +102,7 @@ export function CrewRosterRow(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     const id = `crew.row.${row.rowId}`;
     const title = crewRowTitle(row, role, props.rolesStatus);
-    const setup = crewRowSetupLabel(row.setup, t('crews.roleDefault'));
+    const setup = crewRowSetupLabel(row.setup, crewRowOwnSetupLabel(row, role));
     const [instructionsOpen, setInstructionsOpen] = React.useState(false);
     // What the title alone does not say (lab nested:a): the lead, a subagent among Sessions, a renamed row's Role.
     const qualifier = [lead ? t('crews.lead') : row.as === 'subagent' && row.parentRowId ? t('crews.subagent') : null,
@@ -126,7 +126,7 @@ export function CrewRosterRow(props: Readonly<{
             ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
             : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone') }
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
-            text: t(lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem }) } : null;
+            text: t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem }) } : null;
     const roleField = open ? <View>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
@@ -158,9 +158,11 @@ export function CrewRosterRow(props: Readonly<{
 
     return <View style={open ? styles.openCard : undefined}>
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
-        <Item testID={id} title={title} subtitle={row.job || undefined}
+        <Item testID={id} title={title} subtitle={open ? undefined : row.job || undefined}
             titleQualifier={qualifier || undefined}
-            titleMeta={joinHappierFacts(props.engineLabel, row.setup ? setup : null) || undefined}
+            // On a phone the engine alone says what a Custom agent is.
+            titleMeta={joinHappierFacts(props.engineLabel,
+                row.setup && !(phone && row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
             treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
             icon={props.agentId ? <AgentGlyphSlotMark agentId={props.agentId} slotPx={20} /> : <Icon name="users" size={20} color={theme.colors.text.tertiary} />}
             accessibilityState={{ expanded: open }}

@@ -66,8 +66,8 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     }, [roles.entries, seed]);
     const SetupControl = React.useMemo((): CrewRowSetupControl => {
         const unsavedPresets = seed?.presets;
-        return unsavedPresets?.length ? props => <CrewRowSetupField {...props} unsavedPresets={unsavedPresets} /> : CrewRowSetupField;
-    }, [seed]);
+        return props => <CrewRowSetupField {...props} crewId={crewId} unsavedPresets={unsavedPresets} />;
+    }, [crewId, seed]);
     const engines = useCrewRowEngines({ scope, roleEntries, unsavedPresets: seed?.presets });
     React.useEffect(() => {
         if (crewDraftId && seed) getTempData(crewDraftId);
