@@ -21,7 +21,7 @@ export default function LostAccessScreen() {
             onBack={handleBack}
             bodyOwnsHeading
         >
-            <LostAccessEmbedded />
+            <LostAccessEmbedded onStartNew={() => router.replace('/')} />
         </AuthRouteStepFrame>
     );
 }

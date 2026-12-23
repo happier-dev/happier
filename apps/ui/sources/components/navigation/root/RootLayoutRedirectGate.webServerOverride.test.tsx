@@ -406,7 +406,7 @@ describe('supplied Home admission before shell mount', () => {
         function SignIn(): React.ReactElement {
             if (surface === 'own sign-in service') return <OwnSignInService />;
             if (surface === 'QR code') return <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profiles.getActiveServerId()} />;
-            if (surface === 'provider reset') return <LostAccessView returnTo="/restore" />;
+            if (surface === 'provider reset') return <LostAccessView returnTo="/restore" onStartNew={() => {}} />;
             return <SignInOptions />;
         }
         /** The request that shows this way to sign in has reached its Home. */

@@ -440,7 +440,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     if (params.stepId === 'auth_lost_access') {
         return (
             <React.Suspense fallback={null}>
-                <LazyLostAccessEmbedded />
+                <LazyLostAccessEmbedded onStartNew={params.onBackToWelcome} />
             </React.Suspense>
         );
     }

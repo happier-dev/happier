@@ -48,6 +48,8 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
+const startNew = vi.fn();
+
 async function renderOnHome(
   providerReset: Readonly<{ enabled: boolean; providers: string[] }>,
 ) {
@@ -75,7 +77,7 @@ async function renderOnHome(
     (await getServerFeaturesSnapshot({ serverId: home.id, force: true }))
       .status,
   ).toBe('ready');
-  const screen = await renderScreen(<LostAccessView returnTo="/restore" />);
+  const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={startNew} />);
   await vi.waitFor(() =>
     expect(screen.findByTestId('lost-access-view')).not.toBeNull(),
   );
@@ -98,6 +100,9 @@ describe('LostAccessView', () => {
     // The body names the recovery key as a way back, so the step leads there.
     await screen.pressByTestIdAsync('lost-access-use-key');
     expect(navigation.push).toHaveBeenCalledWith('/restore/manual');
+    // Without the key and without another device a new Account is the only way on.
+    await screen.pressByTestIdAsync('lost-access-start-new');
+    expect(startNew).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a failed capability read distinct from no reset and recovers on retry', async () => {
@@ -107,7 +112,7 @@ describe('LostAccessView', () => {
     resetServerFeaturesClientForTests();
     setRuntimeFetch(async () => { throw new TypeError('Home is temporarily offline'); });
 
-    const screen = await renderScreen(<LostAccessView returnTo="/restore" />);
+    const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={startNew} />);
     await vi.waitFor(() => expect(screen.findByTestId('lost-access-unavailable')).not.toBeNull());
     expect(screen.findAllByTestId('lost-access-body')).toHaveLength(0);
     expect(screen.findAllByTestId('lost-access-provider-github')).toHaveLength(0);

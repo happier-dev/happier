@@ -53,6 +53,8 @@ async function guardOrdinaryAuthIngress(
  */
 export type LostAccessViewProps = Readonly<{
     returnTo: string;
+    /** Leads to where a new Account is made. */
+    onStartNew: () => void;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -237,8 +239,12 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
                             onPress={openRecoveryKey} />
                     </>
                 ) : (
-                    <StepPrimaryButton testID="lost-access-use-key" title={t('connect.restoreWithSecretKeyInstead')}
-                        iconName="key" onPress={openRecoveryKey} />
+                    <>
+                        <StepPrimaryButton testID="lost-access-use-key" title={t('connect.restoreWithSecretKeyInstead')}
+                            iconName="key" onPress={openRecoveryKey} />
+                        <StepQuietAction testID="lost-access-start-new" label={t('connect.createAccountWithKeyInstead')}
+                            onPress={props.onStartNew} />
+                    </>
                 )}
             </StepActions>
         </View>
