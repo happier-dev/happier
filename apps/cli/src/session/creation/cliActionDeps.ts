@@ -1779,11 +1779,24 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         return { ...committed, sourceKeyPreparation: preparation };
       } catch (error) {
         if (isActionExecuteFailure(error)) throw error;
-        if (birthContext?.projectCreationFailure) return birthContext.projectCreationFailure(error);
+        const rawCode = readRecord(error).code;
+        const code = typeof rawCode === 'string' ? rawCode : '';
+        const [{ SPAWN_SESSION_ERROR_CODES }, { readMachineRpcRequestDisposition }] = await Promise.all([
+          import("@/session/shared/spawnSessionContract"), import("@/session/transport/rpc/machineRpc"),
+        ]);
+        const requestDisposition = readMachineRpcRequestDisposition(error);
+        const failedTriggerPreparation = 'failure' in initialTriggerPreparationState && initialTriggerPreparationState.failure === error;
+        const launchUncertain = !(error instanceof PromptStackPreparationError) && !failedTriggerPreparation && (
+          code === 'outcome_unknown'
+          || code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+          || requestDisposition === 'outcomeUnknown'
+          || requestDisposition === null && code === 'MACHINE_RPC_TIMEOUT'
+        );
+        if (birthContext?.projectCreationFailure && !launchUncertain) return birthContext.projectCreationFailure(error);
         // A proven pre-persistence failure creates no Session, but does not
         // establish that the checkout still has no other consumer.
         if (error instanceof PromptStackPreparationError) throw error;
-        if ('failure' in initialTriggerPreparationState && initialTriggerPreparationState.failure === error) {
+        if (failedTriggerPreparation) {
           const code = readRecord(error).code;
           if (signal?.aborted || code === 'cancelled') {
             return { type: 'error', code: 'cancelled', retryable: true };
@@ -1811,7 +1824,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const details = readRecord(readRecord(error).details);
         const spawnResponse = readRecord(details.spawnResponse);
         const sessionId = details.sessionId ?? spawnResponse.sessionId;
-        const [{ readSessionCreationTerminalSpawnErrorDetail }, { SPAWN_SESSION_ERROR_CODES }, { readMachineRpcRequestDisposition }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/session/sessionCreationTerminalSpawnErrorDetail"), import("@/session/shared/spawnSessionContract"), import("@/session/transport/rpc/machineRpc"), import("@/session/creation/projectSessionSpawnFailure")]);
+        const [{ readSessionCreationTerminalSpawnErrorDetail }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/session/sessionCreationTerminalSpawnErrorDetail"), import("@/session/creation/projectSessionSpawnFailure")]);
         const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail);
         if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
@@ -1836,10 +1849,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (initialAccessFailure) return initialAccessFailure;
         const reachRefusal = projectMachineReachSpawnRefusal(error);
         if (reachRefusal) return reachRefusal;
-        const code = error && typeof error === 'object'
-          && typeof (error as { code?: unknown }).code === 'string'
-          ? (error as { code: string }).code
-          : '';
         const accessRefusal = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED);
         if (accessRefusal) {
           return projectSessionSpawnFailure({ errorCode: code, errorMessage: readRecord(error).message, errorDetail: accessRefusal });
@@ -1861,19 +1870,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { type: 'error', code: 'organization_invalid', retryable: false };
         }
         if (code === SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST
+          && requestDisposition !== 'outcomeUnknown'
           && !spawnErrorDetails.some(detail => detail?.kind === 'launch_error')) {
           return { type: 'error', code: 'invalid_input', retryable: false };
         }
         if (code === 'creation_conflict' || hasSessionCreationCorrespondenceConflictDetail(error)) {
           return { type: 'error', code: 'creation_conflict', retryable: false };
         }
-        const requestDisposition = readMachineRpcRequestDisposition(error);
-        if (
-          code === 'outcome_unknown'
-          || code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
-          || requestDisposition === 'outcomeUnknown'
-          || requestDisposition === null && code === 'MACHINE_RPC_TIMEOUT'
-        ) {
+        if (launchUncertain) {
           return {
             type: 'pending',
             retryWithSameCreationKey: true,

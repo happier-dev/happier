@@ -1,5 +1,5 @@
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
@@ -7,11 +7,24 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import fs from 'node:fs/promises';
-import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { addServerProfile, removeServerProfile } from '@/server/serverProfiles';
+import { installMachineActionBootstrapBatchFixture } from '@/testkit/apiMachineTransport';
+import { createAdmittedFreshWorkflowSessionConversation, createAdmittedWorkflowSessionHost } from '@/daemon/workflows/workflowSessionStartup.testkit';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { buildCliCapabilityData } from '@/capabilities/probes/cliBase';
+import { parseCapabilityId, type CapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
+import { buildPluginWorkflowMaterializationProjectionV2 } from '@/plugins/projection/registry/projection/v2';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
 import type { Credentials } from '@/persistence';
-import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -32,18 +45,8 @@ const sendSessionMessage = vi.hoisted(() => vi.fn());
 const callMachineRpc = vi.hoisted(() => vi.fn());
 const requestSessionStop = vi.hoisted(() => vi.fn());
 const archiveSessionOnceInactive = vi.hoisted(() => vi.fn());
-const fetchAccountEncryptionCurrentness = vi.hoisted(() => vi.fn());
 const updateSessionMetadataWithRetry = vi.hoisted(() => vi.fn());
 const loggerWarn = vi.hoisted(() => vi.fn());
-
-vi.mock('node:fs/promises', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
-});
-vi.mock('node:fs', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, existsSync: vi.fn(actual.existsSync) };
-});
 
 vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/controlClient')>(),
@@ -67,10 +70,6 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
   callMachineRpc, callExactMachineRpc: callMachineRpc,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness,
-}));
 vi.mock('@/session/metadata/updateSessionMetadataWithRetry', () => ({
   updateSessionMetadataWithRetry,
 }));
@@ -85,6 +84,7 @@ vi.mock('./archiveSessionOnceInactive', () => ({ archiveSessionOnceInactive }));
 import { createSpawnedSession, type CreateSpawnedSessionParams } from './createSpawnedSession';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { SessionCreationTerminalSpawnErrorDetailSchema, SessionLaunchRetiredV1Schema, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import {
   ConnectedServiceMaterializationIdentityV1Schema,
   ProviderConnectionIdSchema,
@@ -108,7 +108,6 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { SessionSpawnNewInitialInputDispositionV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from './sessionInputAdmissionIdentity';
-import { createProductionFreshWorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
 import { readSessionWorkspaceWritesV1, type ResolvedRoleV1 } from '@happier-dev/protocol';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -139,8 +138,61 @@ function createLaunchedSessionProjection(sessionId: string, options: SpawnSessio
   });
 }
 
-function mockAbsentInitialInputAtHttpBoundary() {
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
+function mockAccountHttpReads(credentials: Credentials) {
+  const readCurrentness = vi.fn(createAccountEncryptionCurrentnessRequestFixture(credentials));
+  const mockGet = (readOtherRoute?: (url: string) => Promise<{ status: number; data: unknown }>) =>
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(url).pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return readCurrentness();
+      if (readOtherRoute) return readOtherRoute(url);
+      throw new Error(`Unexpected Session creation HTTP read: ${url}`);
+    });
+  return { mockGet, readCurrentness };
+}
+
+function installWorkflowPreparationRpc(
+  effect: (request: Parameters<typeof import('@/session/transport/rpc/machineRpc').callMachineRpc>[0]) => Promise<unknown>,
+) {
+  callMachineRpc.mockImplementation(async request => {
+    if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+      return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1,
+        projection: buildPluginWorkflowMaterializationProjectionV2({
+          registry: readCurrentContributionRegistry(),
+          generation: 1,
+        }),
+      });
+    }
+    if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
+      const results: CapabilitiesDetectResponse['results'] = {};
+      const raw = request.request;
+      if (!raw || typeof raw !== 'object' || !('requests' in raw) || !Array.isArray(raw.requests)) {
+        throw new Error('Expected the Machine capability requests');
+      }
+      for (const demand of raw.requests) {
+        const id = parseCapabilityId(demand?.id);
+        if (!id) throw new Error('Expected an authored capability ID');
+        results[id] = { ok: true, checkedAt: 1, data: buildCliCapabilityData({
+          request: { id, params: demand.params },
+          entry: { available: true, installed: true, platform: { supported: true },
+            update: { supported: false, command: null },
+            install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
+            dependencies: [], signIn: { status: 'signedIn', loginSupport: 'unsupported' } },
+        }) };
+      }
+      return { protocolVersion: 1, results } satisfies CapabilitiesDetectResponse;
+    }
+    if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE
+      || request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+      return await prepareSessionCreationTarget({
+        request: SessionCreationTargetPreparationRequestV1Schema.parse(request.request), signal: request.signal,
+      });
+    }
+    return await effect(request);
+  });
+}
+
+function mockAbsentInitialInputAtHttpBoundary(credentials: Credentials) {
+  mockAccountHttpReads(credentials).mockGet(async url => {
     if (String(url).endsWith('/pending')) return { status: 200, data: { pending: [] } };
     if (String(url).includes('/messages/by-local-id/')) {
       throw new AxiosError('Not found', 'ERR_BAD_REQUEST', undefined, undefined,
@@ -151,10 +203,8 @@ function mockAbsentInitialInputAtHttpBoundary() {
 }
 
 describe('createSpawnedSession settlement', () => {
-  const credentials: Credentials = {
-    token: 'token',
-    encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3, 4]) },
-  };
+  const credentials: Credentials = { token: 'token', encryption: null };
+  const { mockGet, readCurrentness } = mockAccountHttpReads(credentials);
   const providerConnectionId = ProviderConnectionIdSchema.parse('pc_work');
   const creationOutcome = {
     disposition: 'created' as const,
@@ -178,14 +228,14 @@ describe('createSpawnedSession settlement', () => {
     callMachineRpc.mockReset();
     requestSessionStop.mockReset();
     archiveSessionOnceInactive.mockReset();
-    fetchAccountEncryptionCurrentness.mockReset();
     updateSessionMetadataWithRetry.mockReset();
     loggerWarn.mockReset();
     sendSessionMessage.mockResolvedValue({ ok: true, sessionId: 'session-created', localId: 'local-1', waited: false });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid' });
     requestSessionStop.mockResolvedValue({ ok: true, sessionId: 'session-abandoned', stopped: true });
     archiveSessionOnceInactive.mockResolvedValue({ archivedAt: 123 });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1 });
+    readCurrentness.mockReset();
+    mockGet();
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
   });
 
@@ -222,7 +272,11 @@ describe('createSpawnedSession settlement', () => {
     const hasCreationRecipe = path === 'creation_recipe' || path === 'creation_recipe_off';
     const parentMemoryEnabled = path !== 'parent_off' && path !== 'creation_recipe_off';
     const plainCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'context-owner' })).toString('base64url')}.signature`, encryption: null };
-    const serverId = path === 'target_home' ? 'context-home' : configuration.activeServerId;
+    const targetHomeUrl = 'https://context-home.example';
+    const targetProfile = path === 'target_home'
+      ? await addServerProfile({ name: 'context-home', serverUrl: targetHomeUrl, webappUrl: targetHomeUrl })
+      : null;
+    const serverId = targetProfile?.id ?? configuration.activeServerId;
     const memory = { id: 'session.memory', ref: { kind: 'doc' as const, artifactId: 'lead-memory',
       ...(path === 'target_home' ? { serverId } : {}) }, enabled: true, placement: 'system_append' as const };
     const instruction = { ...memory, id: 'session.instructions', ref: { kind: 'doc' as const, artifactId: 'lead-instructions' } };
@@ -254,10 +308,27 @@ describe('createSpawnedSession settlement', () => {
             : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
         }) }) };
     });
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(plainCredentials);
     const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return readCurrentness();
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (String(url).includes('/v1/machines/')) return { status: 200, data: { machine: { id: 'machine-1', revokedAt: null,
-        replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2] } } } } };
+      if (new URL(String(url)).pathname === '/v2/account/settings') {
+        return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      }
+      if (new URL(String(url)).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+        const content = sealPromptLibraryContentV1({ mode: 'plain', material: null,
+          writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+          record: { key: 'role-overrides', value: { v: 1, overrides: {} } },
+        });
+        return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
+          status: 'listed', rows: [{ key: 'role-overrides', revision: 1, content }],
+        }) };
+      }
+      if (new URL(String(url)).pathname === '/v1/account/entity-rows/connected-accounts/purposes') {
+        return { status: 200, data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+          status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+        }) };
+      }
       if (new URL(String(url)).pathname === '/v1/artifacts' && new URL(String(url)).searchParams.has('kinds')) {
         return { status: 200, data: artifactKindListResponse([]) };
       }
@@ -293,27 +364,21 @@ describe('createSpawnedSession settlement', () => {
       await spawn(options);
       return { type: 'success', sessionId: 'context-worker', sessionCreationOutcome: creationOutcome };
     } });
-    const access = path === 'workflow_producer' ? vi.spyOn(fs, 'access').mockResolvedValue(undefined) : null;
-    // Saved Home profiles are a filesystem boundary; use the real profile resolver beneath it.
-    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    const settingsRead = path === 'target_home' ? vi.mocked(readFile).mockImplementation(async (...args) => {
-      if (String(args[0]) === configuration.settingsFile) return JSON.stringify({ schemaVersion: 5, servers: {
-        [serverId]: { id: serverId, name: serverId, serverUrl: 'https://context-home.example',
-          webappUrl: 'https://context-home.example', createdAt: 1, updatedAt: 1, lastUsedAt: 1 },
-      } });
-      return actualFs.readFile(...args);
-    }) : null;
-    const settingsExists = path === 'target_home' ? vi.mocked(existsSync).mockReturnValue(true) : null;
+    const workflowDirectory = path === 'workflow_producer' ? await mkdtemp(join(tmpdir(), 'workflow-memory-')) : null;
+    if (workflowDirectory) onTestFinished(() => rm(workflowDirectory, { recursive: true, force: true }));
     try {
-      if (path === 'workflow_producer') {
-        callMachineRpc.mockImplementation(async ({ request }) => spawn(request));
+      if (workflowDirectory) {
+        installWorkflowPreparationRpc(async ({ method, request }) => {
+          expect(method).toBe(RPC_METHODS.SPAWN_HAPPY_SESSION);
+          return await spawn(SpawnDaemonSessionRequestSchema.parse(request));
+        });
         const deps = { credentials: plainCredentials, serverId: configuration.activeServerId, machineId: 'machine-1',
           workDepth: 0, originRunId: 'workflow-run', originSessionId: 'context-lead',
           machineAdmissionTransport: async () => ({ status: 'accepted' as const, localId: 'unused' }) };
-        await createProductionFreshWorkflowSessionConversation(deps)({
+        await createAdmittedFreshWorkflowSessionConversation(deps)({
           selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             connectedServices: { v: 2, bindingsByServiceId: {} } },
-          workspace: { machineId: 'machine-1', directory: '/worker', checkoutRootPath: '/worker' }, creationKey: 'workflow-memory-birth',
+          workspace: { machineId: 'machine-1', directory: workflowDirectory, checkoutRootPath: workflowDirectory }, creationKey: 'workflow-memory-birth',
         });
       } else await createSpawnedSession({ credentials: plainCredentials, directory: '/worker', machineId: 'machine-1',
         ...{ serverId },
@@ -339,11 +404,16 @@ describe('createSpawnedSession settlement', () => {
       expect(read.mock.calls.some(([url]) => new URL(String(url)).pathname.startsWith('/v1/artifacts/'))).toBe(false);
       expect(read.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/artifacts'
         && !new URL(String(url)).searchParams.has('kinds'))).toBe(false);
-      if (path === 'target_home') expect(headerRead.mock.calls.some(([url]) => String(url).startsWith('https://context-home.example/v1/artifacts/read'))).toBe(true);
-    } finally { settingsExists?.mockReset(); settingsRead?.mockReset(); access?.mockRestore(); read.mockRestore(); headerRead.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+      if (targetProfile) expect(headerRead.mock.calls.some(([url]) => String(url).startsWith(`${targetHomeUrl}/v1/artifacts/read`))).toBe(true);
+    } finally {
+      read.mockRestore();
+      headerRead.mockRestore();
+      resetActiveAccountSettingsSnapshotForTests();
+      if (targetProfile) await removeServerProfile(targetProfile.id);
+    }
   });
 
-  it.each([undefined, { sessionSpawn: { protocolVersions: [1] } }])(
+  it.each([undefined, { sessionSpawn: { protocolVersions: [1] as const } }])(
     'refuses a remote role-bearing spawn before creation when the target lacks current spawn support (%j)',
     async (operationProtocolCapabilities) => {
       getOrCreateSessionByTag.mockClear();
@@ -351,15 +421,8 @@ describe('createSpawnedSession settlement', () => {
         encryptionMode: 'plain', metadata: JSON.stringify({ path: '/repo', machineId: 'machine-1', work: {} }),
         effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
           capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } }));
-      const machineRead = vi.spyOn(axios, 'get').mockResolvedValue({
-        status: 200,
-        data: {
-          machine: {
-            id: 'machine-1', revokedAt: null, replacedByMachineId: null,
-            operationProtocolCapabilitiesRevision: 1,
-            ...(operationProtocolCapabilities ? { operationProtocolCapabilities } : {}),
-          },
-        },
+      const machineRead = installMachineActionBootstrapBatchFixture({
+        id: 'machine-1', operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities,
       });
       try {
         await expect(createSpawnedSession({
@@ -391,15 +454,14 @@ describe('createSpawnedSession settlement', () => {
 
   it.each([
     { operationProtocolCapabilities: undefined, policy: { allowedTools: ['mcp__wilson-intake__*'], unlistedTools: 'deny' as const } },
-    { operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } }, policy: { allowedTools: ['mcp__wilson-intake__*'], unlistedTools: 'deny' as const } },
+    { operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] as const } }, policy: { allowedTools: ['mcp__wilson-intake__*'], unlistedTools: 'deny' as const } },
     { operationProtocolCapabilities: undefined, policy: { workspaceWrites: 'deny' as const } },
   ])(
     'refuses a confined remote spawn when its daemon can strip the policy (%j)',
     async ({ operationProtocolCapabilities, policy }) => {
-      const machineRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { machine: {
-        id: 'machine-1', revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1,
-        ...(operationProtocolCapabilities ? { operationProtocolCapabilities } : {}),
-      } } });
+      const machineRead = installMachineActionBootstrapBatchFixture({
+        id: 'machine-1', operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities,
+      });
       callMachineRpc.mockResolvedValue({ success: true, sessionId: 'unsafe-legacy-spawn', sessionCreationOutcome: creationOutcome });
       fetchSessionById.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
         id: 'unsafe-legacy-spawn', effectiveAccess: createSessionNotificationContextFixture('unsafe-legacy-spawn').effectiveAccess,
@@ -501,7 +563,7 @@ describe('createSpawnedSession settlement', () => {
       ),
     });
 
-    mockAbsentInitialInputAtHttpBoundary();
+    mockAbsentInitialInputAtHttpBoundary(credentials);
     const buildInitialInputHandoff = vi.fn((localId: string) => ({
       ...buildSessionSpawnInitialInputAdmissionForLocalIdV1({
         actionCaller: { kind: 'host' as const },
@@ -588,10 +650,9 @@ describe('createSpawnedSession settlement', () => {
   });
 
   it('launches the R19 Workflow Agent selection through the real private spawn lifecycle', async () => {
-    const directory = '/home/ubuntu';
-    // Only filesystem readiness and physical runner launch are replaced;
-    // target preparation, Workflow creation, transport parsing and lifecycle stay real.
-    const access = vi.spyOn(fs, 'access').mockResolvedValue(undefined);
+    const directory = await mkdtemp(join(tmpdir(), 'workflow-r19-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    // Physical runner launch is the boundary. Target preparation and Session lifecycle stay real.
     const launches: Parameters<Parameters<typeof createSpawnNewSessionLifecycleActionHandler>[0]['spawnSession']>[0][] = [];
     const handlers = new Map<string, RpcHandler>();
     registerPrivateSpawnSessionRpcHandlers({
@@ -604,7 +665,7 @@ describe('createSpawnedSession settlement', () => {
         },
       }),
     });
-    callMachineRpc.mockImplementation(async ({ method, request }) => {
+    installWorkflowPreparationRpc(async ({ method, request }) => {
       const handler = handlers.get(method);
       if (!handler) throw new Error(`Unexpected private Machine RPC: ${method}`);
       return handler(request);
@@ -626,35 +687,40 @@ describe('createSpawnedSession settlement', () => {
       modelSelection: { v: 1 as const, updatedAt: 1791524847849, ref: {
         agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5',
       } },
-    } satisfies Parameters<ReturnType<typeof createProductionFreshWorkflowSessionConversation>>[0]['selection'];
-    try {
-      const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
-        machineId: '2481f422-055e-4922-ba85-aa3253fda9e3', workDepth: 0,
-        originRunId: '8d2650cf-c89a-4238-9275-0da8f42741aa',
-        machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
-      });
-      await expect(create({ selection, workspace: { machineId: '2481f422-055e-4922-ba85-aa3253fda9e3',
-        directory, checkoutRootPath: directory },
-        creationKey: 'workflow:8d2650cf-c89a-4238-9275-0da8f42741aa:be62f627-1261-48f9-a8d0-487ed7c478c9',
-      })).resolves.toMatchObject({ sessionId: 'r19-agent-session' });
-      expect(launches).toHaveLength(1);
-      expect(launches[0]).toMatchObject({ directory, agentTarget: selection.agentTarget,
-        connectedServices: selection.connectedServices, modelSelection: selection.modelSelection, agentModeId: 'default',
-        capabilitySelection: selection.capabilitySelection,
-        originKind: 'run_step', originRunId: '8d2650cf-c89a-4238-9275-0da8f42741aa', workDepth: 1 });
-      expect(callMachineRpc.mock.calls[0]?.[0].request).not.toHaveProperty('backendTarget');
-    } finally {
-      access.mockRestore();
-    }
+    } satisfies Parameters<ReturnType<typeof createAdmittedFreshWorkflowSessionConversation>>[0]['selection'];
+    const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
+      machineId: '2481f422-055e-4922-ba85-aa3253fda9e3', workDepth: 0,
+      originRunId: '8d2650cf-c89a-4238-9275-0da8f42741aa',
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+    await expect(create({ selection, workspace: { machineId: '2481f422-055e-4922-ba85-aa3253fda9e3',
+      directory, checkoutRootPath: directory },
+      creationKey: 'workflow:8d2650cf-c89a-4238-9275-0da8f42741aa:be62f627-1261-48f9-a8d0-487ed7c478c9',
+    })).resolves.toMatchObject({ sessionId: 'r19-agent-session' });
+    expect(launches).toHaveLength(1);
+    const [launched] = launches;
+    const routing = resolveSessionCreationAgentTarget(selection.agentTarget);
+    expect(routing).not.toBeNull();
+    expect(launched).toMatchObject({ directory, backendTarget: routing?.backendTarget,
+      sessionCreationCorrespondence: { recipe: { agentTarget: selection.agentTarget } },
+      connectedServices: selection.connectedServices, modelSelection: selection.modelSelection, agentModeId: 'default',
+      capabilitySelection: selection.capabilitySelection,
+      originKind: 'run_step', originRunId: '8d2650cf-c89a-4238-9275-0da8f42741aa', workDepth: 1 });
+    const launch = callMachineRpc.mock.calls.find(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION)?.[0];
+    expect(SpawnDaemonSessionRequestSchema.parse(launch?.request)).toMatchObject({
+      backendTarget: routing?.backendTarget,
+      sessionCreationCorrespondence: { recipe: { agentTarget: selection.agentTarget } },
+    });
   });
 
-  it.each(['definite_refusal', 'lost_admission', 'uncorrelated_failure'] as const)('settles only proven no-launch Workflow failure through the real claim owner (%s)', async failure => {
+  it.each(['definite_refusal', 'typed_refusal_with_uncertain_code', 'lost_admission', 'uncorrelated_failure'] as const)('settles only proven no-launch Workflow failure through the real claim owner (%s)', async failure => {
     const runId = '8d2650cf-c89a-4238-9275-0da8f42741aa';
     const machineId = '2481f422-055e-4922-ba85-aa3253fda9e3';
     const accountId = 'account-1';
     const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
-    const directory = '/home/ubuntu';
-    const access = vi.spyOn(fs, 'access').mockResolvedValue(undefined);
+    const directory = await mkdtemp(join(tmpdir(), 'workflow-claim-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const machineAdmissionTransport = async () => { throw new Error('No input may follow spawn refusal'); };
     const boundary = createWorkflowRunStorageTestkit({ runId, machineId, accountId,
       origin: { kind: 'automation', automationId: 'automation-1' } });
     const definitionEnvelope = JSON.stringify({ t: 'plain', v: { inlineDefinition: {
@@ -665,15 +731,25 @@ describe('createSpawnedSession settlement', () => {
     }, workspace: { directory }, executionTarget: { kind: 'session' } } });
     // Private Machine transport returns a correlated refusal, or loses its
     // response after dispatch. The creator, coordinator, store and claim stay real.
-    callMachineRpc.mockImplementation(async ({ method }) => {
+    installWorkflowPreparationRpc(async ({ method, request }) => {
       if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE) return { status: 'not_found' };
       if (method !== RPC_METHODS.SPAWN_HAPPY_SESSION) throw new Error(`Unexpected RPC: ${method}`);
       if (failure === 'lost_admission') throw markRpcRequestDisposition(Object.assign(new Error('admission acknowledgement lost'), { code: 'MACHINE_RPC_TIMEOUT' }), 'outcomeUnknown');
-      if (failure === 'uncorrelated_failure') throw Object.assign(new Error('uncorrelated transport validation failure'), {
-        code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-      });
-      return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-        errorMessage: 'Selected model is unavailable for this Agent.' };
+      if (failure === 'uncorrelated_failure') throw markRpcRequestDisposition(
+        Object.assign(new Error('uncorrelated transport validation failure'), {
+          code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        }), 'outcomeUnknown');
+      if (failure === 'typed_refusal_with_uncertain_code') return {
+        type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+        errorDetail: SessionCreationTerminalSpawnErrorDetailSchema.parse({
+          kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
+          code: 'feature_disabled',
+        }),
+      };
+      return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+        errorDetail: SessionLaunchRetiredV1Schema.parse({
+          kind: 'launch_retired', spawnNonce: SpawnDaemonSessionRequestSchema.parse(request).spawnNonce, wrapperPid: 123,
+        }) };
     });
     const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId,
       storage: boundary, resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
@@ -689,95 +765,114 @@ describe('createSpawnedSession settlement', () => {
         pathIsDirectory: async () => true, inspectLocation: async () => null }),
       workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
       onCommittedTransition: async () => {},
-      execution: { credentials, serverId: 'server-1',
-        machineAdmissionTransport: async () => { throw new Error('No input may follow spawn refusal'); },
+      execution: { credentials, serverId: 'server-1', machineAdmissionTransport,
+        ...createAdmittedWorkflowSessionHost({ credentials, serverId: 'server-1', machineId,
+          workDepth: 0, originRunId: runId, machineAdmissionTransport }),
         resolveExistingSessionConversation: async () => null,
         detachedRun: { actionExecutor: { execute: async () => { throw new Error('Unexpected detached execution'); } },
           buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
       },
     });
     const claimClient = { heartbeatRun: async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs, failRun: vi.fn(async () => {}) };
-    try {
+    await executeClaimedRun({ machineId, claimClient, coordinateWorkflowRun: coordinate,
+      heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimed: { protocol: 'v3', accountCurrentness: witness,
+        automation: { id: 'automation-1', name: 'Agent refusal', enabled: true },
+        run: { id: runId, automationId: 'automation-1', attempt: 0, revision: 0, leaseExpiresAt: Date.now() + 120_000,
+          recipeKind: 'workflow-v2', executionInputEnvelope: definitionEnvelope,
+          triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
+          resultDelivery: { kind: 'none' } },
+      },
+    });
+    const cancelAndReclaim = async () => {
+      boundary.requestControl('cancel_requested');
       await executeClaimedRun({ machineId, claimClient, coordinateWorkflowRun: coordinate,
         heartbeatMs: 60_000, leaseDurationMs: 120_000,
         claimed: { protocol: 'v3', accountCurrentness: witness,
           automation: { id: 'automation-1', name: 'Agent refusal', enabled: true },
-          run: { id: runId, automationId: 'automation-1', attempt: 0, revision: 0, leaseExpiresAt: Date.now() + 120_000,
+          run: { id: runId, automationId: 'automation-1', attempt: 1, revision: boundary.run().revision, leaseExpiresAt: Date.now() + 120_000,
             recipeKind: 'workflow-v2', executionInputEnvelope: definitionEnvelope,
             triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
-            resultDelivery: { kind: 'none' } },
+            resultDelivery: { kind: 'none' }, workflowAcceptedSnapshotEnvelope: boundary.acceptedEnvelope()! },
         },
       });
-      const cancelAndReclaim = async () => {
-        boundary.requestControl('cancel_requested');
-        await executeClaimedRun({ machineId, claimClient, coordinateWorkflowRun: coordinate,
-          heartbeatMs: 60_000, leaseDurationMs: 120_000,
-          claimed: { protocol: 'v3', accountCurrentness: witness,
-            automation: { id: 'automation-1', name: 'Agent refusal', enabled: true },
-            run: { id: runId, automationId: 'automation-1', attempt: 1, revision: boundary.run().revision, leaseExpiresAt: Date.now() + 120_000,
-              recipeKind: 'workflow-v2', executionInputEnvelope: definitionEnvelope,
-              triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
-              resultDelivery: { kind: 'none' }, workflowAcceptedSnapshotEnvelope: boundary.acceptedEnvelope()! },
-          },
-        });
-      };
-      if (failure !== 'definite_refusal') {
-        expect(boundary.run().state).toBe('running');
-        expect(boundary.run().workflowCustodyState).toBe('pending');
-        expect(boundary.rows().some(row => row.index.lifecycle === 'failed')).toBe(false);
-        expect(boundary.resultEnvelope()).toBeNull();
-        // Redacted R19 public progress (fin-qa19/agent-child-final.json).
-        // Map only opaque row ids to the real owner-created fixture ids. No
-        // Session correspondence or no-launch proof may be invented on rejoin.
-        const historic = boundary.rows().find(row => row.index.parentRecordId !== null);
-        if (!historic) throw new Error('Missing historic Agent invocation');
-        historic.contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
-          mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
-            recordId: historic.index.id, sequence: historic.index.sequence, parentRecordId: historic.index.parentRecordId,
-            memberOrdinal: historic.index.memberOrdinal, attempt: historic.index.attempt },
-          progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'step-1', scope: [] },
-            blockKind: 'step', attempt: '0', input: { document: {
-              text: 'Reply exactly QA-FIN19_AGENT_READY. Do not use tools, edit files, or run commands.',
-              attachments: [], references: [] }, input: [] },
-            workspace: { descriptor: { machineId, directory, checkoutRootPath: directory } },
-            logicalInvocationRecordId: historic.index.id },
-        }));
-        historic.index = { ...historic.index, contentRevision: '3', lifecycle: 'cancel_requested' };
-        await cancelAndReclaim();
-        expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
-        expect(await boundary.execute({ operation: 'wait', runId })).toMatchObject({
-          observation: 'terminal', matchedCondition: 'terminal', run: { state: 'cancelled', workflowCustodyState: 'pending' },
-        });
-        expect(boundary.rows().some(row => row.index.parentRecordId !== null && row.index.lifecycle === 'cancel_requested')).toBe(true);
-        expect(callMachineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION)).toHaveLength(1);
-        expect(claimClient.failRun).not.toHaveBeenCalled();
-        return;
-      }
-      expect(boundary.run().state).toBe('interrupted');
-      const leaf = boundary.rows().find(row => row.index.parentRecordId !== null && row.index.lifecycle === 'failed');
-      expect(leaf).toBeDefined();
-      if (!leaf) throw new Error('Missing proven failure');
-      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: leaf.index.id,
-          sequence: leaf.index.sequence, parentRecordId: leaf.index.parentRecordId, memberOrdinal: leaf.index.memberOrdinal,
-          attempt: leaf.index.attempt }, envelope: parseWorkflowStoredContentEnvelopeV1(leaf.contentEnvelope) });
-      expect(opened).toMatchObject({ kind: 'available', content: { reason: {
-        code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-        message: 'Selected model is unavailable for this Agent.',
-      } } });
-      // An authorized cancellation follows the proven failure. Reconstruct the
-      // production coordinator from stored facts; no second spawn is permitted.
+    };
+    const settlement = JSON.stringify({ calls: callMachineRpc.mock.calls.map(([request]) => request.method),
+      storage: boundary.calls.map(request => request.operation),
+      progress: boundary.rows().map(row => {
+        const { id, sequence, parentRecordId, memberOrdinal, attempt, lifecycle } = row.index;
+        const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+            recordId: id, sequence, parentRecordId, memberOrdinal, attempt },
+          envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
+        return { lifecycle, reason: opened.kind === 'available' ? opened.content.reason : opened.kind };
+      }),
+      failure: claimClient.failRun.mock.calls,
+    });
+    if (failure === 'lost_admission' || failure === 'uncorrelated_failure') {
+      expect(boundary.run().state, settlement).toBe('running');
+      expect(boundary.run().workflowCustodyState).toBe('pending');
+      expect(boundary.rows().some(row => row.index.lifecycle === 'failed')).toBe(false);
+      expect(boundary.resultEnvelope()).toBeNull();
+      // Redacted R19 public progress (fin-qa19/agent-child-final.json).
+      // Map only opaque row ids to the real owner-created fixture ids. No
+      // Session correspondence or no-launch proof may be invented on rejoin.
+      const historic = boundary.rows().find(row => row.index.parentRecordId !== null);
+      if (!historic) throw new Error('Missing historic Agent invocation');
+      historic.contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+          recordId: historic.index.id, sequence: historic.index.sequence, parentRecordId: historic.index.parentRecordId,
+          memberOrdinal: historic.index.memberOrdinal, attempt: historic.index.attempt },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'step-1', scope: [] },
+          blockKind: 'step', attempt: '0', input: { document: {
+            text: 'Reply exactly QA-FIN19_AGENT_READY. Do not use tools, edit files, or run commands.',
+            attachments: [], references: [] }, input: [] },
+          workspace: { descriptor: { machineId, directory, checkoutRootPath: directory } },
+          logicalInvocationRecordId: historic.index.id },
+      }));
+      historic.index = { ...historic.index, contentRevision: '3', lifecycle: 'cancel_requested' };
       await cancelAndReclaim();
-      expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+      expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
       expect(await boundary.execute({ operation: 'wait', runId })).toMatchObject({
-        observation: 'terminal', matchedCondition: 'terminal', run: { state: 'cancelled' },
+        observation: 'terminal', matchedCondition: 'terminal', run: { state: 'cancelled', workflowCustodyState: 'pending' },
       });
-      expect(boundary.rows().some(row => WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1
-        .some(lifecycle => lifecycle === row.index.lifecycle))).toBe(false);
-      expect(callMachineRpc).toHaveBeenCalledTimes(1);
+      expect(boundary.rows().some(row => row.index.parentRecordId !== null && row.index.lifecycle === 'cancel_requested')).toBe(true);
+      expect(callMachineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION)).toHaveLength(1);
+      expect(claimClient.failRun).not.toHaveBeenCalled();
+      return;
+    }
+    expect(boundary.run().state, settlement).toBe(failure === 'typed_refusal_with_uncertain_code' ? 'failed' : 'interrupted');
+    const leaf = boundary.rows().find(row => row.index.parentRecordId !== null && row.index.lifecycle === 'failed');
+    expect(leaf).toBeDefined();
+    if (!leaf) throw new Error('Missing proven failure');
+    const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: leaf.index.id,
+        sequence: leaf.index.sequence, parentRecordId: leaf.index.parentRecordId, memberOrdinal: leaf.index.memberOrdinal,
+        attempt: leaf.index.attempt }, envelope: parseWorkflowStoredContentEnvelopeV1(leaf.contentEnvelope) });
+    expect(opened).toMatchObject({ kind: 'available', content: { reason: {
+      code: failure === 'typed_refusal_with_uncertain_code' ? 'target_unavailable' : SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+    } } });
+    if (failure === 'typed_refusal_with_uncertain_code') {
+      expect(callMachineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION)).toHaveLength(1);
       expect(sendSessionMessage).not.toHaveBeenCalled();
       expect(claimClient.failRun).not.toHaveBeenCalled();
-    } finally { access.mockRestore(); }
+      expect(await boundary.execute({ operation: 'wait', runId })).toMatchObject({
+        observation: 'terminal', matchedCondition: 'terminal', run: { state: 'failed' },
+      });
+      return;
+    }
+    // An authorized cancellation follows the proven failure. Reconstruct the
+    // production coordinator from stored facts; no second spawn is permitted.
+    await cancelAndReclaim();
+    expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(await boundary.execute({ operation: 'wait', runId })).toMatchObject({
+      observation: 'terminal', matchedCondition: 'terminal', run: { state: 'cancelled' },
+    });
+    expect(boundary.rows().some(row => WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1
+      .some(lifecycle => lifecycle === row.index.lifecycle))).toBe(false);
+    expect(callMachineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION)).toHaveLength(1);
+    expect(sendSessionMessage).not.toHaveBeenCalled();
+    expect(claimClient.failRun).not.toHaveBeenCalled();
   });
 
   it.each(['private_default', 'team_required', null] as const)('creates fresh Workflow steps with Team policy %s, accepted depth and frozen role workspace ceiling', async (policy) => {
@@ -790,32 +885,34 @@ describe('createSpawnedSession settlement', () => {
           admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
           counts: null,
         } });
-    const machineRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { machine: {
+    const machineRead = mockGet(async () => ({ status: 200, data: { machine: {
       id: 'machine-1', revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2] } },
-    } } });
-    callMachineRpc.mockImplementation(async ({ request }: { request: SpawnSessionOptions }) => {
-      fetchSessionById.mockResolvedValue(createLaunchedSessionProjection('frozen-step', request));
+    } } }));
+    installWorkflowPreparationRpc(async ({ method, request }) => {
+      expect(method).toBe(RPC_METHODS.SPAWN_HAPPY_SESSION);
+      fetchSessionById.mockResolvedValue(createLaunchedSessionProjection('frozen-step', SpawnDaemonSessionRequestSchema.parse(request)));
       return { success: true, sessionId: 'frozen-step', sessionCreationOutcome: creationOutcome };
     });
     fetchSessionById.mockResolvedValue({ id: 'frozen-step', createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       pendingCount: 0, metadataVersion: 1, metadata: { path: directory, host: 'host' } });
     const role: ResolvedRoleV1 = { ...BUILT_IN_ROLES_V1.reviewer, roleId: 'reviewer',
-      engine: { agentTargetKey: 'agent:happier.agent.claude/claude' }, workspaceWrites: 'deny', instructions: 'Frozen review' };
+      engine: { agentTargetKey: 'agent:happier.agent.claude/claude' }, workspaceWrites: 'deny' };
     try {
-      const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId: 'machine-1',
+      const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId: 'machine-1',
         workDepth: 2, originRunId: 'workflow-run', machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
         ...(policy ? { visibleTeamId: 'team-1' } : {}),
       });
       await expect(create({ selection: {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        connectedServices: { v: 2, bindingsByServiceId: {} }, permissionMode: 'read_only',
-        launchEnvironment: { values: { OPENAI_API_KEY: 'retained-private-value', task_name: 'daily' }, unset: [] },
+        connectedServices: { v: 2, bindingsByServiceId: {} }, permissionMode: 'read-only',
+        environmentVariables: { OPENAI_API_KEY: 'retained-private-value', task_name: 'daily' },
         providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-conversation-2' },
       }, workspace: { machineId: 'machine-1', directory, checkoutRootPath: directory },
         creationKey: 'workflow:workflow-run:invocation', frozenRole: role,
       })).resolves.toMatchObject({ sessionId: 'frozen-step' });
-      const transmitted = SpawnDaemonSessionRequestSchema.parse(callMachineRpc.mock.calls[0]?.[0].request);
+      const launch = callMachineRpc.mock.calls.find(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION)?.[0];
+      const transmitted = SpawnDaemonSessionRequestSchema.parse(launch?.request);
       expect(transmitted).toMatchObject({ workDepth: 3, originKind: 'run_step', originRunId: 'workflow-run',
         initialSessionRolesV1: { roleId: 'reviewer', sessionRoles: { reviewer: role } },
         environmentVariables: { OPENAI_API_KEY: 'retained-private-value', task_name: 'daily' },
@@ -856,6 +953,9 @@ describe('createSpawnedSession settlement', () => {
       new Error('metadata write unavailable'),
     );
 
+    readCurrentness.mockResolvedValue({
+      status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1 }),
+    });
     const result = await createSpawnedSession({
       credentials,
       directory: '/repo',
@@ -876,7 +976,7 @@ describe('createSpawnedSession settlement', () => {
       token: credentials.token,
       credentials,
       sessionId: 'session-created',
-      accountEncryptionCurrentness: { mode: 'plain', version: 1 },
+      accountEncryptionCurrentness: expect.objectContaining({ mode: 'plain', version: 1 }),
       rawSession: expect.objectContaining({ id: 'session-created' }),
       updater: expect.any(Function),
     }));
@@ -975,7 +1075,7 @@ describe('createSpawnedSession settlement', () => {
       callerSurface: 'cli',
       localId: 'fixture-existing',
     });
-    mockAbsentInitialInputAtHttpBoundary();
+    mockAbsentInitialInputAtHttpBoundary(credentials);
 
     const result = await createSpawnedSession({
       credentials,
@@ -1121,7 +1221,7 @@ describe('createSpawnedSession settlement', () => {
         ),
       }],
     });
-    fetchAccountEncryptionCurrentness.mockRejectedValue(
+    readCurrentness.mockRejectedValue(
       new Error('Account encryption currentness unavailable'),
     );
     const initialInputAdmission = buildSessionSpawnInitialInputAdmissionForLocalIdV1({
@@ -1213,7 +1313,7 @@ describe('createSpawnedSession settlement', () => {
       localId: 'fixture-message-transport-failed',
     });
     sendSessionMessage.mockRejectedValue(new Error('Session Message transport acknowledgement failed'));
-    mockAbsentInitialInputAtHttpBoundary();
+    mockAbsentInitialInputAtHttpBoundary(credentials);
 
     await expect(createSpawnedSession({
       credentials,
@@ -1765,7 +1865,7 @@ describe('createSpawnedSession settlement', () => {
       metadataVersion: 1,
       metadata: { path: '/repo', host: 'host' },
     });
-    fetchAccountEncryptionCurrentness.mockRejectedValue(
+    readCurrentness.mockRejectedValue(
       new Error('Account encryption currentness unavailable'),
     );
     sendSessionMessage.mockResolvedValue({
@@ -2350,10 +2450,8 @@ describe('createSpawnedSession settlement', () => {
  * settlement contract every Replay ingress now inherits.
  */
 describe('createSpawnedSession replay-seeded creation', () => {
-  const credentials: Credentials = {
-    token: 'token',
-    encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3, 4]) },
-  };
+  const credentials: Credentials = { token: 'token', encryption: null };
+  const { mockGet, readCurrentness } = mockAccountHttpReads(credentials);
   const replayMetadata = {
     forkV1: {
       v: 1,
@@ -2392,7 +2490,7 @@ describe('createSpawnedSession replay-seeded creation', () => {
   }
 
   beforeEach(() => {
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    mockGet(async url => {
       const path = new URL(url).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
@@ -2410,9 +2508,8 @@ describe('createSpawnedSession replay-seeded creation', () => {
     sendSessionMessage.mockReset();
     callMachineRpc.mockReset();
     archiveSessionOnceInactive.mockReset();
-    fetchAccountEncryptionCurrentness.mockReset();
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid' });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1 });
+    readCurrentness.mockReset();
     fetchSessionOrganizationPlacement.mockResolvedValue({ folderId: null, tagIds: [] });
     archiveSessionOnceInactive.mockResolvedValue({ archivedAt: 1 });
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
@@ -2466,7 +2563,7 @@ describe('createSpawnedSession replay-seeded creation', () => {
     }));
     const initialSessionRolesV1 = { ...snapshotSessionRolesAtSpawnV1({
       leadSessionId: 'lead-1', notes: 'Preserve launch notes',
-      roles: { builder: { roleId: 'builder', name: 'Builder', instructions: 'Complete role instructions',
+      roles: { builder: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', name: 'Builder',
         engine: { agentTargetKey: 'agent:codex', modelId: 'worker-model' }, runsAs: { kind: 'session' },
         workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } },
     }), roleId: 'builder' };
@@ -2719,7 +2816,7 @@ describe('createSpawnedSession replay-seeded creation', () => {
       },
     }))).rejects.toMatchObject({ code: 'creation_conflict' });
     expect(directSpawn).not.toHaveBeenCalled();
-    expect(vi.mocked(axios.get)).not.toHaveBeenCalled();
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/access-keys/'))).toEqual([]);
     expect(vi.mocked(axios.post)).not.toHaveBeenCalled();
   });
 
@@ -3236,7 +3333,7 @@ describe('createSpawnedSession replay-seeded creation', () => {
     // attach to a candidate whose immutable recipe it cannot authenticate; a
     // transient currentness read must not make this path laxer, or the seed
     // silently continues another source's Session.
-    fetchAccountEncryptionCurrentness.mockRejectedValue(new Error('currentness unavailable'));
+    readCurrentness.mockRejectedValue(new Error('currentness unavailable'));
     getOrCreateSessionByTag.mockResolvedValue({
       session: { id: 'replay-child' },
       created: false,
@@ -3324,7 +3421,7 @@ describe('createSpawnedSession replay-seeded creation', () => {
   it('still commits a fresh row when Account currentness is unavailable', async () => {
     // A row this call created cannot conflict with itself, so the refusal above
     // must not block first-time replay-seeded creation on a flaky read.
-    fetchAccountEncryptionCurrentness.mockRejectedValue(new Error('currentness unavailable'));
+    readCurrentness.mockRejectedValue(new Error('currentness unavailable'));
     getOrCreateSessionByTag.mockResolvedValue({ session: { id: 'replay-child' }, created: true });
     const directSpawn = vi.fn(async () => ({ type: 'success', sessionId: 'replay-child' }));
 

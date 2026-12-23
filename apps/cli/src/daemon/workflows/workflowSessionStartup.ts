@@ -963,6 +963,7 @@ export async function runObservedWorkflowSessionStartup(
               }
               throw new WorkflowSessionCompositionError(result.errorCode);
             }
+            if (result.ok && created.success && created.data.type === 'pending') return result;
             if (created.success && created.data.type === 'error') {
               try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
               return { ok: true, result: created.data };
@@ -1012,9 +1013,10 @@ export async function runObservedWorkflowSessionStartup(
         if (!(error instanceof WorkflowSessionCompositionError) && launch) await launch.catch(rejectFromOriginalOperation);
         throw error;
       }
-      if (operation.state !== 'succeeded') throw Object.assign(new Error(operation.error?.error ?? 'workflow_session_startup_unavailable'), {
-        code: operation.error?.errorCode ?? 'workflow_session_startup_unavailable',
-      });
+      if (operation.state !== 'succeeded') {
+        const code = operation.error?.errorCode ?? operation.observation?.code ?? 'workflow_session_startup_unavailable';
+        throw Object.assign(new Error(operation.error?.error ?? code), { code });
+      }
       const result = operation.result;
       if (!result || typeof result !== 'object' || Array.isArray(result) || !('sessionId' in result)
         || typeof result.sessionId !== 'string' || !result.sessionId) throw new Error('workflow_invocation_fact_conflict');
