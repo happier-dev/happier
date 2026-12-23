@@ -32,7 +32,9 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
   if (!isAbsolute(repoRoot) || dirname(resolve(repoRoot)) !== dirname(resolve(executorRepoRoot))) {
     throw new Error('[dev-targets] --repo must identify an absolute sibling checkout');
   }
-  const targets = new Map(normalized.targets.filter(target => target.platform === 'posix' && target.name !== 'mac-host')
+  // mac-host carries a sibling replica only for an explicit --target (a Mac run of
+  // this checkout); its command mirrors stay out of every AUTO pool.
+  const targets = new Map(normalized.targets.filter(target => target.platform === 'posix')
     .map(target => [target.name, { ...target, executorRepoDir: target.repoDir,
       repoDir: resolveSourceReplicaDir(target.repoDir, repoRoot, target.platform) }]));
   // Narrow the inherited command policy before adding the sibling's separate service hosts.
@@ -40,7 +42,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
   const requested = commandExecution ?? resolveDevTargetExecutionPolicy(normalized).commands;
   let commands = requested;
   if (requested.mode === 'auto') {
-    const eligible = requested.targets.filter(name => inheritsCommands ? targets.has(name) : name !== 'mac-host');
+    const eligible = requested.targets.filter(name => name !== 'mac-host' && (!inheritsCommands || targets.has(name)));
     if (eligible.length > 0) {
       commands = { ...requested, targets: eligible };
     } else if (inheritsCommands && (requested.includeLocal || requested.fallback === 'local')) {
@@ -49,7 +51,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
       throw new Error('[dev-targets] sibling command routing requires a worker target');
     }
   } else if (requested.mode === 'prefer-target'
-    && (inheritsCommands ? !targets.has(requested.target) : requested.target === 'mac-host')) {
+    && (requested.target === 'mac-host' || (inheritsCommands && !targets.has(requested.target)))) {
     commands = { mode: 'local' };
   }
   const runtime = parseDevTargetsConfig(runtimeConfig ?? { version: 3, targets: [] });

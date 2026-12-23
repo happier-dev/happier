@@ -70,14 +70,24 @@ test('worker maintenance retains sibling mirrors without controller sync inactiv
   assert.equal(resolveCommandRepositoryConfig(config, { repoRoot: '/source/primary', executorRepoRoot: '/source/primary' }).targets[0].repoDir, repoDir);
 });
 
-test('sibling routing does not recreate withdrawn mac-host command mirrors', () => {
+test('sibling routing reaches mac-host only by explicit target, never through AUTO', () => {
   const config = { version: 3, targets: ['mac-host', 'mac2-linux'].map(name => ({ name,
     platform: 'posix', ssh: name, repoDir: '/mirror/0.3', cliHomeDir: '/home/worker' })),
     commandExecution: { mode: 'auto', targets: ['mac-host', 'mac2-linux'], fallback: 'local' } };
-  const sibling = resolveCommandRepositoryConfig(config, { repoRoot: '/source/0.2', executorRepoRoot: '/source/0.3',
-    commandExecution: config.commandExecution });
-  assert.deepEqual(sibling.targets.map(target => target.name), ['mac2-linux']);
-  assert.deepEqual(sibling.commandExecution.targets, ['mac2-linux']);
+  for (const commandExecution of [config.commandExecution, undefined]) {
+    const sibling = resolveCommandRepositoryConfig(config, { repoRoot: '/source/0.2', executorRepoRoot: '/source/0.3',
+      commandExecution });
+    assert.deepEqual(sibling.targets.map(target => target.name), ['mac-host', 'mac2-linux']);
+    assert.equal(sibling.targets[0].repoDir, '/mirror/0.2');
+    assert.deepEqual(sibling.commandExecution.targets, ['mac2-linux']);
+    const projection = renderNativeExecutionProjection(sibling, { repoRoot: '/source/0.2' });
+    assert.match(projection, /^target_1_name='mac-host'$/m);
+    assert.match(projection, /^target_1_automatic='0'$/m);
+  }
+  const preferred = resolveCommandRepositoryConfig({ ...config,
+    commandExecution: { mode: 'prefer-target', target: 'mac-host', fallback: 'local' } },
+  { repoRoot: '/source/0.2', executorRepoRoot: '/source/0.3' });
+  assert.deepEqual(preferred.commandExecution, { mode: 'local' });
 });
 
 test('public typechecks retain warm placement without an input-equality dispatcher', () => {
