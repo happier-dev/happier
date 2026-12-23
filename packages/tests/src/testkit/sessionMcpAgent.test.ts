@@ -37,6 +37,11 @@ it('reads the matching tool outcome when the signed Session turn settles', async
       .resolves.toEqual({ ok: true, result: { summary: 'Earlier result' } });
     await expect(agent.execute('plugin/review-summary', { transcript: 'Current result' }))
       .resolves.toEqual({ ok: true, result: { summary: 'Current result' } });
+    await expect(agent.execute('plugin/review-summary', {}, async message => {
+      const command = JSON.parse(message) as { id: string };
+      await appendFile(logPath, JSON.stringify({ type: 'session_mcp_tool_outcome', commandId: command.id,
+        result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ errorCode: 'refused', error: 'Refused' }) }] } }) + '\n');
+    })).resolves.toMatchObject({ ok: false, errorCode: 'refused' });
     await expect(agent.execute('plugin/review-summary', {}))
       .rejects.toThrow('completed without a tool outcome');
   } finally {

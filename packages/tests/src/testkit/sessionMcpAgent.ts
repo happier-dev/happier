@@ -12,6 +12,7 @@ import {
   readFakeClaudeSessionMcpToolOutcome,
 } from './fakeClaude';
 import { parseMcpActionExecuteResult } from './externalMcp';
+import { waitFor } from './timing';
 
 /** Collect the result of a Session's own reviewed Action without re-invoking it as the person. */
 export async function settleReviewedSessionMcpAction(result: ActionExecuteResult, params: Readonly<{
@@ -70,6 +71,11 @@ export async function startSessionMcpAgent(params: Readonly<{
   return bindSessionMcpAgent({ sessionId, executeAsPerson: params.executeAsPerson, logPath: vendor.logPath });
 }
 
+function readToolOutcome(outcome: NonNullable<Awaited<ReturnType<typeof readFakeClaudeSessionMcpToolOutcome>>>) {
+  if (outcome.failure) throw new Error(`Agent MCP failed (${JSON.stringify(outcome.failure)})`);
+  return parseMcpActionExecuteResult(CallToolResultSchema.parse(outcome.result));
+}
+
 /** Drive the vendor test boundary of an already-enrolled Session. */
 export async function bindSessionMcpAgent(params: Readonly<{
   sessionId: string;
@@ -89,9 +95,17 @@ export async function bindSessionMcpAgent(params: Readonly<{
   return {
     sessionId,
     stop: () => params.executeAsPerson('session.stop', { sessionId }),
-    async execute(actionId: string, input: unknown) {
+    /** `deliver` sends the command as someone's own message, for example from a contributor's App. */
+    async execute(actionId: string, input: unknown, deliver?: (message: string) => Promise<void>) {
       const commandId = randomUUID();
       const message = JSON.stringify({ id: commandId, name: 'action_execute', arguments: { actionId, input } });
+      if (deliver) {
+        await deliver(message);
+        let delivered: Awaited<ReturnType<typeof readFakeClaudeSessionMcpToolOutcome>>;
+        await waitFor(async () => (delivered = await readFakeClaudeSessionMcpToolOutcome(params.logPath, commandId)) !== undefined,
+          { context: 'the delivered message makes the agent finish its tool call', timeoutMs: 120_000, intervalMs: 500 });
+        return readToolOutcome(delivered!);
+      }
       const sent = await params.executeAsPerson('session.message.send', {
         sessionId, localId: commandId, message, reply: 'wait',
       });
@@ -104,8 +118,7 @@ export async function bindSessionMcpAgent(params: Readonly<{
       // The fake vendor publishes this command's outcome before completing the turn.
       const outcome = await readFakeClaudeSessionMcpToolOutcome(params.logPath, commandId);
       if (!outcome) throw new Error(`Agent tool turn completed without a tool outcome (${turn.outcome.kind})`);
-      if (outcome.failure) throw new Error(`Agent MCP failed (${JSON.stringify(outcome.failure)})`);
-      return parseMcpActionExecuteResult(CallToolResultSchema.parse(outcome.result));
+      return readToolOutcome(outcome);
     },
   };
 }
