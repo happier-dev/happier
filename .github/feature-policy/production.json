@@ -1,6 +1,6 @@
 {
   "buildPolicy": {
     "allow": [],
-    "deny": []
+    "deny": ["workflows.hostedEscrow"]
   }
 }
