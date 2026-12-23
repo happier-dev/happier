@@ -22,6 +22,7 @@ const clientState = vi.hoisted(() => {
   const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
   const exitHandlers = new Set<(result: Readonly<{ exitCode: number | null; signal: string | null; stdout: string; stderr: string }>) => void>();
   const requestHandlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
+  const cleanBackgroundTerminals = vi.fn((_params: unknown): unknown => ({}));
   const requests: Array<{
     method: string;
     params: unknown;
@@ -98,11 +99,13 @@ const clientState = vi.hoisted(() => {
     handlers,
     exitHandlers,
     requestHandlers,
+    cleanBackgroundTerminals,
     requests,
     reset() {
       handlers.clear();
       exitHandlers.clear();
       requestHandlers.clear();
+      cleanBackgroundTerminals.mockReset();
       requests.length = 0;
       turnStartCount = 0;
       failNextSteer = false;
@@ -354,6 +357,7 @@ const clientState = vi.hoisted(() => {
         }
         return {};
       }
+      if (method === 'thread/backgroundTerminals/clean') return await cleanBackgroundTerminals(params);
       if (method === 'turn/interrupt') {
         if (rejectNextInterrupt) {
           const error = rejectNextInterrupt;
@@ -5698,6 +5702,38 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     expect(realtimeEvents).toEqual([{ kind: 'terminal', reason: 'stopped' }]);
     watch.dispose();
     await runtime.dispose();
+  });
+
+  it('cleans the stopped thread’s background terminals after interrupting its turn', async () => {
+    const core = createRuntime();
+    const session = createCodexNativeAppServerSessionRuntime(core, 'session-1');
+    const runningTerminals = new Set(['thread-1', 'unrelated-thread']);
+    clientState.cleanBackgroundTerminals.mockImplementation((params) => {
+      if (params && typeof params === 'object' && 'threadId' in params && typeof params.threadId === 'string') {
+        runningTerminals.delete(params.threadId);
+      }
+      return {};
+    });
+    try {
+      await session.send({
+        inputIds: ['start-command'],
+        input: { text: 'Start a background command' },
+        delivery: { kind: 'newTurn', turnId: 'running-turn' },
+      });
+      const stop = session.cancel?.({ turnId: 'running-turn', reason: 'user' });
+      await waitForRequestCount('turn/interrupt', 1);
+      emitNotification('turn/interrupted', {
+        threadId: 'thread-1',
+        turn: { id: 'turn-1', status: 'interrupted' },
+      });
+      await expect(stop).resolves.toEqual({ status: 'requested', turnId: 'running-turn' });
+      expect([...runningTerminals]).toEqual(['unrelated-thread']);
+      expect(clientState.requests.filter(({ method }) => method === 'thread/backgroundTerminals/clean')).toEqual([
+        { method: 'thread/backgroundTerminals/clean', params: { threadId: 'thread-1' } },
+      ]);
+    } finally {
+      await session.dispose();
+    }
   });
 
   it('cancels the exact provider-started successor through the native adapter', async () => {

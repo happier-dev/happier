@@ -464,23 +464,32 @@ async function waitForPromiseSettlementWithin(
 
 async function requestCodexTurnInterrupt(params: Readonly<{
   client: DisposableCodexAppServerClient;
+  logger: CodexAppServerRuntimeHost['logger'];
   threadId: string;
   turnId: string;
   waitForProviderTerminal?: () => Promise<boolean>;
   signal?: AbortSignal;
 }>): Promise<'requested' | 'providerTerminal'> {
+  const requestOptions = params.signal ? { signal: params.signal } : undefined;
+  let outcome: 'requested' | 'providerTerminal' = 'requested';
   try {
     await params.client.request('turn/interrupt', {
       threadId: params.threadId,
       turnId: params.turnId,
-    }, params.signal ? { signal: params.signal } : undefined);
-    return 'requested';
+    }, requestOptions);
   } catch (error) {
     // Native start acknowledges an installed task. A refused interrupt may
     // race its terminal receipt, but does not authorize replaying the request.
-    if (await params.waitForProviderTerminal?.()) return 'providerTerminal';
-    throw error;
+    if (!(await params.waitForProviderTerminal?.())) throw error;
+    outcome = 'providerTerminal';
   }
+  try {
+    // The turn's terminal receipt does not close its thread's background commands.
+    await params.client.request('thread/backgroundTerminals/clean', { threadId: params.threadId }, requestOptions);
+  } catch (error) {
+    params.logger.warn('Codex background terminal cleanup failed after Stop', buildCodexAppServerSafeErrorIdentity(error));
+  }
+  return outcome;
 }
 
 function readStringRecord(value: unknown): Readonly<Record<string, string>> {
@@ -3376,6 +3385,7 @@ export function createCodexAppServerRuntime(
           terminatedProviderTurnIds.set(agentTurnId, activeTurn.sessionTurnId);
           await requestCodexTurnInterrupt({
             client: appServerClient,
+            logger: params.host.logger,
             threadId: activeTurn.threadId,
             turnId: agentTurnId,
           }).catch((error: unknown) => {
@@ -3552,6 +3562,7 @@ export function createCodexAppServerRuntime(
     });
     const interrupt = await requestCodexTurnInterrupt({
       client: appServerClient,
+      logger: params.host.logger,
       threadId: activeTurn.threadId,
       turnId: agentTurnId,
       waitForProviderTerminal: async () => {
@@ -3914,7 +3925,7 @@ export function createCodexAppServerRuntime(
       if (!child) return { status: 'not_running' };
       if (!client) return { status: 'unavailable' };
       try {
-        await requestCodexTurnInterrupt({ client, threadId: child.threadId, turnId: child.turnId, signal: options?.signal });
+        await requestCodexTurnInterrupt({ client, logger: params.host.logger, threadId: child.threadId, turnId: child.turnId, signal: options?.signal });
         return { status: 'requested' };
       } catch (error) {
         options?.signal?.throwIfAborted();
