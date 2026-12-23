@@ -609,6 +609,100 @@ describe('workflow trigger editing lifetime', () => {
         expect(writes).toHaveLength(2);
     });
 
+    it('saves an Account Event beside a Session CI rule for the same Workflow', async () => {
+        seed(set);
+        rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, scopeSessionId: 'session-a' }));
+        rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, triggers: [persistedTrigger('t1', {
+            kind: 'ciFailed', enabled: true, pullRequest: { repository: 'acme/widgets', number: 7 },
+        }, 1, row.id)] }));
+        const [sessionBefore] = rows;
+        const accountEditor = () => useWorkflowTriggerEditing({ definitionId, sourceKey: 'saved-account', projectTarget });
+        const hook = await renderHook(accountEditor);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+            { kind: 'add', clientId: 'private-event', trigger: privateEvent })));
+        await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+        expect(rows.find(row => row.scopeSessionId === 'session-a')).toEqual(sessionBefore);
+        expect(rows.filter(row => row.scopeSessionId === null)).toMatchObject([{
+            workflowDefinitionId: definitionId, triggers: [{ kind: 'pluginEvent', eventRef: privateEvent.eventRef }],
+        }]);
+        expect(writes).toHaveLength(1);
+        await hook.unmount();
+        const reopened = await renderHook(accountEditor);
+        await waitForHomeGovernance(() => expect(reopened.getCurrent().set).toMatchObject({
+            scopeSessionId: null, triggers: [{ kind: 'pluginEvent', eventRef: privateEvent.eventRef }],
+        }));
+        await reopened.unmount();
+    });
+
+    describe('Account and Session sets for one Workflow', () => {
+        /** A Session-lifetime set for the same Workflow, as the Home stores it beside the Account set. */
+        function addSessionSet(id: string, sessionId: string) {
+            const row = AutomationDefinitionDetailSchema.parse({ ...rows[0], id, scopeSessionId: sessionId,
+                triggers: [persistedTrigger(`${id}-t`, trigger, 1, id)] });
+            rows = [...rows, row];
+            installRow(id);
+            return row;
+        }
+        const editorFor = (sourceKey: string, sessionId?: string) => useWorkflowTriggerEditing({ definitionId, sourceKey, projectTarget,
+            ...(sessionId === undefined ? {} : { lifetimeSession: { sessionId } }) });
+        const add = (clientId: string) => ({ kind: 'add', clientId, trigger: { ...trigger, schedule: { ...trigger.schedule, scheduleExpr: '0 10 * * *' } } }) as const;
+
+        it('adds a Session rule in its own Session set when an Account set exists', async () => {
+            seed(set);
+            const [accountBefore] = rows;
+            const hook = await renderHook(() => editorFor('session-add', 'session-a'));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(hook.getCurrent().set).toBeNull();
+            await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft, add('rule'))));
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+            expect(rows.find(row => row.id === set.automationId)).toEqual(accountBefore);
+            expect(rows.filter(row => row.scopeSessionId === 'session-a')).toMatchObject([{ triggers: [{ kind: 'schedule' }] }]);
+        });
+
+        it('edits the Account trigger without touching the Session set', async () => {
+            seed(set);
+            const sessionBefore = addSessionSet('set-session-a', 'session-a');
+            const hook = await renderHook(() => editorFor('account-edit'));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().set?.automationId).toBe(set.automationId));
+            await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+                { kind: 'update', triggerId: AutomationTriggerIdSchema.parse('t1'), enabled: false })));
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+            expect(rows.find(row => row.id === set.automationId)?.triggers).toMatchObject([{ id: 't1', enabled: false }]);
+            expect(rows.find(row => row.id === sessionBefore.id)).toEqual(sessionBefore);
+        });
+
+        it('removes the Account trigger and leaves the Session set', async () => {
+            seed(set);
+            const sessionBefore = addSessionSet('set-session-a', 'session-a');
+            const hook = await renderHook(() => editorFor('account-remove'));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().set?.automationId).toBe(set.automationId));
+            await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+                { kind: 'remove', triggerId: AutomationTriggerIdSchema.parse('t1') })));
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+            expect(rows.find(row => row.id === set.automationId)?.triggers ?? []).toEqual([]);
+            expect(rows.find(row => row.id === sessionBefore.id)).toEqual(sessionBefore);
+        });
+
+        it('keeps two Sessions on their own sets for one Workflow', async () => {
+            seed(set);
+            const sessionA = addSessionSet('set-session-a', 'session-a');
+            const sessionB = addSessionSet('set-session-b', 'session-b');
+            storage.setState({ sessions: { ...storage.getState().sessions, 'session-b': createSessionFixture({ id: 'session-b', serverId, active: false, metadata: {
+                machineId: projectTarget.machineId, path: projectTarget.directory, host: 'test', homeDir: '/home/test' } }) } });
+            home.answer(serverId, '/v2/sessions/session-b', { select: () => ({ body: createPlainSessionByIdResponseFixture(storage.getState().sessions['session-b']!) }) });
+            const hook = await renderHook(() => editorFor('session-b-edit', 'session-b'));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().set?.automationId).toBe('set-session-b'));
+            await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+                { kind: 'update', triggerId: AutomationTriggerIdSchema.parse('set-session-b-t'), enabled: false })));
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+            expect(rows.find(row => row.id === 'set-session-b')?.triggers).toMatchObject([{ enabled: false }]);
+            expect(rows.find(row => row.id === sessionA.id)).toEqual(sessionA);
+            expect(rows.find(row => row.id === set.automationId)?.triggers).toMatchObject([{ id: 't1', enabled: true }]);
+            expect(sessionB.scopeSessionId).toBe('session-b');
+        });
+    });
+
     it.each(['add', 'update'] as const)('acknowledges an accepted %s even when subsequent Workflow reads fail', async operation => {
         if (operation === 'update') seed(set);
         const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, sourceKey: 'save-ack', projectTarget }));
