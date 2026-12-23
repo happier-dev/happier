@@ -285,7 +285,9 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(lineage?.source).toEqual({ sourceId, itemId, version: '1' });
     if (!lineage) throw new Error('Expected the installed Workflow to keep its source');
 
-    answer(`${listingPath}/versions`, { body: update });
+    answer(listingPath, { body: { status: 'live', summary: update.summary,
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '2', changelog: null, createdAt: 1 }] } });
     answer(`${listingPath}/versions/2`, { body: update });
     const check = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: copy.id, lineage, definition: saved.definition, recipient });
     expect(check).toMatchObject({ state: 'update_available', latestVersion: '2' });
@@ -308,7 +310,7 @@ it('browses, installs, updates and reports the same Community Workflow through i
 });
 
 async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New upstream') {
-    const { answer, sourceId } = await setup(suffix, 'workflow');
+    const { answer, serve, sourceId } = await setup(suffix, 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const { parseWorkflowDefinitionRefV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionRefV1');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -328,8 +330,11 @@ async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New
         fetchedAt: 1,
     });
     answer('/v1/community-index/listings/bundle/versions/1', { body: publication('1', 'Original') });
-    answer('/v1/community-index/listings/bundle/versions', { body: publication('2', upstreamText) });
-    answer('/v1/community-index/listings/bundle/versions/2', { body: publication('2', upstreamText) });
+    const upstream = publication('2', upstreamText);
+    answer('/v1/community-index/listings/bundle', { body: { status: 'live', summary: upstream.summary,
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '2', changelog: null, createdAt: 1 }] } });
+    answer('/v1/community-index/listings/bundle/versions/2', { body: upstream });
     const recipient = captureActiveServerAccountScopeLifetime();
     if (!recipient) throw new Error('Expected the recipient Account');
     const definitionId = await adoptStoreWorkflow(source, recipient);
@@ -341,7 +346,7 @@ async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New
     const member = await getWorkflowDefinition({ definitionId: ref.artifactId, accountLifetime: recipient });
     const memberLineage = member.metadata.storeCopy?.lineage;
     if (!memberLineage?.memberKey) throw new Error('Expected private member lineage');
-    return { definitionId, root, lineage, member, memberLineage, memberDefinition, recipient };
+    return { definitionId, root, lineage, member, memberLineage, memberDefinition, recipient, serve, publication };
 }
 
 it('keeps the private Workflow readable after recording its Store publication', async () => {
@@ -378,6 +383,28 @@ it('keeps the private Workflow readable after recording its Store publication', 
     expect(reopened).toMatchObject({ definitionId, definition: created.definition, metadata: { ...metadata, publishedAs } });
     expect(reopened.revision).toEqual({ headerVersion: created.revision.headerVersion + 1, bodyVersion: created.revision.bodyVersion + 1 });
     expect(fixture.boundary.read(definitionId)?.body).toBe(saved.body);
+});
+
+it('checks an unchanged Store Workflow copy without reading the publication body or catalog', async () => {
+    const { definitionId, root, lineage, recipient, serve, publication } = await adoptStoreBundleUpdateFixture('workflow-check-cost');
+    const { checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
+    const listingPath = '/v1/community-index/listings/bundle';
+    const current = publication('1', 'Original');
+    const reads: string[] = [];
+    serve(async (path, init) => {
+        if ((init?.method ?? 'GET') !== 'GET' || !path.startsWith('/v1/community-index/')) return null;
+        reads.push(path);
+        if (path === listingPath) return Response.json({
+            status: 'live', summary: current.summary, markdownDescription: '', galleryKeys: [], cover: null,
+            creatorAccountId: null, versions: [{ version: '1', changelog: null, createdAt: 1 }],
+        });
+        if (path === `${listingPath}/versions`) return Response.json(current);
+        return null;
+    });
+
+    await expect(checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient }))
+        .resolves.toMatchObject({ state: 'up_to_date' });
+    expect(reads).toEqual([listingPath]);
 });
 
 it('requires a choice before replacing a Store Workflow bundle with a locally edited member', async () => {

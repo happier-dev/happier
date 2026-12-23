@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from 'vitest';
 import {createRegistryHttpV1} from './registryHttp';
 import type {RegistrySourceV1} from '@happier-dev/protocol/registries';
-import {RegistrySourceStatusV1Schema} from '@happier-dev/protocol/registries';
+import {communityIndexListingUrlV1, createHappierCommunitySourceV1, RegistrySourceStatusV1Schema} from '@happier-dev/protocol/registries';
 const source:RegistrySourceV1={id:'repo',title:'Repo',url:'https://github.com/a/b',format:'git',kinds:['skill'],enabled:true,addedAt:0,token:{secretRef:'secret'}};
 describe('registry HTTP boundary',()=>{
   it('posts form data with the same success semantics as GET',async()=>{
@@ -73,6 +73,24 @@ describe('registry HTTP boundary',()=>{
     }});
     await http.getText(source.url,{source:{...source,token:{secretRef:'secret',header:{name:'X-Api-Key'}}}});
     expect(observed).toBe('value');
+  });
+  it('retains typed Community listing refusals after a conditional read', async () => {
+    const source = createHappierCommunitySourceV1('https://index.example');
+    const url = communityIndexListingUrlV1(source.url, 'paper', '2');
+    const reason = 'Under review';
+    const http = createRegistryHttpV1({ fetch: vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ title: 'Paper' }, { headers: { etag: '"paper-2"' } }))
+      .mockImplementationOnce(async (_url, init) => {
+        expect(new Headers(init?.headers).get('if-none-match')).toBe('"paper-2"');
+        return Response.json({ status: 'restricted', reason }, { status: 403 });
+      })
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 })),
+    });
+    await expect(http.getJson(url, { source })).resolves.toMatchObject({ ok: true });
+    await expect(http.getJson(url, { source })).resolves.toEqual({ ok: false, status: { state: 'restricted', reason } });
+    await expect(http.getJson(url, { source })).resolves.toEqual({ ok: false, status: { state: 'not_found' } });
+    await expect(http.getJson(source.url, { source })).resolves.toEqual({ ok: false, status: { state: 'unreachable' } });
   });
   it('retains a credential-authenticated cached document on HTTP 304',async()=>{
     let calls=0;

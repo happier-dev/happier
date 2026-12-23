@@ -6,7 +6,9 @@ import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1, R
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { compareRegistryContentRefV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
 import { readRegistryPackageAppCatalogV1 } from './registryPackageContentV1.js';
+import { readHappierCatalogSummaryV1 } from './formats/happierCatalog.js';
 import { latestHappierAppCatalogRefsV1 } from './formats/happierAppCatalog.js';
+import type { RegistryUpdateCheckInputV1 } from './registryActionsV1.js';
 import type { RegistryAppUpdateDemandV1 } from './registryActionsV1.js';
 import type { DeploymentTemplateRefV1Schema } from '../deployments/storedAppInputV1.js';
 import type { RegistryUpdateCheckResultV1 } from './registryUpstreamV1.js';
@@ -93,6 +95,41 @@ export async function checkRegistryAppUpdatesV1(ctx: RegistryFetchContextV1, inp
     const source = descriptors.find(source => source.id === sourceId);
     return { ...result, sourceId, ...(source?.title ? { sourceTitle: source.title } : {}) };
   }) };
+}
+
+/** One saved copy uses the same published identity, source admission and comparison owner. */
+export async function checkRegistryCopyUpdateV1(ctx: RegistryFetchContextV1, input: Readonly<{
+  demand: Extract<RegistryUpdateCheckInputV1, { source: unknown }>;
+  source: RegistrySourceDescriptorV1 | undefined;
+  admitSource: NonNullable<RegistryHostDepsV1['admitSource']>;
+  /** Place this finite admitted read; a carrier returns its already observed result. */
+  read?: (source: RegistrySourceDescriptorV1, readDirect: () => Promise<RegistryUpdateCheckResultV1>) => Promise<RegistryUpdateCheckResultV1>;
+}>): Promise<RegistryUpdateCheckResultV1> {
+  const { demand, source } = input;
+  const observed = (upstream: RegistryUpstreamCheckV1): RegistryUpdateCheckResultV1 => ({
+    checkedAt: Date.now(), results: [{ kind: demand.kind, key: demand.source.itemId, upstream }],
+  });
+  try {
+    ctx.signal?.throwIfAborted();
+    if (!source || !source.kinds.includes(demand.kind) || source.format !== 'happier-catalog') {
+      throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+    }
+    // Existing host admission owns enabled state and credentials, before placement.
+    const operationCtx = await input.admitSource(source);
+    const readDirect = async () => {
+      const summary = await readHappierCatalogSummaryV1(operationCtx, source, { kind: demand.kind, itemId: demand.source.itemId });
+      ctx.signal?.throwIfAborted();
+      if (summary && !summary.version) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      const latest = summary?.version ? { kind: 'version' as const, version: summary.version } : undefined;
+      return observed({ state: compareRegistryContentRefV1({ kind: 'version', version: demand.source.version }, latest ?? 'removed'),
+        ...(latest ? { latest } : {}) });
+    };
+    return await (input.read ? input.read(source, readDirect) : readDirect());
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    if (!(error instanceof RegistryFetchErrorV1)) throw error;
+    return observed({ state: 'unchecked', reason: error.status });
+  }
 }
 
 type RegistryLatestRefsV1 = ReadonlyMap<string, RegistryLatestRefV1>;

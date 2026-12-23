@@ -23,7 +23,7 @@ const WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1: ReadonlySet<string> = new Set(WAVE2_
 export function isWave2CommunityArtifactKindV1(kind: string): kind is Wave2CommunityArtifactKindV1 {
   return WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1.has(kind);
 }
-const COMMUNITY_ARTIFACT_KINDS_V1 = [
+export const COMMUNITY_ARTIFACT_KINDS_V1 = [
   'designSystem', 'designTemplate', 'workflow', 'asset',
   ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
 ] as const;

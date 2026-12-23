@@ -46,9 +46,16 @@ export function listHappierCatalogV1(catalog: HappierCatalogV1, scope: Readonly<
   return { sourceId: scope.sourceId, status: { state: 'ok', fetchedAt: scope.fetchedAt }, items, total: items.length, nextCursor: null };
 }
 
+/** Published identity includes kind, even when two kinds share an item id. */
+export function selectHappierCatalogItemV1(items: readonly HappierCatalogV1['items'][number][], scope: Readonly<{
+  kind: RegistryKindV1; itemId: string;
+}>) {
+  return items.find(({ summary }) => summary.kind === scope.kind && summary.itemId === scope.itemId);
+}
+
 export function readInlineHappierCatalogItemV1(catalog: HappierCatalogV1, scope: Readonly<{
   sourceId: string; kind: RegistryKindV1; itemId: string; version?: string; fetchedAt: number;
 }>) {
-  const item = catalog.items.find(({ summary }) => summary.kind === scope.kind && summary.itemId === scope.itemId);
+  const item = selectHappierCatalogItemV1(catalog.items, scope);
   return bindHappierCatalogItemV1({ ...item, fetchedAt: scope.fetchedAt }, scope);
 }

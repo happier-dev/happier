@@ -700,7 +700,14 @@ it('previews a public configured GitHub Skill without a Machine', async () => {
     expect(result).toMatchObject({ ok: true, result: { items: [{ name: 'review', files: [{ path: 'SKILL.md' }] }] } });
 });
 
-it('refreshes daemon-created sources in the UI and reads tokened sources through the captured requester Account', async () => {
+
+it('refreshes daemon-created sources in the UI and reads tokened sources through the captured requester Account',
+    () => exerciseRequesterRegistry(false));
+
+it('routes copy summaries and mounted Bot recovery through the captured requester and selected supplier',
+    () => exerciseRequesterRegistry(true));
+
+async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     let phase = 'prepare requester Home';
     let listState: Readonly<{ loading: boolean; error: string | null; count: number }> | undefined;
     onTestFailed(() => console.error('FIX50 composed phase:', phase, listState));
@@ -733,14 +740,62 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     };
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
     const machineId = 'shared-registry-machine';
+    const unrelatedId = 'unrelated-copy-machine';
+    const unrelatedInstallationId = 'unrelated-copy-installation';
+    const unrelatedInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20));
+    let unrelatedVisible = false;
+    let unrelatedMachineForRead: ReturnType<typeof createMachineFixture> | undefined;
+    const updateCarriers: string[] = [];
     const packagePluginId = 'com.acme.requester-apps';
     const packageSourceId = `${packagePluginId}/apps`;
+    const copyPluginId = 'com.acme.requester-copies';
+    const copyOccurrenceId = 'requester-copies:1';
+    const copySourceId = `${copyPluginId}/copies`;
+    const copySource = { id: copySourceId, title: 'Workflow copies', format: 'happier-catalog', kinds: ['workflow'],
+        enabled: true, addedAt: 0, removable: false,
+        packageContent: { pluginId: copyPluginId, pluginVersion: '1.0.0', occurrenceId: copyOccurrenceId, path: 'resources/copies.json' },
+        origin: { kind: 'plugin', pluginId: copyPluginId, localId: 'copies', suppliers: [machineId] },
+    } satisfies import('@happier-dev/protocol/registries').RegistrySourceDescriptorV1;
+    const botCopySourceId = 'requester-store-bots';
+    const botCopyRecord = { id: botCopySourceId, title: 'Bot copies', format: 'happier-catalog', kinds: ['botTemplate'],
+        url: 'https://requester-store.example/v1/community-index/catalog.json', enabled: true, addedAt: 0,
+        token: { secretRef: 'happier:shared-secret:v1:requester-secret' },
+    } satisfies RegistrySourceV1;
+    const botCopySource = listRegistrySourcesV1({ record: { v: 2, sources: [botCopyRecord], disabledSourceIds: [] }, pluginSources: [] })
+        .find(source => source.id === botCopySourceId)!;
+    const copyReads: string[] = [];
+    let refuseCopy = false;
+    const nodeCopies = createRegistryHostV1({ host: 'node', readSources: async () => [copySource, botCopySource],
+        packageContent: { async read(selected) {
+            expect(selected.id).toBe(copySourceId); copyReads.push('resources/copies.json');
+            return { fetchedAt: 1, text: JSON.stringify({ v: 1, kind: 'happier-catalog', items: [{ summary: {
+                sourceId: copySourceId, kind: 'workflow', itemId: 'same-id', title: 'Requester workflow', version: '2',
+            } }] }) };
+        } }, http: { async getJson(url, options) {
+            expect(options?.source?.token).toEqual(botCopyRecord.token);
+            copyReads.push(url);
+            expect(url).toBe('https://requester-store.example/v1/community-index/listings/garden-bot');
+            return { ok: true, fetchedAt: 1, value: { status: 'live', summary: { sourceId: botCopySourceId,
+                kind: 'botTemplate', itemId: 'garden-bot', title: 'Garden', version: '9' },
+                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+        }, async getText() { throw new Error('No body demand'); }, async getBytes() { throw new Error('No body demand'); } },
+    });
     const installationId = 'shared-registry-installation';
-    const homeIdentityId = 'srv_registry_requester_home';
+    // Each variant owns its Account and Home so the shared read caches cannot carry the first run into the second.
+    const variant = checkCopyUpdates ? 'copies' : 'sources';
+    const requesterAccountId = `registry-requester-${variant}`;
+    const homeIdentityId = `srv_registry_requester_home_${variant}`;
     const machineRow = { ...ExternalActionMachineBootstrapV1Schema.parse({ id: machineId, kind: 'persistent', active: true,
         installationId, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'registry-custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }),
         installationPublicKey: encodeBase64(installation.publicKey) };
+    const unrelatedMachineRow = { ...machineRow, id: unrelatedId, installationId: unrelatedInstallationId,
+        installationPublicKey: encodeBase64(unrelatedInstallation.publicKey) };
+    const absentCopies = createRegistryHostV1({ host: 'node', readSources: async () => [], http: {
+        async getJson() { throw new Error('A has no selected source'); },
+        async getText() { throw new Error('A has no selected source'); },
+        async getBytes() { throw new Error('A has no selected source'); },
+    } });
     const source: RegistrySourceV1 = { id: 'private-requester-source', title: 'Private requester source', format: 'git',
         kinds: ['skill'], url: 'https://github.com/requester/private', enabled: true, addedAt: 0,
         token: { secretRef: 'happier:shared-secret:v1:requester-secret' } };
@@ -778,11 +833,11 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     appUpstreamReads = 0;
     let remoteExecution: ActionExecuteResult | null = null;
     let afterRemoteAck: (() => void) | undefined;
-    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'registry-requester', encryptionMode: 'plain' });
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => requesterAccountId, encryptionMode: 'plain' });
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
-        value: { v: 2, sources: [source, botSource], disabledSourceIds: [] } }] });
-    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://registry-requester.example.test',
-        accountId: 'registry-requester', serverIdentityId: homeIdentityId, currentAccount: true }], route: async request => {
+        value: { v: 2, sources: [source, botSource, botCopyRecord], disabledSourceIds: [] } }] });
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://registry-requester-${variant}.example.test`,
+        accountId: requesterAccountId, serverIdentityId: homeIdentityId, currentAccount: true }], route: async request => {
         const artifactResponse = artifacts.handle(request.path, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (artifactResponse) return await artifactResponse;
@@ -795,29 +850,37 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
                 ? { ok: true, environment: { ...appEnvironment, revision: appRevision, contentBodyVersion: appContentBodyVersion }, targetLinks: [] }
                 : { ok: false, error: 'deployment_access_denied' });
         }
-        if (request.path === '/v1/machines') return Response.json([machineRow]);
+        if (request.path === '/v1/machines') return Response.json(unrelatedVisible ? [unrelatedMachineRow, machineRow] : [machineRow]);
         if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
             // The batched read publishes the stored row; its bootstrap fields keep the installation identity.
             const { runnerClaim: _bootstrapOnly, ...publishedFields } = machineRow;
+            const { runnerClaim: _unrelatedBootstrapOnly, ...unrelatedPublishedFields } = unrelatedMachineRow;
             return createMachineReadBatchResponseFixture(request.body, id => id === machineId
-                ? { ...createPlainMachineRowFixture({ id: machineId, accountId: 'registry-custodian' }), ...publishedFields } : null);
+                ? { ...createPlainMachineRowFixture({ id: machineId, accountId: 'registry-custodian' }), ...publishedFields }
+                : id === unrelatedId && unrelatedVisible
+                    ? { ...createPlainMachineRowFixture({ id: unrelatedId, accountId: 'registry-custodian', machine: unrelatedMachineForRead }), ...unrelatedPublishedFields } : null);
         }
         if (!request.path.startsWith('/v1/actions/')) return undefined;
-        expect(request.accountId).toBe('registry-requester');
+        expect(request.accountId).toBe(requesterAccountId);
         const body = request.body as Readonly<{ envelope: unknown; executionAuthorization?: unknown }>;
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
         const actionId = request.path.split('/')[3]!;
+        if (envelope.target.kind !== 'machine') throw new Error('Registry fixture addresses a Machine');
+        const addressedMachineId = envelope.target.machineId;
+        const addressedInstallationId = addressedMachineId === unrelatedId ? unrelatedInstallationId : installationId;
+        const addressedInstallation = addressedMachineId === unrelatedId ? unrelatedInstallation : installation;
         if (request.path.endsWith('/execution-authorization')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1, token: 'home-signed-requester', binding: { accountId: request.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
-                serverIdentityId: homeIdentityId, machineId, installationId, custodianAccountId: 'registry-custodian', accountEncryptionMode: 'plain',
+                serverIdentityId: homeIdentityId, machineId: addressedMachineId, installationId: addressedInstallationId, custodianAccountId: 'registry-custodian', accountEncryptionMode: 'plain',
                 actionId, requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId, envelope })
                     ? { registryAppUpdateAdmission: projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId, envelope }) } : {}) },
         }));
         expect(openExternalActionRequesterAccountContextV1({ authorization: body.executionAuthorization,
-            purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: homeIdentityId,
-            installationPrivateKey: installation.secretKey })).toMatchObject({ token: expect.any(String) });
+            purpose: { kind: 'external_action' }, machineId: addressedMachineId, installationId: addressedInstallationId, serverIdentityId: homeIdentityId,
+            installationPrivateKey: addressedInstallation.secretKey })).toMatchObject({ token: expect.any(String) });
         actionCalls.push(actionId);
+        if (actionId === 'registries.updates.check') updateCarriers.push(addressedMachineId);
         if (actionId === 'template.preview') {
             expect(envelope.input).toEqual({ source: { kind: 'plugin', registryItem: botPointer, contributionId: 'helper' } });
             return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: {
@@ -845,6 +908,13 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
             afterRemoteAck?.();
             return Response.json(response);
         }
+        if (actionId === 'registries.updates.check' && envelope.input !== null
+            && typeof envelope.input === 'object' && 'source' in envelope.input) {
+            const copyHost = addressedMachineId === unrelatedId ? absentCopies : nodeCopies;
+            const execution = refuseCopy ? { ok: false, errorCode: 'permission_denied', error: 'foreign requester refused' }
+                : { ok: true, result: await copyHost.execute(actionId, envelope.input) };
+            return Response.json({ v: 1, actionId, requestId: envelope.requestId, execution });
+        }
         const appDemand = actionId === 'registries.updates.check' && envelope.input !== null
             && typeof envelope.input === 'object' && 'kind' in envelope.input && envelope.input.kind === 'app';
         const appInput = appDemand ? REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(envelope.input) : null;
@@ -868,6 +938,7 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     setRuntimeFetch(async (input, init) => {
         const url = String(input);
         if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return new Response(null, { status: 503 });
+        if (url.startsWith('https://requester-store.example/')) throw new Error('Tokened source must use requester Machine');
         return homes.fetch(input, init);
     });
     const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
@@ -889,7 +960,7 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     if (!port) throw new Error('Canonical prompt-library store must expose its organization port');
     const baseline = await port.readCatalog(undefined, 'registry-sources');
     expect(readPromptLibraryCatalogRecordV1({ ...baseline, key: 'registry-sources' })).toMatchObject({
-        status: 'ready', authority: 'active', record: { value: { sources: [source, botSource] } },
+        status: 'ready', authority: 'active', record: { value: { sources: [source, botSource, botCopyRecord] } },
     });
     transport.calls.length = 0;
     const host = await createUiRegistryHostV1(account, port, { surface: 'ui', authority: 'present_user',
@@ -939,9 +1010,18 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     const packageEntry = projectPluginRegistrySourceDeclarationV1({ pluginId: packagePluginId, pluginVersion: '1.0.0', definition: {
         id: 'apps', title: 'Requester apps', format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'resources/apps.json' },
     } });
+    const copyOrigin = { serverIdentityId: homeIdentityId, materializationRef: {
+        machineId, pluginId: copyPluginId, materializationId: 'requester-copies',
+    } };
+    const copyEntry = projectPluginRegistrySourceDeclarationV1({ pluginId: copyPluginId, pluginVersion: '1.0.0', definition: {
+        id: 'copies', title: 'Workflow copies', format: 'happier-catalog', kinds: ['workflow'], packageContent: { path: 'resources/copies.json' },
+    } });
     const packageModel = normalizePluginInstalledUiDeclarations({}, undefined, { id: packagePluginId, displayName: 'Requester apps',
         version: '1.0.0', enabled: true, occurrenceId: packageOccurrenceId, source: { kind: 'path', locator: '/plugins/requester-apps' } },
     [{ ...packageEntry, occurrenceId: packageOccurrenceId, executionOrigin: packageOrigin }]);
+    const copyModel = normalizePluginInstalledUiDeclarations({}, undefined, { id: copyPluginId, displayName: 'Requester copies',
+        version: '1.0.0', enabled: true, occurrenceId: copyOccurrenceId, source: { kind: 'path', locator: '/plugins/requester-copies' } },
+    [{ ...copyEntry, occurrenceId: copyOccurrenceId, executionOrigin: copyOrigin }]);
     const otherOccurrenceId = 'requester-apps:older';
     const otherOrigin = { serverIdentityId: homeIdentityId, materializationRef: {
         machineId: 'other-package-supplier', pluginId: packagePluginId, materializationId: 'other-requester-apps',
@@ -953,9 +1033,13 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
         { machineId: 'other-package-supplier', serverId: account.serverId, phase: 'current', interactionEnabled: true,
             selectableExecutionOrigins: [otherOrigin], projection: otherModel },
         { machineId, serverId: account.serverId, phase: 'current', interactionEnabled: true,
-            selectableExecutionOrigins: [packageOrigin], projection: packageModel },
+            selectableExecutionOrigins: [packageOrigin, copyOrigin], projection: { ...packageModel,
+                installedPackagesById: { ...packageModel.installedPackagesById, ...copyModel.installedPackagesById },
+                registrySourcesById: { ...packageModel.registrySourcesById, ...copyModel.registrySourcesById },
+            } },
     ], new Map([[packagePluginId, otherOrigin]])).pluginUiProjection;
     expect(packageProjection?.registrySourcesById[packageSourceId]).toMatchObject({ occurrenceId: otherOccurrenceId });
+    expect(packageProjection?.registrySourcesById[copySourceId]).toMatchObject({ occurrenceId: copyOccurrenceId });
     const packageScreen = await renderScreen(React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
         pluginUiProjection: packageProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
         machineId, serverId: account.serverId, platform: 'web', accountLifetime: lifetime,
@@ -973,6 +1057,62 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     expect(packagedPage).toMatchObject({ sourceId: packageSourceId, machineId, status: { state: 'ok' } });
     expect(actionCalls.at(-1)).toBe('registries.items.list');
     expect(transport.calls).toEqual([]);
+    if (checkCopyUpdates) {
+        try {
+            phase = 'copy summary uses supplier B after unrelated eligible A, with original requester';
+            const unrelated = createMachineFixture({ id: unrelatedId, activeAt: Date.now(), createdAt: machine.createdAt + 1 });
+            unrelatedMachineForRead = unrelated;
+            unrelatedVisible = true;
+            await publishMachineInventoryForTest(account.accountLifetime.scope, [unrelated, machine]);
+            // The existing generic carrier owner must demonstrably admit A first.
+            updateCarriers.length = 0;
+            await host.execute('registries.updates.check', { kind: 'skill', keys: ['tracked-private-skill'] });
+            expect(updateCarriers.splice(0)).toEqual([unrelatedId]);
+            const copyDescriptors = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(
+                await host.execute('registries.sources.list', { kind: 'workflow' })).sources;
+            expect(copyDescriptors.find(source => source.id === copySourceId)).toMatchObject({
+                origin: { kind: 'plugin', suppliers: [machineId] },
+            });
+            const copyDemand = { kind: 'workflow', source: { sourceId: copySourceId, itemId: 'same-id', version: '1' } };
+            const checkCopy = async () => await host.execute('registries.updates.check', copyDemand);
+            await expect(checkCopy()).resolves.toMatchObject({ results: [{
+                kind: 'workflow', key: 'same-id', upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } },
+            }] });
+            expect(copyReads.splice(0)).toEqual(['resources/copies.json']);
+            expect(updateCarriers.splice(0)).toEqual([machineId]);
+            refuseCopy = true;
+            await expect(checkCopy()).rejects.toMatchObject({ errorCode: 'permission_denied' });
+            expect(copyReads).toEqual([]);
+            expect(updateCarriers.splice(0)).toEqual([machineId]);
+            refuseCopy = false;
+            unrelatedVisible = false;
+            phase = 'same mounted tokened Community Bot recovers from needs_machine on eligible arrival';
+            await publishMachineInventoryForTest(account.accountLifetime.scope, []);
+            const { BotTemplateRecipientInfo } = await import('@/components/sessions/bots/templates/BotTemplateRecipientInfo');
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const credentials = await TokenStorage.getCredentialsForServerUrl(homes.homes.home!.serverUrl);
+            const { describeRegistrySourceFailure } = await import('@/registries/describeRegistrySourceStatus');
+            const needsMachine = describeRegistrySourceFailure({ state: 'needs_machine' });
+            const botInfo = await renderScreen(<InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo
+                instance={{ v: 2, source: { kind: 'registry', registryItem: { sourceId: botCopySourceId, itemId: 'garden-bot', version: '9' } },
+                    acceptedVersion: '1.0.0', acceptedBase: { serverId: account.serverId, artifactId: 'accepted-bot' },
+                    skillIds: {}, mcpServerIds: {}, follow: true }} serverId={account.serverId}
+                sessionRef={{ serverId: account.serverId, sessionId: 'recipient' }} /></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(botInfo.getTextContent()).toContain(needsMachine));
+                expect(copyReads).toEqual([]);
+                await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+                await vi.waitFor(() => expect(copyReads).toEqual(['https://requester-store.example/v1/community-index/listings/garden-bot']));
+                await vi.waitFor(() => expect(botInfo.getTextContent()).not.toContain(needsMachine));
+                expect(botInfo.findByTestId('bot-template-review-updates')).toBeNull();
+            } finally { await botInfo.unmount(); }
+            await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+        } finally {
+            await packageScreen.unmount();
+        }
+        return;
+    }
     await packageScreen.unmount();
     const checked = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(await host.execute('registries.updates.check', {
         kind: 'skill', keys: ['tracked-private-skill'],
@@ -1199,7 +1339,7 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
     await updates.unmount();
     await detail.unmount();
     await sourceList.unmount();
-});
+}
 
 it('routes native non-GitHub Git through the captured Account Machine transport while keeping public GitHub direct', async () => {
     transport.platform = 'ios';

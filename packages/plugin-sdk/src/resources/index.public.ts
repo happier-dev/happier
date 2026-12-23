@@ -50,7 +50,7 @@ export type {
 } from './artifacts.js';
 export {
     DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
-    classifyStoreCopyReadFailureV1,
+    classifyStoreCopyReadFailureV1, storeCopyUpdateUpstreamV1,
     evaluateStoreCopyUpdateV1,
     RegistryCopyLineageV1Schema,
     RegistryItemPointerV1Schema,

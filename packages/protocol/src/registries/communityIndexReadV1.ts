@@ -6,7 +6,7 @@ import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexNotFoundV1S
 import type { RegistryHttpResultV1 } from './formats/registryFormatAdapterV1.js';
 import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
-import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, type RegistrySourceV1 } from './registrySourcesV1.js';
+import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, type RegistrySourceV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
 
 const listingsPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
 const missingUpdateRoute = z.strictObject({
@@ -17,6 +17,12 @@ const missingUpdateRoute = z.strictObject({
 
 export function isCommunityIndexCatalogUrlV1(catalogUrl: string): boolean {
   return new URL(catalogUrl).pathname === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1;
+}
+
+/** Community publication storage refuses different bytes under an existing version. */
+export function hasImmutableRegistryPublicationVersionsV1(source: RegistrySourceDescriptorV1 | undefined): boolean {
+  return Boolean(source && !('packageContent' in source) && source.format === 'happier-catalog'
+    && isCommunityIndexCatalogUrlV1(source.url));
 }
 
 export function communityIndexListingUrlV1(catalogUrl: string, slug: string, version?: string): string {

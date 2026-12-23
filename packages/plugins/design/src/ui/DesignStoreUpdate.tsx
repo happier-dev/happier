@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
-import { classifyStoreCopyReadFailureV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, type ArtifactRevisionV1,
+import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { classifyStoreCopyReadFailureV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, storeCopyUpdateUpstreamV1, type ArtifactRevisionV1,
     type StoreCopyUpdateStatusV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactReadOnlyViewerInputV1, PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import { HappierDraftComparison, HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/components';
@@ -85,17 +85,18 @@ export function DesignStoreUpdate(props: Readonly<{
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
         setLife(active);
-        const { sourceId, itemId } = copy.lineage.source;
         const evaluate = (upstream: Parameters<typeof evaluateStoreCopyUpdateV1>[0]['upstream']) =>
             evaluateStoreCopyUpdateV1({ lineage: copy.lineage, currentContentHash: copy.contentHash, upstream });
-        void executeAction(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, sourceId, itemId }, { signal: active }).then(value => {
-            const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(value);
-            if (!active.aborted && item.summary.version) setStatus(evaluate({ kind: 'available', latestVersion: item.summary.version }));
+        void executeAction(REGISTRY_UPDATES_CHECK_ACTION_ID_V1, { kind, source: copy.lineage.source }, { signal: active }).then(value => {
+            const { results } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_UPDATES_CHECK_ACTION_ID_V1].parse(value);
+            const observation = results.find(item => item.kind === kind && item.key === copy.lineage.source.itemId);
+            if (!active.aborted) setStatus(evaluate(observation
+                ? storeCopyUpdateUpstreamV1(observation.upstream, copy.lineage.source.version) : { kind: 'unreachable' }));
         }).catch(error => {
             if (!active.aborted) setStatus(evaluate(classifyStoreCopyReadFailureV1(error)));
         });
         return () => controller.abort();
-    }, [copy, executeAction, kind, signal]);
+    }, [copy, executeAction, kind, signal, props.artifactId]);
 
     if (!status || !life || status.state === 'up_to_date') return props.children({});
     if (status.state === 'restricted' || status.state === 'removed' || status.state === 'unreachable') {

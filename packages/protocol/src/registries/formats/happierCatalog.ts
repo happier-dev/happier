@@ -1,10 +1,11 @@
+import { readRegistryPackageCatalogValueV1 } from '../registryPackageContentV1.js';
 import { registryThemeCatalogSummaryV1, readHappierThemeCatalogItemV1 } from './happierThemeCatalog.js';
 import { parseMarketplaceIndexSourceSnapshotV1, type HappierPickV1, type MarketplaceIndexEntryV1, type MarketplaceCatalogDiscoveryV1 } from '../../marketplace/marketplaceIndexV1.js';
 import { readMarketplaceSourceListingsV1 } from '../../marketplace/marketplaceSourceListingsV1.js';
 import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
-import { BUILT_IN_REGISTRY_SOURCES_V1, REGISTRY_FORMAT_KINDS_V1, deriveRegistrySourceIdV1, type RegistrySourceV1 } from '../registrySourcesV1.js';
+import { BUILT_IN_REGISTRY_SOURCES_V1, REGISTRY_FORMAT_KINDS_V1, deriveRegistrySourceIdV1, type RegistrySourceV1, type RegistryKindV1, type RegistrySourceDescriptorV1 } from '../registrySourcesV1.js';
 import { isReadyRegistryThemeItemV1, RegistryItemV1Schema, type RegistryItemSummaryV1, type RegistryRemoteProvenanceV1 } from '../registryItemsV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './index.js';
 import { registryPluginItemV1, registryPluginSummaryV1, registryPluginSupportsKindV1 } from './registryPluginListingV1.js';
@@ -16,14 +17,31 @@ import { RegistryStarterCatalogV1Schema } from '../registryStarterV1.js';
 import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1, parseStarterCatalogV1 } from './happierStarterCatalog.js';
 import type { RegistryBrowserExtensionCatalogEntryV1 } from '../registryBrowserExtensionV1.js';
 import { communityIndexVersionUrlV1, isCommunityIndexCatalogUrlV1 } from '../communityIndexReadV1.js';
-import { readCommunityIndexLatestV1 } from './communityIndexUpdates.js';
+import { readCommunityIndexLatestV1, readCommunityIndexListingSummaryV1 } from './communityIndexUpdates.js';
 import { bindHappierCatalogItemV1, isHappierCatalogV1Envelope, listHappierCatalogV1, parseHappierCatalogV1,
-  readInlineHappierCatalogItemV1 } from '../happierCatalogV1.js';
+  readInlineHappierCatalogItemV1, selectHappierCatalogItemV1 } from '../happierCatalogV1.js';
 
 async function acquireCatalog(ctx: RegistryFetchContextV1, source: RegistrySourceV1) {
   const response = await ctx.http.getJson(source.url, { source });
   if (!response.ok) throw new RegistryFetchErrorV1(response.status);
   return response;
+}
+
+/** Metadata selection shares the published body's exact kind/item identity. */
+export async function readHappierCatalogSummaryV1(ctx: RegistryFetchContextV1,
+  source: RegistrySourceDescriptorV1, request: Readonly<{ kind: RegistryKindV1; itemId: string }>) {
+  if ('packageContent' in source) {
+    const { value } = await readRegistryPackageCatalogValueV1(ctx, source);
+    return selectHappierCatalogItemV1(parseHappierCatalogV1(value).items, request)?.summary;
+  }
+  if (isCommunityIndexCatalogUrlV1(source.url)) {
+    const summary = await readCommunityIndexListingSummaryV1(ctx, source, request.itemId);
+    const item = selectHappierCatalogItemV1([{ summary }], request);
+    if (!item) throw new RegistryFetchErrorV1({ state: 'not_found' });
+    return item.summary;
+  }
+  const { value } = await acquireCatalog(ctx, source);
+  return selectHappierCatalogItemV1(parseHappierCatalogV1(value).items, request)?.summary;
 }
 
 function hasCatalogField(value: unknown, key: string): boolean {

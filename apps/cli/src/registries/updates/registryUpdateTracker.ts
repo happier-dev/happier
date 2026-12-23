@@ -1,5 +1,5 @@
 import { checkRegistryAppUpdatesV1, checkRegistryUpstreamV1, registryUpstreamEqualV1, RegistryFetchErrorV1, resolveLegacyRegistrySourceRefV1,
-  type RegistryAppUpdateEnvironmentV1, type RegistryHostDepsV1, type RegistryUpdateCheckInputV1, type RegistryFetchContextV1, type RegistryProvenanceV1,
+  type RegistryAppUpdateEnvironmentV1, type RegistryHostDepsV1, type RegistryInstalledUpdateCheckInputV1, type RegistryFetchContextV1, type RegistryProvenanceV1,
   type RegistrySourceDescriptorV1, type RegistryUpstreamV1, type RegistryUpstreamCheckV1, type RegistryUpdateCheckResultV1 } from '@happier-dev/protocol/registries';
 
 type RegistryTrackedItemV1 = Readonly<{
@@ -26,7 +26,7 @@ export type RegistryUpdateTrackerV1 = Readonly<{
   applyAutomaticUpdates?: (observations: Parameters<RegistryUpdateTrackerV1['record']>[0]) => Promise<void>;
 }>;
 
-export type RegistryUpdateCheckFilterV1 = RegistryUpdateCheckInputV1;
+export type RegistryUpdateCheckFilterV1 = RegistryInstalledUpdateCheckInputV1;
 
 export function createRegistryUpdateCheck(params: Readonly<{
   trackers: readonly RegistryUpdateTrackerV1[];

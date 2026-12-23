@@ -285,7 +285,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 memo.pendingReads.invalidate(memo);
                 return result;
             },
-            updates: async filter => {
+            updates: async (filter, source) => {
                 assertAccountStillCurrent(); readSignal?.throwIfAborted();
                 const carriers = carriersForSource();
                 const checkOnMachine = async (target: string, selection: typeof filter) => {
@@ -296,6 +296,11 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     return { ...checked, results: checked.results.map(item => item.kind === 'browserExtension' || item.kind === 'plugin'
                         ? { ...item, machineId: target } : item) };
                 };
+                if (filter && 'source' in filter) {
+                    const target = carrierForSource(source);
+                    if (!target) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                    return checkOnMachine(target, filter);
+                }
                 // Account-owned catalog kinds need one successful carrier. A refused
                 // first carrier must not leave only the native-only sibling replies.
                 let first: Awaited<ReturnType<typeof checkOnMachine>> | undefined;

@@ -85,7 +85,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
   operationContext?:SavedSecretOperationContextV1;
   rpcContext?:RpcHandlerContext;
   actionContext?:Pick<ActionExecutorContext,'externalActionExecutionAuthorization'|'externalActionCredential'>;
-  updates?: RegistryHostDepsV1['updates'];
+  updates?: Extract<RegistryHostDepsV1, { host: 'node' }>['updates'];
   /** Coalesce identical source/HTTP reads within a single short-lived host operation. */
   cacheOperationReads?: boolean}>={}) {
   const machineAdmission=input.rpcContext?.machineAdmission;

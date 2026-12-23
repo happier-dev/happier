@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import type { RegistryThemeAcquisitionV1 } from './registryThemeV1.js';
-import { checkRegistryUpstreamV1 } from './registryUpdatesV1.js';
+import { checkRegistryCopyUpdateV1, checkRegistryUpstreamV1 } from './registryUpdatesV1.js';
 import type { RegistryContentRefV1, RegistryProvenanceV1 } from './registryItemsV1.js';
 import { decodeBase64,encodeBase64 } from '../crypto/base64.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1,REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,type RegistryActionIdV1 } from './registryActionsV1.js';
@@ -38,8 +38,8 @@ export type RegistryBotTemplateReaderV1 = (input: Readonly<{
   contributionId: string;
 }>) => Promise<ResolvedBotTemplateReleaseV1>;
 type RegistrySourceFetchRequestV1<T = RegistryFetchRequestV1> = T extends { sourceId: string } ? Omit<T, 'sourceId'> : never;
-export type RegistryHostDepsV1=Readonly<{
-  host:'web'|'native'|'node';http:RegistryHttpV1;signal?:AbortSignal;git?:RegistryFetchContextV1['git'];
+type RegistryHostCommonDepsV1=Readonly<{
+  http:RegistryHttpV1;signal?:AbortSignal;git?:RegistryFetchContextV1['git'];
   sha256Bytes?:RegistryFetchContextV1['sha256Bytes'];
   packageContent?:RegistryFetchContextV1['packageContent'];
   withAppCatalog?:RegistryFetchContextV1['withAppCatalog'];
@@ -47,7 +47,6 @@ export type RegistryHostDepsV1=Readonly<{
   /** Bind transport credentials once to the selected source for this finite fetch. */
   admitSource?:(source:RegistrySourceDescriptorV1)=>Promise<RegistryFetchContextV1>;
   readThemeUpdateItems?: () => Promise<readonly Readonly<{ key: string; provenance: RegistryProvenanceV1 }>[]>;
-  updates?:(filter?:import('zod/mini').infer<typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check']>)=>Promise<RegistryUpdateCheckResultV1>;
   mutateSources?:(mutation:RegistrySourcesMutationV1)=>Promise<RegistrySourcesMutationResultV1>;
   /** Carry an eligible GitHub fallback to the enclosing Skill Action before any write. */
   githubSkillAction?:true;
@@ -59,6 +58,11 @@ export type RegistryHostDepsV1=Readonly<{
   /** Delegates the same approved create Action; never sends credential material to the client. */
   createSourceOnDaemon?:(input:import('zod/mini').infer<typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.sources.create']>)=>Promise<import('zod/mini').infer<typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create']>>;
 }>;
+export type RegistryHostDepsV1 = RegistryHostCommonDepsV1 & (
+  | Readonly<{ host: 'node'; updates?: (filter?: import('./registryActionsV1.js').RegistryInstalledUpdateCheckInputV1) => Promise<RegistryUpdateCheckResultV1> }>
+  | Readonly<{ host: 'web' | 'native'; updates?: (filter?: import('./registryActionsV1.js').RegistryUpdateCheckInputV1,
+      source?: RegistrySourceDescriptorV1) => Promise<RegistryUpdateCheckResultV1> }>
+);
 /** Only rejected transport calls carry this mark; adapter/parser TypeErrors do not. */
 class RegistryTransportFailureV1 extends Error {
   constructor(readonly original: TypeError) {
@@ -124,6 +128,8 @@ export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:stri
   return {unsupported:'unknown_format'};
 }
 export function createRegistryHostV1(deps:RegistryHostDepsV1) {
+  // Node terminates exact copy reads here; clients use the existing addressed transport.
+  const clientUpdates = deps.host === 'node' ? undefined : deps.updates;
   const transport = async <T>(read: () => Promise<T>): Promise<T> => {
     try {
       deps.signal?.throwIfAborted();
@@ -682,6 +688,26 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       }
       case 'registries.updates.check': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
+        if ('source' in args) {
+          const sources = await deps.readSources();
+          const source = sources.find(source => source.id === resolveLegacyRegistrySourceRefV1(args.source.sourceId));
+          try {
+            output = await checkRegistryCopyUpdateV1(ctx, { demand: args, source,
+              admitSource: source => admitSource(source, ctx),
+              read: (source, readDirect) => withFetchPlacement(source, { op: 'read' }, placement => {
+                if (placement === 'direct') return readDirect();
+                if (!clientUpdates) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                return clientUpdates(args, source);
+              }),
+            });
+          } catch (error) {
+            deps.signal?.throwIfAborted();
+            if (!(error instanceof RegistryTransportFailureV1)) throw error;
+            output = { checkedAt: Date.now(), results: [{ kind: args.kind, key: args.source.itemId,
+              upstream: { state: 'unchecked', reason: { state: 'unreachable' } } }] };
+          }
+          break;
+        }
         if ((args.kind === undefined || args.kind === 'theme') && deps.readThemeUpdateItems) {
           const readThemeItems = deps.readThemeUpdateItems;
           const checkThemes = async () => {

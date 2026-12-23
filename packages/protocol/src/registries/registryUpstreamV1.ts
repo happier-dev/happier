@@ -6,11 +6,13 @@ export { RegistryUpstreamV1Schema, type RegistryUpstreamV1 } from './registryUps
 import { RegistrySourceStatusV1Schema, type RegistrySourceStatusV1 } from './registryListV1.js';
 import { RegistryKindV1Schema, type RegistryKindV1 } from './registrySourcesV1.js';
 
-const RegistrySourceFailureV1Schema = lazyZodSchema(() => {
+export const RegistrySourceFailureV1Schema = lazyZodSchema(() => {
   // The source-status owner declares success first and a nonempty failure tail.
   const [, firstFailure, ...remainingFailures] = RegistrySourceStatusV1Schema._zod.def.options;
   return z.discriminatedUnion('state', [firstFailure, ...remainingFailures]);
 });
+
+export type RegistrySourceFailureV1 = z.infer<typeof RegistrySourceFailureV1Schema>;
 
 /** Failed checks are session observations, never stored upstream state. */
 export const RegistryUpstreamCheckV1Schema = lazyZodSchema(() => z.union([

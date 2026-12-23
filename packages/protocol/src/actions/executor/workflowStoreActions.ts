@@ -1,9 +1,9 @@
 import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
-import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1 } from '../../registries/registryCopyLineageV1.js';
+import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
 import { materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
-import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
@@ -17,7 +17,7 @@ import { normalizeActionExecutorThrownError } from './normalizeActionExecutorThr
 import type { ActionExecuteResult } from './types.js';
 
 export type WorkflowStorePorts = Readonly<{
-  executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
+  executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1 | typeof REGISTRY_UPDATES_CHECK_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
   getWorkflowDefinition: (input: { definitionId: string; signal?: AbortSignal }) => Promise<WorkflowDefinitionGetResultV1>;
   createWorkflowDefinition: (input: Omit<WorkflowDefinitionCreateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionCreateResultV1>;
   updateWorkflowDefinition: (input: Omit<WorkflowDefinitionUpdateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionUpdateResultV1>;
@@ -113,7 +113,7 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
 /**
  * Open-time Store copy update check (Plan B FB3).
  *
- * Reads the source listing through the canonical `registries.items.read` Action without mutating the copy,
+ * Reads source metadata through the canonical `registries.updates.check` Action without mutating the copy,
  * then classifies up-to-date, unedited replace, locally edited compare/copy, or typed source refusal through
  * the single protocol accepted-base evaluator.
  */
@@ -129,12 +129,12 @@ export async function checkStoreCopyUpdate(input: Readonly<{
   if (!lineage) return null;
   const source = storeWorkflowUpdateSource(lineage);
   if (!source) return null;
-  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const actionId = REGISTRY_UPDATES_CHECK_ACTION_ID_V1;
   const currentContentHash = hashRegistryCopyContentV1(saved.definition);
   try {
     const result = await input.ports.executeRegistry(
       actionId,
-      { kind: input.kind, sourceId: source.sourceId, itemId: source.itemId },
+      { kind: input.kind, source },
 
     );
     if (!result.ok) {
@@ -144,17 +144,19 @@ export async function checkStoreCopyUpdate(input: Readonly<{
         upstream: classifyStoreCopyReadFailureV1(result),
       });
     }
-    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
-    const latestVersion = item.summary.version ?? ('version' in item.payload ? item.payload.version : source.version);
+    const { results } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+    const observation = results.find(item => item.key === source.itemId && item.kind === input.kind);
+    const upstream = observation ? storeCopyUpdateUpstreamV1(observation.upstream, source.version) : { kind: 'unreachable' as const };
+    const latestVersion = upstream.kind === 'available' ? upstream.latestVersion : source.version;
     const memberContentChanged = latestVersion !== source.version
       && await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage });
     const status = evaluateStoreCopyUpdateV1({
       lineage,
       currentContentHash,
       memberContentChanged,
-      upstream: { kind: 'available', latestVersion },
+      upstream,
     });
-    return { ...status, latestTitle: item.summary.title, ...(memberContentChanged ? { memberContentChanged: true } : {}) };
+    return { ...status, ...(memberContentChanged ? { memberContentChanged: true } : {}) };
   } catch (error) {
     return evaluateStoreCopyUpdateV1({
       lineage,
