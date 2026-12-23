@@ -1,0 +1,132 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Mock } from 'vitest';
+
+import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { reloadConfiguration } from '@/configuration';
+import { bindApiSessionSocketMock, createSealedRpcSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+
+export type SessionRpcCall = Readonly<{ method: string; params: unknown }>;
+
+const ACCOUNT_ID = 'account-integration-1';
+export const SESSION_MACHINE_ID = 'machine-integration-1';
+const READ_AGENTS = `${SESSION_MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
+const agent = (id: string, title: string) => ({ [`happier.agent.${id}/${id}`]: { id, title,
+  capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } });
+
+/**
+ * One Account's Home for `happier session …` integration tests: what a sign-in, the settings writer, a Machine and a
+ * Session really leave there. Only HTTP and Socket.IO are substituted; `answer` stands for the Session or its Machine.
+ */
+export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
+  sessionId: string;
+  mode?: 'e2ee' | 'plain';
+  active?: boolean;
+  actions?: Readonly<Record<string, unknown>>;
+  answer: (call: SessionRpcCall) => unknown;
+}>) {
+  const mode = options.mode ?? 'e2ee';
+  const encrypted = mode === 'e2ee';
+  const contentKey = new Uint8Array(32).fill(3);
+  const machineKey = new Uint8Array(32).fill(8);
+  const settings = { schemaVersion: 2, actionsSettingsV1: { v: 1, actions: options.actions ?? {} } };
+  const metadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID };
+  const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session', suite: 'legacy', dataKey: contentKey, recipientPublicKey: deriveBoxPublicKeyFromSeed(machineKey),
+    randomBytes: (length) => new Uint8Array(length).fill(5),
+  }), 'base64') : null;
+  const home = {
+    /** What the Session or its Machine was asked to do, without the Machine's Agents read. */
+    calls: [] as SessionRpcCall[],
+    answer: options.answer,
+    credentialReads: 0,
+    active: options.active ?? false,
+    settings: (encrypted ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      kind: 'account_settings', material: { type: 'dataKey', machineKey },
+      payload: settings, randomBytes: (length) => new Uint8Array(length).fill(7),
+    }) } : { t: 'plain', v: settings }) as Readonly<{ t: 'encrypted'; c: string }> | Readonly<{ t: 'plain'; v: typeof settings }>,
+    /** Runs the command as the signed-in person and returns its JSON envelope. */
+    run: async (argv: string[]) => {
+      const { handleSessionCommand } = await import('../handleSessionCommand');
+      const output = captureConsoleJsonOutput();
+      try {
+        await handleSessionCommand([...argv, '--json'], { readCredentialsFn: async () => (home.credentialReads += 1, {
+          token: `e30.${Buffer.from(JSON.stringify({ sub: ACCOUNT_ID })).toString('base64url')}.sig`,
+          encryption: encrypted
+            ? { type: 'dataKey', publicKey: deriveBoxPublicKeyFromSeed(machineKey), machineKey } : null,
+        }) });
+        return output.json();
+      } finally {
+        output.restore();
+      }
+    },
+    stop: async () => {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await removeTempDir(homeDir);
+      envScope.restore();
+      reloadConfiguration();
+    },
+  };
+
+  const session = () => ({
+    id: options.sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: home.active, activeAt: 0,
+    metadataVersion: 0, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
+    ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey, machineId: SESSION_MACHINE_ID, share: null,
+  });
+  const machine = ExternalActionMachineBootstrapV1Schema.parse({
+    id: SESSION_MACHINE_ID, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+    dataEncryptionKey: dataEncryptionKey ?? MACHINE_PLAIN_DATA_KEY_MARKER,
+    access: { custodian: { accountId: ACCOUNT_ID, displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
+  });
+  const read = (route: string): unknown => {
+    switch (route) {
+      case 'GET /v2/account/settings': return { version: 1, content: home.settings };
+      case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
+      case 'GET /v1/account/encryption/currentness':
+        return createAccountEncryptionCurrentnessFixture({ mode, version: 1, updatedAt: 1 });
+      case 'GET /v1/machines': return [machine];
+      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine };
+      case 'POST /v2/sessions/lookup-by-tags': return { sessions: [] };
+      // List rows leave the documents out; only the Session's own read carries them.
+      case 'GET /v2/sessions': return { sessions: [{ ...session(), documents: 'omitted', metadataAudience: 'owner',
+        agentStateDocument: 'omitted', metadataLayoutVersion: 0 }], nextCursor: null, hasNext: false };
+      case 'GET /v2/sessions/archived': return { sessions: [], nextCursor: null, hasNext: false };
+      case `GET /v2/sessions/${options.sessionId}`: return { session: { ...session(), agentState: null,
+        metadata: encrypted ? encodeBase64(encryptWithDataKey(metadata, contentKey), 'base64') : JSON.stringify(metadata) } };
+      default: return undefined;
+    }
+  };
+  const server = createServer((request, response) => {
+    const body = read(`${request.method} ${new URL(request.url ?? '/', 'http://home.test').pathname}`);
+    response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'application/json' });
+    response.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  const homeDir = await createTempDir('happier-cli-session-command-');
+  const envScope = createEnvKeyScope(['HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_HOME_DIR']);
+  process.env.HAPPIER_SERVER_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.HAPPIER_WEBAPP_URL = 'http://127.0.0.1:3000';
+  process.env.HAPPIER_HOME_DIR = homeDir;
+  reloadConfiguration();
+
+  // The Session and Machine envelopes above carry the same content key.
+  bindApiSessionSocketMock(mockIo, createSealedRpcSocketStub(encrypted ? contentKey : null, (call) => {
+    if (call.method === READ_AGENTS) return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
+      agentsById: { ...agent('claude', 'Claude Code'), ...agent('codex', 'Codex') } } };
+    home.calls.push(call);
+    return home.answer(call);
+  }));
+  return home;
+}

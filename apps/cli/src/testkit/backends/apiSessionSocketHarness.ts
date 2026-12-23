@@ -478,9 +478,12 @@ export function bindApiSessionSocketSequenceMock(
     mockIo.mockImplementation(() => fallbackSocket);
 }
 
-/** A receiver behind the socket: opens each sealed call and binds its reply to that call, through the real codec. */
+/**
+ * A receiver behind the socket: opens each sealed call and binds its reply to that call, through the real codec.
+ * A Plain Account has no key, so its calls and replies travel as they are.
+ */
 export function createSealedRpcSocketStub(
-    encryptionKey: Uint8Array,
+    encryptionKey: Uint8Array | null,
     respond: (call: Readonly<{ method: string; params: unknown }>) => unknown,
 ): ApiSessionSocketStub {
     return createApiSessionSocketStub({
@@ -489,7 +492,8 @@ export function createSealedRpcSocketStub(
             const request = payload as { method: string; params: unknown };
             const { socketRpcCodec } = await import('@happier-dev/sync-client');
             const { resolveSessionRpcContent } = await import('@/session/transport/rpc/sessionRpc');
-            const content = resolveSessionRpcContent({ ctx: { encryptionKey, encryptionVariant: 'dataKey' } });
+            const content = resolveSessionRpcContent(encryptionKey === null
+                ? { mode: 'plain' } : { ctx: { encryptionKey, encryptionVariant: 'dataKey' } });
             const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
             const result = await respond({ method: request.method, params });
             return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, callId) };
