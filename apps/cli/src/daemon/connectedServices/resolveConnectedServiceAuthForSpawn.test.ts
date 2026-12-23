@@ -2771,7 +2771,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     expect((api as unknown as { getConnectedServiceCredentialSealed: ReturnType<typeof vi.fn> }).getConnectedServiceCredentialSealed).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('switches exhausted group active profile before materializing spawn auth (superseded before write: %s)', async (supersededBeforeWrite) => {
+  it.each(['stable', 'new_generation', 'new_profile', 'new_revision'] as const)('materializes the authoritative Codex group selection after %s', async (scenario) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
 
@@ -2832,6 +2832,8 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
 
     let activeProfileId = 'primary';
     let generation = 7;
+    let advancedBeforeWrite = false;
+    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const getConnectedServiceAuthGroup = async (): Promise<ConnectedServiceAuthGroupV1> => ({
         v: 1,
         serviceId: 'openai-codex',
@@ -2887,12 +2889,17 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         } as const;
         const sealedCiphertext = ciphertextByProfileId[profileId as keyof typeof ciphertextByProfileId];
         if (!sealedCiphertext) return null;
-        if (supersededBeforeWrite && profileId === 'backup') {
-          // Another client commits a selection while the credential GET is in flight.
-          activeProfileId = 'primary';
-          generation += 1;
+        const revisionRead = credentialRevision;
+        if (scenario !== 'stable' && profileId === 'backup' && !advancedBeforeWrite) {
+          // Another client commits a generation while the credential GET is in flight.
+          advancedBeforeWrite = true;
+          if (scenario === 'new_profile') activeProfileId = 'primary';
+          if (scenario === 'new_revision') credentialRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+          else generation += 1;
         }
         return {
+          revisionSemantics: 'revisioned',
+          credentialRevision: revisionRead,
           sealed: { format: 'account_scoped_v1', ciphertext: sealedCiphertext },
           metadata: { kind: 'oauth', providerEmail: null, providerAccountId: `${profileId}-acct`, expiresAt: null },
         };
@@ -2951,24 +2958,24 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       authGroupSwitchCoordinator: coordinator,
     });
 
-    if (supersededBeforeWrite) {
-      await expect(resolution).rejects.toMatchObject({
-        name: 'ConnectedServiceSpawnMaterializationError',
-        diagnostics: [expect.objectContaining({ code: 'codex_connected_service_generation_superseded' })],
-      });
-      await expect(readFile(join(targetHome, 'auth.json'), 'utf8')).resolves.toBe(existingAuth);
-      expect((await getConnectedServiceAuthGroup()).generation).toBeGreaterThan(8);
-      return;
-    }
     const connectedServiceAuth = await resolution;
     expect(updateConnectedServiceAuthGroupActiveProfile).toHaveBeenCalledWith(expect.objectContaining({
       activeProfileId: 'backup', expectedGeneration: 7, switchReason: 'usage_limit',
     }));
-    expect(await getConnectedServiceAuthGroup()).toMatchObject({ activeProfileId: 'backup', generation: 8 });
+    const expectedProfile = scenario === 'new_profile' ? 'primary' : 'backup';
+    expect(await getConnectedServiceAuthGroup()).toMatchObject({
+      activeProfileId: expectedProfile,
+      generation: scenario === 'stable' || scenario === 'new_revision' ? 8 : 9,
+    });
+    expect(updateConnectedServiceAuthGroupActiveProfile).toHaveBeenCalledOnce();
+    expect(connectedServiceAuth?.runtimeAccountIdentitySelections).toContainEqual(expect.objectContaining({
+      profileId: expectedProfile,
+      groupGeneration: scenario === 'stable' || scenario === 'new_revision' ? 8 : 9,
+    }));
     expect(connectedServiceAuth).not.toBeNull();
     expect(connectedServiceAuth!.env.CODEX_HOME).toBe(targetHome);
     const auth = JSON.parse(await readFile(join(connectedServiceAuth!.env.CODEX_HOME, 'auth.json'), 'utf8'));
-    expect(auth.access_token).toBe('backup-access');
+    expect(auth.access_token).toBe(`${expectedProfile}-access`);
   });
 
   it('uses the authoritative server active profile for hard usage-limit fallback when automatic selection reports no eligible member from stale evidence', async () => {

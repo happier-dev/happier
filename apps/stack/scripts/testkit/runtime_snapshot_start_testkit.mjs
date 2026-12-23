@@ -15,6 +15,9 @@ export const runNode = runNodeCapture;
 const DAEMON_LIKE_PROCESS_HELPER_PATH = fileURLToPath(
   new URL('./core/spawn_daemon_like_process.mjs', import.meta.url),
 );
+const MARKED_ENVIRONMENT_HELPER_PATH = fileURLToPath(
+  new URL('./core/marked_environment.mjs', import.meta.url),
+);
 const DAEMON_STATE_PATHS_HELPER_PATH = fileURLToPath(
   new URL('../utils/auth/credentials_paths.mjs', import.meta.url),
 );
@@ -47,8 +50,10 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { killDetachedProcessGroup, spawnDaemonLikeProcess } from ${JSON.stringify(DAEMON_LIKE_PROCESS_HELPER_PATH)};
 import { resolveStackDaemonStatePaths } from ${JSON.stringify(DAEMON_STATE_PATHS_HELPER_PATH)};
+import { recordMarkedEnvironment } from ${JSON.stringify(MARKED_ENVIRONMENT_HELPER_PATH)};
 
 const args = process.argv.slice(2);
+recordMarkedEnvironment('cli', args);
 const home = String(process.env.HAPPIER_HOME_DIR || process.env.HAPPIER_STACK_CLI_HOME_DIR || '').trim();
 if (!home) {
   console.error('missing HAPPIER_HOME_DIR');
@@ -157,6 +162,7 @@ export async function createStartableRuntimeSnapshotFixture(t, {
 import { createServer } from 'node:http';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { recordMarkedEnvironment } from ${JSON.stringify(MARKED_ENVIRONMENT_HELPER_PATH)};
 
 const port = Number(process.env.PORT || process.env.HAPPIER_SERVER_PORT || 0);
 if (!Number.isFinite(port) || port <= 0) {
@@ -164,6 +170,7 @@ if (!Number.isFinite(port) || port <= 0) {
   process.exit(2);
 }
 const uiDir = String(process.env.HAPPIER_SERVER_UI_DIR || '').trim();
+recordMarkedEnvironment('server');
 const marker = String(process.env.HAPPIER_RUNTIME_SNAPSHOT_MARKER || 'runtime-snapshot');
 const envCapturePath = String(process.env.HAPPIER_RUNTIME_SERVER_ENV_CAPTURE_PATH || '').trim();
 const pidCapturePath = String(process.env.HAPPIER_TEST_SERVER_PID_CAPTURE_PATH || '').trim();

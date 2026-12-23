@@ -7,6 +7,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
     value !== null && typeof value === 'object' && !Array.isArray(value)
 );
 
+export function isThemeProfileCleanupCheckpoint(intent: ThemeProfileMigrationIntent | null | undefined): boolean {
+    return intent?.acknowledged === true && intent.edits.length === 0;
+}
+
 function parseLegacyProfileIds(value: unknown): Readonly<Record<string, string>> {
     if (!isRecord(value)) throw new Error('Invalid pending legacy theme identities');
     const entries = Object.entries(value).map(([id, displayed]): [string, string] => {

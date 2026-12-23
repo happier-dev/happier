@@ -175,7 +175,10 @@ export function selectSessionPendingRequestedAction(opts: {
     if (opts.timingOverride === 'send_now') {
         return { v: 1, kind: runtimeState.inputReadinessDisposition === 'steer_available' ? 'steer_now' : 'send_now' };
     }
-    if (opts.preferSteer === true && runtimeState.inFlightSteerSupported === true) {
+    if (opts.preferSteer === true && (
+        runtimeState.inFlightSteerSupported === true
+        || (session.agentState?.controlledByUser !== true && runtimeState.inputReadinessDisposition === 'accepts_next_turn')
+    )) {
         return { v: 1, kind: 'steer_if_active' };
     }
     return { v: 1, kind: 'enqueue' };
@@ -284,8 +287,7 @@ export function canSteerUserMessageNow(opts: {
     session: Session | null;
     nowMs?: number;
 }): boolean {
-    return supportsInFlightSteerUserMessage(opts)
-        && deriveSubmitRuntimeState(opts.session, opts.nowMs ?? Date.now()).inputReadinessDisposition === 'steer_available';
+    return resolveSessionImmediateSendActions(opts).canSteerNow;
 }
 
 export function canDirectSubmitUserMessageNow(opts: {
@@ -522,7 +524,8 @@ export function decideSessionMessageDelivery(opts: {
 
     if (
         requestedAction.kind === 'steer_now'
-        || (requestedAction.kind === 'steer_if_active' && busySteerSendPolicy === 'steer_immediately')
+        || (requestedAction.kind === 'steer_if_active' && busySteerSendPolicy === 'steer_immediately'
+            && runtimeState.inFlightSteerSupported === true)
     ) {
         if (nonSteerablePayloadReason !== null) {
             if (
@@ -659,8 +662,31 @@ export function chooseForceImmediateSubmitMode(opts: {
 
 const COMPOSER_SEND_MODES = ['agent_queue', 'server_pending', 'interrupt'] as const;
 const COMPOSER_SEND_MODES_WITHOUT_STEER = ['server_pending', 'interrupt'] as const;
+const COMPOSER_SEND_MODES_FOREGROUND_READY = ['send', 'server_pending'] as const;
 const COMPOSER_STEER_ONLY = ['agent_queue'] as const;
 const NO_COMPOSER_SEND_MODES = [] as const;
+
+/** Send now and Steer now share the same non-interrupting delivery intent. */
+export type SessionComposerSendMode = MessageSendMode | 'send';
+
+export function resolveSessionImmediateSendActions(opts: {
+    session: Session | null;
+    nowMs?: number;
+}) {
+    const runtime = deriveSubmitRuntimeState(opts.session, opts.nowMs ?? Date.now());
+    const canSteerNow = opts.session?.active === true && opts.session.agentState?.controlledByUser !== true
+        && !runtime.localControlBlocksDirectSubmit && runtime.isOnline && runtime.agentReady
+        && runtime.inputReadinessDisposition === 'steer_available';
+    const foregroundState = runtime.isBusy
+        ? canSteerNow ? 'active_steerable' as const : 'active_unsteerable' as const
+        : 'ready' as const;
+    return {
+        foregroundState,
+        canSteerNow,
+        sendNowMode: runtime.isBusy ? 'interrupt' as const : 'send' as const,
+        needsResume: runtime.inputReadinessDisposition === 'offline',
+    };
+}
 
 /** Labels and keyboard alternatives consume the same default delivery decision as submission. */
 export function resolveSessionComposerSendActions(opts: {
@@ -668,14 +694,17 @@ export function resolveSessionComposerSendActions(opts: {
     busySteerSendPolicy?: BusySteerSendPolicy;
     session: Session | null;
     nowMs?: number;
-}): Readonly<{ alternateMode: MessageSendMode; modes: readonly MessageSendMode[] }> {
+}): Readonly<{ alternateMode: MessageSendMode; modes: readonly SessionComposerSendMode[]; sendNowMode: 'send' | 'interrupt' }> {
     const decision = decideSessionMessageDelivery(opts);
     const queueAvailable = getPendingQueueSubmitSupportState(opts.session) === 'supported';
-    const steerAvailable = canSteerUserMessageNow(opts);
+    const { canSteerNow, sendNowMode } = resolveSessionImmediateSendActions(opts);
     return {
         alternateMode: queueAvailable && (decision.requestedAction.kind === 'steer_if_active' || decision.requestedAction.kind === 'steer_now')
             ? 'server_pending' : 'agent_queue',
-        modes: queueAvailable ? (steerAvailable ? COMPOSER_SEND_MODES : COMPOSER_SEND_MODES_WITHOUT_STEER)
-            : steerAvailable ? COMPOSER_STEER_ONLY : NO_COMPOSER_SEND_MODES,
+        sendNowMode,
+        modes: queueAvailable
+            ? sendNowMode === 'send' ? COMPOSER_SEND_MODES_FOREGROUND_READY
+                : canSteerNow ? COMPOSER_SEND_MODES : COMPOSER_SEND_MODES_WITHOUT_STEER
+            : canSteerNow ? COMPOSER_STEER_ONLY : NO_COMPOSER_SEND_MODES,
     };
 }

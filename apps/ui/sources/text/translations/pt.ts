@@ -888,6 +888,8 @@ export const pt: TranslationStructure = {
         codeNotFound: 'Ainda não encontramos esse código. Se você acabou de concluir a compra, tente de novo em um minuto.',
         codeConflict: 'Esta conta já tem outro código de apoiador.',
         thanksTitle: 'Obrigado.',
+        thanksAgainTitle: 'Obrigado, mais uma vez.',
+        thanksNumberPending: 'Seu número aparecerá no seu passe assim que a loja confirmar sua compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Apoiador Nº ${number}`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,
         contributorHeadline: 'Colaborador do Happier',
@@ -2528,6 +2530,7 @@ export const pt: TranslationStructure = {
     systemTaskCurrentStepLabel: "Etapa atual",
     systemTaskLatestUpdateLabel: "Última atualização",
     systemTaskBridgeUnavailable: "As tarefas do sistema ainda não estão disponíveis nesta build.",
+    desktopSetupHelperMissing: "O Happier Desktop não encontrou a ferramenta de configuração incluída (hsetup). Abra o aplicativo instalado. Se o problema persistir, execute o instalador oficial novamente.",
     systemTaskStartFailed: "Não foi possível iniciar a tarefa do sistema.",
     appearance: "Aparência",
     appearanceSubtitle: "Personalize a aparência do aplicativo",
@@ -2939,8 +2942,8 @@ export const pt: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolvido: ${resolved}`,
       },
       accountMismatch: {
-        title: "Incompatibilidade de conta (UI vs daemon)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+        title: "O aplicativo e a CLI usam contas diferentes",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplicativo: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Garanta que UI e CLI estejam na mesma conta no mesmo servidor.",
           cliReauth: "No CLI: saia e autentique novamente no servidor correto.",
@@ -6566,7 +6569,6 @@ export const pt: TranslationStructure = {
             viewLess: "Ver menos",
           steerNow: "Inserir agora",
           sendNow: "Enviar agora",
-          sendToAgentNow: "Enviar agora ao agente",
           sendNowInterrupt: "Enviar agora (interromper)",
           interruptAndRunNow: "Interromper e executar agora",
           continueWaiting: "Continuar aguardando",
@@ -6603,9 +6605,7 @@ export const pt: TranslationStructure = {
         sendConfirm: {
           title: "Enviar agora?",
           interruptTitle: "Enviar agora (interromper)?",
-          backgroundTitle: "Enviar agora ao agente?",
           body: "Isso interromperá o turno atual e enviará esta mensagem imediatamente.",
-          backgroundBody: "O agente receberá esta mensagem agora. O trabalho em segundo plano continuará.",
           resumeBody: "Isso retomará a sessão e enviará esta mensagem imediatamente.",
         },
         discarded: {
@@ -7975,6 +7975,7 @@ export const pt: TranslationStructure = {
         question: "O Claude está mostrando um diálogo. Abra o terminal para revisá-lo e escolher como continuar.",
         openTerminal: "Abrir terminal",
         description: "Revise e responda ao diálogo no terminal do Claude.",
+        closedInTerminal: "Fechado no terminal do Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, singular: "pergunta", plural: "perguntas" })}`,
@@ -11640,6 +11641,13 @@ settingsSession: {
       codeCopied: "Código copiado",
       copyFailed: "Falha ao copiar",
       mermaidRenderFailed: "Falha ao renderizar diagrama mermaid",
+      mermaidViewer: {
+          title: "Diagrama Mermaid",
+          open: "Expandir diagrama",
+          fit: "Ajustar diagrama à tela",
+          zoomIn: "Ampliar",
+          zoomOut: "Reduzir",
+      },
       table: {
           open: "Abrir tabela",
           copyCsv: "Copiar como CSV",

@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 
-import { requestWebLocalNotificationPermission, sendWebLocalNotification } from './sendWebLocalNotification';
+import {
+    readBrowserNotificationPermission,
+    requestWebLocalNotificationPermission,
+    sendWebLocalNotification,
+    subscribeBrowserNotificationPermissionChange,
+} from './sendWebLocalNotification';
 
 describe('sendWebLocalNotification', () => {
     afterEach(() => {
@@ -60,5 +65,72 @@ describe('sendWebLocalNotification', () => {
 
         await expect(sendWebLocalNotification({ title: 'Ready session', body: 'Done.' })).resolves.toBe(false);
         await expect(requestWebLocalNotificationPermission()).resolves.toBeUndefined();
+        expect(readBrowserNotificationPermission()).toBeNull();
+    });
+
+    it.each(['granted', 'denied', 'default'] as const)(
+        'reads the current browser notification permission state (%s)',
+        (permission) => {
+            installBrowserNotificationApiStub(permission);
+            expect(readBrowserNotificationPermission()).toBe(permission);
+        },
+    );
+
+    it('returns null when Notification is present on globalThis but not a constructor function', () => {
+        vi.stubGlobal('Notification', { permission: 'granted' });
+        expect(readBrowserNotificationPermission()).toBeNull();
+    });
+
+    it('publishes the latest Notification permission when observation attaches and when it changes', async () => {
+        installBrowserNotificationApiStub('granted');
+        const status = new EventTarget();
+        const query = vi.fn(async () => status);
+        vi.stubGlobal('navigator', { permissions: { query } });
+
+        const onChange = vi.fn(() => readBrowserNotificationPermission());
+        const unsubscribe = subscribeBrowserNotificationPermissionChange(onChange);
+        // Browser settings can change while the initial Permissions API query is still resolving.
+        installBrowserNotificationApiStub('denied');
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(query).toHaveBeenCalledWith({ name: 'notifications' });
+        expect(onChange.mock.results.map((result) => result.value)).toEqual(['denied']);
+
+        installBrowserNotificationApiStub('granted');
+        status.dispatchEvent(new Event('change'));
+        status.dispatchEvent(new Event('change'));
+        expect(onChange.mock.results.map((result) => result.value)).toEqual(['denied', 'granted']);
+
+        unsubscribe();
+        installBrowserNotificationApiStub('denied');
+        status.dispatchEvent(new Event('change'));
+        expect(onChange).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns safe cleanup when navigator.permissions is missing or unsupported', async () => {
+        vi.stubGlobal('navigator', {
+            permissions: {
+                query: vi.fn(() => {
+                    throw new TypeError('Unsupported');
+                }),
+            },
+        });
+        expect(() => subscribeBrowserNotificationPermissionChange(vi.fn())()).not.toThrow();
+
+        vi.stubGlobal('navigator', {
+            permissions: {
+                query: vi.fn(async () => {
+                    throw new Error('Unsupported');
+                }),
+            },
+        });
+        const unsubscribe = subscribeBrowserNotificationPermissionChange(vi.fn());
+        await Promise.resolve();
+        expect(() => unsubscribe()).not.toThrow();
+
+        vi.stubGlobal('navigator', undefined);
+        const missingUnsubscribe = subscribeBrowserNotificationPermissionChange(vi.fn());
+        expect(() => missingUnsubscribe()).not.toThrow();
     });
 });

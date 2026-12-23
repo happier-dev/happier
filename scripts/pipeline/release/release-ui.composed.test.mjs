@@ -195,6 +195,34 @@ test('desktop publication invokes the immutable GitHub release owner with the al
   assert.equal(result.tag, 'ui-desktop-v1.2.3-dev.1');
 });
 
+test('local Mac dev runs the iOS build and submit before dispatching TestFlight', async (t) => {
+  const operationDir = await directory(t);
+  const started = [];
+  const build = { sourceSha, artifact: 'happier.ipa', storeBuild: { easBuildId: '', buildNumber: '79', appVersion: '1.2.3' } };
+  const status = await runRelease({
+    mode: 'local', platform: 'darwin', operationDir,
+    env: { JAVA_HOME: '/jdk17', ANDROID_SDK_ROOT: '/android-sdk' },
+    admit: () => ({ ...request, uiExpoAction: 'native_submit', desktopMode: 'none' }),
+    execute: async ({ id }, { out }) => {
+      started.push(id);
+      if (id === 'mobile:submit-ios') assert.equal(out('mobile:build-ios'), build);
+      return id === 'mobile:build-ios' ? build : { sourceSha };
+    },
+    dispatch: async (nodes, { detach, onRun, out }) => {
+      assert.deepEqual(nodes.map(({ id }) => id), ['mobile:testflight']);
+      assert.equal(detach, true);
+      assert.equal(out('mobile:build-ios'), build);
+      assert.ok(out('mobile:submit-ios'));
+      onRun({ id: 8, url: 'https://github.com/happier-dev/happier/actions/runs/8' });
+      return null;
+    },
+  });
+  assert.ok(started.includes('mobile:build-apk'));
+  assert.ok(started.indexOf('mobile:build-ios') < started.indexOf('mobile:submit-ios'));
+  assert.equal(status.surfaces.find(({ id }) => id === 'mobile:testflight').identity.hostedRun.id, 8);
+  assert.equal(status.terminal, 'complete');
+});
+
 test('dev release can finish with iOS still running and desktop unavailable', async (t) => {
   const operationDir = await directory(t);
   const started = [];
@@ -235,6 +263,26 @@ test('dev release can finish with iOS still running and desktop unavailable', as
   assert.deepEqual(reattached, []);
   assert.equal(resumed.surfaces.find(({ id }) => id === 'mobile:dev-ios').result, 'pending');
   assert.equal(resumed.terminal, 'complete');
+});
+
+test('hosted TestFlight uses the admitted local IPA identity without downloading an artifact', async (t) => {
+  const root = await directory(t);
+  const storeBuild = { easBuildId: '', buildNumber: '79', appVersion: '1.2.3' };
+  const admitted = { ...request, localIosBuild: storeBuild };
+  const node = RELEASE_NODES.find(({ id }) => id === 'mobile:testflight');
+  const result = await executeMobileNode(node, {
+    admitted, dir: root, controlRoot: root, candidate: async () => root,
+    trusted: async () => ({ env: { APP_STORE_CONNECT_PUBLICDEV_EXTERNAL_GROUPS: 'Public' } }),
+    out: () => undefined, artifactDir: () => assert.fail('Unexpected artifact download'),
+    async run(_control, script, args) {
+      assert.equal(script, 'expo/testflight-distribute');
+      const arg = (name) => args[args.indexOf(name) + 1];
+      assert.equal(arg('--build-number'), storeBuild.buildNumber);
+      assert.equal(arg('--app-version'), storeBuild.appVersion);
+      assert.equal(arg('--external-groups'), 'Public');
+    },
+  });
+  assert.deepEqual(result.storeBuild, storeBuild);
 });
 
 test('production only advances after App Store accepts the detached publication request', async (t) => {

@@ -60,6 +60,7 @@ import {
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
 import { AbortError, hasUnverifiedProviderTermination, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from "./sdk/types";
+import { readClaudeSdkResultFailureCode } from './remote/resultTurnBoundary';
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
 import { SDKToLogConverter } from "./utils/sdkToLogConverter";
@@ -990,7 +991,7 @@ export async function claudeRemoteLauncher(
         }
 
         if (message.type === 'result') {
-            if (message.subtype === 'success') {
+            if (message.subtype === 'success' && !readClaudeSdkResultFailureCode(message)) {
                 const turnChangeSet = turnChangeTracker.completeTurn({
                     sessionId: session.sessionId ?? session.client.sessionId ?? 'unknown',
                     status: 'completed',
@@ -1895,6 +1896,7 @@ export async function claudeRemoteLauncher(
                         );
                     },
                     onThinkingChange: session.onThinkingChange,
+                    onProviderTurnFailed: session.failCurrentTaskTurn,
                     claudeArgs: session.claudeArgs,
                     onMessage,
                     onProviderEvent: () => session.client.sessionTurnLifecycle?.observeProviderTurnEvent(),

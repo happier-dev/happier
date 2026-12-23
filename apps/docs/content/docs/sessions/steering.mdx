@@ -14,7 +14,7 @@ The shared goal is the same: let you send new context while something is already
 
 Session steering means you send a new lead message while the main session is still in the middle of a turn.
 
-When the current backend/runtime supports in-flight steering, Happier can inject the message into the active turn instead of forcing you to wait.
+When the current runtime supports in-flight steering, Happier tries to deliver the message while the agent is working.
 
 If steering is not available for that session/runtime, Happier falls back to the normal busy-send path for the main session.
 
@@ -24,7 +24,7 @@ The main session composer's **Stop run** control follows the active agent's turn
 
 In the app, open **Settings → Session → Message sending** and choose what happens when you send while the agent is working:
 
-- **Steer into the current turn**: send your message while the agent is working. If the session cannot steer right now, the message stays in Pending for another delivery opportunity. The running turn continues while the agent waits for a permission or question answer.
+- **Steer into the current turn** lets Happier try to send a message during an active turn. If the foreground is ready, your message can start a new turn while background work continues. If the active turn cannot accept it, such as while the agent is waiting for a permission or question answer, the message stays in Pending for another delivery opportunity.
 - **Queue until the turn ends**: keep the message in Pending; it is sent after the turn.
 - **Interrupt and send**: stop the current turn, then send.
 
@@ -36,25 +36,19 @@ OpenCode V2 accepts steering as session input. If the current turn finishes befo
 
 When the selected recipient is a **running execution run**, Happier shows a **Delivery** chip next to the composer.
 
-The app currently exposes two modes:
-
 ### Steer
 
-This is the default for execution runs.
+The updated Run composer uses **Steer** by default. A run that supports steering can accept the message during its active turn. If that turn cannot accept steering, Happier keeps the current turn running and leaves your message in the composer. If the run is ready for a follow-up, your message starts a new turn.
 
-Behavior:
+Older app versions can interrupt the current turn when steering is unavailable.
 
-- if the backend supports steering, Happier steers the active turn,
-- otherwise Happier aborts the current turn and immediately sends a new turn,
-- the run stays alive either way.
+### Prompt
+
+Start a new turn when the run is ready for a follow-up. If the run is busy, your message stays in the composer for you to send later.
 
 ### Interrupt
 
-Behavior:
-
-- Happier always aborts the current turn,
-- then immediately sends your message as a new turn,
-- the run continues from there instead of being fully stopped.
+Choose **Interrupt** and confirm to cancel any active turn and start a new one with your message.
 
 ## Important distinction: interrupting a turn is not stopping a run
 

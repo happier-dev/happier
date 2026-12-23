@@ -5,17 +5,18 @@ import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 
 
-export function ToolError(props: { message: string }) {
+export function ToolError(props: { message: string; tone?: 'error' | 'neutral' }) {
     const { theme } = useUnistyles();
     const { isToolUseError, errorMessage } = parseToolUseError(props.message);
     const displayMessage = isToolUseError && errorMessage ? errorMessage : props.message;
-    
+    const isNeutral = props.tone === 'neutral';
+
     return (
-        <View style={[styles.errorContainer, isToolUseError && styles.toolUseErrorContainer]}>
+        <View style={[styles.errorContainer, isToolUseError && styles.toolUseErrorContainer, isNeutral && styles.neutralContainer]}>
             {isToolUseError && (
                 <Icon name="warning" size={16} color={theme.colors.state.warning.foreground} />
             )}
-            <Text style={[styles.errorText, isToolUseError && styles.toolUseErrorText]}>
+            <Text style={[styles.errorText, isToolUseError && styles.toolUseErrorText, isNeutral && styles.neutralText]}>
                 {displayMessage}
             </Text>
         </View>
@@ -47,5 +48,12 @@ const styles = StyleSheet.create((theme) => ({
     },
     toolUseErrorText: {
         color: theme.colors.state.danger.foreground,
+    },
+    neutralContainer: {
+        backgroundColor: theme.colors.state.neutral.background,
+        borderColor: theme.colors.state.neutral.border,
+    },
+    neutralText: {
+        color: theme.colors.state.neutral.onTint,
     },
 }));

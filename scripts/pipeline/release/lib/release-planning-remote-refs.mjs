@@ -84,7 +84,8 @@ export function resolveRemoteReleasePlanningRefs(opts) {
     ...advertisedBranchNames.map((name) => `refs/heads/${name}`),
     ...tagPrefixes.map((prefix) => `refs/tags/${prefix}*`),
   ];
-  const output = runGit(opts.repoRoot, ['ls-remote', remote, ...patterns]);
+  // Without a pattern Git lists every remote ref, and all of them would be fetched below.
+  const output = patterns.length > 0 ? runGit(opts.repoRoot, ['ls-remote', remote, ...patterns]) : '';
 
   /** @type {Record<string, string>} */
   const branches = {};
@@ -142,4 +143,18 @@ export function resolveDevReleasePlanningRefs(repoRoot) {
   const rollingRefs = ['cli', 'stack', 'server', 'ui-web'].map((product) => `${product}-dev`);
   const { branches, tags } = resolveRemoteReleasePlanningRefs({ repoRoot, branchNames: ['dev'], tagPrefixes: rollingRefs });
   return { head: branches.dev, rollingSources: rollingRefs.map((ref) => tags[ref]) };
+}
+
+/** @param {string} repoRoot @param {string} sourceSha @param {(string | undefined)[]} rollingSources */
+export function findNonForwardDevSource(repoRoot, sourceSha, rollingSources) {
+  for (const sha of new Set(rollingSources)) {
+    if (!sha || sha === sourceSha) continue;
+    try {
+      runGit(repoRoot, ['merge-base', '--is-ancestor', sha, sourceSha]);
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      return sha;
+    }
+  }
+  return undefined;
 }

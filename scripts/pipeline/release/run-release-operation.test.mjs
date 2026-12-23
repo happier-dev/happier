@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
@@ -17,9 +17,11 @@ import { resolveReleaseResume } from './resolve-release-resume.mjs';
 import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedRunIdentity, hostedReleaseRequestFromEnvironment, materialize, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { prepareHostedRelease } from './prepare-hosted-release.mjs';
-import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
+import { DEFAULT_RELEASE_CI_LANES, requiredReleaseCiLanes } from './verify-existing-ci.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const hotfixCoreLanes = requiredReleaseCiLanes('hotfix')
+  .filter(id => !['ci_plan', 'trusted_ref_guard', 'release-contracts'].includes(id));
 
 async function installDarwinCopyFixture(dir) {
   if (process.platform === 'darwin') return;
@@ -121,6 +123,12 @@ symlinkSync(join(process.cwd(), 'apps/ui/node_modules/react'), 'node_modules/rea
         await writeFile(requestFile, JSON.stringify({ ...request, nodes, upstream: {} }));
         await runHostedNodes({ repoRoot: root, requestFile, operationDir });
       } else {
+        // An earlier run of this operation was killed before it could clean up.
+        const killed = '00000000-0000-4000-8000-000000000000';
+        for (const name of [`candidate-${killed}`, `control-${killed}`, `ota-control-${killed}`, 'artifacts/kept']) {
+          await mkdir(join(operationDir, name), { recursive: true });
+        }
+        await writeFile(join(operationDir, `control-${killed}.tar`), 'archive');
         Object.defineProperty(process, 'platform', { value: 'darwin' });
         try {
           const run = runReleaseOperation(request, { repoRoot: root, mode: 'local', operationDir, admittedNodeIds: nodes });
@@ -148,9 +156,9 @@ symlinkSync(join(process.cwd(), 'apps/ui/node_modules/react'), 'node_modules/rea
       } else {
         assert.equal(new Set(roots).size, roots.length, 'each successful build sees a different checkout');
         assert.ok(roots.every((path) => path !== installed[0]), 'the install base cannot be a build root');
-        assert.deepEqual((await readdir(operationDir)).filter((name) => name.startsWith('candidate-')),
-          [basename(installed[0])], 'successful and failed copies are removed');
-        await assert.rejects(lstat(join(installed[0], 'apps/ui/node_modules/react/collision')), { code: 'ENOENT' });
+        assert.deepEqual((await readdir(operationDir)).sort(), ['artifacts', 'release-status.json'],
+          'a finished local run keeps its results and removes every source checkout');
+        assert.ok(existsSync(join(operationDir, 'artifacts/kept')));
       }
     });
   }
@@ -203,6 +211,25 @@ test('materialize reads the exact admitted source from a shallow control checkou
     });
   }
 
+  await t.test('a blob-filtered control produces a complete candidate for a nested transport clone', async () => {
+    const root = join(dir, 'partial-worker');
+    const output = join(dir, 'partial-candidate');
+    const nested = join(dir, 'eas-candidate');
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    git(dir, 'clone', '--filter=blob:none', '--branch=dev', pathToFileURL(origin).href, root);
+    git(root, 'fetch', '--no-tags', 'origin', sourceSha);
+    assert.match(git(root, 'rev-list', '--objects', '--missing=print', sourceSha), /^\?[a-f0-9]{40}$/mu);
+
+    await materialize(root, sourceSha, output, process.env, true);
+
+    assert.equal(git(root, 'rev-parse', 'HEAD'), controlSha);
+    assert.equal(git(root, 'rev-parse', '--is-shallow-repository'), 'false');
+    assert.equal(git(output, 'rev-parse', 'HEAD'), sourceSha);
+    assert.equal(git(output, 'status', '--porcelain'), '');
+    git(dir, 'clone', '--no-checkout', '--no-hardlinks', '--depth=1', pathToFileURL(output).href, nested);
+    assert.equal(git(nested, 'show', 'HEAD:payload'), 'candidate');
+  });
+
   await t.test('a full local checkout keeps its history', async () => {
     const root = join(dir, 'full-worker');
     git(dir, 'clone', '--branch=dev', '--single-branch', pathToFileURL(origin).href, root);
@@ -241,19 +268,25 @@ test('the scheduled dev request with empty deploy targets still selects CLI and 
     GITHUB_EVENT_NAME: 'schedule',
   });
   const graph = planGraph(request);
-  assert.deepEqual(graph.find(({ id }) => id === 'docker:publish').products, ['server', 'cli']);
+  assert.deepEqual(graph.filter(({ id }) => id.startsWith('docker:publish')).map(({ id, products }) => [id, products]),
+    [['docker:publish-relay', ['server']], ['docker:publish-dev-box', ['cli']]]);
   assert.ok(graph.some(({ id }) => id === 'cli:promote'));
   for (const id of ['stack:promote', 'server:promote', 'ui-web:promote', 'mobile:publish-ota', 'mobile:dev-ios', 'desktop:promote']) {
     assert.ok(graph.some((node) => node.id === id), id);
   }
 });
 
-test('nightly binds the exact pending dev push CI before the source evidence gate', async (t) => {
+test('nightly selects the newest completed green dev source without waiting on the tip', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'nightly-ci-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-b', 'dev');
+  git('commit', '--allow-empty', '-m', 'older green source');
+  const older = git('rev-parse', 'HEAD');
+  for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', tag, older);
+  git('commit', '--allow-empty', '-m', 'newest green source');
+  const green = git('rev-parse', 'HEAD');
   git('commit', '--allow-empty', '-m', 'dev head');
   git('remote', 'add', 'origin', dir);
   const sha = git('rev-parse', 'HEAD');
@@ -264,50 +297,49 @@ test('nightly binds the exact pending dev push CI before the source evidence gat
   const dispatchEnv = { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_NAME: 'dev',
     GITHUB_RUN_ID: '42', INPUTS: JSON.stringify({ channel: 'dev', source_ref: '', ci_run_id: '', resume_run_id: '' }) };
   const prepare = (testEnv) => prepareHostedRelease(hostedReleaseRequestFromEnvironment(testEnv), { repoRoot: dir, env: testEnv });
-  const watched = join(dir, 'watched');
   await writeFile(join(dir, 'gh'), `#!/usr/bin/env node
-const fs = require('node:fs');
 const args = process.argv.slice(2);
-const route = args[1] ?? '';
-if (args[0] === 'run' && route === 'watch' && args[2] === '21') fs.writeFileSync(${JSON.stringify(watched)}, '21');
-else if (args.includes('--paginate')) {
+const route = args.at(-1) ?? '';
+if (route.includes('/workflows/tests.yml/runs?')) {
+  const query = new URLSearchParams(route.split('?')[1]);
+  const runs = !query.has('status') ? [{ ...${JSON.stringify(run)}, status: 'queued' }]
+    : process.env.COMPLETED_SHA ? [{ ...${JSON.stringify(run)}, head_sha: process.env.COMPLETED_SHA,
+        status: 'completed', conclusion: 'success' }]
+    : process.env.NO_GREEN ? [] : [
+      { ...${JSON.stringify(run)}, id: 25, head_sha: '${older}', status: 'completed', conclusion: 'success' },
+      { ...${JSON.stringify(run)}, id: 24, head_sha: '${green}', status: 'completed', conclusion: 'success' },
+      { ...${JSON.stringify(run)}, id: 26, head_sha: '${sha}', status: 'in_progress' },
+    ];
+  const payload = { workflow_runs: runs };
+  console.log(JSON.stringify(args.includes('--slurp') ? [payload] : payload));
+} else if (args.includes('--paginate')) {
   const runs = [{ id: 42, display_title: 'RELEASE — Publish (dev)' }, { id: 43, display_title: 'RELEASE node (rel_fixture, darwin)' }];
   if (process.env.OTHER_RELEASE) runs.push({ id: 44, display_title: 'RELEASE — Publish (manual)' });
-  // Real run pages carry full run objects; a busy repository's pages exceed Node's 1 MiB default buffer.
   console.log(JSON.stringify([{ workflow_runs: runs, padding: process.env.LARGE_PAGES ? 'x'.repeat(2 * 1024 * 1024) : '' }]));
-}
-else if (route.includes('/workflows/tests.yml/runs?')) {
-  const query = new URLSearchParams(route.split('?')[1]);
-  const runs = !query.has('status') && query.get('head_sha') === '${sha}' ? [${JSON.stringify(run)}]
-    : query.get('status') === 'success' && process.env.COMPLETED_SHA
-      ? [{ ...${JSON.stringify(run)}, head_sha: process.env.COMPLETED_SHA, conclusion: 'success' }] : [];
-  console.log(JSON.stringify({ workflow_runs: runs.map((run) => ({ ...run, status: process.env.CI_STATUS })) }));
-} else if (route.endsWith('/actions/runs/21')) {
-  console.log(JSON.stringify(fs.existsSync(${JSON.stringify(watched)})
-    ? { ...${JSON.stringify(run)}, status: 'completed', conclusion: process.env.CI_CONCLUSION }
-    : { ...${JSON.stringify(run)}, status: process.env.CI_STATUS }));
 } else process.exit(83);
 `, { mode: 0o755 });
   for (const testEnv of [env, dispatchEnv]) {
-    await t.test(`queued CI is bound without waiting for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
-      await rm(watched, { force: true });
-      const prepared = await prepare({ ...testEnv, CI_STATUS: 'queued', CI_CONCLUSION: 'success' });
-      assert.equal(prepared.sourceSha, sha);
-      assert.equal(prepared.ciRunId, '21');
+    await t.test(`selects the newest green commit for ${testEnv.GITHUB_EVENT_NAME}`, async () => {
+      const prepared = await prepare(testEnv);
+      assert.equal(prepared.sourceSha, green);
+      assert.equal(prepared.ciRunId, '24');
       assert.equal(prepared.skip, undefined);
-      await assert.rejects(readFile(watched), { code: 'ENOENT' });
     });
   }
   await t.test('in-progress release pages above the default output buffer are read', async () => {
     assert.match((await prepare({ ...dispatchEnv, OTHER_RELEASE: '1', LARGE_PAGES: '1' })).skip, /release is in progress/u);
   });
-  await t.test('plain dispatch skips a different coordinator and reports blocked CI', async () => {
+  await t.test('plain dispatch skips another coordinator and no-ops without an advancing green source', async () => {
     const overlap = await prepare({ ...dispatchEnv, OTHER_RELEASE: '1' });
     assert.match(overlap.skip, /release is in progress/u);
-    assert.equal((await prepare(dispatchEnv)).decision, 'blocked_ci');
+    for (const testEnv of [{ ...dispatchEnv, NO_GREEN: '1' }, { ...dispatchEnv, COMPLETED_SHA: older }]) {
+      const prepared = await prepare(testEnv);
+      assert.ok(prepared.skip);
+      assert.equal(prepared.decision, 'already_current');
+    }
   });
   await t.test('plain dispatch skips a promoted HEAD while exact selectors keep manual semantics', async () => {
-    for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', tag, sha);
+    for (const tag of ['cli-dev', 'stack-dev', 'server-dev', 'ui-web-dev']) git('tag', '-f', tag, sha);
     const currentEnv = { ...dispatchEnv, COMPLETED_SHA: sha, CI_STATUS: 'completed', OTHER_RELEASE: '' };
     assert.equal((await prepare(currentEnv)).decision, 'already_current');
     for (const inputs of [{ source_ref: sha, ci_run_id: '21' }, { ci_run_id: '21' }, { resume_run_id: '20' }]) {
@@ -329,6 +361,16 @@ test('publication waits for the issue snapshot even when no binary publication i
     sourceSha: 'a'.repeat(40), devHeadSha: 'a'.repeat(40) });
   assert.ok(dev.find(({ id }) => id === 'mobile:dev-ios').deps.includes('issues:snapshot'));
   assert.ok(!dev.find(({ id }) => id === 'cli:build-darwin-arm64').deps.includes('issues:snapshot'));
+});
+
+test('the Mac can build dev iOS while the issue snapshot runs, but submission waits', () => {
+  const sourceSha = 'a'.repeat(40);
+  const graph = planGraph({ environment: 'dev', sourceSha, devHeadSha: sourceSha,
+    deployTargets: ['ui'], uiExpoAction: 'native_submit', desktopMode: 'none' },
+  { host: { mode: 'local', platform: 'darwin' } });
+  assert.ok(graph.some(({ id }) => id === 'issues:snapshot'));
+  assert.deepEqual(graph.find(({ id }) => id === 'mobile:build-ios').deps, []);
+  assert.ok(graph.find(({ id }) => id === 'mobile:submit-ios').deps.includes('issues:snapshot'));
 });
 
 test('a failed issue snapshot or label update leaves publication and the production tail successful', async (t) => {
@@ -797,7 +839,7 @@ if (process.argv[2] === 'api') console.log(JSON.stringify(${JSON.stringify({
 })}));
 else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(${JSON.stringify({
   schemaVersion: 1, runId: '21', sourceSha: sha, failures: [], lanes: [
-    ...DEFAULT_RELEASE_CI_LANES.map((id) => ({
+    ...[...new Set([...DEFAULT_RELEASE_CI_LANES, ...hotfixCoreLanes])].map((id) => ({
       id, result: 'success',
       ...(id === 'ci_plan' && { outputs: Object.fromEntries(classifiers.map((key) => [`run_${key}`, 'false'])) }),
     })),
@@ -852,13 +894,24 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const output = job.steps.find(({ uses }) => uses === './.github/actions/cache-android-native-inputs').with.digest;
     assert.equal(evaluate(output ?? '${{ undefined }}', inputs, {}, {}, steps), digest);
   });
+  await t.test('hosted TestFlight admits the Mac-submitted IPA identity without an artifact run', async () => {
+    const storeBuild = { easBuildId: '', buildNumber: '79', appVersion: '1.2.3' };
+    const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find(({ id }) => id === 'mobile:testflight')], {
+      repository, environment: 'dev', profile: 'integrated', sourceSha: sha, controlSha: sha,
+      ciRunId: '21', operationId: 'rel_local_ipa_fixture', versions: { mobile: '1.2.3' },
+    }, (id) => id === 'mobile:submit-ios' ? { sourceSha: sha, storeBuild } : { sourceSha: sha, artifact: 'local.ipa' });
+    await admitPlacement(inputs);
+    const transfer = JSON.parse(await readFile(output, 'utf8'));
+    assert.deepEqual(transfer.upstream, {});
+    assert.deepEqual(transfer.localIosBuild, storeBuild);
+  });
   await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {
     const admitted = {
       repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha,
       ciRunId: '21', operationId: 'rel_docker_fixture', versions: { cli: '1.2.3', server: '1.2.4' },
       bumpPlan: { publish_cli_binaries: true, publish_docker_dev_box: true },
     };
-    const node = planGraph(admitted).find(({ id }) => id === 'docker:publish');
+    const node = planGraph(admitted).find(({ id }) => id === 'docker:publish-dev-box');
     const inputs = projectHostedReleaseNodeInputs([node], admitted, () => undefined);
     await admitPlacement(inputs);
     const transfer = JSON.parse(await readFile(output, 'utf8'));
@@ -1178,6 +1231,7 @@ else if (process.argv[2] === 'run' && process.argv[3] === 'download') writeFileS
     { id: 'ci_plan', result: 'success', outputs: Object.fromEntries(classifiers.map((id) => [`run_${id}`, 'false'])) },
     { id: 'trusted_ref_guard', result: 'success' },
     { id: 'release-contracts', result: 'success', outputs: { source_suite: 'release-contracts', source_sha: sourceSha, source_profile: 'stable', source_policy: 'production', ...contracts } },
+    ...hotfixCoreLanes.map(id => ({ id, result: 'success' })),
     ...extraLanes,
   ],
 })}));

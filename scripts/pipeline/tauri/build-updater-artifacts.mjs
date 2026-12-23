@@ -566,6 +566,8 @@ function main() {
 
   const baseTauriEnv = applyExpoWebModalEnv({
     CI: 'true',
+    // The release relayout owns the DMG appearance. Override any inherited Finder opt-in.
+    ...(process.platform === 'darwin' ? { TAURI_BUNDLER_DMG_IGNORE_CI: 'false' } : {}),
     APP_ENV: environment,
     // Preparation runs outside Tauri's hook, so forward the same target to hsetup.
     ...(tauriTarget ? { TAURI_ENV_TARGET_TRIPLE: tauriTarget } : {}),

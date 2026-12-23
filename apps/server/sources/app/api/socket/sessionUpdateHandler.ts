@@ -42,6 +42,7 @@ import {
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
     SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+    isPendingForegroundState,
     isRecoveredHistoryTranscriptObservationProvenance,
     isSessionAgentTransitionDividerLocalId,
     SessionTranscriptObservationV1Schema,
@@ -1027,11 +1028,7 @@ export function sessionUpdateHandler(
                     respond({ ok: false, error: "invalid-params" });
                     return;
                 }
-                if (
-                    foregroundState !== "ready"
-                    && foregroundState !== "active_steerable"
-                    && foregroundState !== "active_unsteerable"
-                ) {
+                if (!isPendingForegroundState(foregroundState)) {
                     respond({ ok: false, error: 'invalid-params' });
                     return;
                 }

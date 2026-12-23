@@ -655,6 +655,8 @@ export const de: TranslationStructure = {
         codeNotFound: 'Wir konnten diesen Code noch nicht finden. Wenn du den Kauf gerade abgeschlossen hast, versuch es in einer Minute noch einmal.',
         codeConflict: 'Dieses Konto hat bereits einen anderen Unterstützer-Code.',
         thanksTitle: 'Danke.',
+        thanksAgainTitle: 'Danke, noch einmal.',
+        thanksNumberPending: 'Deine Nummer erscheint auf deinem Pass, sobald der Store deinen Kauf bestätigt hat.',
         thanksNumberLine: ({ number }: { number: string }) => `Unterstützer Nr. ${number}`,
         thanksBody: ({ number }: { number: string }) => `Du bist Unterstützer Nr. ${number}. Das Paket gehört dir.`,
         contributorHeadline: 'Happier-Mitwirkender',
@@ -2214,6 +2216,7 @@ export const de: TranslationStructure = {
         systemTaskCurrentStepLabel: 'Aktueller Schritt',
         systemTaskLatestUpdateLabel: 'Letztes Update',
         systemTaskBridgeUnavailable: 'Systemaufgaben sind in diesem Build noch nicht verfügbar.',
+        desktopSetupHelperMissing: "Happier Desktop findet das mitgelieferte Setup-Programm (hsetup) nicht. Öffne die installierte App. Besteht das Problem weiterhin, führe das offizielle Installationsprogramm erneut aus.",
         systemTaskStartFailed: 'Die Systemaufgabe konnte nicht gestartet werden.',
         appearance: 'Erscheinungsbild',
         appearanceSubtitle: 'Das Aussehen der App anpassen',
@@ -2601,8 +2604,8 @@ export const de: TranslationStructure = {
                     `settings.json: ${settings} • aufgelöst: ${resolved}`,
             },
             accountMismatch: {
-                title: 'Konto-Abweichung (UI vs. Daemon)',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+                title: "App und CLI verwenden unterschiedliche Konten",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `App: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: 'Stell sicher, dass UI und CLI mit demselben Konto auf demselben Server angemeldet sind.',
                     cliReauth: 'In der CLI: abmelden und die Auth für den richtigen Server erneut ausführen.',
@@ -6109,7 +6112,6 @@ export const de: TranslationStructure = {
                 viewLess: 'Weniger anzeigen',
                 steerNow: 'Jetzt steuern',
                 sendNow: 'Jetzt senden',
-                sendToAgentNow: 'Jetzt an den Agent senden',
                 sendNowInterrupt: 'Jetzt senden (unterbrechen)',
                 interruptAndRunNow: 'Unterbrechen und jetzt ausführen',
                 continueWaiting: 'Weiter warten',
@@ -6146,9 +6148,7 @@ export const de: TranslationStructure = {
             sendConfirm: {
                 title: 'Jetzt senden?',
                 interruptTitle: 'Jetzt senden (unterbrechen)?',
-                backgroundTitle: 'Jetzt an den Agent senden?',
                 body: 'Damit wird der aktuelle Turn gestoppt und diese Nachricht sofort gesendet.',
-                backgroundBody: 'Der Agent erhält sie jetzt. Die Hintergrundarbeit läuft weiter.',
                 resumeBody: 'Damit wird die Session fortgesetzt und diese Nachricht sofort gesendet.',
             },
             discarded: {
@@ -7407,6 +7407,7 @@ export const de: TranslationStructure = {
                 question: 'Claude zeigt einen Dialog. Öffne das Terminal, um ihn anzusehen und zu entscheiden, wie es weitergeht.',
                 openTerminal: 'Claude-Terminal öffnen',
                 description: 'Sieh dir den Dialog in Claudes Terminal an und beantworte ihn.',
+                closedInTerminal: 'In Claudes Terminal geschlossen',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} Fragen`,
             other: 'Andere',
@@ -10867,6 +10868,13 @@ settingsSession: {
         codeCopied: 'Code kopiert',
         copyFailed: 'Kopieren fehlgeschlagen',
         mermaidRenderFailed: 'Das Mermaid-Diagramm ließ sich nicht darstellen',
+        mermaidViewer: {
+            title: "Mermaid-Diagramm",
+            open: "Diagramm vergrößern",
+            fit: "Diagramm an Bildschirm anpassen",
+            zoomIn: "Hineinzoomen",
+            zoomOut: "Herauszoomen",
+        },
         table: {
             open: 'Tabelle öffnen',
             copyCsv: 'Als CSV kopieren',

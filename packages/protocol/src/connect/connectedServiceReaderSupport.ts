@@ -1,4 +1,7 @@
+import { z } from 'zod';
+
 import type { AccountProfile } from '../account/profile.js';
+import { lazySchema } from '../lazySchema.js';
 import type { SessionRuntimeIssueV1 } from '../sessions/control/runtimeIssueV1.js';
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from './connectedServiceBindings.js';
 
@@ -9,6 +12,11 @@ export const RELEASED_CONNECTED_SERVICE_IDS: readonly ConnectedServiceId[] = [
   'openai-codex', 'openai', 'anthropic', 'claude-subscription', 'gemini', 'github',
 ];
 
+export const AdvertisedConnectedServiceIdsSchema = lazySchema(() => z.array(z.string())
+  .transform(ids => [...new Set(ids)].filter(
+    (id): id is ConnectedServiceId => ConnectedServiceIdSchema.safeParse(id).success,
+  )));
+
 // UI/server v0.2.16 and CLI v0.2.15 (22ac8263) use this closed six-service enum;
 // the retained UI/server v0.2.15 reader fixtures have equivalent constraints.
 // Remove outward degradation when those readers retire; never rewrite stored identity.
@@ -17,8 +25,10 @@ export function readConnectedServiceReaderSupport(raw: unknown): readonly Connec
   if (typeof raw === 'string') {
     try { decoded = JSON.parse(raw); } catch { return RELEASED_CONNECTED_SERVICE_IDS; }
   }
-  if (!Array.isArray(decoded) || !decoded.every(value => typeof value === 'string')) return RELEASED_CONNECTED_SERVICE_IDS;
-  return ConnectedServiceIdSchema.options.filter(serviceId => RELEASED_CONNECTED_SERVICE_IDS.includes(serviceId) || decoded.includes(serviceId));
+  const advertised = AdvertisedConnectedServiceIdsSchema.safeParse(decoded);
+  if (!advertised.success) return RELEASED_CONNECTED_SERVICE_IDS;
+  return ConnectedServiceIdSchema.options.filter(serviceId =>
+    RELEASED_CONNECTED_SERVICE_IDS.includes(serviceId) || advertised.data.includes(serviceId));
 }
 
 type ServiceProfileProjection = Partial<Pick<AccountProfile, 'connectedServicesV2' | 'connectedServiceCredentialRevisionsV1'>>;
@@ -48,11 +58,10 @@ export function supportsConnectedServiceOperation(payload: unknown, serviceId: C
   if (!capabilities || typeof capabilities !== 'object' || !('connectedServices' in capabilities)) return false;
   const connectedServices = capabilities.connectedServices;
   if (!connectedServices || typeof connectedServices !== 'object' || !('supportedServiceIds' in connectedServices)) return false;
-  const supportedServiceIds = connectedServices.supportedServiceIds;
   // Feature payloads use a typed array. JSON text is accepted only at the
   // HTTP query transport boundary, never as a server admission declaration.
-  if (!Array.isArray(supportedServiceIds) || !supportedServiceIds.every(value => typeof value === 'string')) return false;
-  return readConnectedServiceReaderSupport(supportedServiceIds).includes(serviceId);
+  const advertised = AdvertisedConnectedServiceIdsSchema.safeParse(connectedServices.supportedServiceIds);
+  return advertised.success && advertised.data.includes(serviceId);
 }
 
 export function withConnectedServiceReaderSupport(url: string): string {

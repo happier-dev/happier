@@ -136,6 +136,28 @@ describe('claudeRemote', () => {
     }
   });
 
+  it('surfaces a failed legacy result before releasing the prompt', async () => {
+    mockQuery.mockReturnValue(messageStream({
+      type: 'result', subtype: 'success', is_error: true, result: 'Tool call retry failed',
+    }));
+    const observed: string[] = [];
+    const onReady = vi.fn();
+    const { claudeRemote } = await import('./claudeRemote');
+    let sent = false;
+    await expect(claudeRemote(createBaseOptions({
+      nextMessage: async () => {
+        if (sent) return null;
+        sent = true;
+        return { message: 'Use a tool', mode: defaultMode() };
+      },
+      onThinkingChange: (thinking) => { if (!thinking) observed.push('idle'); },
+      onProviderTurnFailed: (error: Error) => { observed.push(error.message); },
+      onReady,
+    }))).rejects.toThrow('Tool call retry failed');
+    expect(observed).toEqual(['error_during_execution: Tool call retry failed', 'idle']);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
 
   it('does not refresh turn silence from replay, foreign sessions or sidechain SDK traffic', async () => {
     vi.useFakeTimers();

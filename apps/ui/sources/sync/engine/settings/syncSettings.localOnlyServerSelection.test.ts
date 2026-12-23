@@ -4,6 +4,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { savePendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 
@@ -70,7 +71,6 @@ const mocks = vi.hoisted(() => {
     return {
         serverFetch: vi.fn(),
         loadPendingSettings: vi.fn(() => ({})),
-        loadPendingAccountSettings: vi.fn(() => ({})),
         loadAccountSettings: vi.fn(() => ({ settings: createBaseMockSettings(), version: 1 })),
         callSequence,
         tracking: {
@@ -197,7 +197,6 @@ vi.mock('@/sync/domains/state/persistence', async (importOriginal) => ({
 
 vi.mock('@/sync/domains/state/accountSettingsPersistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/state/accountSettingsPersistence')>(),
-    loadPendingAccountSettings: mocks.loadPendingAccountSettings,
     loadAccountSettings: mocks.loadAccountSettings,
 }));
 
@@ -235,8 +234,6 @@ describe('syncSettings local-only server-selection settings', () => {
         mocks.serverFetch.mockReset();
         mocks.loadPendingSettings.mockReset();
         mocks.loadPendingSettings.mockReturnValue({});
-        mocks.loadPendingAccountSettings.mockReset();
-        mocks.loadPendingAccountSettings.mockReturnValue({});
         mocks.loadAccountSettings.mockReset();
         mocks.loadAccountSettings.mockReturnValue({ settings: createBaseMockSettings(), version: 1 });
         mocks.callSequence.length = 0;
@@ -439,9 +436,6 @@ describe('syncSettings local-only server-selection settings', () => {
     it('reloads pending settings for the captured scope before applying fetched settings', async () => {
         const settingsScope = { serverId: 'server-b', accountId: 'account-b' };
         mocks.storageState.settingsScope = settingsScope;
-        mocks.loadPendingAccountSettings.mockReturnValueOnce({
-            sessionReplayEnabled: true,
-        } as any);
 
         mocks.storageState.settings = {
             analyticsOptOut: false,
@@ -456,22 +450,26 @@ describe('syncSettings local-only server-selection settings', () => {
                     headers: { 'Content-Type': 'application/json' },
                 }),
             )
-            .mockResolvedValueOnce(
-                new Response(JSON.stringify({ content: null, version: 4 }), {
+            .mockImplementationOnce(async () => {
+                savePendingAccountSettings(settingsScope, { sessionReplayEnabled: true });
+                return new Response(JSON.stringify({ content: null, version: 4 }), {
                     status: 200,
                     headers: { 'Content-Type': 'application/json' },
-                }),
-            );
+                });
+            });
 
-        await syncSettings({
-            credentials,
-            encryption: encryptionStub,
-            settingsScope,
-            pendingSettings: {},
-            clearPendingSettings: () => {},
-        });
+        try {
+            await syncSettings({
+                credentials,
+                encryption: encryptionStub,
+                settingsScope,
+                pendingSettings: {},
+                clearPendingSettings: () => {},
+            });
+        } finally {
+            savePendingAccountSettings(settingsScope, {});
+        }
 
-        expect(mocks.loadPendingAccountSettings).toHaveBeenCalledWith(settingsScope);
         expect(mocks.storageState.applySettingsForScope).toHaveBeenCalledWith(
             settingsScope,
             expect.objectContaining({

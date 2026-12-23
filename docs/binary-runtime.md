@@ -6,9 +6,12 @@ Happier ships binary installers. First-party runtime paths must work on machines
 
 In current development source, `scripts/pipeline/release/bun-standalone.entitlements.plist`
 owns the macOS hardened-runtime permissions for shipped Bun executables. Standalone
-signing consumes it directly. Tauri's base configuration references this file
-directly, so stable, preview and dev desktop bundles give the same JIT permission
-to the bundled Bun-compiled `hsetup`.
+signing consumes it directly. Desktop sidecar preparation derives
+`apps/ui/src-tauri/Entitlements.plist` from this policy and adds audio input for
+Voice. Tauri signs the desktop app and bundled `hsetup` with that file. The
+committed copy also serves bundle-only finalization. The desktop's `Info.plist`
+declares the microphone and speech-recognition usage descriptions for macOS
+privacy prompts.
 Signature validity and notarization alone do not prove startup: release validation
 must inspect the bundled helper's JIT entitlement and execute `hsetup --help` on
 the native target without disabling JIT.

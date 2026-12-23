@@ -1,6 +1,6 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canBuildBeforeSourceValidation, canRunReleaseNodeInPlace, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, canRunReleaseNodeInPlace, isPublicDockerNode, npmCandidateNodes, npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
 import { RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
 import { SOURCE_CI_ADMISSION_SURFACE, summarizeReleaseStatus } from './summarize-release-status.mjs';
 
@@ -12,12 +12,13 @@ export async function runRelease({
   env = process.env, dryRun = false, resume, admittedNodeIds, requestedNodeIds, inspectCandidate,
 }) {
   const request = await admit();
-  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds ?? admittedNodeIds, requestedNodeIds });
+  const host = { mode, platform, env };
+  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds ?? admittedNodeIds, requestedNodeIds, host });
   const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
   const completed = new Map(Object.entries(resume?.completed ?? {}));
   const verifySource = request.verifySource;
   const localNodeIds = new Set([...pending.values()]
-    .filter((node) => canRunReleaseNodeInPlace(node, { mode, platform, env })).map(({ id }) => id));
+    .filter((node) => canRunReleaseNodeInPlace(node, host)).map(({ id }) => id));
   const hasHostedBuild = verifySource && [...pending.values()].some((node) =>
     canBuildBeforeSourceValidation(node) && !completed.has(node.id) && !localNodeIds.has(node.id));
   let admitted = nodes.length ? await prepare(request, nodes, { hasHostedBuild }) : request;
@@ -77,14 +78,14 @@ export async function runRelease({
   if (recordStatus) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
   const npm = nodes.find(({ id }) => id === 'npm:publish');
-  const dockerProducts = byId.get('docker:publish')?.products;
   const risks = admitted.verificationRisks ?? admitted.risks;
   const verificationRisks = Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map((id) => [id, Boolean(risks?.[id])]));
   const observe = (id, result, identity = {}) => {
     const version = releaseNodeVersion(admitted, id);
+    const node = byId.get(id);
     observations.set(id, { id, result, identity: {
       ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }),
-      ...(id === 'docker:publish' && dockerProducts && { products: dockerProducts }),
+      ...(node && isPublicDockerNode(node) && node.products && { products: node.products }),
       ...identity,
     } });
   };

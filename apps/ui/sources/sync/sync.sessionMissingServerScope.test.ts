@@ -1,5 +1,6 @@
 import { createServerFetchWithReachabilityProbe, getServerFetchUrl, matchServerFetchUrl } from '@/dev/testkit/mocks/serverFetch';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { subscribeActivityLocalNotifications, type ActivityLocalNotificationEvent } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 
 vi.mock('react-native', async () => {
@@ -30,7 +31,6 @@ const resolvePreferredServerIdForSessionIdMock = vi.hoisted(() => vi.fn());
 const sessionRpcWithPreferredSessionScopeMock = vi.hoisted(() => vi.fn());
 const emitSessionMetadataUpdateWithServerScopeMock = vi.hoisted(() => vi.fn());
 const createEphemeralMetadataSocketMock = vi.hoisted(() => vi.fn());
-const notifyActivityReadyMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/sync/ops/machineDirectSessions', () => ({
     machineDirectSessionTranscriptPage: machineDirectSessionTranscriptPageMock,
@@ -71,9 +71,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateW
 }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient', () => ({
     createEphemeralServerSocketClient: createEphemeralMetadataSocketMock,
-}));
-vi.mock('@/activity/notifications/runtime/activityLocalNotificationBus', () => ({
-    notifyActivityReady: (...args: unknown[]) => notifyActivityReadyMock(...args),
 }));
 
 import { storage } from './domains/state/storage';
@@ -176,6 +173,10 @@ function buildTokenWithSub(sub: string): string {
     return `hdr.${payload}.sig`;
 }
 
+function restoreSettingsScope(sync: typeof import('./sync').sync, token: string): Promise<void> {
+    return sync.restore({ token, secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url') }, Encryption.createWithoutKeyMaterial());
+}
+
 describe('sync.fetchMessages server-scoped known-session checks', () => {
     beforeEach(() => {
         resetServerFeaturesClientForTests();
@@ -189,7 +190,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         resolvePreferredServerIdForSessionIdMock.mockReset();
         sessionRpcWithPreferredSessionScopeMock.mockReset();
         emitSessionMetadataUpdateWithServerScopeMock.mockReset();
-        notifyActivityReadyMock.mockReset();
         resolvePreferredServerIdForSessionIdMock.mockReturnValue(undefined);
     });
 
@@ -2609,12 +2609,20 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const sessionId = 'direct_session_push_ready_notification';
         storage.getState().applySessions([createDirectSession(sessionId)]);
 
+        const notifications: ActivityLocalNotificationEvent[] = [];
+        onTestFinished(subscribeActivityLocalNotifications((event) => {
+            if (event.sessionId === sessionId) notifications.push(event);
+        }));
         const { sync } = await import('./sync');
-        (sync as any).encryption = {
-            getSessionEncryption: () => null,
+        const syncAccess = sync as unknown as {
+            credentials: { token: string } | null;
+            handleEphemeralUpdate: (update: unknown) => void;
         };
+        const previousCredentials = syncAccess.credentials;
+        syncAccess.credentials = { token: 'direct-notification-test' };
+        onTestFinished(() => { syncAccess.credentials = previousCredentials; });
 
-        (sync as any).handleEphemeralUpdate({
+        syncAccess.handleEphemeralUpdate({
             type: 'direct-session-transcript-delta',
             sessionId,
             items: [
@@ -2635,21 +2643,29 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             nextCursor: 'ready-tail-cursor-1',
             truncated: false,
         });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        expect(notifyActivityReadyMock).toHaveBeenCalledWith(sessionId, expect.any(Array), null);
+        await vi.waitFor(() => expect(notifications).toEqual([
+            expect.objectContaining({ kind: 'ready', sessionId }),
+        ]));
     });
 
-    it('emits activity notifications for pushed direct-session agent replies without requiring a ready event', async () => {
+    it('renders pushed direct-session agent text without treating it as Ready in a browser', async () => {
         const sessionId = 'direct_session_push_agent_reply_notification';
         storage.getState().applySessions([createDirectSession(sessionId)]);
 
+        const notifications: ActivityLocalNotificationEvent[] = [];
+        onTestFinished(subscribeActivityLocalNotifications((event) => {
+            if (event.sessionId === sessionId) notifications.push(event);
+        }));
         const { sync } = await import('./sync');
-        (sync as any).encryption = {
-            getSessionEncryption: () => null,
+        const syncAccess = sync as unknown as {
+            credentials: { token: string } | null;
+            handleEphemeralUpdate: (update: unknown) => void;
         };
+        const previousCredentials = syncAccess.credentials;
+        syncAccess.credentials = { token: 'direct-notification-test' };
+        onTestFinished(() => { syncAccess.credentials = previousCredentials; });
 
-        (sync as any).handleEphemeralUpdate({
+        syncAccess.handleEphemeralUpdate({
             type: 'direct-session-transcript-delta',
             sessionId,
             items: [
@@ -2672,14 +2688,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             nextCursor: 'agent-reply-tail-cursor-1',
             truncated: false,
         });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        expect(notifyActivityReadyMock).toHaveBeenCalledWith(sessionId, [
-            expect.objectContaining({
+        await vi.waitFor(() => {
+            const messages = storage.getState().sessionMessages[sessionId]?.messagesById ?? {};
+            expect(Object.values(messages)).toContainEqual(expect.objectContaining({
                 kind: 'agent-text',
                 text: 'followed direct reply',
-            }),
-        ]);
+            }));
+        });
+        expect(notifications).toEqual([]);
     });
 
     it.each([
@@ -2792,12 +2808,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         savePendingAccountSettings(scope!, { viewInline: false });
 
         const { sync } = await import('./sync');
-        const credentials = {
-            token: buildTokenWithSub('account-settings-user'),
-            secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-        };
-
-        (sync as any).activateAccountSettingsScopeForCredentials(credentials);
+        onTestFinished(() => sync.disconnectServer());
+        await restoreSettingsScope(sync, buildTokenWithSub('account-settings-user'));
 
         expect(storage.getState().settingsScope).toEqual(scope);
         expect(storage.getState().settingsVersion).toBe(7);
@@ -2811,11 +2823,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         setActiveServerId(server.id, { scope: 'device' });
 
         const { sync } = await import('./sync');
-
-        (sync as any).activateAccountSettingsScopeForCredentials({
-            token: buildTokenWithSub('account-a'),
-            secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-        });
+        onTestFinished(() => sync.disconnectServer());
+        await restoreSettingsScope(sync, buildTokenWithSub('account-a'));
         storage.getState().upsertAccountPet({
             accountPetId: 'pet-a',
             packageFormat: 'codex-compatible-atlas-v1',
@@ -2839,10 +2848,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         });
         expect(Object.keys(storage.getState().accountPetsById)).toEqual(['pet-a']);
 
-        (sync as any).activateAccountSettingsScopeForCredentials({
-            token: buildTokenWithSub('account-b'),
-            secret: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
-        });
+        await restoreSettingsScope(sync, buildTokenWithSub('account-b'));
 
         expect(storage.getState().accountPetsById).toEqual({});
     });
@@ -2860,16 +2866,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         try {
             const { sync } = await import('./sync');
-            (sync as any).activateAccountSettingsScopeForCredentials({
-                token: buildTokenWithSub('account-settings-user'),
-                secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-            });
+            onTestFinished(() => sync.disconnectServer());
+            await restoreSettingsScope(sync, buildTokenWithSub('account-settings-user'));
 
             process.env.EXPO_PUBLIC_HAPPIER_DEBUG_SETTINGS_SYNC = '1';
-            expect((sync as any).activateAccountSettingsScopeForCredentials({
-                token: 'not-a-token',
-                secret: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
-            })).toBeNull();
+            await expect(restoreSettingsScope(sync, 'not-a-token')).rejects.toThrow('Invalid auth token');
 
             expect(storage.getState().settingsScope).toBeNull();
             expect(storage.getState().settingsVersion).toBeNull();
@@ -2904,10 +2905,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         try {
             const { sync } = await import('./sync');
-            (sync as any).activateAccountSettingsScopeForCredentials({
-                token: buildTokenWithSub('account-settings-user'),
-                secret: encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
-            });
+            onTestFinished(() => sync.disconnectServer());
+            await restoreSettingsScope(sync, buildTokenWithSub('account-settings-user'));
             storage.getState().upsertAccountPet({
                 accountPetId: 'pet-a',
                 packageFormat: 'codex-compatible-atlas-v1',
@@ -2934,11 +2933,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             await expect(sync.create({
                 token: buildTokenWithSub(''),
                 secret: encodeBase64(new Uint8Array(32).fill(4), 'base64url'),
-            }, {
-                anonID: 'anon-empty-sub',
-                initializeSessions: async () => undefined,
-                getContentPrivateKey: () => new Uint8Array(32).fill(5),
-            } as any)).rejects.toThrow('Invalid auth token');
+            }, Encryption.createWithoutKeyMaterial())).rejects.toThrow('Invalid auth token');
 
             expect(storage.getState().settingsScope).toBeNull();
             expect(storage.getState().settingsVersion).toBeNull();

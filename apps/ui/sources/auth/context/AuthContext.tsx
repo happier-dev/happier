@@ -1,8 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { syncLogout, syncSwitchServer } from '@/sync/sync';
-import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
-import { clearPersistence, loadLocalSettings, saveLocalSettings } from '@/sync/domains/state/persistence';
+import { clearPersistence, loadLocalSettings } from '@/sync/domains/state/persistence';
 import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
 import { trackLogout } from '@/track';
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -60,7 +59,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         // screen reads it via useLocalSetting('hasCompletedAuthOnce') to swap to
         // the warmer "Good to have you back" copy on subsequent visits.
         if (!loadLocalSettings().hasCompletedAuthOnce) {
-            applyLocalSettings({ hasCompletedAuthOnce: true });
+            await applyLocalSettings({ hasCompletedAuthOnce: true });
         }
         setCredentials(newCredentials);
         setIsAuthenticated(true);
@@ -79,17 +78,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     const logout = React.useCallback(async () => {
         trackLogout();
         storage.setState({ sessionArchiveOperations: {} });
-        // Preserve onboarding and confirmation acknowledgements that belong to the device.
-        const { brandHeroSeenAt, hasCompletedAuthOnce, primaryModifierConfirmationBypassAcknowledged } = loadLocalSettings();
-        await clearPersistence();
-        if (brandHeroSeenAt != null || hasCompletedAuthOnce || primaryModifierConfirmationBypassAcknowledged) {
-            saveLocalSettings({
-                ...localSettingsDefaults,
-                brandHeroSeenAt,
-                hasCompletedAuthOnce,
-                primaryModifierConfirmationBypassAcknowledged,
-            });
-        }
+        await clearPersistence({ retainDevicePreferences: true });
         await TokenStorage.removeCredentials();
         // Stopped first: a refresh landing after the retirement would write the old Account's rows back.
         stopConcurrentSessionCacheSync();

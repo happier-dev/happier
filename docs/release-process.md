@@ -35,9 +35,9 @@ are uploaded under the hosted run ID.
 ## Release-only source checks
 
 The coordinator verifies the exact source's canonical `tests.yml` push run and
-lane summary before signing or publication. When nightly finds pending push CI
-for dev HEAD, it binds that commit and run and starts eligible unsigned builds
-while CI finishes. Ordinary dev push CI can reuse unaffected lanes from the
+lane summary before signing or publication. Nightly selects the newest commit
+in dev history with completed, successful push CI. It skips if that commit
+cannot advance the rolling release. Ordinary dev push CI can reuse unaffected lanes from the
 nearest first-parent dev ancestor whose canonical run executed those lanes successfully.
 `ci-lane-summary` records the baseline SHA and run ID and distinguishes executed
 lanes from direct inheritance. Dev release admission verifies the ancestor's
@@ -66,8 +66,9 @@ restore those caches before running their own installs or builds.
 Preview, production and hotfix admission require fresh ordinary lane evidence.
 Release notes and version materialization runs full ordinary CI unless the
 existing metadata-child check proves a fully tested base and the child passes
-versioned build smoke. Hotfix CI still selects against the stable tag and runs
-its required release contracts.
+versioned build smoke. Hotfix CI selects against the stable tag and always runs
+typecheck, fast Core E2E, UI E2E smoke, and Release Contracts. Hotfix admission
+requires all four to succeed on the candidate SHA.
 
 Source-suite reuse requires a successful attestation for the exact SHA, profile
 and embedded policy. When required evidence is missing, the Mac and GitHub
@@ -98,11 +99,12 @@ identifies affected products and validates the UI and store scope. If it reports
 `HOTFIX_SCOPE_CHANGED`, prepare the revised scope and obtain approval for it.
 The hotfix promotes the approved source to `main` and leaves `dev` alone.
 
-A hotfix branched from a stable tag runs that tag's `tests.yml`. Until the
-first stable release cut after `ab97c017900`, bring over the dev hotfix
-`run_release_contracts` predicate (the workflow hunk in `978e372c39b`) and its
-matching contract-test change (`dc0a12962c4`) from
-`hotfix/rel-dryrun-cli-1215` before pushing the hotfix.
+A hotfix branched from a stable tag starts with that tag's `tests.yml` and
+classifier. Until the first stable release cut after `ab97c017900`, bring over
+the `run_release_contracts` workflow hunk in `978e372c39b` and its matching
+contract-test change in `dc0a12962c4` from `hotfix/rel-dryrun-cli-1215`.
+If the stable tag predates the hotfix CI minimum, also bring over the matching
+source-CI changes from `dev` before pushing the prepared candidate.
 
 On GitHub, a separate read-only hotfix analysis job compares the candidate
 and native baselines before the coordinator starts the graph. That job has no
@@ -503,10 +505,12 @@ unrelated labels and never comments or closes issues.
 
 ### Release scheduling and dependency caches
 
-The dev iOS build and submit run in a separate release graph through the
-hosted iOS and shared Linux placements. The coordinator records the child run
-URL and releases the dev channel without waiting for iOS. The TestFlight
-follow-up uses the original IPA build number and app version.
+The hosted dev coordinator delegates iOS build and submit to a child release
+and records its run URL. The Mac coordinator builds iOS and submits the IPA
+in the parent operation when submission is selected. The build can start while
+the issue snapshot runs. Submission waits for the snapshot attempt. Other dev products can
+complete while iOS is running. On both hosts, TestFlight runs independently
+using the original IPA build number and app version.
 
 Dev desktop delivery is optional. Its graph surfaces show failures and identify
 the affected runs. The coordinator waits for desktop phases that started, and
@@ -559,13 +563,17 @@ run:
 node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
 ```
 
-To build the Android APK on the release Mac, export `JAVA_HOME` for JDK 17
-and `ANDROID_HOME` or `ANDROID_SDK_ROOT` for the installed Android SDK and NDK
-in the release process environment. The build uses the release Keychain
-bundle's `EXPO_TOKEN`, the existing EAS signing credentials, and the operator's
-`gh` login for fingerprint reads. If either
-toolchain setting is missing, the runner dispatches the APK build to GitHub.
-An APK build already dispatched before a resume stays on its original runner.
+Selected dev iOS builds use the release Mac's Xcode, Fastlane and
+CocoaPods. The build uses the release Keychain bundle's `EXPO_TOKEN` and
+the existing EAS signing credentials. iOS submission also uses the bundle's
+App Store Connect API key. TestFlight stays on GitHub with
+the submitted build identity.
+
+To build Android APKs on the release Mac, export `JAVA_HOME` for JDK 17
+and `ANDROID_HOME` or `ANDROID_SDK_ROOT` for the installed Android SDK and NDK.
+The runner dispatches APK builds to GitHub when either toolchain setting
+is missing. A build already dispatched before a resume stays on its original
+runner.
 
 Local production and hotfix execution takes a hmaint-approved intent.
 A release started on the Mac can publish Docker images and the
@@ -586,7 +594,9 @@ When the release needs source binary smoke and exact CI did not run it, one
 shared source-validation run starts alongside candidate builds. CLI and server
 promotion still require both source smoke and verification of their own signed
 candidate. Other candidate suites keep their product-specific requirements.
-Hotfix releases require exact-SHA CI.
+Hotfix releases require exact-SHA CI. The hotfix push workflow compares the
+pushed commit with the latest stable release and runs the affected lanes plus
+the four required hotfix checks above.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable
@@ -890,8 +900,10 @@ build number and app version. An EAS submission ID identifies a submission.
 
 A successful dispatch proves only that reconciliation was requested, not that
 Apple processed or distributed the build. Attachment errors remain failures in
-the follow-up run: a relationship 404 is reconciled against the current build
-and app groups, and an absent group is not silently treated as success. Recover
+the follow-up run. Distribution requires Apple to report the build as `VALID`.
+After a relationship 404, reconciliation checks the exact build and group again.
+If Apple still reports processing or the relationship remains unavailable, it
+uses the remaining configured processing time. A missing group fails immediately. Recover
 an uploaded local IPA with its build number and app version; an EAS submission
 id is not an EAS build id.
 

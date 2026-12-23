@@ -3,6 +3,8 @@ import type { TranslationKeyNoParams } from '@/text';
 import {
     isPendingDeliveryProviderEffectPossibleV1,
     parsePendingDeliveryStatusV1,
+    resolvePendingPriorityInvocation,
+    type PendingForegroundState,
 } from '@happier-dev/protocol';
 
 export type PendingMessageVisualStateKind =
@@ -46,7 +48,7 @@ export type PendingMessageSessionRuntimeInput = Readonly<{
     isWorking: boolean;
     runtimeReachable?: boolean;
     runtimeActivityState?: 'idle' | 'active' | 'unknown';
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
     turnStartedAtMs?: number;
 }>;
@@ -291,9 +293,11 @@ export function getPendingMessageVisualState(
     const requestedAction = message.requestedAction?.kind ?? 'enqueue';
     const foregroundState = sessionRuntime?.foregroundState
         ?? (sessionRuntime?.isWorking === true ? 'active_unsteerable' : 'ready');
-    const isExactAction = requestedAction === 'send_now'
-        || requestedAction === 'steer_now'
-        || (requestedAction === 'steer_if_active' && foregroundState === 'active_steerable');
+    const waitsForRuntimeIdle = sessionRuntime?.deliveryTiming === 'after_runtime_idle'
+        && sessionRuntime.runtimeActivityState !== 'idle';
+    const isExactAction = resolvePendingPriorityInvocation(
+        requestedAction, foregroundState, waitsForRuntimeIdle && sessionRuntime?.runtimeActivityState === 'active',
+    ) !== null;
     // One provider-custody claim is serialized at a time. Exact selection bypasses queued FIFO
     // neighbors, but never races a row whose provider effect may already be in flight.
     if (options?.hasProviderDeliveryInFlight === true) {
@@ -305,22 +309,15 @@ export function getPendingMessageVisualState(
     if (options?.hasEarlierPendingPredecessor === true && !isExactAction) {
         return queuedWait('waiting_for_predecessor');
     }
-    const ordinaryActionWaitsForForeground = requestedAction === 'enqueue'
-        || (requestedAction === 'steer_if_active' && foregroundState !== 'active_steerable');
-    const waitsForForeground = ordinaryActionWaitsForForeground && foregroundState !== 'ready';
-    if (waitsForForeground) {
+    if (!isExactAction && foregroundState !== 'ready') {
         return queuedWait(requestedAction === 'steer_if_active' && foregroundState === 'active_unsteerable'
             ? 'steer_unavailable_waiting_for_turn'
             : 'waiting_for_foreground_turn');
     }
-    if (ordinaryActionWaitsForForeground && sessionRuntime?.deliveryTiming === 'after_runtime_idle') {
-        const runtimeActivityState = sessionRuntime.runtimeActivityState ?? 'unknown';
-        if (runtimeActivityState === 'active') {
-            return queuedWait('waiting_for_runtime_activity');
-        }
-        if (runtimeActivityState === 'unknown') {
-            return queuedWait('runtime_activity_unknown');
-        }
+    if (!isExactAction && waitsForRuntimeIdle) {
+        return queuedWait(sessionRuntime?.runtimeActivityState === 'active'
+            ? 'waiting_for_runtime_activity'
+            : 'runtime_activity_unknown');
     }
 
     return {

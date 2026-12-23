@@ -66,6 +66,37 @@ describe('SupporterThanks', () => {
         expect(onDone).toHaveBeenCalledTimes(1);
     });
 
+    it('offers no ring switch and says the number is coming while the purchase has no number yet', async () => {
+        const { SupporterThanks } = await import('./SupporterThanks');
+        const screen = await renderScreen(
+            <SupporterThanks identity={null} ring={false} onRingChange={vi.fn()} error={null} onDone={vi.fn()} />,
+        );
+
+        expect(screen.root.findAll((node) => node.props.testID === 'supporter-thanks-ring')).toHaveLength(0);
+        const hint = screen.root.find((node) => node.props.testID === 'supporter-thanks-hint' && typeof node.props.children === 'string');
+        expect(hint.props.children).toContain("as soon as the store confirms");
+    });
+
+    it('covers the page behind with its own fill on native, where glass does not hide it', async () => {
+        const { SupporterThanks } = await import('./SupporterThanks');
+        const screen = await renderScreen(
+            <SupporterThanks identity={IDENTITY} ring onRingChange={vi.fn()} error={null} onDone={vi.fn()} />,
+        );
+
+        expect(Platform.OS).not.toBe('web');
+        expect(screen.root.findAll((node) => node.props.testID === 'supporter-thanks-fill').length).toBeGreaterThan(0);
+    });
+
+    it('thanks someone who supports again without introducing the pack a second time', async () => {
+        const { SupporterThanks } = await import('./SupporterThanks');
+        const screen = await renderScreen(
+            <SupporterThanks identity={IDENTITY} returning ring={false} onRingChange={vi.fn()} error={null} onDone={vi.fn()} />,
+        );
+
+        const header = screen.root.find((node) => node.props.accessibilityRole === 'header' && typeof node.props.children === 'string');
+        expect(header.props.children).toBe('Thank you, again.');
+    });
+
     it('tilts the pass toward the pointer without rendering anything', async () => {
         const platformOS = Platform.OS;
         Platform.OS = 'web';

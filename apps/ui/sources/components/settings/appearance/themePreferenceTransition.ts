@@ -9,7 +9,7 @@ import {
 export type ThemeTransitionPlatform = 'web' | 'ios' | 'android' | 'native' | string;
 
 export interface NativeThemePreferenceTransitionController {
-    run: (mutation: () => void) => Promise<void> | void;
+    run: (mutation: () => void | Promise<void>) => Promise<void> | void;
 }
 
 interface WebThemeTransitionDocument {
@@ -21,6 +21,7 @@ interface WebThemeTransitionDocument {
     };
     startViewTransition?: (update: () => void | Promise<void>) => {
         ready?: Promise<unknown>;
+        updateCallbackDone?: Promise<void>;
     };
 }
 
@@ -31,10 +32,10 @@ export interface ThemePreferenceChangeInput {
     reduceMotion: boolean;
     forceAnimate?: boolean;
     systemTheme: 'light' | 'dark' | null | undefined;
-    mutation: () => void;
+    mutation: () => void | Promise<void>;
     nativeController?: NativeThemePreferenceTransitionController | null;
     webDocument?: WebThemeTransitionDocument | null;
-    webMutationCommit?: (mutation: () => void) => Promise<void> | void;
+    webMutationCommit?: (mutation: () => void | Promise<void>) => Promise<void> | void;
 }
 
 let registeredNativeController: NativeThemePreferenceTransitionController | null = null;
@@ -70,20 +71,21 @@ export function shouldAnimateThemePreferenceChange(input: Omit<ThemePreferenceCh
 
 export async function runThemePreferenceChange(input: ThemePreferenceChangeInput): Promise<void> {
     if (!shouldAnimateThemePreferenceChange(input)) {
-        input.mutation();
+        await input.mutation();
         return;
     }
 
     if (input.platform === 'web') {
         const webDocument = input.webDocument ?? (typeof document === 'undefined' ? null : document);
         if (!webDocument?.startViewTransition) {
-            input.mutation();
+            await input.mutation();
             return;
         }
 
         const commitMutation = input.webMutationCommit ?? commitWebThemeMutation;
         const transition = webDocument.startViewTransition(() => commitMutation(input.mutation));
         await transition.ready?.catch(() => undefined);
+        await transition.updateCallbackDone;
         webDocument.documentElement.animate?.(
             { clipPath: ['inset(0 0 100% 0)', 'inset(0)'] },
             {
@@ -98,7 +100,7 @@ export async function runThemePreferenceChange(input: ThemePreferenceChangeInput
 
     const controller = input.nativeController ?? registeredNativeController;
     if (!controller) {
-        input.mutation();
+        await input.mutation();
         return;
     }
 
@@ -106,11 +108,11 @@ export async function runThemePreferenceChange(input: ThemePreferenceChangeInput
     try {
         await controller.run(() => {
             didMutate = true;
-            input.mutation();
+            return input.mutation();
         });
     } catch {
         if (!didMutate) {
-            input.mutation();
+            await input.mutation();
         }
     }
 }

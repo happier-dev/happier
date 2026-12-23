@@ -284,6 +284,19 @@ async function assertNoDifferentLiveRuntimeOwner(existing, { stackName, ownerPid
   }
 }
 
+export async function observeStackRuntimeStartAdmission(statePath, { stackName } = {}) {
+  const runtime = (await readStackRuntimeStateFile(statePath)) ?? {};
+  try {
+    await assertNoDifferentLiveRuntimeOwner(runtime, { stackName });
+  } catch (error) {
+    if (error?.code === 'ESTACKRUNTIMEOWNERALIVE') {
+      return { status: 'owned', ownerPid: runtime.ownerPid };
+    }
+    throw error;
+  }
+  return { status: 'available' };
+}
+
 async function reconcileRuntimeProcessMembership(processes, stackName, options = {}) {
   if (!isPlainObject(processes)) return {};
   const next = { ...processes };

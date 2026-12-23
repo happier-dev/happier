@@ -20,7 +20,7 @@ import {
   createClaudeProviderActivityLedger,
   normalizeClaudeProviderTaskEvent,
 } from '@/backends/claude/providerActivity/createClaudeProviderActivityLedger';
-import { hasClaudeQueuedUserTurns, isClaudeTaskNotificationResult, readClaudeResultUserMessageUuids } from '@/backends/claude/remote/resultTurnBoundary';
+import { hasClaudeQueuedUserTurns, isClaudeTaskNotificationResult, readClaudeResultUserMessageUuids, readClaudeSdkResultFailureCode } from '@/backends/claude/remote/resultTurnBoundary';
 
 /**
  * One prompt this backend sent, settled by Claude's own result attribution.
@@ -621,7 +621,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       const answersPending = pending !== null && !pending.answered
         && (namesPending || (answeredUuids.length === 0 && !isClaudeTaskNotificationResult(result)));
 
-      if (result.subtype === 'success' && !result.is_error) {
+      if (result.subtype === 'success' && !readClaudeSdkResultFailureCode(result)) {
         if (answersPending) pending.answered = true;
         this.settlePendingTurnIfAnswerComplete();
         this.emitIdleIfProviderBackgroundWorkComplete();

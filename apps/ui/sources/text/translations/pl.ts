@@ -854,6 +854,8 @@ export const pl: TranslationStructure = {
         codeNotFound: 'Nie możemy jeszcze znaleźć tego kodu. Jeśli właśnie zakończono zakup, spróbuj ponownie za minutę.',
         codeConflict: 'To konto ma już inny kod wspierającego.',
         thanksTitle: 'Dziękujemy.',
+        thanksAgainTitle: 'Dziękujemy, ponownie.',
+        thanksNumberPending: 'Twój numer pojawi się na karcie, gdy tylko sklep potwierdzi zakup.',
         thanksNumberLine: ({ number }: { number: string }) => `Wspierający nr ${number}`,
         thanksBody: ({ number }: { number: string }) => `Twój numer wspierającego to ${number}. Pakiet zostaje z Tobą.`,
         contributorHeadline: 'Współtwórca Happier',
@@ -2439,6 +2441,7 @@ export const pl: TranslationStructure = {
     systemTaskCurrentStepLabel: "Bieżący krok",
     systemTaskLatestUpdateLabel: "Najnowsza aktualizacja",
     systemTaskBridgeUnavailable: "Zadania systemowe nie są jeszcze dostępne w tej kompilacji.",
+    desktopSetupHelperMissing: "Happier Desktop nie może znaleźć dołączonego narzędzia konfiguracji (hsetup). Otwórz zainstalowaną aplikację. Jeśli problem nie ustąpi, uruchom ponownie oficjalny instalator.",
     systemTaskStartFailed: "Nie udało się uruchomić zadania systemowego.",
     appearance: "Wygląd",
     appearanceSubtitle: "Dostosuj wygląd aplikacji",
@@ -2850,8 +2853,8 @@ export const pl: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
       },
       accountMismatch: {
-        title: "Niezgodność konta (UI vs daemon)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+        title: "Aplikacja i CLI używają różnych kont",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplikacja: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Upewnij się, że UI i CLI są zalogowane na to samo konto na tym samym serwerze.",
           cliReauth: "W CLI: wyloguj się i ponownie autoryzuj na właściwym serwerze.",
@@ -6474,7 +6477,6 @@ export const pl: TranslationStructure = {
             viewLess: "Pokaż mniej",
           steerNow: "Wstaw teraz",
           sendNow: "Wyślij teraz",
-          sendToAgentNow: "Wyślij teraz do agenta",
           sendNowInterrupt: "Wyślij teraz (przerwij)",
           interruptAndRunNow: "Przerwij i uruchom teraz",
           continueWaiting: "Czekaj dalej",
@@ -6511,9 +6513,7 @@ export const pl: TranslationStructure = {
         sendConfirm: {
           title: "Wyślij teraz?",
           interruptTitle: "Wyślij teraz (przerwij)?",
-          backgroundTitle: "Wysłać teraz do agenta?",
           body: "To przerwie bieżącą turę i wyśle tę wiadomość natychmiast.",
-          backgroundBody: "Agent otrzyma tę wiadomość teraz. Praca w tle będzie kontynuowana.",
           resumeBody: "To wznowi sesję i natychmiast wyśle tę wiadomość.",
         },
         discarded: {
@@ -7869,6 +7869,7 @@ export const pl: TranslationStructure = {
         question: "Claude wyświetla okno dialogowe. Otwórz terminal, aby je sprawdzić i wybrać sposób kontynuacji.",
         openTerminal: "Otwórz terminal",
         description: "Sprawdź okno dialogowe i odpowiedz na nie w terminalu Claude.",
+        closedInTerminal: "Zamknięto w terminalu Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, one: "pytanie", few: "pytania", many: "pytań" })}`,
@@ -11531,6 +11532,13 @@ settingsSession: {
       codeCopied: "Kod skopiowany",
       copyFailed: "Błąd kopiowania",
       mermaidRenderFailed: "Nie udało się wyświetlić diagramu mermaid",
+      mermaidViewer: {
+          title: "Diagram Mermaid",
+          open: "Rozwiń diagram",
+          fit: "Dopasuj diagram do ekranu",
+          zoomIn: "Powiększ",
+          zoomOut: "Pomniejsz",
+      },
       table: {
           open: "Otwórz tabelę",
           copyCsv: "Kopiuj jako CSV",

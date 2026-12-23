@@ -4,11 +4,20 @@ import { THEME_PROFILE_MAX_PROFILES } from '@/theme/profiles/themeProfileConstan
 import type { ThemeProfileMode, ThemeProfilesLocalStateV1, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 import { activateThemeProfile } from '@/theme/profiles/themeProfileRuntime';
 import { clearActiveThemeProfileReferences, parseThemeProfile } from '@/theme/profiles/themeProfilePersistence';
-import type { ThemeProfileView } from '@/sync/domains/settings/themeProfiles';
+import { createThemeProfileNavigationParams, type ThemeProfileView } from '@/sync/domains/settings/themeProfiles';
+import { readThemeProfileAppearance, type ThemeProfileWriter } from '@/sync/store/settingsWriters';
 
 export { createThemeProfileId } from '@/theme/profiles/themeProfileImportExport';
 
 export const nowThemeProfileTimestamp = (): string => new Date().toISOString();
+
+export const themeProfileEditorRoute = (profileId: string, view?: ThemeProfileView) => ({
+    pathname: '/settings/appearance/themes/[profileId]' as const,
+    params: createThemeProfileNavigationParams(view, profileId),
+});
+
+export const savedThemeProfileEditorRoute = (profileId: string, view: ThemeProfileView | null) =>
+    view?.state.profiles.some(profile => profile.id === profileId) ? themeProfileEditorRoute(profileId, view) : null;
 
 export const upsertThemeProfile = (
     state: ThemeProfilesLocalStateV1,
@@ -49,11 +58,11 @@ export const activateThemeProfileFromSettingsScreen = async (input: Readonly<{
     themePreference: ThemePreference;
     nextThemePreference?: ThemePreference;
     themeProfiles: ThemeProfilesLocalStateV1;
-    setThemePreference?: (themePreference: ThemePreference) => void;
-    setThemeProfiles: (state: ThemeProfilesLocalStateV1) => ThemeProfileView;
+    setThemeProfiles: ThemeProfileWriter;
     forceAnimate?: boolean;
     reduceMotion?: boolean;
-}>): Promise<void> => {
+}>): Promise<ThemeProfileView | undefined> => {
+    let committedView: ThemeProfileView | undefined;
     await activateThemeProfile({
         profileId: input.profileId,
         profileMode: input.profileMode,
@@ -64,12 +73,14 @@ export const activateThemeProfileFromSettingsScreen = async (input: Readonly<{
             themePreference: input.themePreference,
             themeProfiles: input.themeProfiles,
         }),
-        saveLocalSettings: (settings: LocalSettings) => {
-            const accepted = input.setThemeProfiles(settings.themeProfiles);
-            input.setThemePreference?.(settings.themePreference);
-            return { ...settings, themeProfiles: accepted.state };
+        saveLocalSettings: async (settings: LocalSettings) => {
+            const accepted = await input.setThemeProfiles(settings.themeProfiles, input.nextThemePreference);
+            const { themePreference, themeProfileView } = readThemeProfileAppearance();
+            if (accepted) committedView = themeProfileView;
+            return { ...settings, themePreference, themeProfiles: themeProfileView.state };
         },
     });
+    return committedView;
 };
 
 export const buildLocalSettingsForThemeProfiles = (input: Readonly<{

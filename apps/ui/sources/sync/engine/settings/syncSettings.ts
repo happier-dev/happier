@@ -19,11 +19,12 @@ import { storage } from '@/sync/domains/state/storage';
 import { loadLocalSettings, loadPendingSettings, savePendingSettings } from '@/sync/domains/state/persistence';
 import {
     loadAccountSettings,
-    loadPendingAccountSettings,
     loadPendingAccountSettingsState,
+    projectPendingAccountThemeProfiles,
     savePendingAccountSettings,
+    savePendingAccountSettingsPreservingTheme,
 } from '@/sync/domains/state/accountSettingsPersistence';
-import { applyThemeProfileMigrationEdits, mergeThemeProfileMigrationEdits, rebaseThemeProfileMigrationEdits, removeCommittedThemeProfileMigrationEdits } from '@/theme/profiles/themeProfileMigrationEdits';
+import { applyThemeProfileMigrationEdits, isThemeProfileCleanupCheckpoint, mergeThemeProfileMigrationEdits, rebaseThemeProfileMigrationEdits, removeCommittedThemeProfileMigrationEdits } from '@/theme/profiles/themeProfileMigrationEdits';
 import type { ThemeProfileMigrationIntent, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -72,7 +73,7 @@ export type SyncSettingsParams = {
     pendingSettings: Partial<Settings>;
     /** Current intents from the captured Sync scope, including its quiet disk flush window. */
     getLatestPendingSettings?: () => Partial<Settings> | null;
-    clearPendingSettings: (nextPendingSettings: Partial<Settings>) => void;
+    clearPendingSettings: (nextPendingSettings: Partial<Settings>, themeIntent?: ThemeProfileMigrationIntent) => void;
     settingsSecretsKey?: Uint8Array | null;
     settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
     onLegacySessionOrganizationImported?: (result: Readonly<{
@@ -104,36 +105,45 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     const maxRetries = 3;
     let retryCount = 0;
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
+    const submittedAccountPending = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
+    const pendingForScope = submittedAccountPending
+        ? projectPendingAccountThemeProfiles(pendingSettings, submittedAccountPending)
+        : pendingSettings;
     const pendingServerSettings = stripMigratedSessionOrganizationSettings(
-        stripLocalOnlyAccountSettings(pendingSettings) as Record<string, unknown>,
+        stripLocalOnlyAccountSettings(pendingForScope) as Record<string, unknown>,
     ) as Partial<Settings>;
-    const submittedThemeIntent = settingsScope
-        ? loadPendingAccountSettingsState(settingsScope).themeProfileMigration : null;
+    const submittedThemeIntent = submittedAccountPending?.themeProfileMigration ?? null;
     const submittedThemeEdits = submittedThemeIntent?.edits ?? [];
 
-    const migrationLocalSettings = loadLocalSettings();
+    let migrationLocalSettings = loadLocalSettings();
+    if (settingsScope && isSettingsScopeActive() && !migrationLocalSettings.themeProfileLegacyAccountScope
+        && migrationLocalSettings.themeProfiles.profiles.length > 0) {
+        // Claim the device library before any network work can retire its source.
+        await storage.getState().applyLocalSettings(current => (
+            isSettingsScopeActive() && !current.themeProfileLegacyAccountScope && current.themeProfiles.profiles.length > 0
+                ? { themeProfileLegacyAccountScope: settingsScope } : null
+        ));
+        migrationLocalSettings = loadLocalSettings();
+    }
     const legacyThemeProfiles = settingsScope
         && areAccountSettingsScopesEqual(storage.getState().settingsScope, settingsScope)
         && canUseLegacyThemeProfiles(migrationLocalSettings.themeProfileLegacyAccountScope, settingsScope)
         && migrationLocalSettings.themeProfiles.profiles.length > 0
         ? migrationLocalSettings.themeProfiles : null;
-    if (legacyThemeProfiles && !migrationLocalSettings.themeProfileLegacyAccountScope) {
-        // Bind before awaiting network work: an account switch must not import this library twice.
-        storage.getState().applyLocalSettings({ themeProfileLegacyAccountScope: settingsScope });
-    }
-
-    function finishThemeProfileMigration(legacyProfileIds: ReadonlyMap<string, string>): void {
-        if (!legacyThemeProfiles) return;
-        const latest = loadLocalSettings();
-        if (!areAccountSettingsJsonValuesEqual(latest.themeProfiles, legacyThemeProfiles)) return;
-        if (settingsScope) rememberThemeProfileMigration(settingsScope, legacyProfileIds);
-        storage.getState().applyLocalSettings({
-            themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE,
-            themeProfileLegacyAccountScope: null,
-            ...(isSettingsScopeActive() || areAccountSettingsJsonValuesEqual(
-                latest.themeProfileSelection, migrationLocalSettings.themeProfileSelection,
-            ) ? { themeProfileSelection: resolveThemeProfileSelection(latest.themeProfileSelection,
-                legacyThemeProfiles, legacyProfileIds) } : {}),
+    async function finishThemeProfileMigration(legacyProfileIds: ReadonlyMap<string, string>): Promise<void> {
+        if (!legacyThemeProfiles || !settingsScope) return;
+        await storage.getState().applyLocalSettings(latest => {
+            if (!areAccountSettingsScopesEqual(latest.themeProfileLegacyAccountScope, settingsScope)
+                || !areAccountSettingsJsonValuesEqual(latest.themeProfiles, legacyThemeProfiles)) return null;
+            rememberThemeProfileMigration(settingsScope, legacyProfileIds);
+            return {
+                themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE,
+                themeProfileLegacyAccountScope: null,
+                ...(isSettingsScopeActive() || areAccountSettingsJsonValuesEqual(
+                    latest.themeProfileSelection, migrationLocalSettings.themeProfileSelection,
+                ) ? { themeProfileSelection: resolveThemeProfileSelection(latest.themeProfileSelection,
+                    legacyThemeProfiles, legacyProfileIds) } : {}),
+            };
         });
     }
 
@@ -175,11 +185,13 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
         };
     }
 
-    function loadPendingSettingsForCapturedScope(): Partial<Settings> {
+    function loadPendingSettingsForCapturedScope(
         // Pre-auth/bootstrap calls may not have a captured account scope yet. Authenticated
         // sync paths always pass a scope and therefore use scoped pending settings.
-        const persisted = settingsScope ? loadPendingAccountSettings(settingsScope) : loadPendingSettings();
-        return { ...persisted, ...params.getLatestPendingSettings?.() };
+        persisted = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null,
+    ): Partial<Settings> {
+        const merged = { ...(persisted?.settings ?? loadPendingSettings()), ...params.getLatestPendingSettings?.() };
+        return persisted ? projectPendingAccountThemeProfiles(merged, persisted) : merged;
     }
 
     function applySettingsForCapturedScope(nextSettings: Settings, nextVersion: number): void {
@@ -516,41 +528,49 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     function clearCommittedPendingSettings(submittedPendingSettings: Partial<Settings>, theme?: Readonly<{
         profiles: readonly ThemeProfileV1[]; legacyProfileIds: ReadonlyMap<string, string>;
     }>): Partial<Settings> {
-        const currentPendingSettings = loadPendingSettingsForCapturedScope();
+        const stored = settingsScope ? loadPendingAccountSettingsState(settingsScope) : null;
+        const currentIntent = stored?.themeProfileMigration;
+        const currentPendingSettings = loadPendingSettingsForCapturedScope(stored);
         let nextPendingSettings = stripMigratedSessionOrganizationSettings(
             removeCommittedPendingSettings(currentPendingSettings, submittedPendingSettings) as Record<string, unknown>,
         ) as Partial<Settings>;
         if (settingsScope && theme) {
-            const currentIntent = loadPendingAccountSettingsState(settingsScope).themeProfileMigration;
-            if (currentIntent || submittedThemeIntent) {
-                const remaining = rebaseThemeProfileMigrationEdits(
-                    removeCommittedThemeProfileMigrationEdits(currentIntent?.edits ?? [], submittedThemeEdits), theme.legacyProfileIds,
-                );
-                const { themeProfiles: _committedProfiles, ...otherPendingSettings } = nextPendingSettings;
-                nextPendingSettings = remaining.length > 0 ? { ...otherPendingSettings,
-                    themeProfiles: applyThemeProfileMigrationEdits(theme.profiles, remaining, new Map()),
-                } : otherPendingSettings;
-                // One atomic pending record bridges server acknowledgement, cache projection and
-                // local backup cleanup. A restart must never re-import the pre-edit backup.
-                savePendingAccountSettings(settingsScope, {
-                    ...nextPendingSettings, themeProfiles: nextPendingSettings.themeProfiles ?? theme.profiles,
-                }, { edits: remaining, legacyProfileIds: Object.fromEntries(theme.legacyProfileIds), acknowledged: true });
+            const remaining = rebaseThemeProfileMigrationEdits(
+                removeCommittedThemeProfileMigrationEdits(currentIntent?.edits ?? [], submittedThemeEdits), theme.legacyProfileIds,
+            );
+            const { themeProfiles: pendingProfiles, ...ordinaryPending } = nextPendingSettings;
+            const remainingProfiles = remaining.length > 0
+                ? applyThemeProfileMigrationEdits(theme.profiles, remaining, new Map())
+                : !currentIntent ? pendingProfiles : undefined;
+            nextPendingSettings = remainingProfiles ? { ...ordinaryPending, themeProfiles: remainingProfiles } : ordinaryPending;
+            if (currentIntent || !pendingProfiles) {
+                // Commit ordinary acknowledgements and persist the theme retry input together.
+                clearPendingSettings({ ...ordinaryPending, themeProfiles: remainingProfiles ?? theme.profiles }, {
+                    edits: remaining, legacyProfileIds: Object.fromEntries(theme.legacyProfileIds), acknowledged: true,
+                });
+                return nextPendingSettings;
             }
-            else if (legacyThemeProfiles) savePendingAccountSettings(settingsScope, {
-                ...nextPendingSettings, themeProfiles: theme.profiles,
-            }, { edits: [], legacyProfileIds: Object.fromEntries(theme.legacyProfileIds), acknowledged: true });
-            return nextPendingSettings;
         }
-        clearPendingSettings(nextPendingSettings);
+        const checkpointProfiles = stored?.settings.themeProfiles;
+        if (currentIntent && isThemeProfileCleanupCheckpoint(currentIntent) && checkpointProfiles) {
+            clearPendingSettings({ ...nextPendingSettings, themeProfiles: checkpointProfiles }, currentIntent);
+        } else {
+            clearPendingSettings(nextPendingSettings);
+        }
         return nextPendingSettings;
     }
 
-    function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined,
-        remainingPendingSettings: Partial<Settings>): void {
-        if (!theme) return;
-        finishThemeProfileMigration(theme.legacyProfileIds);
-        if (settingsScope) savePendingAccountSettings(settingsScope, remainingPendingSettings, null);
-        clearPendingSettings(remainingPendingSettings);
+    async function completeThemeProfileMigration(theme: Readonly<{ legacyProfileIds: ReadonlyMap<string, string> }> | undefined): Promise<void> {
+        if (!theme || !settingsScope) return;
+        await finishThemeProfileMigration(theme.legacyProfileIds);
+
+        const current = loadPendingAccountSettingsState(settingsScope);
+        if (!isThemeProfileCleanupCheckpoint(current.themeProfileMigration)) return;
+        const local = loadLocalSettings();
+        if (areAccountSettingsScopesEqual(local.themeProfileLegacyAccountScope, settingsScope)
+            && local.themeProfiles.profiles.length > 0) return;
+        const { themeProfiles: _checkpoint, ...ordinaryPending } = current.settings;
+        savePendingAccountSettings(settingsScope, ordinaryPending);
     }
 
     async function maybeImportLegacySessionOrganization(rawSettings: Record<string, unknown> | null): Promise<void> {
@@ -603,7 +623,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
     }
 
     // Apply pending settings
-    if (Object.keys(pendingServerSettings).length > 0 || legacyThemeProfiles) {
+    if (Object.keys(pendingServerSettings).length > 0 || legacyThemeProfiles || submittedThemeIntent) {
         dbgSettings('syncSettings: pending detected; will POST', {
             endpoint: activeServerUrl,
             pendingKeys: Object.keys(pendingServerSettings).sort(),
@@ -664,15 +684,14 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                     version,
                     remainingPendingSettings,
                 });
-                completeThemeProfileMigration(theme, remainingPendingSettings);
+                await completeThemeProfileMigration(theme);
                 return;
             }
 
             const { content, v1Settings } = createSettingsContentForWrite(merged.outgoingRaw);
             if (theme && settingsScope) {
                 const current = loadPendingAccountSettingsState(settingsScope);
-                const latestPending = loadPendingSettingsForCapturedScope();
-                const queued = { ...latestPending, themeProfiles: latestPending.themeProfiles ?? theme.profiles };
+                const queued = { ...current.settings, themeProfiles: current.settings.themeProfiles ?? theme.profiles };
                 const accountIds = new Set(ThemeProfileLibrarySchema.parse(baseline.raw?.themeProfiles).map(profile => profile.id));
                 const represented = new Map([...theme.legacyProfileIds].filter(([, id]) => accountIds.has(id)));
                 savePendingAccountSettings(settingsScope, queued, {
@@ -681,8 +700,6 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                         representedLegacyProfileIds: Object.fromEntries(represented) }),
                     attemptedLegacyProfileIds: Object.fromEntries(theme.legacyProfileIds),
                 });
-                // Ordinary pending flushes must retain this same record while the POST is in flight.
-                clearPendingSettings(queued);
             }
             dbgSettings('syncSettings: POST attempt', {
                 endpoint: activeServerUrl,
@@ -710,7 +727,7 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
                     version: data.version,
                     remainingPendingSettings,
                 });
-                completeThemeProfileMigration(theme, remainingPendingSettings);
+                await completeThemeProfileMigration(theme);
                 return;
             }
 
@@ -735,13 +752,13 @@ export async function syncSettings(params: SyncSettingsParams): Promise<void> {
 
             throw new Error(`Failed to sync settings: ${data.error}`);
         }
-    } else if (Object.keys(pendingSettings).length > 0) {
+    } else if (Object.keys(pendingForScope).length > 0) {
         // Pending keys can include UI-local server-selection fields, which are intentionally local-only.
         // Drop them from pending storage to avoid unnecessary sync attempts.
-        clearCommittedPendingSettings(pendingSettings);
+        clearCommittedPendingSettings(pendingForScope);
         dbgSettings('syncSettings: cleared local-only pending settings keys', {
             endpoint: activeServerUrl,
-            pendingKeys: Object.keys(pendingSettings).sort(),
+            pendingKeys: Object.keys(pendingForScope).sort(),
         });
     }
 
@@ -960,7 +977,7 @@ export function applySettingsLocalDelta(params: {
     if (Object.keys(deltaForServer).length > 0
         && (changesPreferredLanguage || params.durability === 'immediate' || params.themeProfileMigration)) {
         const scope = storage.getState().settingsScope;
-        if (scope) {
+        if (scope && ('themeProfiles' in deltaForServer || params.themeProfileMigration)) {
             const previous = loadPendingAccountSettingsState(scope).themeProfileMigration;
             const intent = params.themeProfileMigration ? {
                 edits: mergeThemeProfileMigrationEdits(previous?.edits ?? [], params.themeProfileMigration.edits),
@@ -968,8 +985,10 @@ export function applySettingsLocalDelta(params: {
                 representedLegacyProfileIds: params.themeProfileMigration.representedLegacyProfileIds ?? previous?.representedLegacyProfileIds,
                 attemptedLegacyProfileIds: previous?.attemptedLegacyProfileIds,
                 ...(previous?.acknowledged ? { acknowledged: true as const } : {}),
-            } : 'themeProfiles' in deltaForServer ? null : previous;
+            } : null;
             savePendingAccountSettings(scope, nextPending, intent);
+        } else if (scope) {
+            savePendingAccountSettingsPreservingTheme(scope, nextPending);
         } else {
             if (params.themeProfileMigration) throw new Error('Theme migration requires an account settings scope');
             savePendingSettings(nextPending);

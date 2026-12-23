@@ -95,7 +95,8 @@ describe('ActivityLocalNotificationRuntime local settings subscriptions', () => 
         await screen.unmount();
     });
 
-    it('does not rerender for local setting writes unrelated to local notifications', async () => {
+    it.each(['ios', 'web'] as const)('does not rerender on %s for unrelated local or account notification settings', async (platform) => {
+        Platform.OS = platform;
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
         let updateCount = 0;
 
@@ -110,13 +111,21 @@ describe('ActivityLocalNotificationRuntime local settings subscriptions', () => 
             </React.Profiler>,
         );
 
-        const updatesBeforeUnrelatedLocalSettingWrite = updateCount;
+        const updatesBeforeUnrelatedSettingWrites = updateCount;
 
         await act(async () => {
             getStorage().getState().applyLocalSettings({ activityBadgeShowUnread: false });
+            const state = getStorage().getState();
+            state.applySettingsLocal({
+                sessionListGroupGitWorktreesV1: !state.settings.sessionListGroupGitWorktreesV1,
+                notificationsSettingsV1: {
+                    ...state.settings.notificationsSettingsV1,
+                    pushEnabled: !state.settings.notificationsSettingsV1.pushEnabled,
+                },
+            });
         });
 
-        expect(updateCount).toBe(updatesBeforeUnrelatedLocalSettingWrite);
+        expect(updateCount).toBe(updatesBeforeUnrelatedSettingWrites);
 
         await act(async () => {
             screen.tree.unmount();

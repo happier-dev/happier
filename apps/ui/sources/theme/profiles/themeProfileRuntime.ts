@@ -12,11 +12,6 @@ import {
     runThemePreferenceChange as defaultRunThemePreferenceChange,
     type ThemePreferenceChangeInput,
 } from '@/components/settings/appearance/themePreferenceTransition';
-import {
-    loadLocalSettings as defaultLoadLocalSettings,
-    loadThemeRuntimeLocalState,
-    saveLocalSettings as defaultSaveLocalSettings,
-} from '@/sync/domains/state/persistence';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { applyLocalSettings, localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -80,8 +75,9 @@ type ActivateThemeProfileInput = Readonly<{
     reduceMotion?: boolean;
     systemTheme?: AppThemeName | null;
     platform?: string;
-    loadLocalSettings?: () => Pick<LocalSettings, 'themePreference' | 'themeProfiles'>;
-    saveLocalSettings?: (settings: LocalSettings) => Pick<LocalSettings, 'themePreference' | 'themeProfiles'> | void;
+    loadLocalSettings: () => Pick<LocalSettings, 'themePreference' | 'themeProfiles'>;
+    saveLocalSettings: (settings: LocalSettings) => Pick<LocalSettings, 'themePreference' | 'themeProfiles'> | void
+        | Promise<Pick<LocalSettings, 'themePreference' | 'themeProfiles'> | void>;
     runThemePreferenceChange?: (input: ThemePreferenceChangeInput) => Promise<void>;
     applySelection?: (input: ApplyThemeRuntimeSelectionInput) => void;
     setStatusBarStyle?: (style: StatusBarStyle, animated?: boolean) => void;
@@ -304,14 +300,7 @@ const resolveActivationModes = (input: Readonly<{
 };
 
 export const activateThemeProfile = async (input: ActivateThemeProfileInput): Promise<void> => {
-    const loadLocalSettings = input.loadLocalSettings ?? (() => ({ ...defaultLoadLocalSettings(), ...loadThemeRuntimeLocalState() }));
-    const saveLocalSettings = input.saveLocalSettings ?? ((settings: LocalSettings) => {
-        defaultSaveLocalSettings({
-            ...settings,
-            themeProfiles: defaultLoadLocalSettings().themeProfiles,
-            themeProfileSelection: settings.themeProfiles.activeProfileIds,
-        });
-    });
+    const { loadLocalSettings, saveLocalSettings } = input;
     const runThemePreferenceChange = input.runThemePreferenceChange ?? defaultRunThemePreferenceChange;
     const applySelection = input.applySelection ?? applyThemeRuntimeSelection;
     const applyStatusBarStyle = input.setStatusBarStyle ?? setStatusBarStyle;
@@ -347,7 +336,7 @@ export const activateThemeProfile = async (input: ActivateThemeProfileInput): Pr
         reduceMotion,
         forceAnimate: reduceMotion ? false : input.forceAnimate,
         systemTheme,
-        mutation: () => {
+        mutation: async () => {
             const latestSettings = loadLocalSettings();
             const latestSettingsForApply = {
                 ...localSettingsDefaults,
@@ -358,7 +347,7 @@ export const activateThemeProfile = async (input: ActivateThemeProfileInput): Pr
                 themeProfiles: resolveNextThemeProfiles(latestSettings.themeProfiles, latestSettings.themePreference),
             });
 
-            const acceptedSettings = saveLocalSettings(latestNextSettings) ?? latestNextSettings;
+            const acceptedSettings = (await saveLocalSettings(latestNextSettings)) ?? latestNextSettings;
             applySelection({
                 themePreference: acceptedSettings.themePreference,
                 themeProfiles: acceptedSettings.themeProfiles,

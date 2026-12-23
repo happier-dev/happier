@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { printResult } from '../utils/cli/cli.mjs';
 import { getComponentDir } from '../utils/paths/paths.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
+import { omitServerOnlyEnv } from '../utils/server/server_only_env.mjs';
 
 import { withStackEnv } from './stack_environment.mjs';
 
@@ -33,7 +34,7 @@ export async function runStackResumeCommand({ rootDir, stackName, passthrough, j
 
       let daemonHelpText = '';
       try {
-        daemonHelpText = await runCapture(process.execPath, [happierBin, 'daemon', '--help'], { cwd: rootDir, env });
+        daemonHelpText = await runCapture(process.execPath, [happierBin, 'daemon', '--help'], { cwd: rootDir, env: omitServerOnlyEnv(env) });
       } catch {
         daemonHelpText = '';
       }
@@ -42,7 +43,7 @@ export async function runStackResumeCommand({ rootDir, stackName, passthrough, j
         return { ok: false, error: 'resume_not_supported' };
       }
 
-      const out = await run(process.execPath, [happierBin, 'daemon', 'resume', ...sessionIds], { cwd: rootDir, env });
+      const out = await run(process.execPath, [happierBin, 'daemon', 'resume', ...sessionIds], { cwd: rootDir, env: omitServerOnlyEnv(env) });
       return { ok: true, out };
     },
   });

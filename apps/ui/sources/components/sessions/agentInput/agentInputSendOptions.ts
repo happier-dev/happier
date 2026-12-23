@@ -1,4 +1,4 @@
-import type { MessageSendMode } from '@/sync/domains/session/control/submitMode';
+import type { MessageSendMode, SessionComposerSendMode } from '@/sync/domains/session/control/submitMode';
 import type { NewSessionAfterSendMode } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import { t } from '@/text';
 
@@ -21,14 +21,15 @@ export type AgentInputSendMenuItem = Readonly<{
     options: AgentInputSendIntentOptions;
 }>;
 
-function getSendModeTitle(mode: MessageSendMode): string {
+export function getSessionSendModeTitle(mode: SessionComposerSendMode): string {
     return mode === 'agent_queue' ? t('session.pendingMessages.actions.steerNow')
-        : mode === 'interrupt' ? t('session.pendingMessages.actions.sendNowInterrupt') : t('agentInput.sendOptions.queue');
+        : mode === 'send' ? t('session.pendingMessages.actions.sendNow')
+            : mode === 'interrupt' ? t('session.pendingMessages.actions.sendNowInterrupt') : t('agentInput.sendOptions.queue');
 }
 
 /** The one list behind the send menu and its tooltip: delivery modes in a Session, what follows in a new one. */
 export function buildAgentInputSendMenuItems(input: Readonly<{
-    modes?: readonly MessageSendMode[];
+    modes?: readonly SessionComposerSendMode[];
     shortcuts?: Partial<Record<MessageSendMode, string>>;
     newSessionAfterSendMode?: NewSessionAfterSendMode;
     afterSendShortcut?: string;
@@ -42,10 +43,15 @@ export function buildAgentInputSendMenuItems(input: Readonly<{
             options: { afterSend },
         }];
     }
-    return (input.modes ?? []).map((mode) => ({
-        id: mode,
-        title: getSendModeTitle(mode),
-        shortcut: input.shortcuts?.[mode],
-        options: { deliveryIntent: mode },
-    }));
+    return (input.modes ?? []).map((mode) => {
+        const deliveryIntent = mode === 'send' ? 'agent_queue' : mode;
+        return {
+            id: mode,
+            title: getSessionSendModeTitle(mode),
+            shortcut: mode === 'send'
+                ? (input.shortcuts?.agent_queue ?? input.shortcuts?.interrupt)
+                : input.shortcuts?.[deliveryIntent],
+            options: { deliveryIntent },
+        };
+    });
 }

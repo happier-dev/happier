@@ -1,6 +1,8 @@
 import { sanitizeDoctorSnapshotUrls, type DoctorSnapshot } from '@happier-dev/protocol';
 import { createDiagnosticServerUrlKey as normalizeUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 
+import { isDaemonOfAnotherAccount } from '@/sync/domains/server/relayDrift/relayDriftModel';
+
 export type DiagnosisFindingSeverity = 'info' | 'warning' | 'error';
 
 export type DiagnosisFindingCode =
@@ -62,6 +64,17 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
   const uiServerUrl = normalizeUrl(input.ui.activeServerUrl);
   const uiProfileId = input.ui.profileId;
 
+  function reportAccountMismatch(snapshot: DoctorSnapshot, machineId?: string): void {
+    if (isDaemonOfAnotherAccount({ appAccountId: uiProfileId, daemonAccountId: snapshot.accountId })) {
+      pushFinding(findings, {
+        code: 'auth.mismatch.ui_vs_machine_account',
+        severity: 'error',
+        ...(machineId ? { machineIds: [machineId] } : {}),
+        details: { uiProfileId, machineAccountId: snapshot.accountId },
+      });
+    }
+  }
+
   const activeMachines = input.machinesByServerId[input.ui.activeServerId] ?? [];
   if (activeMachines.filter((m) => m.active).length === 0) {
     pushFinding(findings, {
@@ -96,14 +109,8 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
       });
     }
 
-    if (uiProfileId && snapshot.accountId && uiProfileId !== snapshot.accountId) {
-      pushFinding(findings, {
-        code: 'auth.mismatch.ui_vs_machine_account',
-        severity: 'error',
-        machineIds: [entry.machineId],
-        details: { uiProfileId, machineAccountId: snapshot.accountId },
-      });
-    } else if (!snapshot.accountId) {
+    reportAccountMismatch(snapshot, entry.machineId);
+    if (!snapshot.accountId) {
       pushFinding(findings, {
         code: 'auth.machine_missing_account',
         severity: 'warning',
@@ -138,6 +145,8 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
         severity: 'warning',
         details: { uiServerUrl, pastedServerUrl },
       });
+    } else if (uiServerUrl && uiServerUrl === pastedServerUrl) {
+      reportAccountMismatch(sanitized);
     }
   }
 

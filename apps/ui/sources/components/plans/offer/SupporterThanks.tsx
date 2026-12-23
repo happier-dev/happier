@@ -191,6 +191,8 @@ export function SupporterThanks(props: Readonly<{
     editionLabel?: string;
     /** Null keeps the pass blank until the number arrives; it turns over once it has assembled. */
     identity: SupporterPassIdentity | null;
+    /** Someone who already held a number and supports again: thanked again, nothing introduced. */
+    returning?: boolean;
     ring: boolean;
     onRingChange: (visible: boolean) => void;
     error: string | null;
@@ -345,6 +347,11 @@ export function SupporterThanks(props: Readonly<{
             {...(tiltEnabled ? { onPointerMove, onPointerLeave } : {})}
         >
             <GlassSurface style={StyleSheet.absoluteFill} blurIntensity={95}>{null}</GlassSurface>
+            {/* Native glass does not frost deeply enough to hide the page behind (Liquid Glass ignores
+                the blur strength), so the stage carries its own near-opaque fill there. */}
+            {Platform.OS === 'web' ? null : (
+                <View testID="supporter-thanks-fill" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.nativeFill]} />
+            )}
             <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
                 <Defs>
                     <RadialGradient id="supporter-thanks-vignette" cx="50%" cy="46%" r="75%">
@@ -366,7 +373,7 @@ export function SupporterThanks(props: Readonly<{
                         {number ? t('planSurface.thanksNumberLine', { number }) : ' '}
                     </Animated.Text>
                     <Text accessibilityRole="header" style={[styles.headline, { fontSize: wide ? 48 : 38, lineHeight: wide ? 52 : 42 }]}>
-                        {t('planSurface.thanksTitle')}
+                        {props.returning ? t('planSurface.thanksAgainTitle') : t('planSurface.thanksTitle')}
                     </Text>
                 </Animated.View>
 
@@ -414,17 +421,20 @@ export function SupporterThanks(props: Readonly<{
 
                 <Animated.View style={[styles.controlsBlock, controlsStyle]}>
                     <View style={styles.pills}>
-                        <GlassSurface blurIntensity={60} style={[styles.pill, pillEdge]}>
-                            <RingMark />
-                            <Text style={styles.pillLabel} numberOfLines={1}>{t('planSurface.ringTitle')}</Text>
-                            <Switch
-                                testID="supporter-thanks-ring"
-                                value={props.ring}
-                                accessibilityLabel={t('planSurface.ringTitle')}
-                                accessibilityHint={t('planSurface.thanksRingHint')}
-                                onValueChange={props.onRingChange}
-                            />
-                        </GlassSurface>
+                        {/* The ring belongs to a numbered supporter; until the number arrives there is nothing to switch. */}
+                        {props.identity ? (
+                            <GlassSurface blurIntensity={60} style={[styles.pill, pillEdge]}>
+                                <RingMark />
+                                <Text style={styles.pillLabel} numberOfLines={1}>{t('planSurface.ringTitle')}</Text>
+                                <Switch
+                                    testID="supporter-thanks-ring"
+                                    value={props.ring}
+                                    accessibilityLabel={t('planSurface.ringTitle')}
+                                    accessibilityHint={t('planSurface.thanksRingHint')}
+                                    onValueChange={props.onRingChange}
+                                />
+                            </GlassSurface>
+                        ) : null}
                         {appIconAvailable && props.onOpenAppIcon ? (
                             <Pressable
                                 testID="supporter-thanks-app-icon"
@@ -440,7 +450,9 @@ export function SupporterThanks(props: Readonly<{
                             </Pressable>
                         ) : null}
                     </View>
-                    <Text style={styles.ringHint}>{t('planSurface.thanksRingHint')}</Text>
+                    <Text style={styles.ringHint} testID="supporter-thanks-hint">
+                        {props.identity ? t('planSurface.thanksRingHint') : t('planSurface.thanksNumberPending')}
+                    </Text>
                     {props.error ? <Text style={styles.error} testID="supporter-offer-error">{props.error}</Text> : null}
                     <RoundButton
                         title={t('planSurface.done')}
@@ -473,20 +485,27 @@ const selectRing = (entry: AccountPlanEntry) => entry.data?.supporterRing ?? fal
 export function SupporterThanksForAccount(props: Readonly<{
     editionLabel: string;
     profileName: string | null;
+    /** Already a numbered supporter before this purchase: their ring choice is left as it is. */
+    returning?: boolean;
     onClose: () => void;
 }>) {
     const router = useRouter();
     const supporter = useAccountPlanValue(selectSupporter);
     const ring = useAccountPlanValue(selectRing);
     const [error, setError] = React.useState<string | null>(null);
+    const number = supporter?.active ? supporter.number : null;
+    const numbered = number !== null && number !== undefined;
+    const { returning } = props;
+    // The server only accepts the ring for a numbered supporter, and a store purchase can be
+    // confirmed a moment after this opens: the one write waits for the number. Someone supporting
+    // again keeps the ring as they set it.
     const ringWritten = React.useRef(false);
     React.useEffect(() => {
-        if (ringWritten.current) return;
+        if (returning || !numbered || ringWritten.current) return;
         ringWritten.current = true;
         void putSupporterRing(true).catch(() => setError(t('planSurface.ringFailed')));
-    }, []);
+    }, [numbered, returning]);
 
-    const number = supporter?.active ? supporter.number : null;
     const since = supporter?.since ?? null;
     const identity = React.useMemo(
         () => (number === null || number === undefined ? null : { number, name: props.profileName, sinceMs: since }),
@@ -505,6 +524,7 @@ export function SupporterThanksForAccount(props: Readonly<{
         <SupporterThanks
             editionLabel={props.editionLabel}
             identity={identity}
+            returning={returning}
             ring={ring}
             onRingChange={onRingChange}
             error={error}
@@ -514,18 +534,22 @@ export function SupporterThanksForAccount(props: Readonly<{
     );
 }
 
-function SupporterThanksModal(props: CustomModalInjectedProps & Readonly<{ editionLabel: string; profileName: string | null }>) {
-    return <SupporterThanksForAccount editionLabel={props.editionLabel} profileName={props.profileName} onClose={props.onClose} />;
+function SupporterThanksModal(props: CustomModalInjectedProps & Readonly<{ editionLabel: string; profileName: string | null; returning?: boolean }>) {
+    return <SupporterThanksForAccount editionLabel={props.editionLabel} profileName={props.profileName} returning={props.returning} onClose={props.onClose} />;
 }
 
 /** Opens the full-screen thank-you on its own, after a purchase made outside the Supporter sheet. */
-export function showSupporterThanks(params: Readonly<{ editionLabel: string; profileName: string | null }>): void {
+export function showSupporterThanks(params: Readonly<{ editionLabel: string; profileName: string | null; returning?: boolean }>): void {
     Modal.show({ component: SupporterThanksModal, props: params });
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
     stage: {
         overflow: 'hidden',
+    },
+    nativeFill: {
+        backgroundColor: theme.colors.surface.base,
+        opacity: 0.96,
     },
     column: {
         flex: 1,

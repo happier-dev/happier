@@ -11,6 +11,7 @@ import { commandHelpArgs, renderhstackRootHelp, resolvehstackCommand } from '../
 import { expandHome, getCanonicalHomeEnvPathFromEnv } from '../scripts/utils/paths/canonical_home.mjs';
 import { resolveExplicitStackEnvFilePath, resolveStackEnvPath } from '../scripts/utils/paths/paths.mjs';
 import { SANDBOX_PRESERVE_KEYS, scrubHappierStackEnv } from '../scripts/utils/env/scrub_env.mjs';
+import { shouldReleaseExecutionHostStack } from '../scripts/utils/service/execution_host_stack_service.mjs';
 import { refreshLocalBundledWorkspacePackages } from './localBundledWorkspacePreflight.mjs';
 
 function getCliRootDir() {
@@ -374,6 +375,12 @@ async function main() {
     }
     const helpArgs = commandHelpArgs(target) ?? ['--help'];
     return runNodeScript(cliRootDir, targetCmd.scriptRelPath, helpArgs);
+  }
+
+  if ((cmd === 'dev' || cmd === 'start') && shouldReleaseExecutionHostStack()
+      && !hasJsonFlag(rest) && !rest.includes('--help') && !rest.includes('-h')) {
+    const stackName = process.env.HAPPIER_STACK_STACK?.trim() || 'main';
+    return runNodeScript(cliRootDir, resolvehstackCommand('stack').scriptRelPath, [cmd, stackName, ...rest]);
   }
 
   let resolved = resolvehstackCommand(cmd);

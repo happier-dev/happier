@@ -858,6 +858,8 @@ export const ru: TranslationStructure = {
         codeNotFound: 'Мы пока не нашли этот код. Если вы только что завершили оформление, попробуйте ещё раз через минуту.',
         codeConflict: 'У этого аккаунта уже есть другой код сторонника.',
         thanksTitle: 'Спасибо.',
+        thanksAgainTitle: 'Спасибо ещё раз.',
+        thanksNumberPending: 'Ваш номер появится на карте, как только магазин подтвердит покупку.',
         thanksNumberLine: ({ number }: { number: string }) => `Сторонник № ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,
         contributorHeadline: 'Участник Happier',
@@ -2372,6 +2374,7 @@ export const ru: TranslationStructure = {
     systemTaskCurrentStepLabel: "Текущий шаг",
     systemTaskLatestUpdateLabel: "Последнее обновление",
     systemTaskBridgeUnavailable: "Системные задачи пока недоступны в этой сборке.",
+    desktopSetupHelperMissing: "Happier Desktop не нашёл встроенную программу настройки (hsetup). Откройте установленное приложение. Если ошибка повторится, запустите официальный установщик ещё раз.",
     systemTaskStartFailed: "Не удалось запустить системную задачу.",
     appearance: "Внешний вид",
     appearanceSubtitle: "Настройка внешнего вида приложения",
@@ -2773,8 +2776,8 @@ export const ru: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
       },
       accountMismatch: {
-        title: "Несоответствие аккаунта (UI vs демон)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Демон: ${machine}`,
+        title: "Приложение и CLI используют разные учётные записи",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Приложение: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Убедитесь, что UI и CLI входят в один и тот же аккаунт на одном сервере.",
           cliReauth: "В CLI: выйдите и заново выполните авторизацию на нужном сервере.",
@@ -7012,7 +7015,6 @@ export const ru: TranslationStructure = {
             viewLess: "Показать меньше",
           steerNow: "Направить сейчас",
           sendNow: "Отправить сейчас",
-          sendToAgentNow: "Отправить агенту сейчас",
           sendNowInterrupt: "Отправить сейчас (прервать)",
           interruptAndRunNow: "Прервать и запустить сейчас",
           continueWaiting: "Продолжить ожидание",
@@ -7049,9 +7051,7 @@ export const ru: TranslationStructure = {
         sendConfirm: {
           title: "Отправить сейчас?",
           interruptTitle: "Отправить сейчас (прервать)?",
-          backgroundTitle: "Отправить агенту сейчас?",
           body: "Это остановит текущий ход и отправит сообщение немедленно.",
-          backgroundBody: "Агент получит это сообщение сейчас. Фоновая работа продолжится.",
           resumeBody: "Это возобновит сеанс и немедленно отправит сообщение.",
         },
         discarded: {
@@ -7852,6 +7852,7 @@ export const ru: TranslationStructure = {
         question: "Claude показывает диалог. Откройте терминал, чтобы проверить его и выбрать, как продолжить.",
         openTerminal: "Открыть терминал",
         description: "Проверьте диалог и ответьте на него в терминале Claude.",
+        closedInTerminal: "Закрыто в терминале Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, one: "вопрос", few: "вопроса", many: "вопросов" })}`,
@@ -11440,6 +11441,13 @@ settingsSession: {
       codeCopied: "Код скопирован",
       copyFailed: "Ошибка копирования",
       mermaidRenderFailed: "Не удалось отобразить диаграмму mermaid",
+      mermaidViewer: {
+          title: "Диаграмма Mermaid",
+          open: "Развернуть диаграмму",
+          fit: "Вписать диаграмму в экран",
+          zoomIn: "Увеличить",
+          zoomOut: "Уменьшить",
+      },
       table: {
           open: "Открыть таблицу",
           copyCsv: "Копировать как CSV",

@@ -399,6 +399,16 @@ describe('desktopSetupCoordinator', () => {
         expect(params).not.toHaveProperty('serverUrl');
     });
 
+    it('preserves the native setup helper error when local inspection cannot start', async () => {
+        const message = 'Unable to resolve bundled hsetup executor. Checked: hsetup.exe';
+        mocks.runner.start.mockRejectedValueOnce(message);
+        const { desktopSetupCoordinator } = await importCoordinator();
+        await expect(desktopSetupCoordinator.inspect()).resolves.toMatchObject({
+            status: 'failed',
+            error: { code: 'system_task_start_failed', message: expect.stringContaining(message) },
+        });
+    });
+
     it('reports a failed inspection instead of guessing, and retries it when setup asks again', async () => {
         resolveWith({
             protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,

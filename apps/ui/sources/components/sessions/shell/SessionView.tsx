@@ -4,6 +4,7 @@ import { resolveNewSessionCapabilityProbeContext } from '@/components/sessions/n
 import type { SessionModelDiscoveryContext } from '@/components/sessions/agentInput/components/AgentInputModelDiscoveryDetail';
 import Color from 'color';
 import { isRecoveredHistoryTranscriptObservationProvenance } from '@happier-dev/protocol';
+import type { ExecutionRunSendRequest } from '@happier-dev/protocol';
 
 import { AgentContentView } from '@/components/sessions/transcript/AgentContentView';
 import { AgentInput, type AgentInputSendOptions } from '@/components/sessions/agentInput';
@@ -188,6 +189,7 @@ import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
 import { readDisplayMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { useSessionMachineControlTarget, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
+import { confirmExecutionRunInterrupt } from '@/components/sessions/agentInput/routing/executionRunDeliveryOptions';
 import {
     resolveParticipantRoutedSend,
 } from '@/sync/domains/input/participants/resolveParticipantRoutedSend';
@@ -5435,7 +5437,7 @@ function SessionViewLoaded({
             queuedSendInFlight.current = true;
             setIsComposerSendPending(true);
             fireAndForget(sendPendingMessageWithIntent({ sessionId, session: sessionRuntimeStatusSource, message,
-                deliveryIntent: sendOptions.deliveryIntent === 'interrupt' ? 'interrupt_and_send' : 'steer_now',
+                action: sendOptions.deliveryIntent === 'interrupt' ? 'send_now' : 'steer_now',
             }).finally(() => { queuedSendInFlight.current = false; setIsComposerSendPending(false); }), { tag: 'SessionView.pendingMessageShortcut' });
             return;
         }
@@ -5473,7 +5475,9 @@ function SessionViewLoaded({
             const nonSteerableSendPrompt = storage.getState().settings.sessionNonSteerableSendPrompt;
             const sessionInactiveResumePolicy = storage.getState().settings.sessionInactiveResumePolicy;
             const forceImmediateSend = sendIntent?.forceImmediate === true;
-            const explicitSendMode = !forceImmediateSend ? sendIntent?.deliveryIntent : undefined;
+            const explicitSendMode = forceImmediateSend ? undefined
+                : canChooseComposerSendActions && sendIntent?.deliveryIntent === 'interrupt' && composerSendActions.sendNowMode === 'send'
+                    ? 'agent_queue' : sendIntent?.deliveryIntent;
             const armedContinuationTargetLabel = armedContinuationTarget?.label ?? '';
             const resolveSendDestination = (
                 route: SessionComposerSendRoute,
@@ -5507,8 +5511,8 @@ function SessionViewLoaded({
                 sessionAgentSendDestination.kind === 'sessionAgent'
                 && nonSteerableSendPrompt === 'ask'
                 && !forceImmediateSend
-                && sendIntent?.deliveryIntent !== 'server_pending'
-                && sendIntent?.deliveryIntent !== 'interrupt'
+                && explicitSendMode !== 'server_pending'
+                && explicitSendMode !== 'interrupt'
             ) {
                 const preflight = decideSessionMessageDelivery({
                     configuredMode,
@@ -5832,9 +5836,12 @@ function SessionViewLoaded({
                             presentRefusedArmedSend(attachmentSendDestination);
                             return;
                         }
-                        const { uploaded } = await uploadAttachmentDraftsToSession({
+                        const { uploaded, messageLocalId } = await uploadAttachmentDraftsToSession({
                             sessionId,
                             drafts: attachmentDrafts,
+                            ...(attachmentSendDestination.kind === 'armedAgentContinuation'
+                                ? { messageLocalId: attachmentSendDestination.localId }
+                                : {}),
                             config: attachmentsUploadConfig,
                             applyDraftPatch: applySessionAttachmentDraftPatch,
                         });
@@ -5926,6 +5933,7 @@ function SessionViewLoaded({
                         }
                         const result = await submitSessionUserMessage(sessionSubmitPort, {
                             sessionId,
+                            localId: messageLocalId,
                             session: sessionRuntimeStatusSource,
                             text: outbound.text,
                             displayText: outbound.displayText,
@@ -6060,13 +6068,7 @@ function SessionViewLoaded({
                 return;
             }
 
-            let executionRunSend:
-                | Readonly<{
-                    runId: string;
-                    message: string;
-                    delivery: typeof recipientState.executionRunDelivery;
-                }>
-                | null = null;
+            let executionRunSend: ExecutionRunSendRequest | null = null;
 
             if (outboundBase.kind === 'plain' && participantRecipient) {
                 const routed = resolveParticipantRoutedSend({
@@ -6102,6 +6104,7 @@ function SessionViewLoaded({
                 setIsComposerSendPending(true);
                 fireAndForget((async () => {
                     try {
+                        if (executionRunSend.delivery === 'interrupt' && !await confirmExecutionRunInterrupt()) return;
                         const readyForSend = await directSessionTakeover.ensureReadyForSend();
                         if (!readyForSend) {
                             return;

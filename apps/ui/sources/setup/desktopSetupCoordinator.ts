@@ -4,6 +4,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildLocalMachineSetupSystemTaskSpec, type LocalMachineSetupTarget } from '@/components/systemTasks/buildLocalMachineSetupSystemTaskSpec';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/settings/machines/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { awaitSystemTaskResult } from '@/components/systemTasks/awaitSystemTaskResult';
+import { readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -563,7 +564,7 @@ export function createDesktopSetupCoordinator(deps: Readonly<{
             notify();
             return taskId;
         } catch (error) {
-            setupStartError = error instanceof Error ? error.message : 'system_task_start_failed';
+            setupStartError = readSystemTaskStartErrorMessage(error) ?? 'system_task_start_failed';
             throw error;
         } finally {
             launching -= 1;
@@ -593,7 +594,7 @@ export function createDesktopSetupCoordinator(deps: Readonly<{
                 status: 'failed',
                 error: {
                     code: 'system_task_start_failed',
-                    message: error instanceof Error ? error.message : 'The local inspection could not start.',
+                    message: readSystemTaskStartErrorMessage(error) ?? 'The local inspection could not start.',
                 },
             };
         }
@@ -756,7 +757,7 @@ export function createDesktopSetupCoordinator(deps: Readonly<{
         setupStartError = null;
         notify();
         setupRequest = run().catch((error: unknown) => {
-            setupStartError = error instanceof Error ? error.message : 'system_task_start_failed';
+            setupStartError = readSystemTaskStartErrorMessage(error) ?? 'system_task_start_failed';
             throw error;
         }).finally(() => {
             launching -= 1;

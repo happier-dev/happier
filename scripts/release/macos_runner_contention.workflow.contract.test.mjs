@@ -10,7 +10,7 @@ import { assertTrustedReleaseWorkflow, hostedReleaseRequestFromEnvironment, prep
 
 const root = new URL('../../', import.meta.url).pathname;
 
-test('nightly waits for standard dispatch and CI before touching a candidate', async (t) => {
+test('nightly skips while a coordinator is active or no dev CI has passed', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nightly-admission-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'gh');
@@ -25,26 +25,26 @@ test('nightly waits for standard dispatch and CI before touching a candidate', a
   const request = hostedReleaseRequestFromEnvironment(env);
   for (const [runs, expected] of [
     [[{ id: 43, display_title: 'RELEASE — Publish (manual)' }], 'Nightly skipped because a release is in progress.'],
-    [[{ display_title: 'RELEASE node (rel_fixture, npm-oidc)' }], 'Nightly is waiting for completed canonical dev CI.'],
+    [[{ display_title: 'RELEASE node (rel_fixture, npm-oidc)' }], 'Nightly skipped because no green dev source advances the rolling release.'],
   ]) {
     writeFileSync(log, '');
     writeFileSync(bin, `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs');
 const route = process.argv.at(-1);
 appendFileSync(process.env.TEST_LOG, route + '\\n');
-if (route.includes('tests.yml')) console.log(JSON.stringify({ workflow_runs: [] }));
+if (route.includes('tests.yml')) console.log(JSON.stringify([{ workflow_runs: [] }]));
 else console.log(JSON.stringify([{ workflow_runs: ${JSON.stringify(runs)} }]));
 `, { mode: 0o755 });
     assert.equal((await prepareHostedRelease(request, { repoRoot: dir, env })).skip, expected);
     const calls = readFileSync(log, 'utf8');
     assert.match(calls, /status=in_progress/);
-    assert.equal(calls.includes('tests.yml'), expected.includes('CI'));
+    assert.equal(calls.includes('tests.yml'), runs[0].display_title.startsWith('RELEASE node'));
   }
   writeFileSync(bin, '#!/bin/sh\nexit 91\n', { mode: 0o755 });
   await assert.rejects(prepareHostedRelease(request, { repoRoot: dir, env }), { status: 91 });
 });
 
-test('hosted dev admits forward sources, waits for exact CI, and never rewinds on resume', async (t) => {
+test('hosted dev admits green forward sources and never rewinds on resume', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nightly-dev-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'gh');
@@ -67,7 +67,7 @@ test('hosted dev admits forward sources, waits for exact CI, and never rewinds o
   function serve(runs) {
     writeFileSync(bin, `#!/usr/bin/env node
 const route = process.argv.at(-1);
-const result = route.includes('tests.yml') ? { workflow_runs: ${JSON.stringify(runs)} }
+const result = route.includes('tests.yml') ? [{ workflow_runs: ${JSON.stringify(runs)} }]
   : route.includes('/compare/') ? { status: route.endsWith('${current}') ? 'ahead' : 'behind' }
   : process.argv.some(arg => arg.includes('/artifacts?')) ? [{ artifacts: [] }] : [{ workflow_runs: [] }];
 console.log(JSON.stringify(result));
@@ -79,7 +79,7 @@ console.log(JSON.stringify(result));
   const manual = hostedReleaseRequestFromEnvironment(manualEnv);
   for (const [runs, request, expected] of [
     [[ci(30, previous), ci(31, current)], nightly, { sourceSha: current, ciRunId: '31' }],
-    [[ci(30, previous)], nightly, { sourceSha: previous, decision: 'blocked_ci' }],
+    [[ci(30, previous)], nightly, { sourceSha: previous, decision: 'already_current' }],
     [[ci(30, previous), ci(31, current)], manual,
       { sourceSha: previous, ciRunId: '30' }],
   ]) {
@@ -114,7 +114,7 @@ console.log(JSON.stringify(result));
     }
   });
 
-  await t.test('a waiting nightly can be run again without a checkpoint', async () => {
+  await t.test('a no-op nightly writes a verdict without a resumable checkpoint', async () => {
     serve([]);
     const operationDir = join(dir, 'operation');
     const overrides = { PATH: env.PATH, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1', GITHUB_EVENT_NAME: 'schedule' };
@@ -125,7 +125,8 @@ console.log(JSON.stringify(result));
     }
     for (const attempt of ['1', '2']) {
       process.env.GITHUB_RUN_ATTEMPT = attempt;
-      await assert.rejects(runReleaseOperation(nightly, { repoRoot, mode: 'hosted', operationDir }), /waiting for completed canonical dev CI/u);
+      await runReleaseOperation(nightly, { repoRoot, mode: 'hosted', operationDir });
+      assert.ok(existsSync(join(operationDir, 'public', 'release-status.json')));
       assert.equal(existsSync(join(operationDir, 'release-status.json')), false, 'idle status is not a checkpoint');
     }
   });
