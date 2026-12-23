@@ -1,6 +1,7 @@
 import {
     AccountEncryptionMaterialUnavailableError,
     createEncryptionFromAuthCredentials,
+    readKeptRotatedAccountBinding,
 } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import {
     areCredentialsEqual,
@@ -276,10 +277,33 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             }
             owner.identity = identity;
             const accountId = parseToken(material.token);
+            // One reader of content from before a recovery-key replacement, whichever fact names the current key.
+            const createRotatedEncryption = async (binding: Readonly<{ contentKeyFingerprint: string; signingKeyFingerprint: string | null }>) => {
+                const profile = getServerProfileById(serverId);
+                const homeId = profile?.serverIdentityId;
+                const { contentKeyFingerprint, signingKeyFingerprint } = binding;
+                if (!accountId || !homeId || !signingKeyFingerprint) {
+                    throw new AccountEncryptionMaterialUnavailableError('The admitted recovery binding requires an exact Home and Account');
+                }
+                const isCurrent = () => isOwnerCurrent(owner) && owner.identity === identity;
+                const transport = createCapturedServerReadTransport({ serverId, credentials: material, profile, isCurrent });
+                const encryption = await createEncryptionFromAuthCredentials(material, {
+                    contentKeyFingerprint, signingKeyFingerprint,
+                    readHistory: createScopedRecoveryHistoryReader({ transport, isCurrent, homeId, accountId,
+                        ...(isLegacyAuthCredentials(material) ? {
+                            recovery: { locator: material.recoveryLocator, secret: material.secret },
+                        } : {}),
+                        signingKeyFingerprint, rotatedContentKeyFingerprint: contentKeyFingerprint }),
+                });
+                return { encryption, isCurrent };
+            };
             if (identity.mode === 'plain') {
                 if (readAccountE2eeCustody(material) !== 'historical') return null;
                 // Unusable kept keys leave older content locked; they never fail a plain sign-in.
-                const reader = await createEncryptionFromAuthCredentials(material).catch(() => null);
+                // A plain Account's Home names no replaced key, so only the kept key itself can.
+                const reader = await readKeptRotatedAccountBinding(material).then(async binding => binding
+                    ? (await createRotatedEncryption(binding)).encryption
+                    : await createEncryptionFromAuthCredentials(material)).catch(() => null);
                 if (!reader) return null;
                 if (!isOwnerCurrent(owner)) {
                     reader.retireAccountMaterial();
@@ -294,25 +318,12 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             const rotatedContentKeyFingerprint = identity.rotatedContentKeyFingerprint;
             let encryption: Encryption;
             if (rotatedContentKeyFingerprint) {
-                const profile = getServerProfileById(serverId);
-                const homeId = profile?.serverIdentityId;
-                if (!accountId || !homeId || !identity.signingKeyFingerprint) {
-                    throw new AccountEncryptionMaterialUnavailableError('The admitted recovery binding requires an exact Home and Account');
-                }
-                const signingKeyFingerprint = identity.signingKeyFingerprint;
-                const isCurrent = () => isOwnerCurrent(owner) && owner.identity === identity;
-                const transport = createCapturedServerReadTransport({ serverId, credentials: material, profile, isCurrent });
-                encryption = await createEncryptionFromAuthCredentials(material, {
-                    contentKeyFingerprint: rotatedContentKeyFingerprint, signingKeyFingerprint,
-                    readHistory: createScopedRecoveryHistoryReader({ transport, isCurrent, homeId, accountId,
-                        ...(isLegacyAuthCredentials(material) ? {
-                            recovery: { locator: material.recoveryLocator, secret: material.secret },
-                        } : {}),
-                        signingKeyFingerprint, rotatedContentKeyFingerprint }),
-                });
+                const rotated = await createRotatedEncryption({ contentKeyFingerprint: rotatedContentKeyFingerprint,
+                    signingKeyFingerprint: identity.signingKeyFingerprint });
+                encryption = rotated.encryption;
                 encryption.bindOwnSessionKeyRefresh(async (sessionId, expectedDataKey) => {
                     const { ensureOwnSessionDataKeyCurrent } = await import('@/sync/api/session/refreshOwnSessionDataKey');
-                    return await ensureOwnSessionDataKeyCurrent({ scope: { serverId, accountId }, sessionId, isCurrent, expectedDataKey });
+                    return await ensureOwnSessionDataKeyCurrent({ scope: { serverId, accountId }, sessionId, isCurrent: rotated.isCurrent, expectedDataKey });
                 });
             } else {
                 if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: material, accountCurrentness: identity })) {

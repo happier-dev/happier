@@ -6,7 +6,7 @@ import type { ScopedRecoveryHistoryReader } from '@/sync/encryption/readScopedRe
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     type AuthCredentials,
     isDataKeyAuthCredentials,
@@ -64,6 +64,35 @@ async function readRotatedAccountContentRoot(
     }
 }
 
+/** The Account's original public key, when these keys come from after a recovery-key replacement. */
+function readReplacedKeyLocator(credentials: AuthCredentials): Uint8Array | null {
+    if (isRotatedContentAuthCredentials(credentials)) return decodeBase64(credentials.rotatedContent.recoveryLocator, 'base64');
+    if (!isLegacyAuthCredentials(credentials) || !credentials.recoveryLocator) return null;
+    const secret = decodeBase64(credentials.secret, 'base64url');
+    try {
+        return secret.byteLength === 32 && encodeBase64(deriveAccountSigningPublicKey(secret), 'base64url') !== credentials.recoveryLocator
+            ? decodeBase64(credentials.recoveryLocator, 'base64url') : null;
+    } finally { secret.fill(0); }
+}
+
+/**
+ * The replaced-key binding that kept keys prove by themselves, for an Account whose Home names none.
+ * Null when they come from before a replacement: those keys open the older content directly.
+ */
+export async function readKeptRotatedAccountBinding(
+    credentials: AuthCredentials,
+): Promise<Omit<RotatedAccountAdmission, 'readHistory'> | null> {
+    const locator = readReplacedKeyLocator(credentials);
+    if (!locator) return null;
+    const root = await readRotatedAccountContentRoot(credentials);
+    try {
+        return {
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(root)),
+        };
+    } finally { root.fill(0); }
+}
+
 export async function createEncryptionFromAuthCredentials(
     credentials: AuthCredentials, admission?: RotatedAccountAdmission,
 ): Promise<Encryption> {
@@ -104,8 +133,7 @@ export async function createEncryptionFromAuthCredentials(
     if (secretKey.length !== 32) {
         throw new AccountEncryptionMaterialUnavailableError(`Invalid secret key length: ${secretKey.length}, expected 32`);
     }
-    if (credentials.recoveryLocator
-        && encodeBase64(deriveAccountSigningPublicKey(secretKey), 'base64url') !== credentials.recoveryLocator) {
+    if (readReplacedKeyLocator(credentials)) {
         secretKey.fill(0);
         return Encryption.createForRotatedAccount({ readContentRoot: () => readRotatedAccountContentRoot(credentials) });
     }

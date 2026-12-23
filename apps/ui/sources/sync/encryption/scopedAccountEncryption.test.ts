@@ -13,11 +13,12 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache, invalidateAccountEncryptionModeCacheForChanges } from '@/sync/api/account/apiAccountEncryptionMode';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import { createFakeCryptoWorker } from './nativeCryptoWorker/fakeCryptoWorker';
-import { resolveScopedAccountEncryption } from './scopedAccountEncryption';
+import { resolveScopedAccountEncryption, resolveSessionContentReader } from './scopedAccountEncryption';
 import { DataKeyOpeningCancelledError } from './dataKeyOpenings';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -871,6 +872,57 @@ describe('Home Account encryption material lifetime', () => {
             mode = 'e2ee';
             invalidateAccountEncryptionModeCache();
             expect(await resolve()).not.toBeNull();
+        } finally { locks.restore(); }
+    });
+
+    it.each([
+        { keys: 'the replacing recovery key', history: 'own', opens: true },
+        { keys: 'a trusted device\'s content access', history: 'own', opens: true },
+        { keys: 'the replacing recovery key', history: 'another key', opens: false },
+    ] as const)('reads content from before a key replacement on a plain Account with $keys and the history of $history', async ({ keys, history, opens }) => {
+        const locks = installWebLockManagerMock();
+        const accountId = 'replaced-key-plain-account';
+        const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+        const url = 'https://replaced-key-plain.example.test';
+        const previousSecret = new Uint8Array(32).fill(61);
+        const currentSecret = new Uint8Array(32).fill(62);
+        const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+        // Validly signed for the same Account, but not by the key this device kept.
+        const served = history === 'own' ? rotated
+            : await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret: new Uint8Array(32).fill(63) });
+        const token = `e30.${btoa(JSON.stringify({ sub: accountId }))}.signature`;
+        const credentials = keys === 'the replacing recovery key'
+            ? { token, secret: encodeBase64(currentSecret, 'base64url'), recoveryLocator: rotated.recoveryLocator, custody: 'historical' as const }
+            : { token, custody: 'historical' as const, rotatedContent: {
+                contentRoot: encodeBase64(deriveAccountContentRootV2(currentSecret)), recoveryLocator: encodeBase64(rotated.locator) } };
+        const requests: string[] = [];
+        setRuntimeFetch(async input => {
+            const path = new URL(String(input)).pathname;
+            requests.push(path);
+            // A plain Account's Home names no replaced key, so only the kept key can.
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) return Response.json(served.historyResponse);
+            return new Response(null, { status: 404 });
+        });
+        try {
+            const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1, revision: 1, homeServerIdentityId: homeId,
+                canonicalServerUrl: url, endpoints: [{ kind: 'https', url }] } });
+            const predecessor = await Encryption.create(previousSecret);
+            const dataKeys = [1, 2, 3].map(value => new Uint8Array(32).fill(value));
+            const envelopes = [
+                await predecessor.encryptEncryptionKey(dataKeys[0]!, { suite: 'legacy', purpose: 'session' }),
+                await predecessor.encryptEncryptionKey(dataKeys[1]!, { suite: 'self', purpose: 'session' }),
+                sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', dataKey: dataKeys[2]!,
+                    contentRoot: deriveAccountContentRootV2(currentSecret), randomBytes: getRandomBytes }),
+            ].map(envelope => encodeBase64(envelope));
+
+            // The kept key never makes the Account encrypted.
+            await expect(resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials })).resolves.toBeNull();
+            expect(requests).not.toContain(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+            const reader = resolveSessionContentReader(null, home.id);
+            if (!reader) throw new Error('Expected a reader for the kept key');
+            expect(await reader.decryptEncryptionKeys(envelopes, { dataKeyPurpose: 'session', workClass: 'interactive' }))
+                .toEqual(opens ? dataKeys : [null, null, dataKeys[2]]);
         } finally { locks.restore(); }
     });
 

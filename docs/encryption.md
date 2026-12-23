@@ -548,6 +548,10 @@ material: persisted Account mode still controls every Account-scoped read and wr
 Ordinary same-Account token refresh preserves genuine retained keys in the existing
 scoped credential. An unknown predecessor Account binding refuses refresh without
 changing its stored bytes; a known different Account never adopts those keys.
+When a retained key comes from after a recovery-key replacement, the app derives
+that key's binding from the key itself, because a plain Home names none. It then
+opens content from before the replacement through the same recovery-history reader
+as an encrypted Account. That reader only reads; it never seals new content.
 
 A CLI token-only credential write for a different Account on the same Home
 replaces the credential and drops this computer's stored keys for the previous
