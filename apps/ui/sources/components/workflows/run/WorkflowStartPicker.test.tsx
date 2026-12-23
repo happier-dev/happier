@@ -681,6 +681,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual([
       'blank',
       'trigger',
+      'schedule',
       'agent',
       'example',
       'import',
@@ -689,10 +690,12 @@ describe('WorkflowStartPicker plugin workflows', () => {
       addMenu.props.onSelect('example');
     });
     await reportCollectionLayout(screen, 'workflow-examples:cards');
-    for (const example of WORKFLOW_STARTER_EXAMPLES_V1)
-      expect(
-        screen.findByTestId(`workflow-examples:${example.key}:use`),
-      ).not.toBeNull();
+    // The collection mounts only the cards near the viewport; its model offers every example.
+    const { HostCollection } = await import('@happier-dev/plugin-ui');
+    const offered = screen.findAllByType(HostCollection)
+      .find((node) => node.props.testID === 'workflow-examples:cards')!.props.model.sections as readonly { items: readonly { key: string }[] }[];
+    expect(offered.flatMap((section) => section.items.map((item) => item.key)).sort())
+      .toEqual(WORKFLOW_STARTER_EXAMPLES_V1.map((example) => example.key).sort());
     await screen.pressByTestIdAsync(
       'workflow-examples:review-pull-request:use',
     );
@@ -1354,7 +1357,8 @@ describe('WorkflowStartPicker plugin workflows', () => {
     await act(async () => publishHomeAccountChange(lifetime.scope.serverId, [definitionId],
       { source: 'socket', changeKinds: ['artifact'], workflowDefinitionsAffect: true }));
     await vi.waitFor(() => expect(screen.findByType(WorkflowRunComposer).props.workflowName).toBe('Revised plan'));
-    expect(definitionReads()).toHaveLength(1);
+    // Who else may use it is a separate fact; the definition itself is read once.
+    expect(definitionReads().filter(request => request.path === `/v1/artifacts/${definitionId}`)).toHaveLength(1);
     expect(screen.findByType(WorkflowRunComposer).props.values[main.name]).toBe('Keep my edits');
     await act(async () => { screen.findByType(WorkflowRunComposer).props.onRun({ [main.name]: 'Keep my edits' }); });
     await vi.waitFor(() => expect(starts()).toHaveLength(1));

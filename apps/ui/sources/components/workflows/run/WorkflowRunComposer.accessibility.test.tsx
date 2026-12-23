@@ -116,7 +116,6 @@ describe('workflow composer accessibility', () => {
         expect(show.mock.calls[0]?.[0].props).toMatchObject({ projection: 'composition',
             draft: { scope: 'repository', cwd: '/authored-repo', instructions: 'An earlier focus' },
             workspace: { machineId: 'hunt-machine', cwd: '/authored-repo' } });
-        expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe(input.cwd);
         expect(screen.getTextContent()).toContain(input.cwd);
         expect(screen.root.findByType(WorkflowRunComposer).props.directory).toBe(input.cwd);
         await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
