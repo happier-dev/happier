@@ -7,7 +7,6 @@ import {
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { createTaskResourceClientV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -18,6 +17,7 @@ import {
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
@@ -54,20 +54,8 @@ describe('Task keys for later Team members', () => {
   });
 
   async function e2eeAccount() {
-    const signing = tweetnacl.sign.keyPair();
-    const content = tweetnacl.box.keyPair();
-    const account = await db.account.create({
-      data: {
-        encryptionMode: 'e2ee',
-        publicKey: Buffer.from(signing.publicKey).toString('hex'),
-        contentPublicKey: new Uint8Array(content.publicKey),
-        contentPublicKeySig: signAccountContentKeyBindingV1({
-          accountSigningSecretKey: signing.secretKey,
-          contentPublicKey: content.publicKey,
-        }),
-      },
-    });
-    return { id: account.id, contentSecretKey: content.secretKey };
+    const { accountId, currentRecipient } = await createRotatedE2eeAccount();
+    return { id: accountId, currentRecipient };
   }
   const admit = (teamId: string, accountId: string, role: 'owner' | 'member') =>
     inTx(async (tx) => {
@@ -100,11 +88,12 @@ describe('Task keys for later Team members', () => {
     return JSON.parse(new TextDecoder().decode(opened)) as unknown;
   };
   const client = (
-    account: Readonly<{ id: string; contentSecretKey: Uint8Array }>,
+    account: Awaited<ReturnType<typeof e2eeAccount>>,
     requests: string[] = [],
   ) =>
     createTaskResourceClientV1({
       accountId: account.id,
+      readHomeId: getOrCreateServerIdentityId,
       requireCurrent: () => {},
       request: async ({ method, path, body }) => {
         requests.push(`${method} ${path}`);
@@ -128,7 +117,9 @@ describe('Task keys for later Team members', () => {
         openKey: async (envelope) =>
           openEncryptedDataKeyEnvelopeV1({
             envelope: decodeBase64(envelope),
-            recipientSecretKeyOrSeed: account.contentSecretKey,
+            recipient: account.currentRecipient,
+            purpose: 'task',
+            kem: await loadXWingDraft11(),
           }),
         open: async (ciphertext, key) => unbox(ciphertext, key),
         seal: async (value, key) => box(value, key),
