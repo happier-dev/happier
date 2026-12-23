@@ -328,6 +328,9 @@ describe('listExecutionRuns', () => {
             pid: process.pid, updatedAtMs: 4, happySessionId: sessionId, requesterWorkAttributionV1: requester('run-requester') });
         await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-unattributed', status: 'succeeded', startedAtMs: 4 }),
             pid: process.pid, updatedAtMs: 5, happySessionId: sessionId });
+        // The Machine owner's own Run beside the requester's: a fallback to the installed Account would show it.
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-owner', status: 'succeeded', startedAtMs: 5 }),
+            pid: process.pid, updatedAtMs: 6, happySessionId: sessionId, requesterWorkAttributionV1: requester('machine-owner') });
         listExecutionRunMarkers.mockImplementation(registry.listExecutionRunMarkers);
         readRawSessionHistoryRows.mockResolvedValue([]);
         const list = async (requesterAccountId: string) => {
@@ -344,6 +347,8 @@ describe('listExecutionRuns', () => {
 
         expect(await list('other-requester')).toEqual([]);
         expect(await list('run-requester')).toEqual(['run-list-retained', 'run-list-marker']);
+        expect(await list('machine-owner')).toEqual(['run-list-owner']);
+        expect(await get('run-requester', 'run-list-owner')).not.toBe('run-list-owner');
         expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
         expect(await get('other-requester', 'run-list-marker')).not.toBe('run-list-marker');
         expect(await get('run-requester', 'run-list-unattributed')).not.toBe('run-list-unattributed');
