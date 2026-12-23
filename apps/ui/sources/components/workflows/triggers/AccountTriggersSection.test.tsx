@@ -1960,6 +1960,26 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByTestId('workflows-column-trigger-popover-submit')).not.toBeNull();
     });
 
+    it('leaves a Session-lifetime rule of the same Workflow out of the catalog page Account triggers', async () => {
+        const set = WorkflowTriggerSetV1Schema.parse(capturedBuiltinTriggerSet);
+        serve(set);
+        const sessionTrigger = { ...set.triggers[0]!, id: '00000000-0000-4000-8000-0000000000aa',
+            schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } };
+        const sessionSet = AutomationDefinitionDetailSchema.parse({ ...rows[0], id: 'session-set', scopeSessionId: 'session-a', triggers: [sessionTrigger] });
+        rows = [...rows, sessionSet];
+        installRow(sessionSet.id);
+        const { WorkflowBuiltinEditorHostScreen } = await import('../screens/WorkflowCatalogEditorHostScreen');
+        const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const screen = await renderAccountScreen(<AppPaneProvider><WorkflowBuiltinEditorHostScreen workflow="builtin:review-and-converge" /></AppPaneProvider>);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByType(WorkflowEditorBody).props.triggersSummary).toBe(formatTriggerSetSentence(set.triggers));
+        });
+        await screen.pressByTestIdAsync('workflow-builtin-when-toggle');
+        expect(screen.findByTestId(`workflows-column:trigger:${set.automationId}`)).not.toBeNull();
+        expect(screen.findByTestId('workflows-column:trigger:session-set')).toBeNull();
+    });
+
     it('keeps a saved Workflow represented once when its trigger also belongs to the Account census', async () => {
         const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const definitionId = '00000000-0000-4000-8000-000000000164';

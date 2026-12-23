@@ -20,6 +20,7 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { listWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerActions';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { StorePublication } from './storePublication';
 
@@ -55,9 +56,8 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
       members.push({ sourceRef: ref.artifactId, key, title: child.metadata.title, definition: child.definition });
     }
 
-    // The Workflow query lists Session-lifetime sets beside the Account's; a Session's rules are not part of the published Workflow.
-    const sets = (await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal }))
-      .filter(set => !set.scopeSessionId);
+    // A Session's rules are not part of the published Workflow.
+    const sets = accountWorkflowTriggerSets(await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal }));
     const existing = workflow.metadata.storeCopy?.automations ?? [];
     if (sets.length === 0) {
       automations.push(...existing.map(recipe => ({ ...recipe, ...(memberKey ? { memberKey } : {}) })));

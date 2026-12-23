@@ -32,6 +32,7 @@ import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumen
 import { takeWorkflowReviewDirectory } from '../run/WorkflowReviewCompositionControl';
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
+import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { AccountTriggersReadContent } from '../triggers/AccountTriggersSection';
 import { formatTriggerSetSentence } from '../triggers/formatTriggerSummary';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
@@ -95,7 +96,9 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     // Subscribe to the full fleet only while the Run composer is open.
     const focusedMachines = useActiveMachineFacts(accountLifetime === undefined && open);
     const triggerRequest = React.useMemo(() => ({ workflow: plugin.workflow }), [plugin.workflow]);
-    const triggerRead = useWorkflowTriggerSets(triggerRequest, accountLifetime);
+    const workflowRead = useWorkflowTriggerSets(triggerRequest, accountLifetime);
+    const accountSets = React.useMemo(() => accountWorkflowTriggerSets(workflowRead.sets), [workflowRead.sets]);
+    const triggerRead = React.useMemo(() => ({ ...workflowRead, sets: accountSets }), [workflowRead, accountSets]);
     const addressedMachines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', accountLifetime !== undefined && open);
     const machines = accountLifetime === undefined ? focusedMachines : addressedMachines ?? [];
     const { recentMachinePaths } = useWorkflowEditorAccountMemory(accountLifetime, { workspaceRefs: false });

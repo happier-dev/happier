@@ -41,7 +41,7 @@ import {
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import type { WorkflowActionCallerContext, WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { accountWorkflowTriggerSets, matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
 
 /** A trigger Save that did not land: the words the save status shows, cause included. */
 export type WorkflowTriggerSaveFailure = Readonly<{ kind: 'failed'; message: string; code?: string; approval?: ActionApprovalRequestCreatedResult }>;
@@ -130,10 +130,8 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     // A Session-lifetime page can contain other workflows and Account destinations,
     // so select this workflow within the admitted lifetime when one was supplied.
     const workflowQueryKey = params.definitionId === null ? null : workflowTriggerQueryKey({ workflow: params.definitionId });
-    // The Workflow query lists every set that targets it, so an Account editor takes the Account set
-    // (scope is part of a set's identity) and never a Session-lifetime set that shares the Workflow.
     const listedSet = workflowQueryKey === null ? null : lifetimeSessionId === undefined
-        ? sets.find(candidate => !candidate.scopeSessionId) ?? null
+        ? accountWorkflowTriggerSets(sets)[0] ?? null
         : sets.find(candidate => candidate.scopeSessionId === lifetimeSessionId
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
     const set = params.definitionId === null && acknowledgedSetRef.current.identity === identity ? acknowledgedSetRef.current.set : listedSet;

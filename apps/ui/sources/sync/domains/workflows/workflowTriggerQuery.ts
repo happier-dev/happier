@@ -43,3 +43,12 @@ export function matchesWorkflowTriggerQuery(queryKey: string, set: WorkflowTrigg
     const target = set?.target;
     return target ? queryKey === (target.kind === 'workflow' ? `workflow:${target.ref}` : 'account_inline') : undefined;
 }
+
+/**
+ * The `{ workflow }` list returns every set that targets the Workflow, Session-lifetime sets included.
+ * A surface that speaks for the Account (the Account editor, the Account triggers section, a Store
+ * publication) keeps only the Account's own sets: scope is part of a set's identity.
+ */
+export function accountWorkflowTriggerSets<T extends Pick<WorkflowTriggerSetV1, 'scopeSessionId'>>(sets: readonly T[]): readonly T[] {
+    return sets.filter(set => !set.scopeSessionId);
+}
