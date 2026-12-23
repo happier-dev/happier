@@ -193,7 +193,7 @@ describe('buildInboxSessionPresentation', () => {
 
     it('requests exact-Home hydration for summary-only decisions, not quiet or unreadable rows', () => {
         const permission = candidate('permission', ['permission_required']);
-        const question = candidate('question', ['user_action_required'], 'server-b', { active: true, activeAt: 1_000 });
+        const question = candidate('question', ['user_action_required'], 'server-b', { active: true, activeAt: 1_000, pendingUserActionRequestCount: 1 });
         const locked = { ...candidate('locked', ['permission_required']), awareness: { ...permission.awareness, encryption: 'locked' as const } };
         const result = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([
             permission, question, locked, candidate('quiet', []),
@@ -214,11 +214,20 @@ describe('buildInboxSessionPresentation', () => {
         expect(result.pendingRequestHydrationTargets).toEqual([]);
     });
 
-    it('acquires absent request state before using a retained inactive row to decide answer entitlement', () => {
-        const retained = candidate('worker', ['user_action_required'], 'home-a', { active: false, agentState: null });
-        const result = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([retained]) });
-        expect(result.sessionsNeedingAttention[0]?.pendingUserActions).toEqual([]);
-        expect(result.pendingRequestHydrationTargets).toEqual([{ serverId: 'home-a', sessionId: 'worker' }]);
+    it('keeps a stopped Session\'s question out of the Inbox until its request state holds one', () => {
+        // The Home counts no questions for a Session that isn't running (docs/runtime-core.md); a held request state decides.
+        const stopped = candidate('worker', ['user_action_required'], 'home-a', { active: false, agentState: null });
+        const quiet = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([stopped]) });
+        expect(quiet.sessionsNeedingAttention).toEqual([]);
+        expect(quiet.pendingRequestHydrationTargets).toEqual([]);
+        const held = candidate('worker', ['user_action_required'], 'home-a', { active: false, agentState: { requests: {
+            question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 950 },
+        } } });
+        const shown = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([held]) });
+        expect(shown.sessionsNeedingAttention[0]?.requestDetails?.userActions).toMatchObject([{ id: 'question' }]);
+        // Nothing runs that could take the answer.
+        expect(shown.sessionsNeedingAttention[0]?.pendingUserActions).toEqual([]);
+        expect(shown.pendingRequestHydrationTargets).toEqual([]);
     });
 
     it('reads transcript-only decisions for readable content with status-only notifications', () => {

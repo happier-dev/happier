@@ -215,9 +215,10 @@ describe('buildSessionActivityAttention', () => {
         expect(buildSessionActivityAttention({ session, nowMs: 1_000 }).reasons.hasUnread).toBe(true);
     });
 
-    it.each(['manual', 'reminder_due'] as const)(
+    // Manual standing keeps a Session in Needs you without making it unread; a due reminder is news (87409e24f39).
+    it.each([['manual', 'waiting'], ['reminder_due', 'unread']] as const)(
         'presents canonical %s attention without mislabeling it as unread',
-        (reason) => {
+        (reason, attentionState) => {
             const session = Object.assign(createSessionFixture({ active: true, activeAt: 1_000, presence: 'online', seq: 20, lastViewedSessionSeq: 20 }), {
                 viewer: {
                     latestFailureSeq: null,
@@ -231,15 +232,15 @@ describe('buildSessionActivityAttention', () => {
 
             expect(buildSessionActivityAttention({ session, nowMs: 1_000 })).toMatchObject({
                 hasAttention: true,
-                attentionState: 'unread',
+                attentionState,
                 reasons: { hasUnread: false },
             });
         },
     );
 
-    it.each(['manual', 'reminder_due'] as const)(
+    it.each([['manual', 'ready'], ['reminder_due', 'unread']] as const)(
         'preserves canonical %s presentation when the operational projection is ready',
-        (reason) => {
+        (reason, attentionState) => {
             const session = Object.assign(createSessionFixture({
                 active: true, activeAt: 1_000, presence: 'online',
                 latestTurnStatus: 'completed',
@@ -255,7 +256,7 @@ describe('buildSessionActivityAttention', () => {
                 },
             } as const);
 
-            expect(buildSessionActivityAttention({ session, nowMs: 1_000 }).attentionState).toBe('unread');
+            expect(buildSessionActivityAttention({ session, nowMs: 1_000 }).attentionState).toBe(attentionState);
         },
     );
 
