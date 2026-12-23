@@ -74,7 +74,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
                     items={[...catalog.entries.filter(entry => acceptsCrewRole(entry, as)).map(entry => ({
                         id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), subtitle: describeRolePurpose(entry.role),
                     })), { id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') }]}
-                    selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE}
+                    selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE} selectedLabel={row.roleId && !role ? title : undefined}
                     searchPlaceholder={t('roles.rail.searchPlaceholder')}
                     onSelect={id => change({ roleId: catalog.entries.find(entry => roleChoiceId(entry.roleId) === id)?.roleId })} />
             </View>

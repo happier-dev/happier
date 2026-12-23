@@ -22,13 +22,20 @@ import type { z } from '../../zodRuntimePolicy.js';
 type SessionCrewRowEditInput = z.output<typeof RoleActionInputSchemasV1['session.roles.add']>
   | z.output<typeof RoleActionInputSchemasV1['session.roles.remove']>;
 
-/** Capture one row identity for the owner metadata CAS, including retries. */
-export function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowEditInput, generateId: () => string) {
-  const rowId = 'row' in input ? input.row.rowId ?? generateId() : input.rowId;
+/** Capture one row identity and its Role's name for the owner metadata CAS, including retries. */
+export async function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowEditInput, host: Readonly<{
+  generateId: () => string; readRoleSources: RoleSourceReaderV1; signal?: AbortSignal;
+}>) {
+  const rowId = 'row' in input ? input.row.rowId ?? host.generateId() : input.rowId;
+  const namingRoleId = 'row' in input && !input.row.label ? input.row.roleId : undefined;
+  // A saved Role that can't be read leaves the row without its name, as at a Crew's start.
+  const roleSourceInventory = namingRoleId && !Object.hasOwn(BUILT_IN_ROLES_V1, namingRoleId)
+    ? await host.readRoleSources(host.signal, { roleIds: [namingRoleId] }).catch(() => undefined) : undefined;
+  host.signal?.throwIfAborted();
   return <M extends Record<string, unknown>>(metadata: M): M => {
     const row = 'row' in input ? input.row : undefined;
     const selection = row?.roleId && !row.label
-      ? resolveRoleSelectionV1({ roleId: row.roleId, sessionRoles: readSessionRolesV1(metadata) ?? undefined })
+      ? resolveRoleSelectionV1({ roleId: row.roleId, roleSourceInventory, sessionRoles: readSessionRolesV1(metadata) ?? undefined })
       : undefined;
     const title = selection?.ok ? selection.selection.name : undefined;
     const edit = row

@@ -215,7 +215,9 @@ export function createRoleActionExecutor(params: Readonly<{
       if (!params.updateSessionCrewMetadata) refuse('session_crew_unavailable');
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       await params.beforeSessionMutation?.(context, request.sessionId);
-      await params.updateSessionCrewMetadata(request.sessionId, context, prepareSessionCrewRowMetadataEditV1(request, randomUUID));
+      await params.updateSessionCrewMetadata(request.sessionId, context, await prepareSessionCrewRowMetadataEditV1(request, {
+        generateId: randomUUID, readRoleSources: listEntries, signal: context.signal,
+      }));
       return { updated: true };
     }
     if (actionId === 'session.roles.override.set' || actionId === 'session.roles.override.clear' || actionId === 'session.notes.set') {

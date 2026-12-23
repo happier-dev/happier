@@ -200,7 +200,7 @@ import { AcpCatalogOperationError, readAcpCatalogInContext, readAcpCatalogRowInC
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
-import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, prepareSessionCrewRowMetadataEditV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, prepareSessionCrewRowMetadataEditV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { isRoleActionIdV1, isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
@@ -1837,9 +1837,14 @@ function deferActionPort<T>(create: () => T): () => T {
       : undefined;
   });
   const settingsHost = resolveSettingsHost();
-  const readAccountRoleAction = deferActionPort(() => accountContext ? createAccountRoleActionExecutorV1({
+  const readRoleSourcePorts = deferActionPort(() => accountContext ? {
     accountId: accountContext.accountId,
     readRawAccountSettings: accountContext.readRawSettings,
+    artifactStore: createRoleArtifactStoreV1(accountContext.workflowArtifacts),
+    readPluginRoles: (signal?: AbortSignal) => readUiPluginRoleSources(accountContext, signal),
+  } : null);
+  const readAccountRoleAction = deferActionPort(() => accountContext ? createAccountRoleActionExecutorV1({
+    ...readRoleSourcePorts()!,
     mutateRawAccountSettings: async (mutate, signal) => { await accountContext.mutateRawSettings(mutate, { signal }); },
     mutateAccountRoleOverrides: async (mutation, context) => {
       try {
@@ -1850,8 +1855,6 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     generateId: randomUUID,
-    artifactStore: createRoleArtifactStoreV1(accountContext.workflowArtifacts),
-    readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),
   }) : null);
 
   const readCertificateIdentity = accountContext && deferActionPort(() => createAccountCertificateIdentityPort(accountContext));
@@ -2391,7 +2394,9 @@ function deferActionPort<T>(create: () => T): () => T {
         if (isSessionCrewRowActionIdV1(args.actionId)) {
           const edit = RoleActionInputSchemasV1[args.actionId].parse(args.input);
           if (!await readOwnedSessionForCrewEdit(accountContext, edit.sessionId, args.context)) return crewSessionUnavailable;
-          await sync.patchSessionMetadataWithRetry(edit.sessionId, prepareSessionCrewRowMetadataEditV1(edit, randomUUID), {
+          await sync.patchSessionMetadataWithRetry(edit.sessionId, await prepareSessionCrewRowMetadataEditV1(edit, {
+            generateId: randomUUID, readRoleSources: createRoleSourceReaderV1(readRoleSourcePorts()!), signal: args.context.signal,
+          }), {
             accountLifetime: accountContext.accountLifetime, shouldContinue: () => !args.context.signal?.aborted,
           });
           return { updated: true };

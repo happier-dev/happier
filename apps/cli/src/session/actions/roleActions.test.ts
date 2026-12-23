@@ -72,8 +72,12 @@ describe('role Action effects', () => {
   });
   it('writes a stable Crew row ID through the metadata CAS without replacing another row or notes', async () => {
     let metadata: Metadata = createTestMetadata();
+    const savedRole = { roleId: 'saved-role', role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release builder' },
+      shared: false, viewOnly: false, migratedFromV0_2: false };
     const roleActionExecute = createRoleActionExecutor({
       sessionId: 'session-1',
+      readRoleSources: async (_signal, options) => ({ status: 'ready', diagnostics: [],
+        entries: [savedRole].filter(entry => options?.roleIds?.includes(entry.roleId)) }),
       updateSessionCrewMetadata: async (_sessionId, _context, update) => {
         const firstAttempt = update(metadata);
         if (!readSessionRolesV1(metadata)?.crew) {
@@ -112,6 +116,9 @@ describe('role Action effects', () => {
         editedRowIds: [admittedRowId, 'other'],
       },
     });
+    // A row without a name of its own is called by its Role, saved ones included.
+    expect(await add({ rowId: 'other', label: undefined, roleId: savedRole.roleId })).toEqual({ ok: true, result: { updated: true } });
+    expect(readSessionRolesV1(metadata)?.crew?.rows[1]).toMatchObject({ roleId: savedRole.roleId, title: 'Release builder' });
     expect(await executor.execute('session.roles.remove', { sessionId: 'session-1', rowId: admittedRowId }, context))
       .toEqual({ ok: true, result: { updated: true } });
     expect(readSessionRolesV1(metadata)?.crew?.rows.map(row => row.rowId)).toEqual(['other']);

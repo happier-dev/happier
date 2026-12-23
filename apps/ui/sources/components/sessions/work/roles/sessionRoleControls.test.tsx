@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -55,6 +56,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 // The Session metadata socket emit is the transport boundary under the real Action and metadata writer.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope', () => ({
     emitSessionMetadataUpdateWithServerScope: async (params: any) => {
+        if (shared.refused.has('metadata')) throw new Error('refused');
         shared.metadataUpdates.push(params);
         const session = Object.values((await import('@/sync/domains/state/storageStore')).storage.getState().sessions).find((candidate: any) => candidate.id === params.sessionId) as any;
         return { result: 'success', metadataLayoutVersion: 1, version: (session?.metadataVersion ?? 0) + 1, agentStateVersion: (session?.agentStateVersion ?? 0) + 1 };
@@ -104,6 +106,12 @@ function declared(screen: { findAll: (predicate: (node: any) => boolean) => any[
     return screen.findAll((node: any) => node.props?.testID === testID && node.props?.[prop] !== undefined)[0] ?? null;
 }
 
+/** The Crew rows of the last Session metadata write. */
+function savedCrewRows() {
+    const update = shared.metadataUpdates.at(-1) as { patch: { ownerMetadata: { v: unknown } } } | undefined;
+    return readSessionRolesV1(update?.patch.ownerMetadata.v)?.crew?.rows;
+}
+
 function writes() {
     return shared.calls.map(({ method, payload }) => ({ actionId: method, input: payload }));
 }
@@ -141,6 +149,7 @@ async function prepareRolesHome() {
         shared.calls = [];
         shared.refused = new Set();
         shared.alerts = [];
+        shared.metadataUpdates = [];
         setMetadata({ work: { sessionRolesV1: {
             roleId: 'orchestrator',
             overrides: {
@@ -298,17 +307,6 @@ describe('Session Role and notes controls', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-work-notes.field')).toBeNull());
     });
 
-    it('carries live Crew row edits to the exact Session Home', async () => {
-        const scope = { serverId: connection!.serverId };
-        const row = { rowId: 'worker-row', as: 'session' as const, label: 'Scout', job: 'Read the diff' };
-        expect(await roleActions.setSessionCrewRow('worker', row, scope)).toMatchObject({ ok: true });
-        expect(await roleActions.removeSessionCrewRow('worker', row.rowId, scope)).toMatchObject({ ok: true });
-        expect(shared.calls).toEqual([
-            { method: 'session.roles.add', sessionId: 'worker', serverId: scope.serverId, payload: { sessionId: 'worker', row } },
-            { method: 'session.roles.remove', sessionId: 'worker', serverId: scope.serverId, payload: { sessionId: 'worker', rowId: row.rowId } },
-        ]);
-    });
-
     it('adds a Subagent to this Session from the panel, and keeps the form when the Session refuses', async () => {
         const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
         const onClose = vi.fn();
@@ -321,16 +319,14 @@ describe('Session Role and notes controls', () => {
         await act(async () => { screen.changeTextByTestId('session-crew-row.job', 'Read the diff'); });
         expect(add().disabled).toBe(false);
 
-        shared.refused.add('session.roles.add');
+        shared.refused.add('metadata');
         await screen.pressByTestIdAsync('session-crew-row.save');
         await vi.waitFor(() => expect(shared.alerts).toHaveLength(1));
         expect(onClose).not.toHaveBeenCalled();
         shared.refused.clear();
         await screen.pressByTestIdAsync('session-crew-row.save');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-        expect(shared.calls.at(-1)).toMatchObject({ method: 'session.roles.add', sessionId: 'worker',
-            payload: { sessionId: 'worker', row: { as: 'subagent', label: 'Scout', job: 'Read the diff' } } });
-        expect(shared.calls.at(-1)).not.toHaveProperty('payload.row.rowId');
+        expect(savedCrewRows()).toEqual([{ rowId: expect.any(String), as: 'subagent', label: 'Scout', job: 'Read the diff' }]);
     });
 
     it('changes a row that has not started, or removes it, in this Session', async () => {
@@ -338,16 +334,16 @@ describe('Session Role and notes controls', () => {
         const onClose = vi.fn();
         const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
         const row = { rowId: 'writer', as: 'subagent' as const, roleId: 'scout', title: 'Scout', job: 'Read the diff' };
+        setMetadata({ work: { sessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' }, rows: [row] } } } });
         const screen = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as="subagent" row={row} usedRoleIds={['scout']}
             onClose={onClose} setChrome={() => {}} />);
         await act(async () => { screen.changeTextByTestId('session-crew-row.job', 'Read the tests'); });
         await screen.pressByTestIdAsync('session-crew-row.save');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-        expect(shared.calls.at(-1)).toMatchObject({ method: 'session.roles.add',
-            payload: { sessionId: 'worker', row: { rowId: 'writer', as: 'subagent', roleId: 'scout', job: 'Read the tests' } } });
+        expect(savedCrewRows()).toEqual([{ ...row, job: 'Read the tests' }]);
         await screen.pressByTestIdAsync('session-crew-row.remove');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
-        expect(shared.calls.at(-1)).toMatchObject({ method: 'session.roles.remove', payload: { sessionId: 'worker', rowId: 'writer' } });
+        expect(savedCrewRows()).toEqual([]);
     });
 
     it('does not offer an empty notes form for an unavailable exact-Home Session', async () => {
