@@ -69,7 +69,7 @@ export type ScopeActionInputById = {
         storage?: 'active' | 'archived' | undefined;
         filters?: undefined | {
             show?: ('discussions' | 'reviews' | 'runs' | 'sessions')[] | undefined;
-            startedBy?: ('agents' | 'triggers' | 'you')[] | undefined;
+            startedBy?: ('agents' | 'other_account' | 'triggers' | 'you')[] | undefined;
             scope?: 'all_accessible' | 'assigned_to_me' | 'following' | 'involving_me' | 'my_work' | undefined;
             attention?: 'any' | 'needs_my_attention' | undefined;
             bot?: 'bot' | 'ordinary' | undefined;
@@ -204,7 +204,7 @@ export type ScopeActionResultById = {
         storage: 'active' | 'archived';
         filters: {
             show: ('discussions' | 'reviews' | 'runs' | 'sessions')[];
-            startedBy: ('agents' | 'triggers' | 'you')[];
+            startedBy: ('agents' | 'other_account' | 'triggers' | 'you')[];
             scope: 'all_accessible' | 'assigned_to_me' | 'following' | 'involving_me' | 'my_work';
             attention: 'any' | 'needs_my_attention';
             homeServerIds: string[];
