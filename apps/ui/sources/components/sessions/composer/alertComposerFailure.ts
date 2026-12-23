@@ -4,7 +4,7 @@ import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/session
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
-import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 import { alertActionFailure, readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
@@ -15,6 +15,13 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
  * The composer's one alert for a failed Send or runner restart: a readable reason, and the typed code with
  * its safe details only behind the app's Technical details. Never the producer's prose, payloads or secrets.
  */
+
+/** A refused Send is no approval: missing access keeps the app's shared sentence, not the one about a decided Ask. */
+function presentComposerFailure(error: unknown, message: string, fallback: string): ReturnType<typeof presentApprovalFailure> {
+    const presented = presentApprovalFailure(error, message, fallback);
+    const refusal = describeActionExecutionPrerequisite(presented.code);
+    return refusal?.recovery === 'access' ? { ...presented, reason: refusal.message } : presented;
+}
 
 function showComposerSendFailure(error: Readonly<{
     details?: unknown; failureCause?: unknown; requestId?: unknown;
@@ -43,7 +50,7 @@ export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryP
     }
     const fallback = getErrorMessage(error) || t('errors.failedToSendMessage');
     const message = resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true });
-    const { reason, code } = presentApprovalFailure(error, message, t('common.requestFailed'));
+    const { reason, code } = presentComposerFailure(error, message, t('common.requestFailed'));
     showComposerSendFailure(error instanceof HappyError ? error : {}, reason, code);
 }
 
@@ -54,7 +61,7 @@ export function alertComposerActionResultFailure(result: unknown): void {
     const message = record.type === 'send_failed' || record.type === 'rejected'
         ? resolveActionExecutionErrorMessage(record, fallback, { closedCodesOnly: true })
         : resolveActionExecutionFailureMessage(result, fallback) ?? fallback;
-    const { reason, code } = presentApprovalFailure(record, message, fallback);
+    const { reason, code } = presentComposerFailure(record, message, fallback);
     showComposerSendFailure(record, reason, code);
 }
 
