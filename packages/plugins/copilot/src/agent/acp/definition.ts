@@ -1,8 +1,9 @@
 import { STATUS_CODES } from 'node:http';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { isRecord, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
   COPILOT_ACP_STDERR_RULES,
@@ -11,6 +12,33 @@ import {
 } from './transport.js';
 import { COPILOT_ACP_MODEL_CONTROLS } from './modelControls.js';
 import { COPILOT_ACP_MANAGED_HOOK_FILES } from './managedHookFiles.js';
+
+export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?: string) {
+  const nativeText = text.trim();
+  // Copilot CLI 1.0.129 appends the upstream code to its terminal error-as-answer.
+  const coded = /^Error: ([45]\d{2}) [^\r\n]+ \(code: ([a-z0-9_]+)\)$/.exec(nativeText);
+  if (coded) {
+    const { category, quotaScope } = classifyProviderLimitEvidence({ code: coded[2] });
+    if (category === 'usage_limit') {
+      const diagnostic = buildAgentProviderLimitDiagnostic({
+        message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
+        limitCategory: 'usage_limit',
+        quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+        ...(connectedServiceId ? { connectedServiceId } : {}),
+      });
+      return { ...diagnostic, details: { ...diagnostic.details, usageLimitEvidence: 'terminal_text' } };
+    }
+  }
+  // Match a complete native diagnostic, never quoted examples or prose.
+  const match = /^Error: ([45]\d{2}) ([A-Za-z][A-Za-z ]+)$/.exec(nativeText);
+  if (!match) return null;
+  const status = Number(match[1]);
+  if (STATUS_CODES[status] !== match[2]) return null;
+  return { code: 'acp_turn_failed', severity: 'error' as const, message: nativeText, details: {
+    failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+      providerErrorCode: status, providerErrorMessage: `${match[1]} ${match[2]}` },
+  } };
+}
 
 export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   modelConfigOptionId: 'model',
@@ -53,17 +81,7 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
       return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
     },
     projectOutputDiagnostic(text) {
-      // Copilot emits terminal HTTP failures as assistant text and end_turn.
-      // Match the complete native diagnostic, never quoted examples or prose.
-      const match = /^Error: ([45]\d{2}) ([A-Za-z][A-Za-z ]+)$/.exec(text.trim());
-      if (!match) return null;
-      const status = Number(match[1]);
-      if (STATUS_CODES[status] !== match[2]) return null;
-      const providerErrorMessage = `${match[1]} ${match[2]}`;
-      return { code: 'acp_turn_failed', severity: 'error', message: text.trim(), details: {
-        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
-          providerErrorCode: status, providerErrorMessage },
-      } };
+      return projectCopilotOutputDiagnostic(text);
     },
   },
   history: { forkCommand: {

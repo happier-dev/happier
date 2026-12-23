@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarness';
@@ -149,6 +150,13 @@ describe('Copilot selected native key launch', () => {
     try {
       expect(materialize).toHaveBeenCalledTimes(1);
       const [request, options] = open.mock.calls[0]!;
+      expect(options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
+        'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)',
+      )).toMatchObject({
+        details: { usageLimitEvidence: 'terminal_text', usageLimit: {
+          connectedService: { serviceId: buildQualifiedPluginContributionKey(row.service) },
+        } },
+      });
       expect(options.definition?.models?.catalogConfidence).toBe('account_unverified');
       expect(request.launchEnvironment?.values).toMatchObject({ COPILOT_PROVIDER_BASE_URL: row.base, COPILOT_PROVIDER_TYPE: row.provider, COPILOT_MODEL: 'selected-model' });
       expect(request.launchEnvironment?.values[row.provider === 'anthropic' ? 'COPILOT_PROVIDER_API_KEY' : 'COPILOT_PROVIDER_BEARER_TOKEN']).toBe(row.key);

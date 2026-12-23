@@ -10,15 +10,27 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
+// Copilot CLI 1.0.129, observed with a loopback BYOK provider.
+const QUOTA_REPLY = 'Error: 403 Your inference allowance is depleted. (code: insufficient_quota)';
+
 it.each([
   { kind: 'create', reply: 'Error: 400 Bad Request', failed: true },
   { kind: 'resume', reply: 'Error: 400 Bad Request', failed: true },
   { kind: 'execution', reply: 'Error: 400 Bad Request', failed: true },
+  { kind: 'create', reply: QUOTA_REPLY, failed: true },
+  { kind: 'execution', reply: QUOTA_REPLY, failed: true },
+  { kind: 'create', reply: 'Error: 429 Too Many Requests', failed: true },
+  { kind: 'create', reply: `"${QUOTA_REPLY}"`, failed: false },
   { kind: 'create', reply: 'The server replied Error: 400 Bad Request.', failed: false },
   { kind: 'create', reply: '"Error: 400 Bad Request"', failed: false },
   { kind: 'create', reply: '```\nError: 400 Bad Request\n```', failed: false },
 ] as const)('preserves Copilot HTTP failure evidence through $kind (failed: $failed, reply: $reply)', async ({ kind, reply, failed }) => {
   await withTempDir('copilot-acp-failure-', async directory => {
+    const expectedDiagnostic = reply === QUOTA_REPLY ? { code: 'provider_usage_limit', details: {
+      usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' }, usageLimitEvidence: 'terminal_text',
+    } } : { code: 'acp_turn_failed', details: {
+      failureCause: { providerErrorCode: reply.startsWith('Error: 429') ? 429 : 400, phase: 'turn' },
+    } };
     // Only the native process is substituted. Its recorded error-as-answer and
     // end_turn shape pass through the real Copilot definition and ACP decoder.
     const script = writeAcpTestAgentScript({ dir: directory, fileName: 'copilot.mjs', source: `
@@ -66,10 +78,10 @@ it.each([
       try {
         await expect.poll(() => events.some(event => event.kind === 'run-failed' || event.kind === 'run-complete')).toBe(true);
         const failure = events.find(event => event.kind === 'run-failed');
-        expect(failure).toMatchObject({ diagnostic: { code: 'acp_turn_failed', details: { failureCause: { providerErrorCode: 400, phase: 'turn' } } } });
+        expect(failure).toMatchObject({ diagnostic: expectedDiagnostic });
         expect(outputProjections).toEqual([reply]);
         expect(events.some(event => event.kind === 'run-complete')).toBe(false);
-        expect(events.filter(event => event.kind === 'output-delta').map(event => event.kind === 'output-delta' ? event.text : '').join('')).toBe('Error: 400 Bad Request');
+        expect(events.filter(event => event.kind === 'output-delta').map(event => event.kind === 'output-delta' ? event.text : '').join('')).toBe(reply);
       } finally { watch.dispose(); await run.dispose(); }
       return;
     }
@@ -86,9 +98,10 @@ it.each([
         return;
       }
       const failure = events.find(event => event.kind === 'turn-failed');
-      expect(failure).toMatchObject({ diagnostic: { code: 'acp_turn_failed' } });
+      expect(failure).toMatchObject({ diagnostic: expectedDiagnostic });
       expect(outputProjections).toEqual([reply]);
       if (!failure || failure.kind !== 'turn-failed') throw new Error('Missing native failure');
+      if (reply !== 'Error: 400 Bad Request') return;
       expect(classifyPrimarySessionRuntimeIssue({ provider: 'copilot', cause: 'session_error', error: failure.diagnostic })).toMatchObject({
         failureCause: { phase: 'turn', providerErrorCode: 400, providerErrorMessage: '400 Bad Request' },
       });

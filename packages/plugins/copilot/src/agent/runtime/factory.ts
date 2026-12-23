@@ -16,7 +16,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildCopilotAcpArgv } from '../acp/callbacks.js';
-import { COPILOT_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
+import { COPILOT_ACP_RUNTIME_DEFINITION, projectCopilotOutputDiagnostic } from '../acp/definition.js';
 import { COPILOT_ACP_COMMAND } from '../acp/preflight.js';
 import { prepareCopilotConnectedAccount } from './connectedAccount.js';
 import { createCopilotSessionQuotaReader } from './sessionQuota.js';
@@ -27,6 +27,7 @@ export { copilotExternalSessionsContribution } from '../externalSessions/contrib
 function createCopilotAcpOptions(
   configuration: AgentSessionConfigurationSnapshot | undefined,
   refreshSessionAccountUsage: AgentAcpRuntimeOptions['refreshSessionAccountUsage'],
+  prepared: Pick<Awaited<ReturnType<typeof prepareCopilotConnectedAccount>>, 'models' | 'connectedServiceId'>,
 ) {
   if (!configuration) throw new Error('Copilot requires the host-projected Agent session configuration');
   return {
@@ -39,7 +40,14 @@ function createCopilotAcpOptions(
         nativeSandbox: configuration.nativeSandbox,
       }),
     },
-    definition: COPILOT_ACP_RUNTIME_DEFINITION,
+    definition: {
+      ...COPILOT_ACP_RUNTIME_DEFINITION,
+      ...(prepared.models ? { models: prepared.models } : {}),
+      sessionUpdates: {
+        ...COPILOT_ACP_RUNTIME_DEFINITION.sessionUpdates,
+        projectOutputDiagnostic: text => projectCopilotOutputDiagnostic(text, prepared.connectedServiceId),
+      },
+    },
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCopilotTranscriptSource(environment),
     refreshSessionAccountUsage,
   } satisfies AgentAcpRuntimeOptions;
@@ -71,7 +79,7 @@ async function openCopilot<
   try {
     const options = createCopilotAcpOptions(request.configuration, context.session
       ? createCopilotSessionQuotaReader(prepared.request, context)
-      : undefined);
+      : undefined, prepared);
     let launchOptions: AgentAcpRuntimeOptions = options;
     const servers = Object.entries(request.mcpServers ?? {});
     if (servers.length > 0) {
@@ -92,8 +100,7 @@ async function openCopilot<
         args: [...options.transport.args, '--additional-mcp-config', `@${configPath}`],
       }, requiredFiles: [configPath] };
     }
-    const runtime = await open(prepared.request, prepared.models
-      ? { ...launchOptions, definition: { ...options.definition, models: prepared.models } } : launchOptions);
+    const runtime = await open(prepared.request, launchOptions);
     if (!prepared.models && !sessionHome) return runtime;
     // ACP returns frozen closure handles. Preserve their live getter descriptors.
     return Object.create(Object.getPrototypeOf(runtime), {

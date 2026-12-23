@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
 import { assertAgentLaunchModelSourceSelection, requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import type {
@@ -62,7 +62,7 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     services: Readonly<{ connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }>;
   }>,
   modelId?: string | null,
-): Promise<Readonly<{ request: T; models?: AgentAcpModelControls; dispose(): void }>> {
+): Promise<Readonly<{ request: T; models?: AgentAcpModelControls; connectedServiceId?: string; dispose(): void }>> {
   const accounts = context.services.connectedAccounts;
   const selections = await Promise.all(COPILOT_CONNECTED_ACCOUNT_PURPOSES.map(async declaration => {
     // The host records this selection only after successful launch materialization.
@@ -107,6 +107,7 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     return { request: github ? withAccountEnvironment(request, githubEnvironment) : request, dispose() {} };
   }
   const { declaration, account, modelId: selectedModelId } = modelSource;
+  const connectedServiceId = buildQualifiedPluginContributionKey(declaration.service);
   const nativeKey = COPILOT_NATIVE_KEY_PURPOSES.find(row => row.purpose === declaration.purpose);
   if (nativeKey) {
     const baseKey = 'baseUrlEnvironmentKey' in nativeKey ? nativeKey.baseUrlEnvironmentKey : undefined;
@@ -120,7 +121,7 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     return { request: withAccountEnvironment(request, { ...githubEnvironment, ...buildCopilotProviderEnvironment({ protocol: nativeKey.protocol,
       baseUrl, modelId: selectedModelId, credential: { kind: nativeKey.protocol === 'anthropic' ? 'api-key' : 'bearer', value: secret } }),
       COPILOT_PROVIDERS_CONFIG: providers.path }),
-      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' }, dispose: providers.dispose };
+      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' }, connectedServiceId, dispose: providers.dispose };
   }
   const materialized = await accounts.materialize(declaration.purpose, {
     kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['Authorization', 'ChatGPT-Account-Id'],
@@ -155,6 +156,7 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
   });
   return {
     request: withAccountEnvironment(request, { ...githubEnvironment, COPILOT_PROVIDERS_CONFIG: configPath, COPILOT_MODEL: nativeModelId }),
+    connectedServiceId,
     models: {
       ...COPILOT_ACP_MODEL_CONTROLS,
       // The generated model row is configuration, not an account catalog observation.
