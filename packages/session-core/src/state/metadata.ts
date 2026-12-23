@@ -22,6 +22,7 @@ import { SessionMcpSelectionV1Schema, SessionMcpSelectionRestartRequiredV1Schema
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { DiscussionSelectionSourceV1Schema } from '@happier-dev/protocol/discussions/references';
 import { SessionDirectoryV1ReadSchema } from '@happier-dev/protocol/sessions/metadata/directory';
+import { ShareStatementV1Schema } from '@happier-dev/protocol/teams/shareStatementV1';
 
 /**
  * Persisted session option catalogs. The model and config catalogs are published under four
@@ -75,6 +76,8 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
     placementOrigin: z.optional(createStoredReadSchema(MachinePoolSelectionOriginV1Schema)),
     sessionWorkspaceLocationV1: z.optional(SessionWorkspaceLocationV1Schema),
     sessionDirectoryV1: z.catch(z.optional(SessionDirectoryV1ReadSchema), undefined),
+    /** Whom a key holder shared this Session with; anything malformed counts as nobody. */
+    teamShareStatementV1: z.catch(z.optional(ShareStatementV1Schema), undefined),
     handoffV1: z.optional(z.object({
         v: z.literal(1),
         sourceMachineId: z.string(),

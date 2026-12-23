@@ -12,6 +12,12 @@ describe('stored Session metadata', () => {
         expect(MetadataSchema.parse({ path: '/repo', host: 'work', approvalProfileId: 42 })
             .approvalProfileId).toBeUndefined();
     });
+    it('retains whom the Session is shared with and drops a malformed statement', () => {
+        const stated = { v: 1, teamIds: ['team-1'], accountIds: ['person-1'] };
+        expect(MetadataSchema.parse({ path: '/repo', host: 'work', teamShareStatementV1: stated }).teamShareStatementV1).toEqual(stated);
+        expect(MetadataSchema.parse({ path: '/repo', host: 'work', teamShareStatementV1: { v: 1, teamIds: 'team-1' } }))
+            .toMatchObject({ path: '/repo', teamShareStatementV1: undefined });
+    });
     it('retains native categories and grouped choices in both config and model catalogs', () => {
         const option = { id: ' opaque/control= ', name: ' Native name ', description: ' Native description ', category: 'thought_level', type: 'select', currentValue: 'high',
             options: [{ value: 'high', name: ' High ' }], groups: [{ id: ' group/+ ', name: ' Group ', options: [{ value: 'high', name: ' High ' }] }] };
