@@ -57,6 +57,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
+import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -279,6 +280,11 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
         <MachineGuardCeilingApprovalFields request={props.request} serverId={props.serverId ?? null}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </MachineGuardCeilingApprovalFields>
+    );
+    if (props.request && isCrewWrite(props.request.actionId) && (props.anatomy === 'page' || detailsOpen)) return (
+        <CrewApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </CrewApprovalFields>
     );
     if ((props.request?.status === undefined || props.request.status === 'open')
         && (props.anatomy === 'page' || detailsOpen) && props.serverId
@@ -857,6 +863,7 @@ function formatApprovalTimestamp(value: string): string {
  */
 function nameApprovalReferenceLabel(label: string, reference: ApprovalReference | undefined): string {
     const handle = /(\s+(ids?|key|target|selection))+$/i;
+    if (reference?.kind === 'launchProfile') return t('artifacts.browser.kindOne.launchProfile');
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
     if (!reference || reference.kind === 'setting' || !handle.test(label)) return label;
     const stem = label.replace(handle, '');

@@ -5,10 +5,25 @@ import {
   type CrewArtifactV1, type CrewRowV1,
 } from './crewArtifactV1.js';
 
-type CrewUpdateChangeV1 =
+export type CrewUpdateChangeV1 =
   | Readonly<{ kind: 'new'; rowId: string; row: CrewRowV1 }>
   | Readonly<{ kind: 'changed'; rowId: string; previous: CrewRowV1; row: CrewRowV1 }>
   | Readonly<{ kind: 'removed'; rowId: string; previous: CrewRowV1 }>;
+
+/** What saving these rows adds, changes and removes, each row once by its `rowId`. */
+export function readCrewRowChangesV1(previous: ReadonlyMap<string, CrewRowV1>, replacement: ReadonlyMap<string, CrewRowV1>,
+  rowIds: Iterable<string> = new Set([...replacement.keys(), ...previous.keys()])): readonly CrewUpdateChangeV1[] {
+  const changes: CrewUpdateChangeV1[] = [];
+  for (const rowId of rowIds) {
+    const before = previous.get(rowId);
+    const row = replacement.get(rowId);
+    if (row && !before) changes.push({ kind: 'new', rowId, row });
+    else if (row && before && !areSameAuthoredCrewRowsV1(row, before)) {
+      changes.push({ kind: 'changed', rowId, previous: before, row });
+    } else if (!row && before) changes.push({ kind: 'removed', rowId, previous: before });
+  }
+  return changes;
+}
 
 /** Applies the session's recorded edit operands to the Crew as opened for the summary. */
 export function prepareCrewUpdateV1({ roster, crew, revision }: Readonly<{
@@ -51,21 +66,11 @@ export function prepareCrewUpdateV1({ roster, crew, revision }: Readonly<{
     for (let index = ancestry.length - 1; index >= 0; index -= 1) members.push(ancestry[index]!);
   }
 
-  const changes: CrewUpdateChangeV1[] = [];
-  for (const rowId of summaryOrder) {
-    const before = previous.get(rowId);
-    const row = replacement.get(rowId);
-    if (row && !before) changes.push({ kind: 'new', rowId, row });
-    else if (row && before && !areSameAuthoredCrewRowsV1(row, before)) {
-      changes.push({ kind: 'changed', rowId, previous: before, row });
-    } else if (!row && before) changes.push({ kind: 'removed', rowId, previous: before });
-  }
-
   return {
     expectedRevision: revision,
     changedSinceStart: source !== undefined
       && (source.revision.headerVersion !== revision.headerVersion || source.revision.bodyVersion !== revision.bodyVersion),
-    changes,
+    changes: readCrewRowChangesV1(previous, replacement, summaryOrder),
     crew: { ...crew, members },
     saved,
   };

@@ -56,6 +56,9 @@ import { projectMcpServerCatalogSnapshot } from '@/sync/store/settings/mcpServer
 import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { getProviderCatalogSnapshot, readProviderCatalogConnection, readProviderCatalogModel } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readSavedSecretCatalogName } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { getProfileCatalogSnapshot, type ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import { readSessionPresetName } from '@/sync/store/useAiLaunchProfiles';
+import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
 import { useSavedSecretCatalogName } from '@/components/secrets/useSavedSecretCatalog';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readCurrentProjectAccountRows, useProjectAccountWorkspaceRef, type ProjectAccountRowsSnapshot, type ProjectOrganizationRow } from '@/sync/domains/workspaces/projectAccountRows';
@@ -182,6 +185,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         providerCatalogLoading: getProviderCatalogSnapshot(scope)?.status === 'loading',
         savedSecret: reference.kind === 'savedSecret'
             ? readSavedSecretCatalogName(scope, reference.id) : undefined,
+        launchProfileName: reference.kind === 'launchProfile' ? readSessionPresetName(getProfileCatalogSnapshot(scope), reference.id) : null,
         workspace: reference.kind === 'workspace' ? readConfirmationWorkspace(reference.id, projects, scope, state) : null,
         discussionTitle: reference.kind === 'discussion' ? readDiscussionTitle({ serverId: account.serverId, discussionId: reference.id }) : null,
     };
@@ -618,6 +622,11 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         .presentationsByKey[CONNECTED_ACCOUNT_KEY];
     // A Saved Secret reads by its name from the Account's catalog on its own Home; another Home's catalog is not read.
     const savedSecret = useSavedSecretCatalogName(reference?.kind === 'savedSecret' ? reference.id : null, ownHome ? viewer : null);
+    // A Session preset reads by its name on its own Home; undefined while that Home's presets are still being read.
+    const launchProfileId = reference?.kind === 'launchProfile' ? reference.id : null;
+    const launchProfileName = useProfileCatalogSelection(launchProfileId !== null && ownHome ? viewer : null,
+        React.useCallback((snapshot: ProfileCatalogSnapshot | null) => launchProfileId === null ? null
+            : readSessionPresetName(snapshot, launchProfileId) ?? (snapshot?.data ? null : undefined), [launchProfileId]));
     const credentialAudience = reference?.kind === 'teamCredentialAudience' ? reference : null;
     const credentialKey = reference?.kind === 'teamCredentialExternalKey' ? reference : null;
     const credentialResourceId = credentialAudience?.resourceId ?? credentialKey?.resourceId
@@ -666,6 +675,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
+        launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,
         providerConnection, providerModelName, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
@@ -857,6 +867,8 @@ type ApprovalReferenceSources = {
     machineCatalogResolving?: boolean;
     connectedAccount?: { accessibilityLabel: string };
     savedSecret?: Readonly<{ name: string | null; resolving: boolean }>;
+    launchProfileName?: string | null;
+    launchProfileResolving?: boolean;
     sessionReading: Pick<ReturnType<typeof useApprovalSessionReading>, 'name' | 'machineId' | 'status'>;
     viewer: ReturnType<typeof useAccountSettingsScope>;
     ownHome: boolean;
@@ -1060,6 +1072,11 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         const label = reference.purpose ? readDeclaredPurposeTitle(reference.purpose, sources) : undefined;
         return sources.connectedAccount ? { text: sources.connectedAccount.accessibilityLabel, named: true, ...(label ? { label } : {}) }
             : { text: t('connectedServices.fallbackName'), named: false, ...(label ? { label } : {}) };
+    }
+    if (reference?.kind === 'launchProfile') {
+        if (sources.launchProfileName) return { text: sources.launchProfileName, named: true };
+        return sources.launchProfileResolving ? { text: t('common.loading'), named: false, resolving: true }
+            : { text: reference.id, named: false };
     }
     if (reference?.kind === 'savedSecret') {
         // Its name only, never its value; a secret the catalog no longer lists reads as unavailable, not as its id.

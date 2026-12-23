@@ -25,7 +25,7 @@ export {
   buildCrewArtifactHeaderV1,
   readAuthoredCrewRowV1, areSameAuthoredCrewRowsV1, type CrewArtifactV1, type CrewRowV1, type CrewRosterMarkV1,
 } from './crews/crewArtifactV1.js';
-export { prepareCrewUpdateV1 } from './crews/prepareCrewUpdateV1.js';
+export { prepareCrewUpdateV1, readCrewRowChangesV1, type CrewUpdateChangeV1 } from './crews/prepareCrewUpdateV1.js';
 export { isCrewRowPresetEligibleV1 } from './crews/openCrewStartDocumentsV1.js';
 export * from './slashCommands.js';
 export * from './media/imageReferenceV1.js';

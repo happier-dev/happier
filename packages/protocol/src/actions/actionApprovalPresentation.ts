@@ -317,6 +317,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'managedMachine'; id: string; homeId?: string; unavailableWithoutName?: true }>
   | Readonly<{ kind: 'machinePreset'; id: string; homeId?: string }>
   | Readonly<{ kind: 'machinePool'; id: string }>
+  /** A Session preset, saved or built in, read by its name. */
+  | Readonly<{ kind: 'launchProfile'; id: string }>
   | Readonly<{ kind: 'artifact' | 'skill'; id: string; unavailableWithoutName?: true }>
   | Readonly<{ kind: 'mcpServer' | 'project' | 'agent' | 'registrySource' | 'builtinWidget'; id: string }>
   /** A usage source, named live by its Machine. Its folder path never travels in the request. */
@@ -478,6 +480,8 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     return { kind: field.path === 'groupId' ? 'group' : 'teamMembership', id: value.trim(), teamId: input.teamId.trim() };
   }
   if (actionId.startsWith('artifact.') && field.path === 'artifactId') return { kind: 'artifact', id: value };
+  if (actionId.startsWith('crews.') && field.path === 'crewId' && actionId !== 'crews.create') return { kind: 'artifact', id: value };
+  if (actionId.startsWith('launch_profiles.') && (field.path === 'id' || field.path === 'profileId')) return { kind: 'launchProfile', id: value };
   if (actionId === 'skills.rules.set' && field.path === 'items.[].skillId') return { kind: 'skill', id: value };
   if (actionId === 'mcp.rules.set' && field.path === 'items.[].serverId') return { kind: 'mcpServer', id: value };
   if (actionId.startsWith('mcp.') && field.path === 'serverId') return { kind: 'mcpServer', id: value };

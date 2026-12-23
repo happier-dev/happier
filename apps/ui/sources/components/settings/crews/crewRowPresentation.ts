@@ -1,12 +1,15 @@
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
-import { isCrewRowPresetEligibleV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isCrewRowPresetEligibleV1, type CrewRowV1, type CrewUpdateChangeV1 } from '@happier-dev/protocol/sessions';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 
 import { readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { findRoleDisplayName, resolveRoleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
+
+import type { CrewSummary } from './crewEditorActions';
 
 /** A Role the catalog does not list is only called unavailable once that catalog has answered. */
 export function crewRowTitle(row: Pick<CrewRowV1, 'label' | 'roleId'>, role: RoleCatalogEntry | undefined,
@@ -52,7 +55,7 @@ export function readCrewRowSetupEngine(
 }
 
 /** The preset a row names, when it is among these and the row may use it. */
-export function findCrewRowPreset(row: Pick<CrewRowV1, 'roleId' | 'setup'>, presets: readonly AiLaunchProfile[]): LaunchProfileV2 | undefined {
+export function findCrewRowPreset(row: Pick<CrewRowV1, 'roleId'> & Readonly<{ setup?: CrewRowV1['setup'] | CrewSummary['marks'][number]['setup'] }>, presets: readonly AiLaunchProfile[]): LaunchProfileV2 | undefined {
     const presetId = row.setup?.kind === 'preset' ? row.setup.presetId : null;
     for (const preset of presets) if (preset.id === presetId && isCrewRowPresetEligibleV1(preset, row.roleId)) return preset;
     return undefined;
@@ -66,4 +69,32 @@ export function readCrewRowStartEngine(
 ): RoleEngineV1 | undefined {
     const unopened = row.setup?.kind === 'crew' || (row.setup?.kind === 'preset' && !openedPreset);
     return unopened ? undefined : readCrewRowSetupEngine(row, roleEngine, openedPreset) ?? roleEngine;
+}
+
+function rowSetupName({ setup }: Pick<CrewRowV1, 'setup'>): string {
+    return !setup ? t('crews.roleDefault') : setup.kind === 'preset' ? setup.presetName : setup.kind === 'crew' ? setup.crewName : t('crews.customSetup');
+}
+
+/** What happens to a row when these changes are saved, in a word or two. */
+export function crewRowChangeLabel(change: CrewUpdateChangeV1): string {
+    if (change.kind === 'new') return t(change.row.as === 'subagent' ? 'crews.changeNewSubagent' : 'crews.changeNewSession');
+    return t(change.kind === 'changed' ? 'crews.changeChanged' : 'crews.changeRemoved');
+}
+
+/** What a new row brings, or what a changed one replaces, one fact each ("Fast preset, was Release preset"). */
+export function crewRowChangeFacts(change: CrewUpdateChangeV1, titleOf: (row: CrewRowV1) => string): readonly string[] {
+    if (change.kind === 'removed') return change.previous.job ? [change.previous.job] : [];
+    const { row } = change;
+    if (change.kind === 'new') return [...(row.setup ? [rowSetupName(row)] : []), row.job, row.instructions ?? ''].filter(Boolean);
+    const { previous } = change;
+    const none = t('common.none');
+    const was = (now: string | undefined, before: string | undefined) => (now ?? '') === (before ?? '') ? []
+        : [t('crews.changeWas', { now: now || none, was: before || none })];
+    const kind = (value: CrewRowV1) => t(value.as === 'subagent' ? 'crews.subagent' : 'crews.session');
+    const setups = was(rowSetupName(row), rowSetupName(previous));
+    return [
+        ...was(titleOf(row), titleOf(previous)), ...was(kind(row), kind(previous)), ...setups,
+        ...(setups.length === 0 && !sameStrictJsonValue(row.setup ?? null, previous.setup ?? null) ? [rowSetupName(row)] : []),
+        ...was(row.job, previous.job), ...was(row.instructions, previous.instructions),
+    ];
 }

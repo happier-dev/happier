@@ -1113,7 +1113,7 @@ describe('approval field presentation', () => {
     const presentation = describeApprovalActionFields({ actionId: 'launch_profiles.favorite.set',
       actionArgs: { id: 'profile-a', favorite: false } });
     expect(presentation.rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: 'id', value: 'profile-a' }),
+      expect.objectContaining({ path: 'id', value: 'profile-a', reference: { kind: 'launchProfile', id: 'profile-a' } }),
       expect.objectContaining({ path: 'favorite', value: 'false' }),
     ]));
   });

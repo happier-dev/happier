@@ -7,6 +7,7 @@ import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync
 import { loadAuthoringMemoryProjection } from '@/sync/domains/state/authoringMemoryPersistence';
 import { usePersistedAccountSettingsValues } from './settingsReadHooks';
 import { useProfileCatalog, useProfileCatalogSelection } from './useProfileCatalog';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { ProfileCatalogSnapshot } from './settings/profileCatalogSnapshot';
 
@@ -51,6 +52,14 @@ export function useAiLaunchProfilesWithReadState(enabled = true) {
     const catalog = useHomeAiLaunchProfileCatalog(scope);
     const profiles = React.useMemo(() => catalog.profiles.map(projectAiLaunchProfileForLegacyUi), [catalog.profiles]);
     return { profiles, loading: catalog.status === 'loading' && profiles.length === 0, unavailableReason: catalog.unavailableReason };
+}
+
+/** A Session preset's name for people, or null while its Home's catalog does not hold it. */
+export function readSessionPresetName(snapshot: ProfileCatalogSnapshot | null, presetId: string): string | null {
+    const builtIn = readBuiltInSessionPreset(presetId);
+    if (builtIn || !snapshot) return builtIn?.name ?? null;
+    return readUiProfileCatalogSnapshot({ catalog: { status: 'loading' }, data: snapshot.data, artifactsById: snapshot.artifactsById,
+        source: snapshot.source, legacyProfiles: snapshot.legacyProfiles }).profiles.find(row => row.id === presetId)?.name ?? null;
 }
 
 /** Background-Home readers use the same captured mode-aware store, never the focused Account's rows. */
