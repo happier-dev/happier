@@ -339,7 +339,8 @@ describe('createActivityAttentionStoreSourceSelector', () => {
 
     it('computes each scoped address key once when sorting a large attention membership', () => {
         const base = storage.getState();
-        const ids = Array.from({ length: 2_000 }, (_, index) => `session-${(index * 997) % 2_000}`);
+        const ids = Array.from({ length: 2_000 }, (_, index) => `session-${(index * 997) % 2_000}"`);
+        // A quoted id takes the key encoder's JSON path (fa41d882d28), where its builds can be counted.
         const stringify = vi.spyOn(JSON, 'stringify'); // Call-through instrumentation of key allocation, not substituted domain logic.
         try {
             createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false })({
