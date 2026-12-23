@@ -3470,13 +3470,15 @@ export function createWorkspaceSyncTargetAuthority(
         }
         const sourceId = request.endpointRole === 'beta' ? normalRelationship.alphaWorkspaceRefId : normalRelationship.betaWorkspaceRefId;
         const targetId = request.endpointRole === 'beta' ? normalRelationship.betaWorkspaceRefId : normalRelationship.alphaWorkspaceRefId;
+        const accountMode = sourceAuthorization.binding.accountEncryptionMode;
+        if (!accountMode) throw authorityError('workspace_sync_unavailable', 'Workspace sync target bootstrap is unavailable');
         sourceInvocation = dependencies.localManagedTarget || writerTarget.target.targetManaged ? getSnapshot(request.bootstrapOperationId) : { source: 'network', workspaceRefs: [
           { id: sourceId, serverId: localServerId, machineId: writerTarget.source.sourceMachineId,
             rootPath: writerTarget.source.sourceRootPath, createdAtMs: normalRelationship.createdAtMs },
           { id: targetId, serverId: localServerId, machineId: localMachineId,
             rootPath: writerTarget.target.targetRootPath, createdAtMs: normalRelationship.createdAtMs },
         ], relationships: [normalRelationship], organizations: [], rows: [], graphRevision: 'absent',
-          loadedAtMs: 0, scopeKey: sourceAuthorization.binding.accountId, accountMode: sourceAuthorization.binding.accountEncryptionMode };
+          loadedAtMs: 0, scopeKey: sourceAuthorization.binding.accountId, accountMode };
       }
       const admittedContext = context?.workspaceSyncSourceWriterTargetRouting && !context.workspaceSyncTargetRouting
         ? (await import('./workspaceSyncSeedTransfer')).projectWorkspaceSyncWriterTargetContext(context, localMachineId)

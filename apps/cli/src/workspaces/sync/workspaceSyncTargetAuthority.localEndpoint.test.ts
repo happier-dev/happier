@@ -91,6 +91,10 @@ it.each([
     const first = createTarget();
     const restarted = createTarget();
     try {
+      const { accountEncryptionMode: _mode, ...bindingWithoutMode } = callerInputAuthorization.binding;
+      await expect(first.prepareBootstrapHere({ ...prepare, transientRelationship: staged, targetBootstrap: 'use_existing' }, undefined,
+        { ...context, callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...callerInputAuthorization, binding: bindingWithoutMode }) }))
+        .rejects.toMatchObject({ code: 'workspace_sync_unavailable' });
       const original = await first.prepareBootstrapHere({ ...prepare, transientRelationship: staged, targetBootstrap: 'use_existing' }, undefined, context);
       await first.releaseBootstrapHere({ v: 1, bootstrapOperationId: relationshipId,
         targetWorkspaceRefId: targetWorkspace.id, reason: 'relationship_committed' }, undefined, writerContext('release'));
