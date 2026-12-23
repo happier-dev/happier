@@ -8314,7 +8314,6 @@ const es: typeof en = {
     peopleEmpty: 'Todavía no hay cuentas en este Home.',
     rosterUnavailableTitle: 'La lista de personas aún no está disponible',
     rosterUnavailableBody: 'Este Home todavía no proporciona su lista de cuentas a Happier. Los roles y el estado aparecerán aquí cuando lo haga.',
-    accountUnavailableBody: 'Esta cuenta aún no está disponible desde este Home.',
     searchPlaceholder: 'Buscar cuentas',
     searchEmpty: 'Ninguna cuenta coincide con esa búsqueda.',
     searchUnsupported: 'La búsqueda no está disponible en este Home',

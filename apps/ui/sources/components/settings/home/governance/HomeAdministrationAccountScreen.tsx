@@ -704,7 +704,7 @@ const PersonLookup = React.memo(function PersonLookup(props: Readonly<{
             return withHeader(
                 <ItemGroup>
                     <SurfaceStateCard testID="home-account-unavailable" kind="unavailable" size="line"
-                        title={t('homeGovernance.errorAccountNotFound')} reason={t('homeGovernance.accountUnavailableBody')} />
+                        title={t('homeGovernance.errorAccountNotFound')} />
                 </ItemGroup>,
             );
         }

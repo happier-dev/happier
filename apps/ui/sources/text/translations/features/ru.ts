@@ -8450,7 +8450,6 @@ const ru: typeof en = {
     peopleEmpty: 'В этом Home пока нет учётных записей.',
     rosterUnavailableTitle: 'Список людей пока недоступен',
     rosterUnavailableBody: 'Этот Home ещё не предоставляет Happier список учётных записей. Роли и состояние появятся здесь позже.',
-    accountUnavailableBody: 'Эта учётная запись пока недоступна из этого Home.',
     searchPlaceholder: 'Поиск учётных записей',
     searchEmpty: 'Нет учётных записей, подходящих под этот запрос.',
     searchUnsupported: 'Поиск недоступен в этом Home',

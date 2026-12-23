@@ -465,6 +465,10 @@ describe('HomeAdministrationAccountScreen', () => {
         await waitForHomeGovernance(() => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-account-unavailable');
         });
+        // Gone is one fact: no second sentence may suggest the person will come back.
+        const said = screen.getTextContent().split('homeGovernance.errorAccountNotFound');
+        expect(said).toHaveLength(2);
+        expect(said[1]).toBe('');
     });
 
     it.each([

@@ -146,7 +146,6 @@ export const en = {
     peopleEmpty: 'No accounts on this Home yet.',
     rosterUnavailableTitle: 'The people list is not available yet',
     rosterUnavailableBody: 'This Home does not yet provide its account list to Happier. Roles and lifecycle state will appear here once it does.',
-    accountUnavailableBody: 'This account is not available from this Home yet.',
     searchPlaceholder: 'Search accounts',
     searchEmpty: 'No accounts match that search.',
     searchUnsupported: 'Search is not available on this Home',

@@ -8413,7 +8413,6 @@ const pt: typeof en = {
     peopleEmpty: 'Ainda não há contas neste Home.',
     rosterUnavailableTitle: 'A lista de pessoas ainda não está disponível',
     rosterUnavailableBody: 'Este Home ainda não fornece a lista de contas ao Happier. As funções e os estados aparecerão aqui quando o fizer.',
-    accountUnavailableBody: 'Esta conta ainda não está disponível a partir deste Home.',
     searchPlaceholder: 'Procurar contas',
     searchEmpty: 'Nenhuma conta corresponde a essa pesquisa.',
     searchUnsupported: 'A pesquisa não está disponível neste Home',

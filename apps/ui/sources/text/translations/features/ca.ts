@@ -8419,7 +8419,6 @@ const ca: typeof en = {
     peopleEmpty: 'Encara no hi ha comptes en aquest Home.',
     rosterUnavailableTitle: 'La llista de persones encara no està disponible',
     rosterUnavailableBody: 'Aquest Home encara no proporciona la llista de comptes al Happier. Els rols i els estats hi apareixeran quan ho faci.',
-    accountUnavailableBody: 'Aquest compte encara no està disponible des d’aquest Home.',
     searchPlaceholder: 'Cerca comptes',
     searchEmpty: 'Cap compte no coincideix amb aquesta cerca.',
     searchUnsupported: 'La cerca no està disponible en aquest Home',

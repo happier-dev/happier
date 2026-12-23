@@ -8375,7 +8375,6 @@ const ja: typeof en = {
     peopleEmpty: 'この Home にはまだアカウントがありません。',
     rosterUnavailableTitle: 'メンバー一覧はまだ利用できません',
     rosterUnavailableBody: 'この Home はまだ Happier にアカウント一覧を提供していません。提供されるとロールと状態がここに表示されます。',
-    accountUnavailableBody: 'このアカウントはこの Home からまだ取得できません。',
     searchPlaceholder: 'アカウントを検索',
     searchEmpty: 'この検索に一致するアカウントはありません。',
     searchUnsupported: 'この Home では検索を利用できません',

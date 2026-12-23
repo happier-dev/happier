@@ -8442,7 +8442,6 @@ const pl: typeof en = {
     peopleEmpty: 'Na tym Home nie ma jeszcze kont.',
     rosterUnavailableTitle: 'Lista osób nie jest jeszcze dostępna',
     rosterUnavailableBody: 'Ten Home nie udostępnia jeszcze listy kont aplikacji Happier. Role i stan pojawią się tutaj, gdy to zrobi.',
-    accountUnavailableBody: 'To konto nie jest jeszcze dostępne z tego Home.',
     searchPlaceholder: 'Szukaj kont',
     searchEmpty: 'Żadne konto nie pasuje do tego wyszukiwania.',
     searchUnsupported: 'Wyszukiwanie nie jest dostępne w tym Home',

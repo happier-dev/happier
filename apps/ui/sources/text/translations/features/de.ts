@@ -8430,7 +8430,6 @@ const de: typeof en = {
     peopleEmpty: 'Noch keine Konten auf diesem Home.',
     rosterUnavailableTitle: 'Die Personenliste ist noch nicht verfügbar',
     rosterUnavailableBody: 'Dieses Home stellt Happier noch keine Kontenliste bereit. Rollen und Kontostatus erscheinen hier, sobald das der Fall ist.',
-    accountUnavailableBody: 'Dieses Konto ist von diesem Home noch nicht verfügbar.',
     searchPlaceholder: 'Konten suchen',
     searchEmpty: 'Keine Konten passen zu dieser Suche.',
     searchUnsupported: 'Suche auf diesem Home nicht verfügbar',

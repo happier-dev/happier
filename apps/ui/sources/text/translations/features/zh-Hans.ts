@@ -8315,7 +8315,6 @@ const zhHans: typeof en = {
     peopleEmpty: '此 Home 上还没有账户。',
     rosterUnavailableTitle: '成员列表尚不可用',
     rosterUnavailableBody: '此 Home 尚未向 Happier 提供账户列表。提供后，角色和状态会显示在这里。',
-    accountUnavailableBody: '此账户尚无法从该 Home 获取。',
     searchPlaceholder: '搜索账户',
     searchEmpty: '没有与该搜索匹配的账户。',
     searchUnsupported: '此 Home 不支持搜索',

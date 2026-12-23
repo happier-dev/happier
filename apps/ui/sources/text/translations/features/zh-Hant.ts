@@ -8335,7 +8335,6 @@ const zhHant: typeof en = {
     peopleEmpty: '這個 Home 還沒有帳戶。',
     rosterUnavailableTitle: '成員清單尚未提供',
     rosterUnavailableBody: '這個 Home 尚未向 Happier 提供帳戶清單。提供後，角色與狀態會顯示在這裡。',
-    accountUnavailableBody: '這個帳戶尚無法從該 Home 取得。',
     searchPlaceholder: '搜尋帳戶',
     searchEmpty: '沒有符合這個搜尋的帳戶。',
     searchUnsupported: '這個 Home 不支援搜尋',
