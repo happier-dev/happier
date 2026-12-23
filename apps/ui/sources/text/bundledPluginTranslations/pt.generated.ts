@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Habilitar esta vinculação",
   "plugins.channels.surface.bindingEditEndpointReselection": "Procure o provedor atual antes de alterar esta conversa.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Esta vinculação retida é de somente leitura enquanto o processo de limpeza de exclusão é concluído.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "A atualização da coleção excedeu o tempo limite. Seu rascunho continua aqui. Tente salvá-lo novamente.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Lendo a política de vinculação exata atual.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Carregando detalhes da vinculação",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "A política de alvo atual permanece inalterada.",

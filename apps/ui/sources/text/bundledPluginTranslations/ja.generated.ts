@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "このバインディングを有効にする",
   "plugins.channels.surface.bindingEditEndpointReselection": "この変更をする前に、現在のプロバイダーを検索してください",
   "plugins.channels.surface.bindingEditFinalizingDescription": "この保持されているバインディングは、削除のクリーンアップが完了するまで読み取り専用です",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "コレクションの更新がタイムアウトしました。下書きは残っています。もう一度保存してください。",
   "plugins.channels.surface.bindingEditLoadingDescription": "正確な現在のバインディングポリシーを読み取り中",
   "plugins.channels.surface.bindingEditLoadingTitle": "バインディング詳細を読み込み中",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "現在のターゲットポリシーは変更されません",

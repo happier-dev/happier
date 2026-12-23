@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Activer cette liaison",
   "plugins.channels.surface.bindingEditEndpointReselection": "Recherche le fournisseur actuel avant de modifier cette conversation.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Ce lien conservé est en lecture seule pendant la suppression de la nettoyage.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "La mise à jour de la collection a dépassé le délai. Ton brouillon est toujours là. Réessaie de l’enregistrer.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Lecture de la stratégie exacte de liaison actuelle.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Chargement des détails de la liaison",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La politique cible actuelle reste inchangée.",

@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Включите эту привязку",
   "plugins.channels.surface.bindingEditEndpointReselection": "Проверьте текущего поставщика перед изменением этого разговора.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Эта сохраненная привязка находится в режиме только для чтения, пока не завершится очистка удаления.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Время ожидания обновления коллекции истекло. Черновик сохранён. Попробуйте сохранить ещё раз.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Чтение точных текущих политики привязки.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Загрузка деталей привязки",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "Текущая политика цели остается без изменений.",

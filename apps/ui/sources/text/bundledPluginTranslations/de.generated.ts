@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Diese Verknüpfung aktivieren",
   "plugins.channels.surface.bindingEditEndpointReselection": "Durchsuche den aktuellen Anbieter, bevor du diese Konversation änderst.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Diese beibehaltene Verknüpfung ist schreibgeschützt, während die Löschbereinigung abgeschlossen wird.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Die Sammlungsaktualisierung hat zu lange gedauert. Dein Entwurf ist noch da. Versuche erneut zu speichern.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Die genaue aktuelle Richtlinie der Verknüpfung wird gelesen.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Details der Verknüpfung werden geladen",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "Die aktuelle Zielrichtlinie bleibt unverändert.",

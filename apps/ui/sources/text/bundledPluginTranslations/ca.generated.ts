@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Habilita aquest vincul",
   "plugins.channels.surface.bindingEditEndpointReselection": "Cerca el proveïdor actual abans de canviar aquesta conversa.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Aquest vincul retenció és només lectura mentre la neteja de la supressió de la supressió s'acaba.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’actualització de la col·lecció ha excedit el temps d’espera. L’esborrany s’ha conservat. Torna a provar de desar-lo.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Llegint els detalls del vincul actuels exacts.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Carregant detalls del vincul",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La política de l objectiu actual no ha canviat.",

@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Enable this binding",
   "plugins.channels.surface.bindingEditEndpointReselection": "Search the current provider before changing this conversation.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "This retained binding is read-only while deletion cleanup completes.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "The collection update timed out. Your draft is still here. Try saving again.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Reading the exact current binding policy.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Loading binding detail",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "The current target policy remains unchanged.",

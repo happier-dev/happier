@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Abilita questa associazione",
   "plugins.channels.surface.bindingEditEndpointReselection": "Cerca il fornitore corrente prima di modificare questa conversazione.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Questa associazione mantenuta è di sola lettura mentre la pulizia della cancellazione si completa.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’aggiornamento della raccolta ha superato il tempo limite. La bozza è ancora qui. Riprova a salvarla.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Lettura della politica di associazione attuale esatta.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Caricamento dettagli associazione",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "Il criterio di bersaglio corrente rimane invariato.",

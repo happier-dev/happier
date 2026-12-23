@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Włącz to powiązanie",
   "plugins.channels.surface.bindingEditEndpointReselection": "Przeszukaj bieżącego dostawcy przed zmianą tej rozmowy.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Zachowane powiązanie jest tylko do odczytu podczas kończenia czyszczenia usunięcia.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Przekroczono limit czasu aktualizacji kolekcji. Wersja robocza została zachowana. Spróbuj zapisać ponownie.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Odczytywanie dokładnych bieżących zasad powiązania.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Wczytywanie szczegółów powiązania",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "Bieżąca zasadę celu pozostaje nienaruszona.",

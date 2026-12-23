@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "Habilitar este enlace",
   "plugins.channels.surface.bindingEditEndpointReselection": "Busca el proveedor actual antes de cambiar esta conversación.",
   "plugins.channels.surface.bindingEditFinalizingDescription": "Este enlace retendido está en modo solo lectura mientras se completa la limpieza de eliminación.",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Se agotó el tiempo de espera al actualizar la colección. Tu borrador sigue aquí. Intenta guardarlo de nuevo.",
   "plugins.channels.surface.bindingEditLoadingDescription": "Leyendo la política de enlace exacta actual.",
   "plugins.channels.surface.bindingEditLoadingTitle": "Cargando los detalles del enlace",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "La política de objetivo actual permanece sin cambios.",

@@ -1282,6 +1282,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEditEnabled'
     | 'plugins.channels.surface.bindingEditEndpointReselection'
     | 'plugins.channels.surface.bindingEditFinalizingDescription'
+    | 'plugins.channels.surface.bindingEditLayoutTimeoutDescription'
     | 'plugins.channels.surface.bindingEditLoadingDescription'
     | 'plugins.channels.surface.bindingEditLoadingTitle'
     | 'plugins.channels.surface.bindingEditNewSessionUnavailableDescription'
@@ -7799,6 +7800,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEditEnabled",
   "plugins.channels.surface.bindingEditEndpointReselection",
   "plugins.channels.surface.bindingEditFinalizingDescription",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription",
   "plugins.channels.surface.bindingEditLoadingDescription",
   "plugins.channels.surface.bindingEditLoadingTitle",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription",

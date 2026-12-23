@@ -1284,6 +1284,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEditEnabled": "启用此绑定",
   "plugins.channels.surface.bindingEditEndpointReselection": "在更改此对话之前，请搜索当前提供程序",
   "plugins.channels.surface.bindingEditFinalizingDescription": "此保留的绑定在删除清理完成时为只读",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "集合更新超时。草稿仍在，请再次尝试保存。",
   "plugins.channels.surface.bindingEditLoadingDescription": "读取确切的当前绑定策略",
   "plugins.channels.surface.bindingEditLoadingTitle": "加载绑定详细信息",
   "plugins.channels.surface.bindingEditNewSessionUnavailableDescription": "当前目标策略保持不变。",

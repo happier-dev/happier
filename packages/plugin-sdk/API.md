@@ -2772,6 +2772,7 @@
 | `./machine-provisioners` | `readMachineProvisionerResizeCapabilityV1` | value | any |
 | `./machine-provisioners` | `readMachineProvisionerResizeRequirementsV1` | value | any |
 | `./machine-provisioners` | `requiresMachineProvisionerEffectReviewV1` | value | any |
+| `./machine-provisioners` | `runMachineProvisionerCommandWithUploadedInput` | value | any |
 | `./machine-provisioners` | `runMachineProvisionerPosixCommandWithEofLifetime` | value | any |
 | `./machine-provisioners/lima` | `LimaCommandResult` | type | daemon |
 | `./machine-provisioners/lima` | `LimaExecutor` | type | daemon |
