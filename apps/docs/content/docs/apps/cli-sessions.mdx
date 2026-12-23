@@ -564,6 +564,10 @@ The pending queue is keyed by `localId`, so a retry rejoins the same durable inp
 queueing a second message. `happier session create` has the same property through
 `--spawn-attempt-id <id> --resume-spawn-attempt`.
 
+If the message was accepted but its Session could not start, the command says that the message is
+waiting and why the start failed. Don't send it again: it stays with the Session. With `--json`,
+`data.startFailure` holds the reason.
+
 ### Permission intent (`set-permission-mode` and `--permission-mode`)
 
 Happier stores a provider-agnostic **permission intent** string for each session.

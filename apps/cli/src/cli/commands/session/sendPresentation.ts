@@ -1,4 +1,5 @@
 import { ok } from '@happier-dev/cli-common/output';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readActionCliPresentationEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
 
@@ -58,6 +59,16 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> {
     : {};
 }
 
+/** The start owner's own reason and code, for a message whose Session did not start. */
+function describeStartFailure(value: unknown): string | null {
+  const detail = normalizeSpawnSessionErrorDetail(value);
+  if (!detail) return null;
+  const code = readSpawnSessionRefusalCode(detail) ?? detail.kind;
+  const reason = code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing'
+    : 'message' in detail ? readString(detail.message)?.replace(/\.$/u, '') : null;
+  return reason ? `${reason} (${code})` : code;
+}
+
 /**
  * Presentation for the one canonical `session.message.send`.
  *
@@ -84,8 +95,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
       ?? (status === 'outcomeUnknown' ? 'session_input_outcome_unknown' : `session_input_${status}`);
     const localId = readString(result.localId);
     const detail = readRecord(result.errorDetail);
-    const missingDirectory = status === 'failed' && code === 'resume_failed'
-      && detail.kind === 'launch_error' && detail.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING;
+    const startFailure = status === 'failed' && code === 'resume_failed' ? describeStartFailure(result.errorDetail) : null;
     // The refusing owner's typed cause and its rule (a Machine reach refusal) name the reason.
     const cause = readString(readRecord(result.failureCause).errorCode);
     const rule = readString(readRecord(readRecord(result.details).rule).kind);
@@ -94,8 +104,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const causeText = cause && cause !== code ? `: ${cause}${rule ? `, rule ${rule}` : ''}` : '';
     return {
       errorCode: code,
-      errorMessage: missingDirectory
-        ? `Message accepted. The Session folder is missing (${detail.code}). Use Re-queue to restore the retained message from Not sent.`
+      errorMessage: startFailure
+        ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`
         : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,
       details: { status, ...(localId ? { localId } : {}),
         ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
@@ -114,6 +124,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
       : null;
     const replied = result.status === 'replied';
     const waited = replied && context.input.reply === 'wait';
+    // Accepted input stays queued when its Session could not start: say both.
+    const startFailure = describeStartFailure(result.startFailure);
     if (context.json) {
       const legacyFields = isRunSendSpelling(context)
         ? { sessionId, runId, sent: true }
@@ -121,7 +133,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
       await printJsonEnvelope({
         ok: true,
         kind: isRunSendSpelling(context) ? 'session_run_send' : 'session_send',
-        data: replied ? { ...result, ...legacyFields } : legacyFields,
+        data: replied ? { ...result, ...legacyFields }
+          : { ...legacyFields, ...(startFailure ? { startFailure: result.startFailure } : {}) },
       });
       return true;
     }
@@ -131,7 +144,9 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const localId = typeof result.localId === 'string' && result.localId.length > 0
       ? result.localId
       : null;
-    console.log(ok(localId ? `Message sent (local id ${localId})` : 'Message sent'));
+    const summary = startFailure ? 'Message accepted and waiting' : 'Message sent';
+    console.log(ok(localId ? `${summary} (local id ${localId})` : summary));
+    if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
     if (replied) {
       const outcome = readRecord(result.outcome);
       const text = readString(outcome.text) ?? readString(outcome.partialText);

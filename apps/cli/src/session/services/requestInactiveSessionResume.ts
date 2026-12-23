@@ -262,16 +262,16 @@ export async function requestInactiveSessionResume(params: Readonly<{
   }
   const rawSessionId = readNonEmptyString(params.rawSession.id);
   if (!rawSessionId || rawSessionId !== params.sessionId) {
-    return { ok: false, code: 'unsupported', message: 'Inactive session identity is inconsistent; pending custody was retained' };
+    return { ok: false, code: 'unsupported', message: 'Inactive session identity is inconsistent' };
   }
   const rawMachineId = readNonEmptyString(params.rawSession.machineId);
   const metadataMachineId = readNonEmptyString(params.metadata.machineId);
   if (rawMachineId && metadataMachineId && rawMachineId !== metadataMachineId) {
-    return { ok: false, code: 'unsupported', message: 'Inactive session machine identity is inconsistent; pending custody was retained' };
+    return { ok: false, code: 'unsupported', message: 'Inactive session machine identity is inconsistent' };
   }
   const machineId = rawMachineId ?? metadataMachineId;
   if (!machineId) {
-    return { ok: false, code: 'unsupported', message: 'Inactive session has no recorded machine target; pending custody was retained' };
+    return { ok: false, code: 'unsupported', message: 'Inactive session has no recorded machine target' };
   }
 
   // A linked External Session's hosted runtime is owned by the takeover
@@ -347,7 +347,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       executionAuthorization,
     });
     if (!options || options.machineId !== machineId || (!options.agentTarget && !options.backendTarget)) {
-      return { ok: false, code: 'unsupported', message: 'Inactive session resume identity is incomplete; pending custody was retained' };
+      return { ok: false, code: 'unsupported', message: 'Inactive session resume identity is incomplete' };
     }
     if (params.approvedNewDirectoryCreation === true && !params.selectedWorkspaceDirectory) {
       options.approvedNewDirectoryCreation = true;
@@ -390,7 +390,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       return refuse({
         ok: false,
         code: 'unsupported',
-        message: 'Inactive session resume answered for a different session; pending custody was retained',
+        message: 'Inactive session resume answered for a different session',
       }, 'session_identity_mismatch');
     }
     if (
@@ -398,7 +398,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       || typeof response !== 'object'
       || (response as { type?: unknown }).type !== 'success'
     ) {
-      return refuseSpawn(response, 'Inactive session resume was rejected; pending custody was retained');
+      return refuseSpawn(response, 'Inactive session resume was rejected');
     }
     // The daemon reuses an existing runner without admitting this request's
     // launch nonce. Only a nonce-bearing accepted launch needs the existing
@@ -464,6 +464,6 @@ export async function requestInactiveSessionResume(params: Readonly<{
       ...(details && typeof details === 'object' ? {
         errorDetail: Reflect.get(details, 'errorDetail'), runtimeFailureReason: Reflect.get(details, 'runtimeFailureReason'),
       } : {}),
-    }, 'Inactive session resume failed; pending custody was retained', error);
+    }, 'Inactive session resume failed', error);
   }
 }

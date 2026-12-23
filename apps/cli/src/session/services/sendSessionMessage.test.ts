@@ -2243,7 +2243,7 @@ describe('sendSessionMessage', () => {
         })).resolves.toMatchObject({
             ok: false,
             code: 'unsupported',
-            message: 'Inactive session has no recorded machine target; pending custody was retained',
+            message: 'Inactive session has no recorded machine target',
         });
 
         expect(materializeNextPendingQueueV2MessageViaHttp).not.toHaveBeenCalled();

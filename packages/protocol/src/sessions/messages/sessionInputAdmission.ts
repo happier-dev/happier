@@ -1257,6 +1257,12 @@ const SessionMessageSendTurnFailureV1Schema = lazyZodSchema(() => z.strictObject
  */
 export const SessionMessageSendResultV1Schema = lazyZodSchema(() => z.union([
   SessionInputAdmissionResultV1Schema,
+  // The accepted input waits in Pending because its Session could not start for it.
+  z.strictObject({
+    status: z.enum(['accepted', 'alreadyAccepted']),
+    localId: PendingLocalIdSchema,
+    startFailure: SpawnSessionErrorDetailSchema,
+  }),
   z.extend(SessionInputOutcomeUnknownV1Schema, { settlementResult: SessionMessageSendTurnFailureV1Schema }),
   z.strictObject({
     status: z.literal('replied'),

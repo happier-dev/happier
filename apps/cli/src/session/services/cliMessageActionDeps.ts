@@ -77,6 +77,10 @@ function projectSessionMessageSendActionResult(
   // receipt must not hide the waiting caller's timeout or cancellation.
   if (!result.ok && (result.code === 'timeout' || result.code === 'cancelled')
     && (result.admissionResult?.status === 'accepted' || result.admissionResult?.status === 'alreadyAccepted')) return null;
+  if (!result.ok && result.startFailure
+    && (result.admissionResult?.status === 'accepted' || result.admissionResult?.status === 'alreadyAccepted')) {
+    return { ...result.admissionResult, startFailure: result.startFailure };
+  }
   if (result.admissionResult) return result.admissionResult;
   if (result.ok) return { status: 'accepted', localId: result.localId };
   return null;

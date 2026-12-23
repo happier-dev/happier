@@ -651,6 +651,27 @@ describe('happier session send truthfulness over the canonical admission status'
     }
   });
 
+  it('says an accepted message waits and why its Session could not start', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const startFailure = { kind: 'launch_error', code: 'target_unavailable', message: 'Machine offline' };
+    const result = { status: 'accepted', localId: 'local-9', startFailure };
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello'], credentials);
+    } finally { text.restore(); }
+    expect(text.text()).toMatch(/accepted and waiting/u);
+    expect(text.text()).toContain('Machine offline');
+    expect(text.text()).not.toContain('Message sent');
+
+    execute.mockResolvedValueOnce({ ok: true, result });
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: true, data: { localId: 'local-9', startFailure } });
+    } finally { output.restore(); }
+  });
+
   it.each([
     {
       status: 'rejected',

@@ -1,3 +1,4 @@
+import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -156,6 +157,8 @@ export type SendSessionMessageResult =
       admissionResult?: SessionInputEnqueueResultV1;
       /** Delivery settled; admission separately records retained Pending custody. */
       settlementResult?: Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' | 'held' }>;
+      /** Why the Session did not start for an accepted input that stays in Pending. */
+      startFailure?: SpawnSessionErrorDetail;
     }> & Pick<Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'failureCause' | 'spawnErrorCode' | 'runtimeFailureReason'>);
 
 /**
@@ -2362,7 +2365,10 @@ export async function sendSessionMessage(
         || resumeResult.failureCause?.phase === 'execution_authorization';
       const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
         && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
-      const refusedResume = !informationDelivery && spawnRefused;
+      // The Session's earlier runner is still ending or can't be reached: nothing refused this input.
+      const earlierRunnerUnresolved = resumeResult.runtimeFailureReason === 'runner_presence_unproven'
+        || resumeResult.runtimeFailureReason === 'rpc_failed' || resumeResult.runtimeFailureReason === 'rpc_method_unavailable';
+      const refusedResume = !informationDelivery && spawnRefused && !earlierRunnerUnresolved;
       const machineOffline = !crossesStopHold && !params.signal?.aborted && resumeResult.effectAttempted !== true
         && MachineAvailabilityDiagnosticV1Schema.safeParse(resumeResult.details).data?.reason === 'machine_offline';
       if (refusedResume || authorityRefused || machineOffline) {
@@ -2382,6 +2388,8 @@ export async function sendSessionMessage(
           receiverDelivery: { disposition: 'hold', reason: resumeResult.code === 'held_by_person' ? 'explicit_stop' : 'receiver_unavailable' },
           receiverResumeFailure: resumeResult };
       }
+      const startFailure = resumeResult.errorDetail
+        ?? { kind: 'launch_error' as const, code: resumeResult.code, message: resumeResult.message };
       return {
         ...resumeResult,
         ...(admissionResult ? { admissionResult } : {}),
@@ -2389,8 +2397,8 @@ export async function sendSessionMessage(
           && (spawnRefused || resumeResult.code === 'resume_failed')
           && admissionResult && (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
           ? { settlementResult: { status: 'failed' as const, code: 'resume_failed' as const, localId, admissionResult,
-            ...(resumeResult.errorDetail ? { errorDetail: resumeResult.errorDetail } : {}) } }
-          : {}),
+            errorDetail: startFailure } }
+          : { startFailure }),
         ...(receiverDelivery ? { receiverDelivery } : {}),
       };
     }

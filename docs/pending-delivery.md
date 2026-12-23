@@ -33,7 +33,10 @@ the existing terminal storage bucket remains `discarded`, while the UI presents
 this input as failed with its typed cause rather than as a user discard. Restore
 clears the failure. CLI public send errors retain the full local detail in
 `error.details.errorDetail`. Inputs already claimed by a
-runner cannot be retired by this refusal. Transport uncertainty and informational
+runner cannot be retired by this refusal. An earlier runner that is still ending or
+can't be reached is no refusal: the input stays in Pending. Whenever a failed start
+leaves the input there, the send result is `accepted` with `startFailure`, so the
+sender hears that the message waits and why the Session did not start. Transport uncertainty and informational
 deliveries retain their recoverable custody.
 
 UI Pending input and CLI Session input prefer the Session's observed Machine over

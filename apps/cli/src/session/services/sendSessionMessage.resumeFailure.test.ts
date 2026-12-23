@@ -851,6 +851,33 @@ it('publishes the blocked status before returning accepted custody when Home rep
   expect(deliveryEvents).toEqual(['queued', 'blocked']);
 });
 
+it.each([
+  { failure: 'offline Machine', code: 'target_unavailable', message: 'Machine offline', start: async () => ({
+    ok: false, errorCode: 'target_unavailable', error: 'Machine offline', effectAttempted: false,
+    details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }) },
+  { failure: 'broken connection', code: 'resume_failed', message: 'Machine disconnected',
+    start: async () => { throw new Error('Machine disconnected'); } },
+  // Home has no discard route here: moving this input to Not sent would fail the send.
+  { failure: 'earlier runner still ending', code: 'UNEXPECTED', message: 'The existing session runtime could not be verified.',
+    start: async () => ({ type: 'error', errorCode: 'UNEXPECTED', runtimeFailureReason: 'runner_presence_unproven',
+      errorMessage: 'The existing session runtime could not be verified.' }) },
+])('tells an ordinary sender that the message waits and why the Session did not start ($failure)', async ({ code, message, start }) => {
+  const localId = 'waiting-input';
+  http.post.mockImplementation(async (url: string) => {
+    if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    if (url.endsWith('/delivery/block')) return { status: 200, data: { ok: true } };
+    throw new Error(`Unexpected HTTP request: ${url}`);
+  });
+  const credentials = { token: 'account-token', encryption: null };
+  const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global', mode: 'plain', ctx: null,
+    machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: start },
+    machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }) });
+  const outcome = await createActionExecutor(deps).execute('session.message.send', {
+    sessionId, message: 'Keep this input', localId, requestedAction: { v: 1, kind: 'enqueue' },
+  }, { surface: 'cli', authority: 'present_user' });
+  expect(outcome).toMatchObject({ ok: true, result: { status: 'accepted', localId, startFailure: { kind: 'launch_error', code, message } } });
+});
+
 it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried input when Machine resume is refused with %s', async (errorCode) => {
   const errorDetail = errorCode === 'SESSION_DIRECTORY_MISSING'
     ? { kind: 'launch_error', code: errorCode } : undefined;

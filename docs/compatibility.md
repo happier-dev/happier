@@ -16293,8 +16293,10 @@ Waiting Session sends now reuse resume readiness and may settle with the existin
 optional canonical launch error detail. The prompt remains in Pending as blocked
 and recoverable; admission does not imply successful execution. Matching Protocol,
 CLI Action and UI readers reload together for this closed result extension.
-Asynchronous sends retain their admission-only behavior. This is the same
-unpublished 0.3 direct cut, without a new status, epoch or persisted format.
+Asynchronous sends retain their admission-only behavior. When the Session did not
+start and the input stays in Pending, `accepted` and `alreadyAccepted` carry the
+reason as `startFailure`. This is the same unpublished 0.3 direct cut, without a new status, epoch
+or persisted format.
 
 Unreleased 0.3 custom Agent runtime declarations add optional
 `permissionModeMapping`, using the existing native permission mapping grammar.
