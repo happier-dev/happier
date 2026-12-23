@@ -46,6 +46,11 @@ function runEntrypoint(entrypoint: string, args: readonly string[]): EntrypointR
     }
     delete env.HAPPIER_MANAGED_RELAY_PURPOSE;
     delete env.HAPPY_MANAGED_RELAY_PURPOSE;
+    // A light Home is SQLite without saying so. The full server defaults to Postgres.
+    if (entrypoint.endsWith("main.light.ts")) {
+        delete env.HAPPIER_DB_PROVIDER;
+        delete env.HAPPY_DB_PROVIDER;
+    }
 
     const result = spawnSync(
         process.execPath,

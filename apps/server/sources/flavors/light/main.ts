@@ -66,6 +66,9 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
     ): Promise<void> => {
         applyLightDefaultEnv(process.env);
         applyPackagedLightRuntimeSqliteDefaults(process.env);
+        const databaseProvider = getDbProviderFromEnv(process.env, resolveDefaultDbProvider('light'));
+        process.env.HAPPIER_DB_PROVIDER = databaseProvider;
+        process.env.HAPPY_DB_PROVIDER = databaseProvider;
         if (!isPersonalHomeRuntimePurpose(process.env.HAPPIER_MANAGED_RELAY_PURPOSE)) return;
         const { assertPersonalHomeBootAdmission, resolvePersonalHomeRuntimeLayout } = await import('@happier-dev/cli-common/firstPartyRuntime/server');
         const layout = resolvePersonalHomeRuntimeLayout({ env: process.env });
