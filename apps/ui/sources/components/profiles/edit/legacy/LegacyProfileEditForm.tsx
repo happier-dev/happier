@@ -77,6 +77,7 @@ export interface LegacyProfileEditFormProps {
      * leaving, so the editor renders no action row of its own.
      */
     header?: React.ReactNode;
+    readOnlyContent?: React.ReactNode;
     /** The name as it is typed, for a host that shows it (a collection's draft row). */
     onNameChange?: (name: string) => void;
     /** A captured compatibility clone permits only source-preserving Save As. */
@@ -99,7 +100,7 @@ export function LegacyProfileEditForm(props: LegacyProfileEditFormProps) {
     // keep that same editor mounted so an unsaved draft is never replaced.
     if (snapshot?.catalog.status === 'ready' && !snapshot.stale) mountedScope.current = scopeKey;
     if (!scopeKey || mountedScope.current !== scopeKey) {
-        return <ItemList>{props.header}{catalogAvailability(snapshot?.catalog)}</ItemList>;
+        return <ItemList>{props.header}{props.readOnlyContent ?? catalogAvailability(snapshot?.catalog)}</ItemList>;
     }
     return <LegacyProfileEditFormReady key={scopeKey} {...props} acpCatalogSnapshot={snapshot?.stale ? undefined : snapshot?.catalog} />;
 }
@@ -113,6 +114,7 @@ function LegacyProfileEditFormReady({
     containerStyle,
     saveRef,
     header,
+    readOnlyContent,
     onNameChange,
     sourcePreservingClone = false,
     draftSecretBindings,
@@ -567,21 +569,23 @@ function LegacyProfileEditFormReady({
         backendCatalogAvailable,
     ]);
 
+    const readOnly = readOnlyContent != null;
     React.useEffect(() => {
-        if (!saveRef) {
+        if (readOnly || !saveRef) {
             return;
         }
         saveRef.current = handleSave;
         return () => {
             saveRef.current = null;
         };
-    }, [handleSave, saveRef]);
+    }, [handleSave, saveRef, readOnly]);
 
     const addEnvironmentVariable = React.useCallback(({ variable, requirement }: EnvironmentVariableAddition) => {
         setEnvironmentVariables(existing => [...existing, variable]);
         if (requirement) updateSourceRequirement(requirement.name, requirement, requirement.secretId);
     }, [updateSourceRequirement]);
 
+    if (readOnly) return <ItemList style={containerStyle}>{header}{readOnlyContent}</ItemList>;
     if (!backendCatalogAvailable) return <ItemList>{header}{catalogAvailability(acpCatalogSnapshot)}</ItemList>;
 
     return (

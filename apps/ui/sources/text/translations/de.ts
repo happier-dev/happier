@@ -5935,6 +5935,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         authModal: {
             nativeAuthTitle: "Eigene Anmeldung",
+            requesterAccountTitle: 'Das eigene Konto jeder Person',
+            requesterAccountSubtitle: 'Das verbundene Konto oder die eigene Anmeldung des Agents',
             nativeAuthSubtitle: 'Die bereits auf diesem Computer vorhandene Anmeldung verwenden',
             groupSubtitle: 'Eine verbundene Kontogruppe nutzen',
             groupReadySubtitle: 'Das aktive Mitglied nutzen, Fallback steht bereit',

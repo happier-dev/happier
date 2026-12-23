@@ -99,5 +99,5 @@ export function useProfilesListModel(params: Readonly<{
     const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) =>
         getProfileFacts(describe(profile, preferredAgentTargetKey)), [describe]);
 
-    return { groups, enabledAgentIds, resolvedBackendEntries, strings, profileEnabledById, describeProfile, describeProfileFacts };
+    return { groups, enabledAgentIds, resolvedBackendEntries, strings, profileEnabledById, lastUsedProfile, describeProfile, describeProfileFacts };
 }

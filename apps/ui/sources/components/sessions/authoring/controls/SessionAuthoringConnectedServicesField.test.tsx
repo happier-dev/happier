@@ -19,12 +19,15 @@ import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/conn
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { SelectionList } from '@/components/ui/selectionList';
 import { AuthProvider } from '@/auth/context/AuthContext';
+import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
+import { t } from '@/text';
 import { SessionAuthoringConnectedServicesField } from './SessionAuthoringConnectedServicesField';
 import { useSessionAuthoringControlFacts } from './useSessionAuthoringControlFacts';
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
+type SetupAccounts = SessionSetupBodyV1['connectedAccounts'];
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -83,13 +86,15 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
     }], conflicts: [], errorReason: null } satisfies ConnectedAccountDescriptorProjectionState);
     applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 5, record: { key: 'purposes', value } }, true);
     const onChange = vi.fn<(value: ConnectedServiceBindingsV2 | null) => void>();
-    function Field(props: Readonly<{ authored: ConnectedServiceBindingsV2 | null | undefined; mixedLabel?: string; machineId?: string | null }>) {
+    function Field(props: Readonly<{ authored: ConnectedServiceBindingsV2 | null | undefined; mixedLabel?: string; machineId?: string | null;
+        setup?: SetupAccounts; onSetup?: (accounts: SetupAccounts) => void }>) {
         const facts = useSessionAuthoringControlFacts({ serverId: connection.home.id, machineId: props.machineId ?? null });
         if (!facts.connectedServices) throw new Error('Expected the authoring Connected Services context');
         return <SessionAuthoringConnectedServicesField
             mixedLabel={props.mixedLabel} agentId="codex" agentIdentity={consumer} connectedAccounts={declarations}
             context={facts.connectedServices}
-            value={props.authored} onChange={onChange} testID="authoring-auth" chipRenderContext={{ chipStyle: () => null, iconColor: '#000',
+            {...(props.onSetup ? { setupAccounts: { value: props.setup, onChange: props.onSetup, agentTargetKey: 'agent:happier.agent.codex/codex' } }
+                : { value: props.authored, onChange })} testID="authoring-auth" chipRenderContext={{ chipStyle: () => null, iconColor: '#000',
                 showLabel: true, textStyle: null, countTextStyle: null, chipAnchorRef: { current: null }, popoverAnchorRef: { current: null } }} />;
     }
     const renderField = (authored: ConnectedServiceBindingsV2 | null | undefined, mixedLabel?: string, machineId: string | null = 'review-machine') => <Field
@@ -160,5 +165,24 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
         const genericOptions = picker.findByType(SelectionList).props.rootStep.sections
             .flatMap((section: { options: readonly { id: string }[] }) => section.options);
         expect(genericOptions.some((option: { id: string }) => option.id.endsWith(':profile:work'))).toBe(true);
+
+        // A reusable Setup is started by other people too: it offers whoever starts it their own account, or the Team's,
+        // and never this person's connected account, although that is what their own Session would use.
+        await picker.unmount();
+        const choices: SetupAccounts[] = [];
+        const setup = (accounts: SetupAccounts) => <Field authored={undefined} setup={accounts} onSetup={next => { choices.push(next); }} />;
+        await screen.update(setup(undefined));
+        expect(screen.getTextContent()).toContain(t('connectedServices.authModal.requesterAccountTitle'));
+        const setupContent = screen.findByType(AgentInputContentPopover).props.content;
+        picker = await renderScreen(setupContent({ maxHeight: 420, requestClose() {} }), { wrapper });
+        const setupOptions = picker.findByType(SelectionList).props.rootStep.sections
+            .flatMap((section: { options: readonly { id: string; label: string; onSelect?: () => void }[] }) => section.options);
+        expect(setupOptions.map((option: { label: string }) => option.label)).toEqual(
+            [expect.stringContaining('Team Codex'), t('connectedServices.authModal.requesterAccountTitle')]);
+        await act(async () => { await setupOptions[0].onSelect(); });
+        const chosen = [{ purpose: { consumer, purpose: 'primary' }, choice: { account: 'team', resourceId: 'team-codex' } }];
+        expect(choices).toEqual([chosen]);
+        await screen.update(setup(choices[0]));
+        expect(screen.getTextContent()).toContain('Team Codex');
     } finally { await picker?.unmount(); await screen.unmount(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });

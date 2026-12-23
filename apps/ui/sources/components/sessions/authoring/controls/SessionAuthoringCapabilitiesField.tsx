@@ -6,7 +6,7 @@ import { SessionCapabilitySelectionV1Schema, setSessionCapabilitySelectionItemV1
 
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
-import { SessionAuthoringChipDescriptorTrigger } from './SessionAuthoringFieldSelectTrigger';
+import { SessionAuthoringChipDescriptorTrigger, type SessionAuthoringChipHostTrigger } from './SessionAuthoringFieldSelectTrigger';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
 import { getCapabilitiesActionChipPlacement } from '@/components/sessions/capabilities/createCapabilitiesActionChip';
 import type { CapabilityPreviewContext } from '@/sync/domains/capabilities/session/useNewSessionCapabilities';
@@ -95,7 +95,9 @@ export function SessionAuthoringCapabilitiesField(props: Readonly<{
     onChange: (value: SessionCapabilitySelectionV1) => void;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
     /** `select`: the bordered field select of the `selects` presentation; the composer chip otherwise. */
-    trigger?: 'chip' | 'select';
+    trigger?: SessionAuthoringChipHostTrigger;
+    /** What the select says while nothing is chosen here. */
+    unsetLabel?: string;
     testID: string;
 }>): React.ReactElement {
     const chip = useSessionAuthoringCapabilitiesChip(props);
@@ -110,8 +112,9 @@ export function SessionAuthoringCapabilitiesField(props: Readonly<{
 
     const popover = chip.collapsedContentPopover;
     return (
-        <View testID={props.testID} style={{ alignSelf: 'flex-start' }}>
+        <View testID={props.testID} style={{ alignSelf: props.trigger === 'field' ? 'stretch' : 'flex-start' }}>
             <SessionAuthoringChipDescriptorTrigger chip={chip} renderContext={renderContext} trigger={props.trigger}
+                {...(props.value == null && props.unsetLabel !== undefined ? { unsetLabel: props.unsetLabel } : {})}
                 anchorRef={anchorRef} open={open} onToggle={() => setOpen((current) => !current)} testID={props.testID} />
             {popover === undefined ? null : (
                 <AgentInputContentPopover

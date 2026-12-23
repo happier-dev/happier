@@ -374,6 +374,20 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
     );
 }
 
+/** Select the saved Preset in the existing composer draft. */
+export function writeNewSessionPresetToRepository(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    profileId: string;
+}>): boolean {
+    const address = { kind: 'newSession' as const, draftId: input.draftId };
+    if (!getSessionDraftSnapshot(input.scope, address)) return false;
+    writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,
+        patch: { authoring: { profileId: input.profileId, startAs: null } }, materializationIntent: 'userEdit' });
+    fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'newSessionDraftRepository.flush' });
+    return true;
+}
+
 /** Title edits use the current authoring snapshot without rewriting Composer input. */
 export function writeNewSessionNameToRepository(input: Readonly<{
     scope: ServerAccountScope;

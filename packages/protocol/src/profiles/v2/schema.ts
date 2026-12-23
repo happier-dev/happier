@@ -1,4 +1,4 @@
-export { projectLaunchProfileAuthoringPreferencesV1, type LaunchProfileAuthoringPreferencesV1 } from './authoringPreferences.js';
+export { projectLaunchProfileAuthoringPreferencesV1, type LaunchProfileAuthoringPreferencesV1, type LaunchProfileEditorSetupV1 } from './authoringPreferences.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';

@@ -154,6 +154,8 @@ function SessionAuthoringOptionChip(props: Readonly<{
     /** Shown instead of "Default" when the selection names no offered option. */
     unselectedLabel?: string;
     valueLabel?: string;
+    /** The `fields` presentation: the value is what applies while nothing is chosen. */
+    quietValue?: boolean;
     pickerOptions?: readonly AgentInputChipPickerOption[];
     disabled?: boolean;
     presentation: SessionAuthoringControlsPresentation;
@@ -282,6 +284,7 @@ function SessionAuthoringOptionChip(props: Readonly<{
                             // A page select: beside its label it takes the field's width, beneath it on a narrow row it
                             // spans the column (AGENTS.md "field selects are adaptive"; R3-12).
                             fieldSpan: 'column',
+                            ...(props.quietValue === true ? { quietValue: true, quietValueColor: theme.colors.text.secondary } : {}),
                             // The field box carries the keyboard focus ring.
                             field: resolveFieldBoxColors(theme, state.focused ? 'focused' : 'idle'),
                         })}
@@ -460,6 +463,8 @@ function SessionAuthoringFieldControl(props: Readonly<{
 export type SessionAuthoringControlsPresentation = 'chips' | 'fields' | 'selects';
 
 export type SessionAuthoringLeadingEngineOption = Readonly<{
+    /** This choice means "not set here", so a form reads it as quietly as its other unset rows. */
+    quiet?: boolean;
     option: AgentInputChipPickerOption;
     selected: boolean;
     valueLabel: string;
@@ -811,6 +816,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         options={[]} pickerOptions={enginePicker.options}
                         selectedOptionId={leadingSelection?.option.id ?? enginePicker.selectedOptionId ?? ''}
                         valueLabel={leadingSelection?.valueLabel ?? engineSummary}
+                        quietValue={leadingSelection?.quiet === true}
                         // The Session list's own agent mark, read on the picker's Machine (it knows Machine-contributed Agents).
                         {...(leadingSelection === null && agentId !== null ? { leading: <SessionAgentCatalogIdentityIcon agentId={agentId}
                             machineId={facts.agentPickerContext?.machineId ?? null} serverId={facts.agentPickerContext?.serverId ?? null} size={14} /> } : {})}
@@ -912,6 +918,8 @@ export function SessionAuthoringApprovalProfileField(props: Readonly<{
     value: string | null | undefined; serverId?: string | null; machineId?: string | null; testID: string; disabled?: boolean;
     presentation?: SessionAuthoringControlsPresentation; titleMeta?: React.ReactNode; onChange: (value: string | null | undefined) => void;
     mode?: 'session' | 'draft';
+    /** The `fields` presentation: `adaptive` sets the select beside its words where there is room. */
+    layout?: 'stacked' | 'adaptive';
     /** An unset value inherits its host's parent (a workflow step): the chip names the inherited Machine default. */
     inherited?: boolean;
     inheritedLabel?: string;
@@ -925,7 +933,7 @@ export function SessionAuthoringApprovalProfileField(props: Readonly<{
     const machineDefault = React.useMemo(() => resolveApprovalProfileMachineDefault(source, props.machineId),
         [source.displayProfiles, source.machineApprovalProfiles, props.machineId]); // eslint-disable-line react-hooks/exhaustive-deps
     return <ApprovalProfileSelect mode={props.mode ?? 'session'} value={props.value} source={source} machineDefault={machineDefault}
-        testID={props.testID} disabled={props.disabled} titleMeta={props.titleMeta} presentation={props.presentation}
+        testID={props.testID} disabled={props.disabled} titleMeta={props.titleMeta} presentation={props.presentation} layout={props.layout}
         {...(props.inherited === true ? { inherited: true } : {})} onChange={props.onChange}
         {...(props.inheritedLabel === undefined ? {} : { inheritedLabel: props.inheritedLabel })}
         {...(props.icon === undefined ? {} : { icon: props.icon })}

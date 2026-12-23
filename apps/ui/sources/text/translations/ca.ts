@@ -6005,6 +6005,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         authModal: {
             groupSubtitle: 'Fes servir un grup de comptes connectats',
             nativeAuthTitle: "La seva pròpia sessió iniciada",
+            requesterAccountTitle: 'El compte propi de cada persona',
+            requesterAccountSubtitle: 'El que hagi connectat, o la sessió pròpia de l’agent',
             nativeAuthSubtitle: 'Utilitza l\'inici de sessió ja disponible en aquesta màquina',
             groupReadySubtitle: 'Utilitza el membre actiu, amb alternativa disponible',
             groupExhaustedSubtitle: 'Tots els membres activats esperen quota',

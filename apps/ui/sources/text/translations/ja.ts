@@ -6652,6 +6652,8 @@ localTailscale: {
     },
     authModal: {
       nativeAuthTitle: "独自のサインイン",
+      requesterAccountTitle: '各自のアカウント',
+      requesterAccountSubtitle: '各自が連携したアカウント、またはエージェント自身のサインイン',
       nativeAuthSubtitle: "このマシンですでに設定されているログインを使用",
             groupSubtitle: 'アカウントグループ',
       groupReadySubtitle: 'アクティブなメンバーを使用し、必要に応じてフォールバック',

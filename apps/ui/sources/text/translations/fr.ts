@@ -6146,6 +6146,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     authModal: {
       nativeAuthTitle: "Sa propre connexion",
+      requesterAccountTitle: 'Le compte de chaque personne',
+      requesterAccountSubtitle: 'Le compte connecté ou la connexion propre à l’agent',
       nativeAuthSubtitle: "Utilise la connexion déjà présente sur cette machine",
             groupSubtitle: 'Utiliser un groupe de comptes connectés',
       groupReadySubtitle: 'Utiliser le membre actif, avec un compte de repli disponible',

@@ -239,6 +239,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       new Set(composer.connectedServices?.map(binding => qualifiedPurposeKey(binding.purpose))));
     if (!connected.ok) return connected;
     const provenance = {
+      profileId: preset?.id,
       target: declaredTarget?.source ?? (active.agentTarget.value ? active.agentTarget.source : 'account'),
       model: active.model.source === 'explicit' ? model?.source : active.model.source,
       permission: active.permissionMode.source === 'explicit' ? permission?.source : active.permissionMode.source,

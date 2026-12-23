@@ -214,6 +214,47 @@ describe('client Action reverse delivery', () => {
     })).resolves.toEqual(execution);
   });
 
+  it('discards the Preset draft after the App leaves the requesting Session for Settings', async () => {
+    const sessionId = 'starting-session';
+    let mountedDraft: string | null = null;
+    const actions = executor({
+      hasConnectedClientRpcHandler: method => method === (mountedDraft ? RPC_METHODS.UI_ACTION_EXECUTE : sessionUiActionClientRpcMethod()),
+      callConnectedClientRpc: async (method, raw, options) => {
+        if (options.principalAccountId !== 'alice') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        const request = UiActionDispatchRequestV1Schema.parse(raw);
+        if (request.actionId === 'launch_profiles.edit' && method === sessionUiActionClientRpcMethod()) {
+          options.onIssued();
+          mountedDraft = 'preset-draft-in-settings';
+          return { ok: true, result: { v: 1, execution: { ok: true,
+            result: { status: 'opened', id: 'release-prep', draftId: mountedDraft } } } };
+        }
+        if (request.actionId === 'launch_profiles.draft.discard' && method === RPC_METHODS.UI_ACTION_EXECUTE
+            && mountedDraft && request.input && typeof request.input === 'object'
+            && 'draftId' in request.input && request.input.draftId === mountedDraft) {
+          options.onIssued();
+          const draftId = mountedDraft;
+          mountedDraft = null;
+          return { ok: true, result: { v: 1, execution: { ok: true, result: { status: 'discarded', draftId } } } };
+        }
+        return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+      },
+    });
+    const context = {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice',
+      bypassApprovals: true, defaultSessionId: sessionId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    } as const;
+    const opened = await actions.execute('launch_profiles.edit', { id: 'release-prep', expectedRevision: 4 }, context);
+    expect(opened).toMatchObject({ ok: true, result: { status: 'opened', draftId: mountedDraft } });
+    if (!opened.ok || !mountedDraft) throw new Error('Expected the App to open a Preset draft');
+    const { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/profiles/profileActionsV1');
+    const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.edit'].parse(opened.result);
+    if (result.status !== 'opened') throw new Error('Expected the Preset draft address');
+    await expect(actions.execute('launch_profiles.draft.discard', { draftId: result.draftId }, context))
+      .resolves.toEqual({ ok: true, result: { status: 'discarded', draftId: result.draftId } });
+    expect(mountedDraft).toBeNull();
+  });
+
   it('writes supporter.ring.set to the Account Home from a standalone CLI and a background Session', async () => {
     const actionId = SUPPORTER_RING_SET_ACTION_ID_V1;
     const homeWrites: unknown[] = [];

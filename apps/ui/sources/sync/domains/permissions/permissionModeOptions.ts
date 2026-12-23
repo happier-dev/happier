@@ -8,6 +8,7 @@ import { getAgentSessionModeDescriptor, normalizePermissionModeForSessionDescrip
 import { getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { PermissionIntent } from '@happier-dev/agents/permissions';
 import { ExecutionRunActionPermissionModeSchema, executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 
@@ -154,6 +155,12 @@ export function getPermissionModeBadgeLabelForAgentType(agentType: AgentType, mo
     if (!seg) return '';
 
     return t(`${core.permissionModeI18nPrefix}.${seg}` as TranslationKey);
+}
+
+export function getPermissionModesWithinCeiling(ceiling?: PermissionMode): readonly PermissionMode[] | undefined {
+    if (ceiling === undefined) return undefined;
+    return PERMISSION_MODE_OPTIONS.filter(requestedMode =>
+        assertNonEscalatingPermissionMode({ requestedMode, callerMode: ceiling }).ok);
 }
 
 /**

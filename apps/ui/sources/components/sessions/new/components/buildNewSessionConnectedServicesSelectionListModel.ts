@@ -54,6 +54,8 @@ export type ConnectedServicesSelectionListTranslationKey =
     | DirectDeliveryDisclosureTranslationKey
     | 'connectedServices.authModal.nativeAuthTitle'
     | 'connectedServices.authModal.nativeAuthSubtitle'
+    | 'connectedServices.authModal.requesterAccountTitle'
+    | 'connectedServices.authModal.requesterAccountSubtitle'
     | 'connectedServices.diagnostics.status.provider_session_state_unavailable_for_resume'
     | 'connectedServices.authModal.groupSubtitle'
     | 'connectedServices.detail.groups.activeMember'
@@ -111,6 +113,7 @@ export type BuildNewSessionConnectedServicesSelectionListModelParams = Readonly<
     defaultProfileIdByServiceId?: Readonly<Record<string, string | undefined>>;
     /** Connected-account-only consumers can suppress the implicit local CLI auth fallback. */
     includeNativeAuthOption?: boolean;
+    accountChoice?: 'session_setup';
     unavailableNativeSignInServiceIds?: readonly string[];
     /** Runs through browses one native model source for the exact selected Agent. */
     nativeRoute?: Readonly<{ agentTargetKey: string; active: boolean; onBrowse?: () => void; onSelect?: () => void }>;
@@ -205,7 +208,8 @@ export function buildNewSessionConnectedServicesSelectionListModel(
     const markUnavailable = (optionId: string, unavailableReason: string) => {
         optionAvailabilityById.set(optionId, { availability: 'unavailable', unavailableReason });
     };
-    const unavailableNativeSignInServiceIdSet = params.unavailableNativeSignInServiceIds?.length
+    const setupAccounts = params.accountChoice === 'session_setup';
+    const unavailableNativeSignInServiceIdSet = !setupAccounts && params.unavailableNativeSignInServiceIds?.length
         ? new Set(params.unavailableNativeSignInServiceIds)
         : null;
     const teamResourcesByServiceId = new Map<string, TeamCredentialResourceCatalogEntryV1[]>();
@@ -225,6 +229,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
     const readAvailability = (
         input: Parameters<NonNullable<BuildNewSessionConnectedServicesSelectionListModelParams['resolveOptionAvailability']>>[0],
     ): ConnectedServicesSelectionOptionAvailability => {
+        if (setupAccounts && input.binding.source === 'native') return {};
         if (input.binding.source === 'native' && unavailableNativeSignInServiceIdSet?.has(input.serviceId)) {
             return {
                 disabled: true,
@@ -248,11 +253,11 @@ export function buildNewSessionConnectedServicesSelectionListModel(
     // The route the Session actually runs through decides what reads selected. An applied Team route outranks
     // any retained binding (and the native row), whether or not the Agent supplied a native descriptor.
     const teamRouteApplied = params.appliedTeamRoute !== undefined;
-    const bindingsActive = params.nativeRoute?.active !== false && !teamRouteApplied;
+    const bindingsActive = (setupAccounts || params.nativeRoute?.active !== false) && !teamRouteApplied;
     const sections: SelectionListSectionDescriptor[] = params.supportedServiceIds.map((serviceId) => {
         const serviceTitle = params.resolveServiceTitle(serviceId);
-        const serviceOptions = params.profileOptionsByServiceId[serviceId] ?? [];
-        const groupOptions = params.groupOptionsByServiceId[serviceId] ?? [];
+        const serviceOptions = setupAccounts ? [] : params.profileOptionsByServiceId[serviceId] ?? [];
+        const groupOptions = setupAccounts ? [] : params.groupOptionsByServiceId[serviceId] ?? [];
         const connectedProfiles = serviceOptions.filter(isConnectedServiceProfileOptionSelectable);
         const profileById = new Map(serviceOptions.map(option => [option.profileId.trim(), option]));
         const usageMember = (profileId: string): PoolMemberUsageInput => ({
@@ -520,7 +525,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             });
         }
 
-        if (params.includeNativeAuthOption !== false && !params.nativeRoute) {
+        if (params.includeNativeAuthOption !== false && (setupAccounts || !params.nativeRoute)) {
             const nativeOptionId = createNativeServiceOptionId(serviceId);
             const nativeSelected = params.bindingsKnown !== false && !teamRouteApplied && !usesConnectedProfile && !usesConnectedGroup && !usesTeamResource;
             const nativeBinding = { source: 'native' } satisfies ConnectedServiceBindingSelectionV2;
@@ -530,11 +535,13 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 binding: nativeBinding,
             });
             if (nativeSelected && firstSelectedOptionId === null) firstSelectedOptionId = nativeOptionId;
-            const nativeLabel = params.translate('connectedServices.authModal.nativeAuthTitle');
+            const nativeLabel = params.translate(setupAccounts
+                ? 'connectedServices.authModal.requesterAccountTitle' : 'connectedServices.authModal.nativeAuthTitle');
             options.push({
                 id: nativeOptionId,
                 label: nativeLabel,
-                subtitle: nativeAvailability.subtitle ?? params.translate('connectedServices.authModal.nativeAuthSubtitle'),
+                subtitle: nativeAvailability.subtitle ?? params.translate(setupAccounts
+                    ? 'connectedServices.authModal.requesterAccountSubtitle' : 'connectedServices.authModal.nativeAuthSubtitle'),
                 accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(nativeLabel, nativeAvailability.subtitle) }),
                 icon: params.renderRowIcon({ kind: 'native', variant: nativeAvailability.disabled ? 'warning' : 'default' }),
                 selected: nativeSelected,
@@ -543,7 +550,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             });
         }
 
-        if (serviceOptions.length === 0) {
+        if (!setupAccounts && serviceOptions.length === 0) {
             const connectLabel = params.translate('connectedServices.authModal.notConnectedTitle');
             options.push({
                 id: createConnectServiceOptionId(serviceId),
@@ -565,7 +572,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         };
     });
 
-    if (params.nativeRoute && params.includeNativeAuthOption !== false) {
+    if (!setupAccounts && params.nativeRoute && params.includeNativeAuthOption !== false) {
         const route = params.nativeRoute;
         const activateNative = route.onBrowse ?? route.onSelect;
         // A member leaving a shared credential needs their own connection before browsing its models.

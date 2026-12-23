@@ -6046,6 +6046,8 @@ export const ru: TranslationStructure = {
       groupExhaustedSubtitle: 'Все включённые участники ожидают восстановления квоты',
       groupNeedsMembersSubtitle: 'Добавьте или включите участника перед использованием группы',
       nativeAuthTitle: "Собственный вход",
+      requesterAccountTitle: 'Собственный аккаунт каждого',
+      requesterAccountSubtitle: 'Подключённый аккаунт или собственный вход агента',
       nativeAuthSubtitle: "Используйте вход, уже настроенный на этой машине",
             groupSubtitle: 'Группа аккаунтов',
       connectedServicesTitle: "Использовать подключённые сервисы",

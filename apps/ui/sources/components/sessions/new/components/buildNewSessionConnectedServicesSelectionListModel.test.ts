@@ -62,6 +62,21 @@ function buildModel(overrides: Partial<Parameters<typeof buildNewSessionConnecte
 }
 
 describe('buildNewSessionConnectedServicesSelectionListModel', () => {
+    it('offers the future requester’s own account without offering the editor’s personal account', () => {
+        const setup = { accountChoice: 'session_setup' as const };
+        const model = buildModel({
+            ...setup,
+            unavailableNativeSignInServiceIds: ['anthropic'],
+        });
+        const options = firstStaticSection(model).options;
+        expect(options).toMatchObject([{
+            id: createNativeServiceOptionId('anthropic'),
+            label: 'connectedServices.authModal.requesterAccountTitle',
+            selected: true,
+            disabled: false,
+        }]);
+    });
+
     it.each(['needs_reauth', 'unsupported_kind', 'connected'] as const)(
         'keeps the no-account prompt out of an existing %s account inventory', (status) => {
             const model = buildModel({

@@ -33,8 +33,11 @@ export function resolveLaunchProfileSave(params: Readonly<{
     const timestamp = params.now();
     // Historical definitions retain their routing/auth requirements. The row owner
     // refuses unsupported legacy creation instead of guessing a V2 conversion.
-    const candidate: AiLaunchProfile = builtIn ? { ...params.profile, id: randomUUID(),
-        ...(!isLaunchProfileV2(params.profile) ? { isBuiltIn: false } : {}),
+    const candidate: AiLaunchProfile = builtIn ? {
+        ...(isLaunchProfileV2(params.profile)
+            ? { ...params.profile, isBuiltIn: undefined }
+            : { ...params.profile, isBuiltIn: false }),
+        id: randomUUID(),
         profileRecordRevision: undefined, artifactId: undefined, revision: undefined,
         shared: undefined, viewOnly: undefined, createdAt: timestamp } : params.profile;
     let updatedAt = timestamp;

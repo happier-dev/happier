@@ -4132,6 +4132,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         authModal: {
             nativeAuthTitle: '自己的登入',
+            requesterAccountTitle: '每個人自己的帳戶',
+            requesterAccountSubtitle: '本人連結的帳戶，或代理程式自己的登入方式',
             nativeAuthSubtitle: '使用這台機器上已有的登入',
             groupSubtitle: '帳戶群組',
             connectedServicesTitle: '使用已連線服務',

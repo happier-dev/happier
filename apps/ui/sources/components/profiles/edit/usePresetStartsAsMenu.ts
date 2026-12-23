@@ -64,7 +64,9 @@ export function usePresetStartsAsMenu(input: Readonly<{
         return roleStatus === 'ready' && !roleEntries.some(entry => entry.roleId === roleId)
             ? notShared(t('roles.rail.title')) : t('common.unavailable');
     };
-    const selectedName = crewId !== null ? crewName() : roleId !== null ? roleName() : t('common.default');
+    const selectedName = crewId !== null ? crewName() : roleId !== null ? roleName() : t('profilesPage.usesDefaults');
+    const selectedPurpose = crewId !== null ? currentCrew?.description ?? (selectedCrew?.ok ? selectedCrew.value.crew.description : undefined)
+        : roleId !== null ? currentRole?.purpose : t('profilesPage.startsAsDescription');
     return {
         open,
         onOpenChange,
@@ -74,13 +76,14 @@ export function usePresetStartsAsMenu(input: Readonly<{
         selectedId: crewId !== null ? `crew:${crewId}` : roleId !== null ? `role:${roleId}` : '',
         itemTrigger: {
             itemProps: { disabled: readOnly, testID: triggerTestId },
-            title: t('newSession.wizardSection.startAs'),
-            subtitle: selectedName,
-            showSelectedDetail: false,
+            title: crewId !== null ? t('crews.crew') : roleId !== null ? t('crews.role') : t('profilesPage.roleOrCrew'),
+            subtitle: selectedPurpose,
             showSelectedSubtitle: false,
+            detailFormatter: () => selectedName,
+            field: { quietValue: startsAs === null },
         },
         items: [
-            { id: '', title: t('common.default') },
+            { id: '', title: t('profilesPage.usesDefaults') },
             ...roleChoices.map(choice => choice.item),
             ...crewChoices.map(choice => choice.item),
             ...(crewControl ? [crewControl.item] : []),

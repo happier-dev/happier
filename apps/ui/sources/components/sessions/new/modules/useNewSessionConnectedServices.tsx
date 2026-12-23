@@ -115,6 +115,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
    * popover chooses no row (Mixed means nothing is chosen). A pick still authors through the same writer.
    */
   mixedLabel?: string;
+  /** Record a reusable account choice for the future requester. */
+  onSelectSetupAccount?: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
   unavailableNativeSignInServiceIds?: readonly string[];
   modelSelection?: RouteSelection;
   providerSources?: readonly ProviderRouteSource[];
@@ -331,12 +333,14 @@ export function useNewSessionConnectedServices(params: Readonly<{
   }, [needsNativeSignInRecovery, defaultAuthAgentId, defaultAuthConsumer, purposeCatalog.status, purposeCatalog.stale,
     purposeCatalog.value,
     connectedAccounts, params.managedSessionDefaults, params.nativeAgentTargetKey, params.agentTarget]);
-  const connectedServiceOptionsInput = React.useMemo(() => ({
+  const { onSelectSetupAccount } = params;
+  const authorsSetupAccounts = onSelectSetupAccount !== undefined;
+  const connectedServiceOptionsInput = React.useMemo(() => authorsSetupAccounts ? null : ({
     connectedAccounts,
     supportedServiceIds: supportedConnectedServiceIds,
     scope: connectedAccounts.length === 0 ? null : targetServerId ? binding?.scope ?? null : undefined,
     resolveServiceTitle,
-  }), [connectedAccounts, supportedConnectedServiceIds, targetServerId, binding?.scope, resolveServiceTitle]);
+  }), [authorsSetupAccounts, connectedAccounts, supportedConnectedServiceIds, targetServerId, binding?.scope, resolveServiceTitle]);
   const selectedBindings = React.useMemo(() => recoveryDefaultBindings
     ? [connectedServicesBindingsByServiceId, recoveryDefaultBindings] : [connectedServicesBindingsByServiceId],
   [connectedServicesBindingsByServiceId, recoveryDefaultBindings]);
@@ -435,6 +439,10 @@ export function useNewSessionConnectedServices(params: Readonly<{
   }, [accountProfile, connectedServicesBindingsPayload]);
 
   const setBindingForService = React.useCallback(async (serviceId: string, binding: ConnectedServicesServiceBinding) => {
+    if (onSelectSetupAccount) {
+      onSelectSetupAccount(serviceId, binding);
+      return;
+    }
     if (binding.source === 'team_resource') {
       const requestedTeamBinding = binding;
       const startedServerId = teamCredentialContextRef.current.serverId;
@@ -481,7 +489,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     setOptimisticAuthored({ contextKey: authoredContextKey, options: agentOptionState });
     setAgentOptionStateForCurrentAgent(CONNECTED_SERVICES_BINDINGS_KEY, next);
     setOptimisticBindings({ contextKey: authoredContextKey, bindings: next });
-  }, [agentOptionState, authoredContextKey, coordinateTeamCredentialSelection, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
+  }, [agentOptionState, authoredContextKey, coordinateTeamCredentialSelection, onSelectSetupAccount, params.applyTeamCredentialPolicy, setAgentOptionStateForCurrentAgent]);
 
   const presentConnectedAccountPoolFailure = React.useCallback((
     failure: Exclude<SessionSpawnNewResultV1, { type: 'success' }>,
@@ -515,13 +523,14 @@ export function useNewSessionConnectedServices(params: Readonly<{
     accountGroupsEnabled: accountGroupsFeatureEnabled,
     defaultProfileIdByServiceId: settings.connectedServicesDefaultProfileByServiceId,
     resolveServiceTitle,
-    nativeLabel: t('connectedServices.authChip.nativeLabel'),
+    nativeLabel: t(authorsSetupAccounts ? 'connectedServices.authModal.requesterAccountTitle' : 'connectedServices.authChip.nativeLabel'),
     formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
     teamCredentialResources: params.teamCredentialResources,
     teamCredentialDisplayNames: params.teamCredentialDisplayNames,
     teamNameById: params.teamNameById,
   }), [
     accountGroupsFeatureEnabled,
+    authorsSetupAccounts,
     connectedServiceAccountGroupOptionsByServiceId,
     connectedServiceProfileOptionsByServiceId,
     connectedServicesBindingsByServiceId,
@@ -567,7 +576,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const directDelivery = useDirectDeliveryDisclosure(params.sourceMachineId, targetServerId);
   const connectedServicesAuthPopoverContent = React.useCallback(({ maxHeight }: AgentInputContentPopoverRenderArgs) => (
     <NewSessionConnectedServicesSelectionContent
-      inventoryInput={connectedServiceOptionsInput}
+      inventoryInput={connectedServiceOptionsInput ?? undefined}
+      accountChoice={authorsSetupAccounts ? 'session_setup' : undefined}
       supportedServiceIds={supportedConnectedServiceIds}
       profileOptionsByServiceId={connectedServiceProfileOptionsByServiceId}
       groupOptionsByServiceId={connectedServiceAccountGroupOptionsByServiceId}
@@ -605,6 +615,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
       maxHeight={maxHeight}
     />
   ), [
+    authorsSetupAccounts,
     connectedServiceOptionsInput,
     connectedServicesRegistry.entries,
     connectedServiceProfileOptionsByServiceId,
@@ -668,9 +679,11 @@ export function useNewSessionConnectedServices(params: Readonly<{
         const routeSource = presentSessionRouteSource(routePresentation, { label: authLabel.label, authSource: nativeAuthSource });
         return createConnectedServicesAuthActionChip({
             placementId: params.placementId,
-            ...(params.mixedLabel === undefined && routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
+            // A Setup names whose account each starter uses, never the route this person's own Session would take.
+            ...(params.mixedLabel !== undefined ? {} : authorsSetupAccounts ? { fieldValue: authLabel.label }
+                : routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
             pending: params.placementPending === true || authLabel.warningCodes.length > 0 || connectedAccountDefaultsStatus === 'unavailable',
-            label: params.mixedLabel ?? routeChip?.label ?? (connectedAccountDefaultsStatus !== 'ready' && authLabel.connectedCount === 0
+            label: params.mixedLabel ?? (authorsSetupAccounts ? authLabel.label : routeChip?.label) ?? (connectedAccountDefaultsStatus !== 'ready' && authLabel.connectedCount === 0
                 ? t(connectedAccountDefaultsStatus === 'loading' ? 'common.loading' : 'common.unavailable')
                 : authLabel.label),
             connectedCount: authLabel.connectedCount,
@@ -678,7 +691,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
             popoverContent: connectedServicesAuthPopoverContent,
             agentId: defaultAuthAgentId,
         });
-    }, [authLabel, connectedAccountDefaultsStatus, connectedAccountModel, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeAuthSource, routePresentation, supportedConnectedServiceIds, params.placementId, params.placementPending, params.mixedLabel]);
+    }, [authLabel, authorsSetupAccounts, connectedAccountDefaultsStatus, connectedAccountModel, connectedServicesAuthPopoverContent, defaultAuthAgentId, nativeAuthSource, routePresentation, supportedConnectedServiceIds, params.placementId, params.placementPending, params.mixedLabel]);
 
   const selectedCredentialMachineAgent = React.useMemo(() => projectMachineAgentForCredential(params.machineAgent, {
     credentialBindings: connectedServicesBindingsPayload,

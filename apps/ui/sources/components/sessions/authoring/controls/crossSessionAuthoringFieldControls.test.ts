@@ -6,6 +6,7 @@ import { MAX_AGENT_ROUTING_ID_BYTES } from '@happier-dev/protocol/agents/agentId
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionAuthoringControls } from './useSessionAuthoringControls';
+import { resolveSessionAuthoringFieldControl, type SessionAuthoringControlFacts } from './sessionAuthoringFieldControls';
 import { buildSessionModelSelectionForAgentTarget } from '../sessionModelSelectionValue';
 import { describeEffectiveModelMode } from '@/sync/domains/models/describeEffectiveModelMode';
 import { resolveCrossSessionAuthoringFieldControl } from './crossSessionAuthoringFieldControls';
@@ -51,6 +52,17 @@ const target = (agentTarget = claude, permissionMode: 'default' | 'read-only' = 
     controls: controls(), facts: { agentTargets },
 });
 const base = { targets: [target(), target(codex, 'read-only')], agentSwitchingEnabled: true, mixedLabel: 'Mixed' };
+
+it('offers no permission above the organization’s limit on that Machine', () => {
+    const permission = (facts: Partial<SessionAuthoringControlFacts>) => {
+        const subject = target();
+        const control = resolveSessionAuthoringFieldControl({ field: 'permissionMode', values: subject.values, controls: subject.controls,
+            facts: { ...subject.facts, ...facts }, agentId: subject.agentId });
+        return control.kind === 'options' ? control.options.map(option => option.id) : control.kind;
+    };
+    expect(permission({})).toEqual(['default', 'read-only']);
+    expect(permission({ permissionLimit: { organization: 'Acme', ceiling: 'read-only' } })).toEqual(['read-only']);
+});
 
 describe('Session-specific field intersection', () => {
     it('offers configured switches the transition can represent and disables an unrepresentable switch', () => {

@@ -6,32 +6,29 @@ import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { nextSlimProfilePlacementV1, readSlimProfilePlacementSelectionV1 } from '@/components/profiles/edit/SlimProfilePlacementFields';
+import { useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
 import { describeLaunchProfileSaveRefusal, useSaveLaunchProfile } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { SessionAuthoringCapabilitiesField } from '@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField';
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
+import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
 import { SessionAuthoringControls, useSessionAuthoringChipRenderContext, type SessionAuthoringControlsProps } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { findSessionAuthoringAgentTargetOption } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { DropdownMenu, type DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { applySetupAuthoringSelection, readSetupAuthoringSelection } from './setupAuthoringSelection';
 
 const ENGINE_FIELDS = ['agentTarget'] as const;
 const PERMISSION_FIELDS = ['permissionMode', 'approvalProfileId'] as const;
 const INHERITED_ENGINE = 'inherited-engine';
-const CHOOSE_MACHINE = 'choose-machine';
 
 export type CustomAgentChoice =
     | Readonly<{ kind: 'custom'; setup: SessionSetupBodyV1 }>
@@ -68,6 +65,8 @@ export function CustomAgentEditor(props: Readonly<{
     const facts = useSessionAuthoringControlFacts({ machineId: place.machineId, serverId, directory: place.directory, profilesDemanded: false });
     const values = React.useMemo(() => readSetupAuthoringSelection(setup), [setup]);
     const agent = findSessionAuthoringAgentTargetOption(facts.agentTargets, values.agentTarget);
+    const catalogEntry = agent?.pickerEntry?.agentCatalogEntry;
+    const authoredAgentTargetKey = setup.preferredAgentTargetKey;
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const chipRenderContext = useSessionAuthoringChipRenderContext(anchorRef);
 
@@ -108,6 +107,20 @@ export function CustomAgentEditor(props: Readonly<{
             <SessionAuthoringControls presentation="chips" fields={ENGINE_FIELDS} values={values} facts={facts}
                 engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
                 disabled={saving} testIDPrefix={testID} />
+            {agent && authoredAgentTargetKey && catalogEntry?.identity && catalogEntry.connectedAccounts.length > 0
+                ? <SessionAuthoringConnectedServicesField
+                    agentId={agent.agentId}
+                    agentIdentity={catalogEntry.identity}
+                    connectedAccounts={catalogEntry.connectedAccounts}
+                    context={facts.connectedServices}
+                    setupAccounts={{
+                        value: setup.connectedAccounts,
+                        onChange: connectedAccounts => setSetup(current => ({ ...current, connectedAccounts })),
+                        agentTargetKey: authoredAgentTargetKey,
+                    }}
+                    chipRenderContext={chipRenderContext}
+                    testID={`${testID}.accounts`}
+                /> : null}
             <SessionAuthoringControls presentation="chips" fields={PERMISSION_FIELDS} values={values} facts={facts}
                 engineChipBeside inheritsUnsetValues approvalProfileMode="draft"
                 onChangeFields={changeFields} onChangeField={changeField} disabled={saving} testIDPrefix={testID} />
@@ -157,33 +170,17 @@ function PlacementChip(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
-    const selected = readSlimProfilePlacementSelectionV1(props.placement);
-    const inherited = readSlimProfilePlacementSelectionV1(undefined);
-    const fixed = typeof props.placement === 'object' && props.placement !== null && 'fixed' in props.placement ? props.placement.fixed : null;
-    const machine = useServerScopedMachine(fixed?.serverId ?? null, fixed?.machineId ?? null);
-    const items = [
-        { id: inherited, title: props.inheritedLabel },
-        { id: 'automatic', title: t('profiles.launchPlacement.automatic') },
-        { id: 'managed', title: t('newSession.folder.noFolder') },
+    const { label, missing: _missing, onSelect, ...menu } = useSetupPlacementMenu({ placement: props.placement, inheritedLabel: props.inheritedLabel,
         // A row starts without anyone at the composer, so "always ask" is only shown where a Setup already holds it.
-        ...(selected === 'ask' ? [{ id: 'ask', title: t('profiles.launchPlacement.ask') }] : []),
-        ...(fixed ? [{ id: 'fixed', title: machine ? getMachineDisplayName(machine) ?? fixed.machineId : t('machine.removedMachine') }] : []),
-        ...(props.serverId ? [{ id: CHOOSE_MACHINE, title: t('settingsPlugins.targetSelection.chooseMachine') }] : []),
-    ].map(item => ({ ...item, testID: `${props.testID}.menu:${item.id}` }));
-    const chooseMachine = async (serverId: string, selection?: DropdownMenuSelection) => {
-        const { presentSessionServerStartDraftMachineSelection } = await import('@/components/sessions/new/serverStartDraftMachineSelection');
-        const target = await presentSessionServerStartDraftMachineSelection(serverId, selection?.anchor).result;
-        if (target) props.onChange({ fixed: target });
-    };
-    return <DropdownMenu testID={`${props.testID}.menu`} open={open} onOpenChange={setOpen} items={items} selectedId={selected}
+        serverId: props.serverId, offersAsk: false, onChange: props.onChange, testID: `${props.testID}.menu` });
+    return <DropdownMenu testID={`${props.testID}.menu`} open={open} onOpenChange={setOpen} {...menu}
         variant="slim" matchTriggerWidth={false} popoverAnchorAlign="start" popoverPortalWebTarget="body"
         onSelect={(id, selection) => {
             setOpen(false);
-            if (id === CHOOSE_MACHINE) fireAndForget(chooseMachine(props.serverId!, selection), { tag: 'CustomAgentEditor.chooseMachine' });
-            else props.onChange(nextSlimProfilePlacementV1(id, props.placement, null));
+            onSelect(id, selection);
         }}
         trigger={({ toggle }) => <SessionAuthoringChipTrigger title={t('profiles.launchPlacement.title')}
-            label={items.find(item => item.id === selected)?.title ?? props.inheritedLabel}
+            label={label}
             leading={<Icon name="laptop" size={14} color={theme.colors.composer.chipTint} />}
             open={open} disabled={props.disabled} onPress={toggle} testID={props.testID} />} />;
 }

@@ -83,6 +83,15 @@ describe('resolveLaunchProfileSave', () => {
         }
     });
 
+    it('keeps the identity of a saved copy of a modern built-in on the next edit', () => {
+        const first = resolve({ ...saved, id: 'modern-built-in', isBuiltIn: true, name: 'My preset' });
+        expect(first).toMatchObject({ status: 'ok', created: true });
+        if (first.status !== 'ok') throw new Error('Expected to save a custom copy');
+
+        const next = resolveLaunchProfileSave({ profile: { ...first.profile, name: 'Edited copy' }, exists: true, now: () => 43 });
+        expect(next).toMatchObject({ status: 'ok', created: false, profile: { id: first.profile.id, name: 'Edited copy' } });
+    });
+
     it('refuses a missing name but leaves catalog uniqueness to the canonical row operation', () => {
         expect(resolve({ ...saved, name: '  ' })).toEqual({ status: 'error', reason: 'nameRequired' });
         expect(resolve({ ...saved, id: 'profile-b', name: ' Profile A ' })).toMatchObject({ status: 'ok' });

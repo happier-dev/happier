@@ -23,7 +23,7 @@ const { ModalProvider, Modal } = await import('@/modal');
 const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { readAccountAgentProviderRequirements } = await import('@/providers/catalog/accountProviderDeclarations');
-const { SlimProfileRoutingFields } = await import('@/components/profiles/edit/SlimProfileRoutingFields');
+const { PreferredModelRowTestHost } = await import('./preferredModelRowTestHost');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { resolveProfileBackendTargetKeyForEntry } = await import('@/components/profiles/edit/profileBackendEntryStorage');
 const { Item } = await import('@/components/ui/lists/Item');
@@ -103,12 +103,8 @@ describe('exact model choice uses machine catalogs and preserves failures', () =
     transport.call.mockImplementation(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
       ? Promise.resolve(createProviderModelProjectionFixture({ agentTargetKey: targetKey, groups: [group] })) : original(request));
     const onPreferredModelChange = vi.fn();
-    const screen = await renderScreen(<ModalProvider><SlimProfileRoutingFields
-      entries={entries} machineId="machine-a" serverId={serverId} preferredAgentTargetKey={targetKey}
-      defaultPermissionModeByTargetKey={{}} defaultPersistenceModeByTargetKey={{}}
-      onPermissionDefaultsChange={vi.fn()} onPersistenceDefaultsChange={vi.fn()}
-      onPreferredAgentChange={vi.fn()} onPreferredModelChange={onPreferredModelChange}
-    /></ModalProvider>);
+    const screen = await renderScreen(<ModalProvider><PreferredModelRowTestHost
+      agentId="codex" machineId="machine-a" serverId={serverId} agentTargetKey={targetKey} onChange={onPreferredModelChange} /></ModalProvider>);
     await flushHookEffects();
     const modelReads = () => transport.call.mock.calls.map(([request]) => request.method).filter(method => (
       method === RPC_METHODS.CAPABILITIES_INVOKE || method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION

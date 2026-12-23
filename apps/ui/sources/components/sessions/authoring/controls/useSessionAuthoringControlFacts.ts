@@ -286,6 +286,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     }, [launchProfiles, useProfiles]);
 
     const targetIsWindows = selectedMachine?.metadata?.platform === 'win32';
+    const machinePolicy = selectedMachine?.metadata?.organizationPolicySummaryV1;
+    const permissionLimit = React.useMemo(() => machinePolicy?.status === 'managed' && machinePolicy.limits?.permissionCeiling
+        ? { organization: machinePolicy.organization, ceiling: machinePolicy.limits.permissionCeiling } : undefined, [machinePolicy]);
     const machineName = selectedMachine === null ? null : getMachineDisplayName(selectedMachine);
     const { state: machineCapabilities } = useDaemonScopedMachineCapabilitiesCache({
         machineId: targetIsWindows ? machineId : null,
@@ -338,6 +341,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         targetIsWindows,
         windowsTerminalAvailable,
         connectedServices,
+        ...(permissionLimit === undefined ? {} : { permissionLimit }),
         ...(mcp === undefined ? {} : { mcp }),
-    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
+    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, permissionLimit, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
 }

@@ -80,6 +80,28 @@ Recommended pattern:
 
 In unreleased 0.3 development builds, use **Automations** in a custom profile to run a task or Workflow when a session starts from that profile. Save the profile to apply the change to future starts.
 
+## What the profile editor sets (unreleased 0.3 development)
+
+| Part of the editor | What it changes |
+| --- | --- |
+| Starts as | The Role or Crew the session uses |
+| Agent and model | Which Agent runs, and on which model |
+| Rules | Permission mode and approval settings |
+| Tools | The MCP servers and skills the session gets |
+| Accounts | Whether an Agent that supports connected services uses each person’s own account or a selected Team account |
+| Place | The folder, and whether to use the same folder, a new worktree, or ask each time |
+| View | Whether the transcript shows, groups or hides tool calls |
+
+Anything you leave unset keeps your normal default. You can still change each of
+them in the composer for one session.
+
+## Save a setup from New Session (unreleased 0.3 development)
+
+When you change a preset’s setup in the composer, it shows **Edited from** and the
+preset’s name. Choose **Save as preset** to open the editor with the reusable setup
+filled in. After you save, the draft switches to the new preset and keeps your
+message in New Session.
+
 ## Delete saved profiles (unreleased 0.3 development)
 
 In unreleased 0.3 development source, the list in **Settings → Launch profiles** lets you select multiple custom profiles and choose **Delete** in the selection bar, confirming the count before deletion. Built-in profiles cannot be deleted, and failed deletions remain visible with their individual reasons.

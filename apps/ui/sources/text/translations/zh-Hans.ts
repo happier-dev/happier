@@ -6073,6 +6073,8 @@ export const zhHans: TranslationStructure = {
     },
     authModal: {
       nativeAuthTitle: "自己的登录",
+      requesterAccountTitle: '每个人自己的账户',
+      requesterAccountSubtitle: '本人关联的账户，或智能体自己的登录方式',
       nativeAuthSubtitle: "使用这台机器上已有的登录",
             groupSubtitle: '账户组',
       groupReadySubtitle: '账户组已就绪',

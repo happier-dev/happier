@@ -6167,6 +6167,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     authModal: {
       nativeAuthTitle: "Własne logowanie",
+      requesterAccountTitle: 'Własne konto każdej osoby',
+      requesterAccountSubtitle: 'Połączone konto lub własne logowanie agenta',
       nativeAuthSubtitle: "Użyj logowania już dostępnego na tym komputerze",
             groupSubtitle: 'Grupa kont',
       groupReadySubtitle: 'Użyj aktywnego członka z możliwością przełączenia na konto zapasowe',

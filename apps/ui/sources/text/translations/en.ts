@@ -6087,6 +6087,8 @@ const enConnectedServices = {
   },
   authModal: {
     nativeAuthTitle: 'Its own sign-in',
+    requesterAccountTitle: 'Each person’s own account',
+    requesterAccountSubtitle: 'The one they connected, or the agent’s own sign-in',
     nativeAuthSubtitle: 'Use the sign-in already on this machine',
     groupSubtitle: 'Use a connected account group',
     groupReadySubtitle: 'Use the active member, with fallback available',
