@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { ACTION_OPERATION_RPC_METHODS_V2, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -121,6 +122,7 @@ describe('Environment deletion client over the Action owner', () => {
                 revision: f.detail.environment.revision + 1, nothingDeployed: true, environmentRemoved: true };
         };
         const receiver = createActionExecutor({ deploymentAction: storage,
+            actionAutomations: createEmptyActionAutomationPortV1(f.lifetime.scope.accountId),
             resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage) });
         await answerExternalActionAccountForHome(homes, f.serverId, { actionId: 'deployments.teardown',
             machineId: f.detail.environment.controllerMachineId, installationId: 'installation-controller', tokenEpoch: 0,
