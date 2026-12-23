@@ -71,4 +71,33 @@ jobs:
     - name: CLI smoke (pipeline)
       run: node scripts/pipeline/run.mjs smoke-cli
 
+  # The Agents' own processes, paths and Stop behave differently per system; the vendor is simulated.
+  agent-engines:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version-file: .node-version
+
+    - name: Install dependencies
+      env:
+        npm_config_production: "false"
+        HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+      uses: ./.github/actions/install-pnpm-dependencies
+      with:
+        args: --frozen-lockfile
+
+    - name: Agent engine scenarios (Codex and two ACP Agents)
+      run: pnpm --filter @happier-dev/cli exec vitest run src/testkit/engines/codex.composed.test.ts src/testkit/engines/acp.composed.test.ts
+
 # We don't need a smoke test for macOS because most contributors are developing on macOS.
