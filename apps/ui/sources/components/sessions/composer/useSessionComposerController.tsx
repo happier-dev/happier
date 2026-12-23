@@ -4157,19 +4157,19 @@ export function useSessionComposerController({
         composerAttachmentAvailabilityEntriesById,
     ]);
 
-    // Without the approval right a mode goes with this person's next message, not onto the Session.
-    const mayChangeSessionPermissionMode = isSessionAccessOwner(session.access, session.accessLevel)
-        || session.access?.capabilities.approveRuntimePermissions === true;
+    // Only the owner can save the Session's mode; anybody else's choice goes with their next message.
+    const ownsSession = isSessionAccessOwner(session.access, session.accessLevel);
+    const mayChooseEveryPermissionMode = ownsSession || session.access?.capabilities.approveRuntimePermissions === true;
     // Function to update permission mode
     const updatePermissionMode = React.useCallback((mode: PermissionMode) => {
         fireAndForget(applyPermissionModeSelection({
             sessionId,
             serverId: sessionRouteServerId,
             mode,
-            applyTiming: !mayChangeSessionPermissionMode || settings.sessionPermissionModeApplyTiming === 'next_prompt' ? 'next_prompt' : 'immediate',
+            applyTiming: !ownsSession || settings.sessionPermissionModeApplyTiming === 'next_prompt' ? 'next_prompt' : 'immediate',
             executeAction: actionExecutor.execute,
         }).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updatePermissionMode' });
-    }, [actionExecutor, mayChangeSessionPermissionMode, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
+    }, [actionExecutor, ownsSession, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
 
     const updateAcpSessionModeOverride = React.useCallback((modeId: string) => {
         fireAndForget(actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
@@ -7282,7 +7282,7 @@ export function useSessionComposerController({
                 canApprovePermissions={transcriptInteraction.canApprovePermissions}
                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
                 permissionMode={permissionMode}
-                allowedPermissionModes={embedded?.permissionModePicker ?? (mayChangeSessionPermissionMode ? null : NON_BYPASSING_SESSION_PERMISSION_MODES)}
+                allowedPermissionModes={embedded?.permissionModePicker ?? (mayChooseEveryPermissionMode ? null : NON_BYPASSING_SESSION_PERMISSION_MODES)}
                 // Embedded: the mode stays a label unless the embed allows more than one mode (plan 04 §4.6).
                 // A controls-only composer offers only the granted model control.
                 onPermissionModeChange={!walkthroughRecipient && !embeddedComposerControlsOnly && (!embedded || (embedded.permissionModePicker?.length ?? 0) > 1) ? updatePermissionMode : undefined}

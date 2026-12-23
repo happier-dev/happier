@@ -8575,9 +8575,9 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it.each([
-    { caller: 'a guest who may not approve', approves: false, staged: true },
-    { caller: 'a guest who may approve', approves: true, staged: false },
-  ])('keeps a permission mode chosen by $caller for their next message: $staged', async ({ approves, staged }) => {
+    { caller: 'a guest who may not approve', approves: false },
+    { caller: 'a guest who may approve', approves: true },
+  ])('keeps a permission mode chosen by $caller for their next message', async ({ approves }) => {
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     storageState.sessions.s1 = { ...storageState.sessions.s1,
@@ -8593,8 +8593,8 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { findAgentInput(screen).props.onPermissionModeChange('read-only'); });
     await settleDirectSessionView();
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value)
-      .toBe(staged ? 'read-only' : undefined);
-    if (!approves) expect(modalAlertSpy).not.toHaveBeenCalled();
+      .toBe('read-only');
+    expect(modalAlertSpy).not.toHaveBeenCalled();
     await clearCanonicalSessionDraft();
   });
 

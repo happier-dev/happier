@@ -289,7 +289,7 @@ For direct shares with **Can steer** or **Admin** access, Happier can also optio
 This is a separate per-recipient setting, not a separate access level.
 
 In Happier 0.3, collaborators need this delegation to run a turn in a permission mode that bypasses permission prompts.
-They also need it to change the session's own permission mode, because that mode decides the owner's waiting prompts too. Without it, they can still choose a stricter mode for their own message.
+Only the session owner changes the session's own permission mode in the app, because that mode decides the owner's waiting prompts too. A mode that a collaborator chooses applies to their next message only.
 If Happier refuses a queued message for its permission mode, choose an allowed mode and send a new message, or ask the session owner to grant permission-approval delegation. The queue can continue with the next message.
 
 Use it when:
