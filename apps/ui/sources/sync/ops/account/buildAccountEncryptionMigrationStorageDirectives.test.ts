@@ -493,12 +493,14 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const inputs = { ...emptyTransitionInventories, todos: [], artifacts: [], sessions: [],
             sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials };
         const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'plain', toMode: 'e2ee',
-            sourceEncryption: null, targetEncryption, machines: [{ id: 'history', metadata: encodePlainMachineStoredContent(metadata),
+            sourceEncryption: null, targetEncryption, targetAccountRecipient: await targetRecipient(7),
+            machines: [{ id: 'history', metadata: encodePlainMachineStoredContent(metadata),
                 metadataVersion: 2, daemonState: encodePlainMachineStoredContent(daemonState), daemonStateVersion: 3,
                 dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }] });
         if (encrypted.machines.action !== 'migrate') throw new Error('Missing Machine conversion');
         const item = encrypted.machines.items[0]!;
         expect(item).toMatchObject({ expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(item.dataEncryptionKey ?? '')).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
         const dataKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey!, { dataKeyPurpose: 'machine' });
         if (!dataKey) throw new Error('Missing Machine key');
         const codec = new AES256Encryption(dataKey);

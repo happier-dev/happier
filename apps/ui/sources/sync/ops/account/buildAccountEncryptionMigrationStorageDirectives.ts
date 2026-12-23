@@ -243,6 +243,7 @@ async function buildMachineDirective(params: Readonly<{
     rows: readonly AccountEncryptionMigrationMachineRow[];
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     scope: AccountEncryptionMigrationScope;
 }>): Promise<AccountEncryptionMigrateMachinesDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
@@ -269,6 +270,10 @@ async function buildMachineDirective(params: Readonly<{
         params.targetEncryption,
         'target Machine storage',
     );
+    const recipient = params.targetAccountRecipient;
+    if (recipient?.recipientAccountId !== params.scope.scope.accountId) {
+        throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    }
     const targetKeys = new Map<string, Uint8Array | null>();
     for (const { row } of opened) {
         targetKeys.set(row.id, getRandomBytes(32));
@@ -296,10 +301,9 @@ async function buildMachineDirective(params: Readonly<{
             daemonState: daemonState === null
                 ? null
                 : await machineEncryption.encryptRaw(daemonState),
-            dataEncryptionKey: encodeBase64(
-                await targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }),
-                'base64',
-            ),
+            dataEncryptionKey: (await sealAccountRecipientDataKey({
+                dataKey, purpose: 'machine', randomBytes: getRandomBytes, recipient: { kind: 'other', recipient },
+            })).encryptedDataKey,
             contentPublicKeyFingerprint,
         });
     }
@@ -790,6 +794,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         rows: params.machines,
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
+        targetAccountRecipient: params.targetAccountRecipient,
         scope: params.scope,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
