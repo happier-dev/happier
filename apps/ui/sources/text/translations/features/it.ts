@@ -15129,6 +15129,8 @@ const profilesPageTranslations = { it: translated({
             variableCount: ({ count }: { count: number }) => (count === 1 ? `${count} variabile` : `${count} variabili`),
             saveNoChanges: 'Nessuna modifica da salvare.',
             offlineReadOnly: 'Le preimpostazioni sono in sola lettura fino alla riconnessione.',
+            saveConflictTitle: 'Questa preimpostazione è stata modificata altrove',
+            saveConflictDescription: 'Quello che hai scritto è ancora qui. Mantienilo sulla nuova versione o scartalo.',
             saveNeedsName: 'Dai un nome al profilo per salvarlo.',
             editedFrom: ({ name }: { name: string }) => `Modificato da ${name}`,
             saveAsPreset: "Salva come preimpostazione",

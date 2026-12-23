@@ -160,6 +160,10 @@ async function setupAcknowledgedSave(options: Readonly<{
                 writtenId = mutation.id;
                 writtenRecord = mutation.content?.t === 'plain' ? mutation.content.v : null;
                 writtenRevision = (rows.find(row => row.id === mutation.id)?.revision ?? 0) + 1;
+                const stored = rows.find(row => row.id === mutation.id);
+                if (stored && mutation.expectedRevision !== stored.revision) {
+                    return Response.json({ status: 'conflict', revision: stored.revision });
+                }
                 const response = await acknowledgement.promise;
                 const outcome: unknown = await response.clone().json();
                 if (typeof outcome === 'object' && outcome !== null && 'status' in outcome && outcome.status === 'updated') {
@@ -202,6 +206,12 @@ async function setupAcknowledgedSave(options: Readonly<{
             writtenRecord: () => writtenRecord,
             acknowledge: () => acknowledgement.resolve(Response.json({ status: 'updated', revision: writtenRevision, cursor: 1, referenceGuardRevision: 3 })),
             refuse: () => acknowledgement.resolve(Response.json({ status: 'conflict', revision: 1 })),
+            /** Another window saved first: the row the Home holds moves on, and so does its revision. */
+            changeElsewhere: (record: ProfileRecordV1) => {
+                const row = rows.find(entry => entry.id === record.id)!;
+                row.revision += 1;
+                row.content = { t: 'plain', v: record };
+            },
         };
 }
 
@@ -741,6 +751,34 @@ describe('Profile editor acknowledged save', () => {
         const reopened = await renderScreen(<ProfileDetailScreen target={target} />);
         await vi.waitFor(() => expect(reopened.getTextContent()).toContain(formatTriggerSetSummary([savedTrigger])));
         expect(save.writtenId()).toBe(source.id);
+    });
+
+    it.each(['keep mine', 'discard'] as const)('offers a way on after the Preset was changed elsewhere: %s', async choice => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep', description: 'First' };
+        const record = (profile: typeof source): ProfileRecordV1 => ({ v: 1, id: source.id, definition: { kind: 'inline', profile },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} });
+        const save = await setupAcknowledgedSave({ initialRecord: record(source) });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Typed by me'); });
+        save.changeElsewhere(record({ ...source, name: 'Renamed elsewhere', description: 'Changed elsewhere' }));
+        await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
+
+        const refusal = 'settings.profiles.detail.saveRefusal';
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('profilesPage.saveConflictTitle')));
+        expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Typed by me');
+        if (choice === 'discard') {
+            await screen.pressByTestIdAsync(`${refusal}.secondaryAction`);
+            await vi.waitFor(() => expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Changed elsewhere'));
+            expect(screen.findByTestId('profile-slim-name')?.props.value).toBe('Renamed elsewhere');
+        } else {
+            await screen.pressByTestIdAsync(`${refusal}.action`);
+            await act(async () => { save.acknowledge(); });
+            await vi.waitFor(() => expect(save.catalog()?.data?.find(row => row.record.id === source.id)).toMatchObject({ revision: 3 }));
+            // Only what was typed here is written; the name changed elsewhere stays.
+            expect(save.writtenRecord()?.definition).toMatchObject({ kind: 'inline',
+                profile: { name: 'Renamed elsewhere', description: 'Typed by me' } });
+        }
+        await vi.waitFor(() => expect(screen.findByTestId(refusal)).toBeNull());
     });
 
     it('acknowledges the edited Profile while its display catalog HTTP refresh remains held', async () => {

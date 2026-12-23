@@ -15142,6 +15142,8 @@ const profilesPageTranslations = { de: translated({
             variableCount: ({ count }: { count: number }) => (count === 1 ? `${count} Variable` : `${count} Variablen`),
             saveNoChanges: 'Keine Änderungen zum Speichern.',
             offlineReadOnly: 'Voreinstellungen sind bis zur erneuten Verbindung schreibgeschützt.',
+            saveConflictTitle: 'Diese Voreinstellung wurde anderswo geändert',
+            saveConflictDescription: 'Deine Eingaben sind noch da. Behalte sie auf der neuen Version oder verwirf sie.',
             saveNeedsName: 'Gib dem Profil einen Namen, um es zu speichern.',
             editedFrom: ({ name }: { name: string }) => `Bearbeitet aus ${name}`,
             saveAsPreset: "Als Voreinstellung speichern",

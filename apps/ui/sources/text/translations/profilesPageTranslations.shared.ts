@@ -59,6 +59,8 @@ export const english = {
         variableCount: ({ count }: { count: number }) => (count === 1 ? `${count} variable` : `${count} variables`),
         saveNoChanges: 'No changes to save.',
         offlineReadOnly: 'Profiles are read-only until you reconnect.',
+        saveConflictTitle: 'This preset was changed somewhere else',
+        saveConflictDescription: 'What you typed is still here. Keep it on top of the new version, or discard it.',
         saveNeedsName: 'Give the profile a name to save it.',
         editedFrom: ({ name }: { name: string }) => `Edited from ${name}`,
         saveAsPreset: 'Save as preset',

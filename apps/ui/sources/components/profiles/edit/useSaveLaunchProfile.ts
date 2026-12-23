@@ -25,6 +25,11 @@ function readBuiltInProfileNames(): string[] {
 export type SavedLaunchProfile = Readonly<{ profile: AiLaunchProfile; created: boolean }>;
 export type LaunchProfileSaveRefusal = Exclude<ProfileOperationResult, { status: 'updated' }> | ActionExecuteFailure;
 
+/** The stored version changed after this one was opened. */
+export function isLaunchProfileSaveConflict(refusal: LaunchProfileSaveRefusal): boolean {
+    return !isActionExecuteFailure(refusal) && refusal.status === 'conflict';
+}
+
 export function describeLaunchProfileSaveRefusal(refusal: LaunchProfileSaveRefusal): string {
     if (isActionExecuteFailure(refusal)) return refusal.errorCode;
     if (refusal.status === 'conflict') return 'profile_revision_conflict';

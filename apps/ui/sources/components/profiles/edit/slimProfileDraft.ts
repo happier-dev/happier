@@ -48,6 +48,29 @@ export function applyPresetSetupSelection(
     };
 }
 
+const ENVIRONMENT_FIELDS = ['extraEnvironmentVariables', 'envVarRequirements'] as const;
+const { placement: _placement, ...AGENT_SETUP_SHAPE } = SessionSetupBodyV1Schema.shape;
+/** Fields that only make sense together: an Agent with its model and Tools, the variables with what they require. */
+const JOINED_FIELDS: readonly (readonly string[])[] = [Object.keys(AGENT_SETUP_SHAPE), ENVIRONMENT_FIELDS];
+
+/** Only what the person changed since `opened`, so saving it on a version changed elsewhere keeps the rest of that version. */
+export function rebaseSlimProfileDraft(
+    opened: SlimProfileEditableDraft,
+    draft: SlimProfileEditableDraft,
+    current: LaunchProfileV2,
+): SlimProfileEditableDraft {
+    const before: Readonly<Record<string, unknown>> = opened;
+    const after: Readonly<Record<string, unknown>> = draft;
+    const changed = (field: string) => JSON.stringify(before[field]) !== JSON.stringify(after[field]);
+    return {
+        name: current.name,
+        description: current.description ?? '',
+        extraEnvironmentVariables: current.extraEnvironmentVariables,
+        ...Object.fromEntries(Object.entries(after).filter(([field]) =>
+            (JOINED_FIELDS.find(fields => fields.includes(field)) ?? [field]).some(changed))),
+    };
+}
+
 export type SlimProfileSaveResult =
     | Readonly<{ status: 'success'; profile: LaunchProfileV2 & AiLaunchProfileSourceV1 }>
     | Readonly<{ status: 'error'; field: 'name' | 'description' | 'extraEnvironmentVariables' | 'setup'; message: string }>;

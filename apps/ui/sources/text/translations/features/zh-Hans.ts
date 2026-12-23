@@ -15014,6 +15014,8 @@ const profilesPageTranslations = { 'zh-Hans': translated({
             variableCount: ({ count }: { count: number }) => `${count}个变量`,
             saveNoChanges: '没有要保存的更改。',
             offlineReadOnly: '重新连接之前，预设为只读。',
+            saveConflictTitle: '此预设已在别处更改',
+            saveConflictDescription: '你输入的内容仍在。可将其保留到新版本上，或放弃。',
             saveNeedsName: '为配置文件命名后即可保存。',
             editedFrom: ({ name }: { name: string }) => `基于 ${name} 编辑`,
             saveAsPreset: "另存为预设",

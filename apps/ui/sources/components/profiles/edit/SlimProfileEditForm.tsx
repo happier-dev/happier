@@ -31,7 +31,7 @@ import { useLegacyProfileSecretRequirements } from './legacy/useLegacyProfileSec
 import { ProfileEditActions } from './ProfileEditActions';
 import { ProfileNameSection } from './ProfileNameSection';
 import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
-import { applyPresetSetupSelection, buildSlimProfileSave, presetSetupDraft, readPresetSetup } from './slimProfileDraft';
+import { applyPresetSetupSelection, buildSlimProfileSave, presetSetupDraft, readPresetSetup, rebaseSlimProfileDraft } from './slimProfileDraft';
 import { SlimProfilePlacementFields } from './SlimProfilePlacementFields';
 import { SlimProfilePromptBehaviorFields } from './SlimProfilePromptBehaviorFields';
 import { SlimProfileAgentDefaultsFields } from './SlimProfileRoutingFields';
@@ -57,13 +57,14 @@ export type SlimProfileEditFormProps = Readonly<{
     folderChanged?: boolean;
     /** The Preset a composer draft came from: a value still as that Preset has it says so. */
     sourcePresetName?: string;
-    onSave: (profile: LaunchProfileV2, secretBindings: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
+    onSave: (profile: LaunchProfileV2, secretBindings?: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     onCancel: () => void;
     onDirtyChange?: (isDirty: boolean) => void;
     containerStyle?: ViewStyle;
-    saveRef?: React.MutableRefObject<(() => boolean | Promise<boolean>) | null>;
+    /** `ontoCurrent` saves what the person changed on the version stored now, after it changed elsewhere. */
+    saveRef?: React.MutableRefObject<((options?: Readonly<{ ontoCurrent?: boolean }>) => boolean | Promise<boolean>) | null>;
     /**
      * The host's page head, which edits the name and description in place and owns saving and leaving. Without one
      * the editor shows both as fields and its own action row.
@@ -103,6 +104,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         requirements.derivedEnvVarRequirements, setup, startsAs, toolCalls]);
     const edited = JSON.stringify([draft, requirements.profileSecretBindings]);
     const initial = React.useRef(edited).current;
+    const opened = React.useRef({ draft, bindings: JSON.stringify(requirements.profileSecretBindings) }).current;
     React.useEffect(() => { onDirtyChange?.(edited !== initial); }, [edited, initial, onDirtyChange]);
 
     const pin = setup.placement && typeof setup.placement === 'object' && 'fixed' in setup.placement ? setup.placement : null;
@@ -141,20 +143,25 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         () => getAllAgentProviderOwnedEnvironmentKeys(daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null),
         [daemonProjection.inputs?.pluginProjectionV2?.agentsById],
     );
-    const { readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
-    const handleSave = React.useCallback(() => {
+    const { profileSecretBindings, readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
+    const currentProfile = props.profile;
+    const handleSave = React.useCallback((options?: Readonly<{ ontoCurrent?: boolean }>) => {
         const secretBindings = readPrivateSecretBindingsForSave();
         if (secretBindings === null) {
             notifySaveUnavailable();
             return false;
         }
-        const result = buildSlimProfileSave(initialProfile, draft, Date.now, reservedEnvironmentVariableNames);
+        const base = options?.ontoCurrent ? currentProfile : initialProfile;
+        const result = buildSlimProfileSave(base, options?.ontoCurrent ? rebaseSlimProfileDraft(opened.draft, draft, base) : draft,
+            Date.now, reservedEnvironmentVariableNames);
         if (result.status === 'error') {
             Modal.alert(t('common.error'), result.field === 'name' ? t('profiles.nameRequired') : result.message);
             return false;
         }
-        return onSave(result.profile, secretBindings);
-    }, [draft, initialProfile, notifySaveUnavailable, onSave, readPrivateSecretBindingsForSave, reservedEnvironmentVariableNames]);
+        const keepsBindings = options?.ontoCurrent && JSON.stringify(profileSecretBindings) === opened.bindings;
+        return onSave(result.profile, keepsBindings ? undefined : secretBindings);
+    }, [currentProfile, draft, initialProfile, notifySaveUnavailable, onSave, opened, profileSecretBindings,
+        readPrivateSecretBindingsForSave, reservedEnvironmentVariableNames]);
 
     const readOnly = props.readOnlyContent != null;
     React.useEffect(() => {

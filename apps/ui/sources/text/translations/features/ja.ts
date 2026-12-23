@@ -15074,6 +15074,8 @@ const profilesPageTranslations = { ja: translated({
             variableCount: ({ count }: { count: number }) => `${count}個の変数`,
             saveNoChanges: '保存する変更はありません。',
             offlineReadOnly: '再接続するまで、プリセットは読み取り専用です。',
+            saveConflictTitle: 'このプリセットは別の場所で変更されました',
+            saveConflictDescription: '入力した内容は残っています。新しいバージョンに重ねて保持するか、破棄してください。',
             saveNeedsName: '保存するにはプロファイルに名前を付けてください。',
             editedFrom: ({ name }: { name: string }) => `${name} から編集`,
             saveAsPreset: "プリセットとして保存",

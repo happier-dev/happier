@@ -15034,6 +15034,8 @@ const profilesPageTranslations = { 'zh-Hant': translated({
             variableCount: ({ count }: { count: number }) => `${count}個變數`,
             saveNoChanges: '沒有要儲存的變更。',
             offlineReadOnly: '重新連線之前，預設為唯讀。',
+            saveConflictTitle: '此預設已在別處變更',
+            saveConflictDescription: '你輸入的內容仍在。可將其保留到新版本上，或捨棄。',
             saveNeedsName: '為設定檔命名後即可儲存。',
             editedFrom: ({ name }: { name: string }) => `以 ${name} 為基礎編輯`,
             saveAsPreset: "另存為預設",

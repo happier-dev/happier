@@ -15122,6 +15122,8 @@ const profilesPageTranslations = { ca: translated({
             variableCount: ({ count }: { count: number }) => (count === 1 ? `${count} variable` : `${count} variables`),
             saveNoChanges: 'No hi ha canvis per desar.',
             offlineReadOnly: 'Els predefinits són de només lectura fins que et tornis a connectar.',
+            saveConflictTitle: 'Aquest predefinit s’ha canviat en un altre lloc',
+            saveConflictDescription: 'El que has escrit encara és aquí. Conserva-ho sobre la versió nova o descarta-ho.',
             saveNeedsName: 'Posa un nom al perfil per desar-lo.',
             editedFrom: ({ name }: { name: string }) => `Editat a partir de ${name}`,
             saveAsPreset: "Desa com a predefinit",

@@ -15154,6 +15154,8 @@ const profilesPageTranslations = { pl: translated({
             variableCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'zmienna' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'zmienne' : 'zmiennych'}`,
             saveNoChanges: 'Brak zmian do zapisania.',
             offlineReadOnly: 'Do ponownego połączenia ustawienia wstępne są dostępne tylko do odczytu.',
+            saveConflictTitle: 'To ustawienie wstępne zmieniono w innym miejscu',
+            saveConflictDescription: 'To, co wpisano, nadal tu jest. Zachowaj to w nowej wersji albo odrzuć.',
             saveNeedsName: 'Nadaj profilowi nazwę, aby go zapisać.',
             editedFrom: ({ name }: { name: string }) => `Zmieniono na podstawie ${name}`,
             saveAsPreset: "Zapisz jako ustawienie wstępne",

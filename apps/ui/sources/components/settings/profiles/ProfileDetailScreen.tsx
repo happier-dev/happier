@@ -11,7 +11,7 @@ import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/p
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
 import {
-    describeLaunchProfileSaveRefusal,
+    isLaunchProfileSaveConflict,
     promptLaunchProfileUnsavedChanges,
     useSaveLaunchProfile,
     type LaunchProfileSaveRefusal,
@@ -65,6 +65,7 @@ import { openProfileCollectionHref } from './ProfileCollectionList';
 import { newProfileRoute, PROFILES_COLLECTION_ROOT, profileRoute } from './profileCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useProfilesCollection, useSavedPresetOffline, type ProfilesCollection } from './useProfilesCollection';
+import { LaunchProfileSaveNotice } from './LaunchProfileSaveNotice';
 import { registerMountedProfileDraft } from './profileEditorActionRuntime';
 import { createHappierCollectionDraftTitleStore, type HappierCollectionDraftTitleStore } from '@happier-dev/plugin-ui/presentation';
 
@@ -272,13 +273,19 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     }, []);
     const [saveRefusal, setSaveRefusal] = React.useState<LaunchProfileSaveRefusal | null>(null);
     const composerScope = props.composerLifetime?.scope;
-    const saveOptions = React.useMemo(() => ({ scope: composerScope, onApprovalPending, onRefusal: setSaveRefusal }),
-        [composerScope, onApprovalPending]);
+    // A version changed elsewhere is read before the page offers to keep these edits on top of it.
+    const onRefusal = React.useCallback((refusal: LaunchProfileSaveRefusal) => {
+        const show = () => setSaveRefusal(refusal);
+        if (isLaunchProfileSaveConflict(refusal) && accountScope) void refreshProfileCatalog(accountScope).then(show, show);
+        else show();
+    }, [accountScope]);
+    const saveOptions = React.useMemo(() => ({ scope: composerScope, onApprovalPending, onRefusal }),
+        [composerScope, onApprovalPending, onRefusal]);
     const saveLaunchProfile = useSaveLaunchProfile(saveOptions);
     const [isDirty, setIsDirty] = React.useState(false);
     const isDirtyRef = React.useRef(false);
     const ignoreGuardRef = React.useRef(false);
-    const saveRef = React.useRef<(() => boolean | Promise<boolean>) | null>(null);
+    const saveRef = React.useRef<((options?: Readonly<{ ontoCurrent?: boolean }>) => boolean | Promise<boolean>) | null>(null);
     const mountedRef = useMountedRef();
     // A save made on the way out (the unsaved-changes prompt) only saves; the exit continues.
     const savingForExitRef = React.useRef(false);
@@ -553,8 +560,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 message={t('secrets.catalog.approvalPending')} onOpenApproval={openApproval} />
         ) : null}
         {saveRefusal ? (
-            <SurfaceStateCard testID="settings.profiles.detail.saveRefusal" kind="error" title={t('common.error')}
-                diagnosticCode={describeLaunchProfileSaveRefusal(saveRefusal)} />
+            <LaunchProfileSaveNotice testID="settings.profiles.detail.saveRefusal" refusal={saveRefusal}
+                onKeepMine={isLaunchProfileV2(profile) && !isDraft ? () => { void saveRef.current?.({ ontoCurrent: true }); } : undefined}
+                onShowTheirs={discardEditorDraft} />
         ) : null}
         </>
     );

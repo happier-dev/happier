@@ -15155,6 +15155,8 @@ const profilesPageTranslations = { fr: translated({
             variableCount: ({ count }: { count: number }) => (count === 1 ? `${count} variable` : `${count} variables`),
             saveNoChanges: 'Aucune modification à enregistrer.',
             offlineReadOnly: 'Les préréglages sont en lecture seule jusqu’à la reconnexion.',
+            saveConflictTitle: 'Ce préréglage a été modifié ailleurs',
+            saveConflictDescription: 'Ce que tu as saisi est toujours là. Garde-le sur la nouvelle version ou abandonne-le.',
             saveNeedsName: 'Donne un nom au profil pour l’enregistrer.',
             editedFrom: ({ name }: { name: string }) => `Modifié à partir de ${name}`,
             saveAsPreset: "Enregistrer comme préréglage",

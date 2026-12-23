@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
-import { buildSlimProfileSave, presetSetupDraft, readPresetSetup } from './slimProfileDraft';
+import { buildSlimProfileSave, presetSetupDraft, readPresetSetup, rebaseSlimProfileDraft } from './slimProfileDraft';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/registry/registryCore';
 
@@ -241,6 +241,22 @@ describe('buildSlimProfileSave', () => {
 });
 
 describe('a Preset and the Setup inside it', () => {
+    it('saves only what the person changed onto a version changed elsewhere, an Agent together with its model', () => {
+        const codex = 'agent:happier.agent.codex/codex';
+        const claude = 'agent:happier.agent.claude/claude';
+        const opened = { name: base.name, description: '', extraEnvironmentVariables: [],
+            ...presetSetupDraft(readPresetSetup({ ...base, preferredAgentTargetKey: codex, placement: 'ask' })) };
+        const elsewhere = { ...base, name: 'Renamed elsewhere', preferredAgentTargetKey: codex, placement: { kind: 'managed' as const },
+            defaultPermissionModeByTargetKey: { [codex]: 'plan' as const } };
+        // The place changed elsewhere stays; the Agent chosen here brings its own permission with it.
+        const kept = buildSlimProfileSave(elsewhere, rebaseSlimProfileDraft(opened, {
+            ...opened, preferredAgentTargetKey: claude, defaultPermissionModeByTargetKey: { [claude]: 'read-only' } }, elsewhere));
+        expect(kept).toMatchObject({ status: 'success', profile: { name: 'Renamed elsewhere', placement: { kind: 'managed' }, preferredAgentTargetKey: claude } });
+        expect(kept.status === 'success' && kept.profile.defaultPermissionModeByTargetKey).toEqual({ [claude]: 'read-only' });
+        // Nothing changed here keeps the other version whole.
+        expect(rebaseSlimProfileDraft(opened, opened, elsewhere)).toEqual({ name: 'Renamed elsewhere', description: '', extraEnvironmentVariables: [] });
+    });
+
     it('removes a choice from the saved Preset once the edited Setup no longer has it', () => {
         const profile = { ...base, preferredAgentTargetKey: 'agent:happier.agent.codex/codex', approvalProfileId: 'careful',
             defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'plan' } } satisfies AiLaunchProfile;
