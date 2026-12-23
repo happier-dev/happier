@@ -420,9 +420,9 @@ it.each([['session', 'session'], ['executionRun', 'session'], ['session', 'raw']
   const events: unknown[] = [];
   const subscription = runtime.watch(event => events.push(event));
   try {
-    await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).resolves.toMatchObject({
-      status: kind === 'session' ? 'unavailable' : 'rejected', diagnostic: { details: { failureCause } },
-    });
+    await expect(runtime.send({ inputIds: ['typed-cause-input'], input: { text: 'hello' }, delivery: { kind: 'newTurn', turnId: 'typed-cause-turn' } })).resolves.toMatchObject(kind === 'session'
+      ? { status: 'admitted' }
+      : { status: 'rejected', diagnostic: { details: { failureCause } } });
     expect(events).toContainEqual(expect.objectContaining(kind === 'session'
       ? { kind: 'input-custody-unknown', issue: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }
       : { kind: 'turn-failed', diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }) }));
@@ -2533,7 +2533,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents).toContainEqual(expect.objectContaining({
       kind: 'turn-failed',
       issue: expect.objectContaining({
-        code: 'opencode_prompt_submission_failed',
+        code: 'opencode_prompt_rejected',
         source: 'agent_session_error',
       }),
     }));

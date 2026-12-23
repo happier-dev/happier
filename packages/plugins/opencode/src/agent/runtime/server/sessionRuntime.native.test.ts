@@ -377,10 +377,7 @@ describe('createOpenCodeSessionRuntime', () => {
       inputIds: ['input-1'],
       input: { text: 'Do it' },
       delivery: { kind: 'newTurn', turnId: 'turn-1' },
-    })).resolves.toMatchObject({
-      status: 'unavailable',
-      retryable: false,
-    });
+    })).resolves.toEqual({ status: 'admitted' });
 
     expect(events.some((event) => event.kind === 'input-custody-unknown')).toBe(true);
     expect(events.some((event) => event.kind === 'input-accepted')).toBe(false);

@@ -15,7 +15,7 @@ const COMPLETED = { status: 'completed', reason: '' };
 const PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 /** The same engine, whose message `text` brings an uploaded picture: `send` of the conversation takes only text. */
-async function withPicture(engine: SimulatedEngine, text: string): Promise<SimulatedEngine> {
+async function withPicture(engine: SimulatedEngine, text: string, recordRejection: (reason: string | undefined) => void): Promise<SimulatedEngine> {
   const path = '.happier/uploads/messages/input/picture.png';
   await mkdir(dirname(join(engine.cwd, path)), { recursive: true });
   await writeFile(join(engine.cwd, path), PICTURE);
@@ -28,7 +28,14 @@ async function withPicture(engine: SimulatedEngine, text: string): Promise<Simul
   return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions,
     open: async (...input) => {
       const session = await sessions.open(...input);
-      return { ...session, send: (request, options) => session.send(attach(request), options) };
+      return {
+        ...session,
+        send: (request, options) => session.send(attach(request), options),
+        watch: (listener) => session.watch(event => {
+          if (event.kind === 'input-rejected') recordRejection(event.diagnostic?.message);
+          listener(event);
+        }),
+      };
     },
     executionRunContextV1: { ...runs, openConversation: async (...input) => {
       const run = await runs.openConversation(...input);
@@ -61,18 +68,25 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   }));
 
   for (const by of ['server', 'model'] as const) {
-    // N20: the Session keeps waiting for the turn the server never started, so every later message stays in its queue.
-    const openFault = surface === 'Session' && by === 'server';
-    (openFault ? it.fails : it)(`takes plain messages after the ${by} refused one with a picture${openFault ? ' [open fault N20]' : ''}`, () => withOpenCodeEngine(async engine => {
+    it(`takes plain messages after the ${by} refused one with a picture`, () => withOpenCodeEngine(async engine => {
       const { vendor } = engine;
-      const conversation = await start(await withPicture(engine, 'Look at this'), 'First message');
+      const refusalReasons: Array<string | undefined> = [];
+      const conversation = await start(await withPicture(engine, 'Look at this', reason => refusalReasons.push(reason)), 'First message');
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
         await vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
         vendor.refuseFiles(by);
-        await conversation.send('Look at this').catch(() => undefined);
-        expect((await conversation.outcome()).status).toBe('failed');
+        if (surface === 'background Run' && by === 'server') {
+          await expect(conversation.send('Look at this')).rejects.toThrow(/^opencode_input_rejected:/);
+        } else {
+          await conversation.send('Look at this');
+          expect((await conversation.outcome()).status).toBe('failed');
+        }
+        if (surface === 'Session' && by === 'server') {
+          expect(refusalReasons).toContainEqual(expect.stringContaining('The attached file is not supported.'));
+          expect(conversation.shown()).toContain('input rejected:');
+        }
         expect(vendor.refusedFiles).toBe(1);
         await conversation.send('Without a picture');
         await vi.waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('Without a picture'), { timeout: 5_000 });
@@ -87,3 +101,28 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }));
   }
 });
+
+it('takes the next message in the same Session after a prompt response is lost', () => withOpenCodeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+
+    vendor.dropNextPromptResponse();
+    await conversation.send('An uncertain message');
+    expect(await conversation.outcome()).toEqual({
+      status: 'failed',
+      reason: 'It is unknown whether the message arrived',
+    });
+
+    await conversation.send('The next message');
+    await vi.waitFor(() => expect(vendor.prompts.at(-1)?.text).toContain('The next message'), { timeout: 5_000 });
+    expect(vendor.prompts.at(-1)?.conversation).toBe(vendor.prompts[0]?.conversation);
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+  } finally {
+    await conversation.dispose();
+  }
+}));

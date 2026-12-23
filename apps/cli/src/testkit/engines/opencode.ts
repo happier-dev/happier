@@ -22,6 +22,7 @@ const apiError = (message: string, statusCode: number) => ({ name: 'APIError', d
 export type OpenCodeVendor = SimulatedVendor & {
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(): void;
+  dropNextPromptResponse(): void;
   releaseStopEvents(): void;
   /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
   refuseFiles(by: 'server' | 'model'): void;
@@ -40,6 +41,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   let ids = 0;
   let refusal: string | null = null;
   let answerLost = false;
+  let dropPromptResponse = false;
   let filesRefusedBy: 'server' | 'model' | null = null;
   let refusedFiles = 0;
   let heldEvents: (() => void)[] | null = null;
@@ -88,6 +90,10 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   };
 
   const prompt = async (server: Server, sessionID: string, body: PromptBody) => {
+    if (dropPromptResponse) {
+      dropPromptResponse = false;
+      throw new Error('The prompt connection was closed');
+    }
     const text = body.parts.map(part => part.text ?? '').join('');
     const fileRefusedBy = body.parts.some(({ type }) => type === 'file') ? filesRefusedBy : null;
     if (fileRefusedBy) refusedFiles += 1;
@@ -227,6 +233,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       },
       refuseStart(reason) { refusal = reason; },
       loseNextAnswer() { answerLost = true; },
+      dropNextPromptResponse() { dropPromptResponse = true; },
       // OpenCode keeps such a turn open and tries again once the limit has passed.
       async hitUsageLimit() { setStatus(readTurn(), { ...LIMIT, next: Date.now() + 7_200_000 }); },
       holdStopEvents() { heldEvents = []; },

@@ -559,8 +559,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       if (error instanceof AgentInputImageUnavailableError) {
         return error.toSendResult();
       }
+      const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;
+      // The host releases a pre-start wait when a lost submission response already emitted its custody receipt.
+      if (ownedPendingSend?.custody === 'unknown' && !identityUnproven) return { status: 'admitted' as const };
       if (ownedPendingSend) {
-        const identityUnproven = error instanceof OpenCodePromptIdentityUnresolvedError;
         publishInputCustody(
           ownedPendingSend,
           identityUnproven ? 'unknown' : 'rejected',
@@ -581,9 +583,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           error instanceof Error ? error.message : String(error),
           error,
         ),
-        retryable: error instanceof OpenCodePromptProjectionError
-          ? false
-          : custody !== 'unknown',
+        retryable: error instanceof OpenCodePromptProjectionError ? false : custody !== 'unknown',
       };
     } finally {
       if (ownedPendingSend) {

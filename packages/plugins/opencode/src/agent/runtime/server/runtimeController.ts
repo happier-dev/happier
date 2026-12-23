@@ -90,7 +90,10 @@ function readOpenCodeProviderErrorMessage(error: unknown): string {
 }
 
 function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
-  return error instanceof OpenCodeMcpRegistrationError || error instanceof OpenCodeSkillIdentityError || error instanceof OpenCodeServerUnsupportedOperationError;
+  return error instanceof OpenCodeServerHttpError
+    || error instanceof OpenCodeMcpRegistrationError
+    || error instanceof OpenCodeSkillIdentityError
+    || error instanceof OpenCodeServerUnsupportedOperationError;
 }
 
 function readOpenCodeNativeChildSessionId(part: OpenCodeToolPart): string | undefined {
@@ -2822,19 +2825,16 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         const failedTurnId = claimOpenCodeActiveTurnForTerminalEvent(state);
         if (failedTurnId) {
           const emittedAtMs = Date.now();
+          const custodyUnknown = nativeInputDispatched && !isPromptRejectedBeforeProviderEffect(error);
           resetCurrentTurnObservations();
           await publishOpenCodeTurnFailed({
             publishRuntimeEvent,
             scope: params.scope,
             turnId: failedTurnId,
             emittedAtMs,
-            // A failed request after dispatch cannot prove OpenCode never committed the input.
-            unresolvedInputIds: nativeInputDispatched && !isPromptRejectedBeforeProviderEffect(error)
-              ? dispatchedInputIds : undefined,
+            unresolvedInputIds: custodyUnknown ? dispatchedInputIds : undefined,
             issue: buildOpenCodeProviderErrorIssue({
-              code: isPromptRejectedBeforeProviderEffect(error)
-                ? 'opencode_prompt_rejected'
-                : 'opencode_prompt_submission_failed',
+              code: custodyUnknown ? 'opencode_prompt_submission_failed' : 'opencode_prompt_rejected',
               error,
               phase: 'turn_start',
               occurredAt: emittedAtMs,

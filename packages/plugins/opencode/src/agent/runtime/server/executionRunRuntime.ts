@@ -84,6 +84,8 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
     }
     if (event.kind === 'turn-failed') {
       activeTurnId = null;
+      // The send result carries a definite refusal. There is no provider turn for the Run to settle.
+      if (event.issue.code === 'opencode_prompt_rejected') return;
       // The Run host retires the active input on its first terminal fact.
       if (event.unresolvedInputIds) {
         publish({ kind: 'input-custody-unknown', inputIds: event.unresolvedInputIds, emittedAtMs: event.emittedAtMs,
