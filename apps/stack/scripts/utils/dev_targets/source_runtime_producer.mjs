@@ -4,23 +4,42 @@ import { createSourceRevisionArchiveRequests, respondToSourceRevisionArchiveRequ
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHappierTempDir, removeHappierTempDirAsync } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { assertControllerDiskFloor } from '../../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal, parseSourceReloadRefusalLine } from '../../runtime/shared/source_reload_refusal.mjs';
 import { emitSourceRuntimeSourceTimes } from '../../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyRefreshMarkerPath } from '../proc/dependency_refresh.mjs';
-import { resolveHeadReflogPath, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from '../../build/source_revision.mjs';
+import { resolveHeadReflogPath, resolveSourceRevisionIdentity } from '../../build/source_revision.mjs';
 import { MIGRATION_CATALOG_PATHS, publishCommittedMigrationSelection } from '../../build/committed_migrations.mjs';
 import { transferRuntimeFile } from './runtime_artifact_transfer.mjs';
 import { removeSourceRevisionUpload, uploadSourceRevisionDescriptor } from './source_revision_upload.mjs';
 import { getRootDir } from '../paths/paths.mjs';
-import { redactFailureDiagnostic } from '../proc/proc.mjs';
+import { redactFailureDiagnostic, runCapture } from '../proc/proc.mjs';
+import { sourceBuildNodeArgs } from '../proc/sourceBuildNodeArgs.mjs';
 import { defaultSpawnProcess, runDevTargetCommand } from './executor.mjs';
 import { projectRemoteGuestCliPayloadEnvironment, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 
 const workerPath = 'apps/stack/scripts/utils/dev_targets/source_runtime_producer.mjs';
+
+/** The launcher hosts the Stack proxy. Describing a revision scans every build
+ * input synchronously (seconds on this repository), so the scan runs in a
+ * child; its typed refusal crosses the same stderr line as the remote worker's. */
+async function runInputScan(request, { env, signal }) {
+  try {
+    const output = await runCapture(process.execPath, sourceBuildNodeArgs({ repoDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
+      scriptPath: fileURLToPath(import.meta.url), args: ['--scan', JSON.stringify(request)] }),
+    { cwd: request.repoDir, env, signal });
+    return JSON.parse(output.trim().split('\n').at(-1));
+  } catch (error) {
+    if (signal?.aborted || typeof error.err !== 'string') throw error;
+    const lines = error.err.split('\n');
+    const refusal = lines.map(line => parseSourceReloadRefusalLine(line, env)).find(Boolean);
+    throw Object.assign(new Error(lines.filter(line => line && !parseSourceReloadRefusalLine(line, env))[0] ?? error.message,
+      { cause: error }), refusal);
+  }
+}
 
 function unavailableTarget({ target, producerStackName, reason, cause, refusal }) {
   return Object.assign(new Error(
@@ -155,18 +174,19 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
       // process lifetime owner retires inputs abandoned by an exited publisher.
       descriptorDir = process.platform === 'win32' ? await mkdtemp(join(scratch, 'hstack-source-revision-'))
         : createHappierTempDir({ purpose: 'hstack-source-revision', root: scratch, lifetime: 'process' });
-      return await writeSourceRevisionDescriptor({ repoDir, identity: revision, outputDir: descriptorDir,
-        components: ['server', 'daemon', 'expo'] });
+      return (await runInputScan({ kind: 'describe', repoDir, identity: revision, outputDir: descriptorDir,
+        components: ['server', 'daemon', 'expo'] }, { env, signal })).descriptorPath;
     };
     const publish = async target => {
       let web;
       if (target.name === (targets[0]?.name ?? 'local')) {
-        const { publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
-        const uiInputDigest = await readSourceWebRevisionInputDigest({ repoDir, revision: revision.revision }).catch(error => {
-          if (signal?.aborted) throw error;
-          logger.error(`[source-producer] shared web export skipped for ${revision.revision}: ${redactFailureDiagnostic(error.message, env)}`);
-          return null;
-        });
+        const { publishProducerSourceWebUi } = await import('../../build/build_source_web_ui.mjs');
+        const uiInputDigest = await runInputScan({ kind: 'web-digest', repoDir, revision: revision.revision }, { env, signal })
+          .then(({ uiInputDigest }) => uiInputDigest).catch(error => {
+            if (signal?.aborted) throw error;
+            logger.error(`[source-producer] shared web export skipped for ${revision.revision}: ${redactFailureDiagnostic(error.message, env)}`);
+            return null;
+          });
         if (uiInputDigest != null) web = { revision: revision.revision, uiInputDigest };
         if (!targets.length) {
           if (web) await publishProducerSourceWebUi({ repoDir, stackBaseDir, revision: web, uiInputDigest,
@@ -209,6 +229,20 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
       },
     },
   };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--scan') {
+  try {
+    const { kind, ...request } = JSON.parse(process.argv[3]);
+    const result = kind === 'describe'
+      ? { descriptorPath: await (await import('../../build/source_revision.mjs')).writeSourceRevisionDescriptor(request) }
+      : { uiInputDigest: await (await import('../../build/build_source_web_ui.mjs')).readSourceWebRevisionInputDigest(request) };
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } catch (error) {
+    emitSourceReloadRefusal(error);
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] === '--worker') {

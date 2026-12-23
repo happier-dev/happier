@@ -454,6 +454,58 @@ test('rolling production keeps local activation and other hosts moving through a
   }
 });
 
+test('describing a new revision leaves the launcher event loop free', { timeout: 240_000 }, async t => {
+  // The launcher hosts the Stack proxy; a synchronous input scan in it freezes
+  // the public address (observed 2026-12-22: 15 s per origin commit).
+  const fixture = await createTempFixture(t, { prefix: 'source-producer-scan-' });
+  await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await fs.mkdir(fixture.path('apps/server/sources'), { recursive: true });
+  await fs.writeFile(fixture.path('apps/server/package.json'), JSON.stringify({ name: '@fixture/server', version: '1.0.0' }));
+  await Promise.all(Array.from({ length: 12_000 }, (_, index) => fs.writeFile(
+    fixture.path(`apps/server/sources/f${index}.ts`),
+    `${index ? `import './f${index - 1}';\n` : ''}export const value${index} = ${index};\n`)));
+  const gitIn = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  gitIn('init', '--quiet');
+  gitIn('add', '-A');
+  gitIn('commit', '--quiet', '-m', 'rev');
+  const target = { name: 'nl3', platform: 'posix', ssh: 'nl3', repoDir: '/srv/nl3', cliHomeDir: '/state/nl3' };
+  const services = { server: false, daemon: false, expo: false };
+  const uploaded = Promise.withResolvers();
+  const components = [{ component: 'server', serverComponent: 'happier-server-light', dbProvider: 'sqlite' }];
+  const producer = await createSourceRuntimeProducerReload({ repoDir: fixture.root, syncSourceDir: fixture.path('primary-checkout'),
+    stackBaseDir: fixture.path('repo-source-fixture'), stackName: 'repo-source-fixture',
+    servicePlans: [{ target, services, commands: true }], localServicePlan: services, localComponents: [],
+    remoteComponents: components,
+    env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root,
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'repo-source-fixture' },
+    logger: { log() {}, error(message) { if (message.includes('unavailable')) uploaded.reject(new Error(message)); } },
+  }, {
+    runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
+    spawnProcess: input => {
+      if (input.args.at(-1).includes('--remove-source-revision-upload')) return { completion: Promise.resolve({ code: 0 }) };
+      return { completion: Promise.resolve({ code: 0, signal: null }) };
+    },
+  }, { transferFile: async upload => {
+    const descriptor = await fs.stat(upload.localPath);
+    assert.ok(descriptor.size > 0);
+    uploaded.resolve();
+  } });
+  const coordinator = startDevReloadCoordinator({ descriptors: producer.descriptors, executors: [producer.executor],
+    logger: { log() {}, warn() {}, error() {} } }, { watchDebouncedImpl() { return { close() {} }; } });
+  t.after(() => coordinator.close());
+  let last = performance.now();
+  let longestStall = 0;
+  const ticker = setInterval(() => {
+    const now = performance.now();
+    longestStall = Math.max(longestStall, now - last);
+    last = now;
+  }, 10);
+  t.after(() => clearInterval(ticker));
+  await coordinator.requestReload('source-runtime');
+  await uploaded.promise;
+  assert.ok(longestStall < 300, `the launcher event loop stalled for ${Math.round(longestStall)} ms while describing the revision`);
+});
+
 test('source producer transport leaves finite compiler admission at the producer', async t => {
   const root = fileURLToPath(new URL('../../../../../', import.meta.url)).replace(/\/$/, '');
   const args = ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
