@@ -115,7 +115,12 @@ function writeAgent(dir: string, toolWireFormat: 'canonical' | 'underscore' | 'g
           authMethods: ${JSON.stringify(authMethodIds.map(id => ({ id, name: 'Fixture authentication' })))} });
         else if (message.method === 'session/new') {
           writeFileSync(process.env.CAPTURE, JSON.stringify({ argv: process.argv.slice(1), env: process.env, acpSessionNew: message.params }));
-          const delivered = nativeConfig
+          // Copilot ignores ACP mcpServers and reads its per-launch file instead.
+          const launchConfig = process.argv[process.argv.indexOf('--additional-mcp-config') + 1 || process.argv.length];
+          const delivered = launchConfig
+            ? Object.entries(JSON.parse(readFileSync(launchConfig.slice(1), 'utf8')).mcpServers).map(([name, value]) => ({
+                name, ...value, env: Object.entries(value.env ?? {}).map(([name, value]) => ({ name, value })) }))
+            : nativeConfig
             ? Object.entries(JSON.parse(readFileSync(join(process.env[nativeConfig.configRootEnvKey[process.platform === 'win32' ? 'win32' : 'posix']],
               nativeConfig.directory, nativeConfig.fileName), 'utf8'))[nativeConfig.serversKey]).map(([name, value]) => ({
                 name, ...value, env: Object.entries(value.env ?? {}).map(([name, value]) => ({ name, value })) }))
@@ -417,7 +422,7 @@ export function createAcpMcpPolicyFixture(params: Readonly<{
           },
           getBinding: async () => null,
         },
-        exec: { ...unavailableServices.exec, run: async (request: Readonly<{ args?: readonly string[]; env?: Readonly<Record<string, string>> }>) => {
+        exec: { ...unavailableServices.exec, readEnvironment: () => ({}), run: async (request: Readonly<{ args?: readonly string[]; env?: Readonly<Record<string, string>> }>) => {
           if (params.vendor) {
             const output = await promisify(execFile)(params.vendor.executablePath, [...request.args ?? []], {
               env: { ...vendorEnvironment, ...request.env, ...(process.env.PATH ? { PATH: process.env.PATH } : {}) },
