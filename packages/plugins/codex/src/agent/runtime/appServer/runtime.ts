@@ -3031,7 +3031,8 @@ export function createCodexAppServerRuntime(
             retryable: false,
             details: { failureCause: {
               code, phase: 'thread_open', failureReason: 'unclassified_provider_error',
-              providerErrorCode: refusal.providerErrorCode, retryable: false,
+              ...(refusal.providerErrorCode === undefined ? {} : { providerErrorCode: refusal.providerErrorCode }),
+              retryable: false,
             } },
           });
         }
