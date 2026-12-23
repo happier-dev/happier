@@ -326,7 +326,7 @@ describe('New Session selected credential launch gate', () => {
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
             choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
-                ownOnlineComputer?: Machine } = {},
+                ownOnlineComputer?: Machine; environmentOpen?: boolean } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -446,7 +446,8 @@ describe('New Session selected credential launch gate', () => {
                 agentType: agent.agentId, selectedProfileId: null, selectedSecretId: null,
                 agentTarget, permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
                 backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
-                    cloudSelected: true, providerEnvironment: { selection: { savedEnvironmentId: agent.savedEnvironmentId } },
+                    cloudSelected: true,
+                    ...(choices.environmentOpen ? {} : { providerEnvironment: { selection: { savedEnvironmentId: agent.savedEnvironmentId } } }),
                     ...(choices.picked ? { connectedServices: { v: 2, bindingsByServiceId: {
                         [serviceKey]: { source: 'connected', selection: 'profile', profileId: choices.picked },
                     } } } : {}),
@@ -504,6 +505,25 @@ describe('New Session selected credential launch gate', () => {
                 await picker?.unmount();
                 await hook.unmount();
             }
+        });
+
+        it.each(CLOUD_AGENTS)('starts $agentId from the Home before its environment is chosen, when there is no computer', async agent => {
+            const { hook, composer } = await mountHomeCloudComposer(agent, ['work'], { picked: 'work', environmentOpen: true });
+            let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;
+            try {
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(composer().statusBadges).toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') }));
+                });
+                await act(async () => { composer().machinePopover?.onRequestOpen?.(); });
+                const renderContent = composer().machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the Cloud Where picker');
+                picker = await renderScreen(<>{renderContent({ maxHeight: 560, requestClose: () => {} })}</>);
+                expect(picker.getTextContent()).not.toContain(t('newSession.cloudWhere.controllerRequired'));
+                expect(picker.getTextContent()).toContain('Test Home');
+                expect(composer().canCreate).toBe(false);
+                expect(composer().connectionStatus?.text).not.toBe(t('newSession.noMachineSelected'));
+            } finally { await picker?.unmount(); await hook.unmount(); }
         });
 
         it.each([

@@ -157,7 +157,6 @@ import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
     selectsHomeCloudPlacement,
-    selectsHomeCloudSession,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
@@ -3753,9 +3752,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onChangeBranch: projectFilesPlacement.selectCloudBranch,
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
-    const cloudHomeSelected = selectsHomeCloudSession({
-        draft: effectiveCurrentAuthoringDraft, selectedMachineId, managedMachineSelection, hostBoundMachineId,
-    });
+    // The Home starts the cloud as soon as no computer does; the environment is a later step with its own requirement.
+    const cloudHomeSelected = homeCloudPlacementEligible && !selectedMachineId && cloudUsesManagedDirectory
+        && !executionTarget && !effectiveCurrentAuthoringDraft.sessionPlacement;
     const cloudUsesHome = cloudHomeSelected && homeCloudStorageAllowed;
     const cloudAccountMissing = cloudUsesHome && connectedAccountDefaultsStatus === 'ready'
         && (cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile');
@@ -5056,7 +5055,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
         teamCredentialLaunchRequirement,
         resolveNewSessionTargetRequirement({
-            ready: canCreateFromAuthoring,
+            ready: canCreateFromAuthoring || cloudUsesHome,
             hasTarget: Boolean(selectedMachineId || managedMachineSelection),
             hasMachine,
             needsFolder: launchDirectoryKind !== 'managed' && !selectedPath.trim(),
