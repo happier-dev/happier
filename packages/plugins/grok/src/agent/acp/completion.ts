@@ -42,19 +42,32 @@ function formatAgentResult(value: unknown): string | null {
   }
 }
 
+function projectGrokLimit(
+  payload: unknown,
+  message: string,
+  rateLimited: boolean,
+  nativeMessage?: string,
+): PluginDiagnosticData | null {
+  const { category, quotaScope, provenance } = classifyProviderLimitEvidence({ data: payload, message: nativeMessage });
+  const limitCategory = category === 'usage_limit' || category === 'rate_limit' ? category
+    : category === 'unknown' && rateLimited ? 'rate_limit' : null;
+  if (!limitCategory) return null;
+  const diagnostic = buildAgentProviderLimitDiagnostic({
+    message,
+    limitCategory,
+    quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+    ...parseProviderResetAt({ body: payload, headers: asRecord(payload)?.headers, nowMs: Date.now() }),
+  });
+  return provenance.kind === 'stableProviderMessage'
+    ? { ...diagnostic, details: { ...diagnostic.details, usageLimitEvidence: 'terminal_text' } }
+    : diagnostic;
+}
+
 export function projectGrokPromptError(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
   if (evidence.kind !== 'request_error') return null;
-  const classification = classifyProviderLimitEvidence(evidence.data);
-  if (classification.category !== 'usage_limit' && classification.category !== 'rate_limit') return null;
-  const data = asRecord(evidence.data);
-  const detail = typeof evidence.data === 'string' ? evidence.data : data?.message;
+  const detail = typeof evidence.data === 'string' ? evidence.data : asRecord(evidence.data)?.message;
   const message = formatAgentResult(typeof detail === 'string' ? detail : evidence.message) || 'Grok prompt failed';
-  return buildAgentProviderLimitDiagnostic({
-    message,
-    limitCategory: classification.category,
-    quotaScope: classification.quotaScope === 'project' ? 'unknown' : classification.quotaScope,
-    ...parseProviderResetAt({ body: data, headers: data?.headers, nowMs: Date.now() }),
-  });
+  return projectGrokLimit(evidence.data, message, evidence.code === -32003, evidence.message);
 }
 
 export function translateGrokPromptCompletion(params: unknown): Readonly<{
@@ -97,21 +110,12 @@ export function translateGrokPromptCompletion(params: unknown): Readonly<{
   if (!summary) return { sessionId, promptId, outcome: { kind: 'ignored' } };
   const detail = formatAgentResult(record.agentResult);
   if (detail === null) return { sessionId, promptId, outcome: { kind: 'ignored' } };
-  const limitCategory = stopReason === 'rate_limit'
-    ? 'rate_limit' : classifyProviderLimitEvidence(record.agentResult).category;
-  const result = asRecord(record.agentResult);
-  const limitDiagnostic: PluginDiagnosticData | null = limitCategory === 'usage_limit' || limitCategory === 'rate_limit'
-    ? { code: 'provider_usage_limit', severity: 'error', details: {
-        v: 1, source: 'usage_limit', usageLimit: {
-          v: 1, limitCategory, quotaScope: 'unknown', recoverability: 'wait',
-          ...parseProviderResetAt({ body: record.agentResult, headers: result?.headers, nowMs: Date.now() }),
-        },
-      } }
-    : null;
+  const message = detail ? `${summary}: ${detail}` : summary;
+  const limitDiagnostic = projectGrokLimit(record.agentResult, message, stopReason === 'rate_limit');
   return {
     sessionId,
     promptId,
-    outcome: { kind: 'failed', message: detail ? `${summary}: ${detail}` : summary,
+    outcome: { kind: 'failed', message,
       ...(limitDiagnostic ? { diagnostic: limitDiagnostic } : {}),
     },
   };

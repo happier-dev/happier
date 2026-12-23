@@ -4,6 +4,7 @@ import {
   GROK_PROMPT_COMPLETE_METHOD,
   GROK_PROMPT_COMPLETE_METHODS,
   handleGrokPromptComplete,
+  projectGrokPromptError,
   translateGrokPromptCompletion,
 } from './completion.js';
 
@@ -48,10 +49,35 @@ describe('Grok prompt completion', () => {
     expect(submitCompletionEvidence).not.toHaveBeenCalled();
   });
 
+  it('shows a flattened free-usage refusal without inventing a reset', () => {
+    expect(projectGrokPromptError({
+      kind: 'request_error', code: -32003, data: null,
+      message: 'API error (status 429 Too Many Requests): subscription:free-usage-exhausted: Free usage exhausted',
+    })).toMatchObject({ details: {
+      usageLimitEvidence: 'terminal_text',
+      usageLimit: { limitCategory: 'usage_limit', quotaScope: 'account', resetAtMs: null, retryAfterMs: null },
+    } });
+  });
+
+  it('keeps structured quota and reset evidence when the completion reports rate_limit', () => {
+    expect(translateGrokPromptCompletion({
+      sessionId: 'provider-1', promptId: 'turn-1', stopReason: 'rate_limit',
+      agentResult: { status: 429, error: { code: 'organization_spend_limit_exceeded' }, resetAtMs: 2_000_000_000_000 },
+    })).toMatchObject({ outcome: { kind: 'failed', diagnostic: { details: {
+      usageLimit: { limitCategory: 'usage_limit', quotaScope: 'organization', resetAtMs: 2_000_000_000_000 },
+    } } } });
+  });
+
+  it('reports the vendor rate limit without treating it as quota exhaustion', () => {
+    expect(projectGrokPromptError({
+      kind: 'request_error', code: -32003, message: 'Retry later', data: null,
+    })).toMatchObject({ details: { usageLimit: { limitCategory: 'rate_limit', quotaScope: 'unknown' } } });
+  });
+
   it('translates failure and cancellation without fabricating successful completion', () => {
     expect(translateGrokPromptCompletion({
       sessionId: 'provider-1', promptId: 'turn-1', stopReason: 'rate_limit', agentResult: { retry: true },
-    })).toEqual({
+    })).toMatchObject({
       sessionId: 'provider-1', promptId: 'turn-1',
       outcome: { kind: 'failed', message: 'Grok prompt was rate limited: {"retry":true}',
         diagnostic: { code: 'provider_usage_limit', severity: 'error', details: {
