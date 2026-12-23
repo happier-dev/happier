@@ -6703,6 +6703,8 @@ const externalSessionOperationTranslations = { pl: {
     operationActionErrorInvalidState: 'Ta akcja nie jest dostępna w bieżącym stanie operacji.',
     operationActionErrorNotAllowed: 'Nie masz uprawnień do sterowania tą operacją.',
     operationActionErrorUnavailable: 'Nie udało się wykonać akcji. Spróbuj ponownie od najnowszego postępu.',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${agent} nie jest zainstalowany na maszynie ${machine}. Zainstaluj go na tej maszynie i spróbuj ponownie albo wybierz innego agenta.`,
     operationImportProgress: 'Postęp importu',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `Zaimportowano wiadomości: ${imported}`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} z ok. ${total} wiadomości`,

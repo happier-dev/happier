@@ -337,5 +337,18 @@
   "plugins.social.settings.posts": "Posty",
   "plugins.social.settings.posts.row": "Kolejka, opublikowane posty i odpowiedzi",
   "plugins.social.settings.posts.row.detail": "W Growth, obok Twoich witryn",
-  "plugins.social.settings.posts.needsYou": "Czeka na Ciebie: {count}"
+  "plugins.social.settings.posts.needsYou": "Czeka na Ciebie: {count}",
+  "plugins.social.compose.designChecks": "Kontrole projektu",
+  "plugins.social.compose.designChecks.altText": "Tekst alternatywny",
+  "plugins.social.compose.designChecks.contrast": "Kontrast AA",
+  "plugins.social.compose.designChecks.imageResolution": "Rozdzielczość obrazu",
+  "plugins.social.compose.designChecks.issues": "Problemy",
+  "plugins.social.compose.designChecks.missingAlt": "Brak tekstu alternatywnego",
+  "plugins.social.compose.designChecks.notChecked": "Nie sprawdzono",
+  "plugins.social.compose.designChecks.passed": "Zaliczono",
+  "plugins.social.compose.designChecks.result": "{check}: {status}",
+  "plugins.social.compose.designChecks.safeZone": "Bezpieczny obszar",
+  "plugins.social.compose.keywordListPicker": "Listy słów kluczowych",
+  "plugins.social.compose.retryKeywordLists": "Spróbuj ponownie wczytać listy słów kluczowych",
+  "plugins.social.loadingAccounts": "Odczytywanie połączonych kont"
 }

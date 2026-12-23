@@ -111,9 +111,9 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
       ? <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />
       : <>
         <Action.Failure execution={edit} />
-        <Button title={t('plugins.database.savedQuery.retryViewParameters', 'Retry')} onPress={() => setAttempt(value => value + 1)} />
+        <Button title={t('plugins.database.retry', 'Try again')} onPress={() => setAttempt(value => value + 1)} />
       </>}
-    <Button title={t('plugins.database.savedQuery.cancelViewEdit', 'Cancel')} variant="secondary" onPress={returnToView} />
+    <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={returnToView} />
     <Action.Failure execution={returnFailure} />
   </Stack></ScrollArea></Screen>;
 }
@@ -149,7 +149,7 @@ function SavedQueryViewEdit({ edit, onDone }: Readonly<{ edit: SavedQueryViewCha
       {execution.status === 'success'
         ? <ErrorState title={t('plugins.database.savedQuery.viewParametersUnavailable', 'Couldn’t open query parameters')} />
         : <Action.Failure execution={execution} />}
-      <Button title={t('plugins.database.savedQuery.retryViewParameters', 'Retry')} onPress={() => setAttempt(value => value + 1)} />
+      <Button title={t('plugins.database.retry', 'Try again')} onPress={() => setAttempt(value => value + 1)} />
     </Stack>
   );
 }

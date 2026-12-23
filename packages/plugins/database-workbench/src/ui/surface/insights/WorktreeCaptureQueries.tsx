@@ -308,7 +308,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
         return {
           title: group?.likelyNPlusOne
             ? t('plugins.database.capture.likelyNPlusOne', 'Likely N+1')
-            : t('plugins.telemetry.capture.statement', 'Statement'),
+            : t('plugins.database.capture.statement', 'Statement'),
           subtitle: requestRoute(group?.exampleRequest ?? null) ?? group?.callsite ?? undefined,
         };
       }}

@@ -337,5 +337,18 @@
   "plugins.social.settings.posts": "Publicaciones",
   "plugins.social.settings.posts.row": "Cola, publicaciones publicadas y respuestas",
   "plugins.social.settings.posts.row.detail": "En Growth, junto a tus sitios",
-  "plugins.social.settings.posts.needsYou": "{count} te necesitan"
+  "plugins.social.settings.posts.needsYou": "{count} te necesitan",
+  "plugins.social.compose.designChecks": "Comprobaciones de diseño",
+  "plugins.social.compose.designChecks.altText": "Texto alternativo",
+  "plugins.social.compose.designChecks.contrast": "Contraste AA",
+  "plugins.social.compose.designChecks.imageResolution": "Resolución de la imagen",
+  "plugins.social.compose.designChecks.issues": "Problemas",
+  "plugins.social.compose.designChecks.missingAlt": "Falta el texto alternativo",
+  "plugins.social.compose.designChecks.notChecked": "Sin comprobar",
+  "plugins.social.compose.designChecks.passed": "Aprobado",
+  "plugins.social.compose.designChecks.result": "{check}: {status}",
+  "plugins.social.compose.designChecks.safeZone": "Zona segura",
+  "plugins.social.compose.keywordListPicker": "Listas de palabras clave",
+  "plugins.social.compose.retryKeywordLists": "Volver a cargar las listas de palabras clave",
+  "plugins.social.loadingAccounts": "Leyendo cuentas conectadas"
 }

@@ -6576,6 +6576,8 @@ const externalSessionOperationTranslations = { zhHans: {
     operationActionErrorInvalidState: '当前操作状态下无法使用此操作。',
     operationActionErrorNotAllowed: '你没有控制此操作的权限。',
     operationActionErrorUnavailable: '无法完成此操作。请从最新进度重试。',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${machine} 上未安装 ${agent}。请在该机器上安装后重试，或选择其他智能体。`,
     operationImportProgress: '导入进度',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `已导入 ${imported} 条消息`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `约 ${imported} 条消息中已导入 ${total} 条`,

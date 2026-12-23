@@ -337,5 +337,18 @@
   "plugins.social.settings.posts": "Публикации",
   "plugins.social.settings.posts.row": "Очередь, опубликованные публикации и ответы",
   "plugins.social.settings.posts.row.detail": "В Growth, рядом с вашими сайтами",
-  "plugins.social.settings.posts.needsYou": "Ждут вас: {count}"
+  "plugins.social.settings.posts.needsYou": "Ждут вас: {count}",
+  "plugins.social.compose.designChecks": "Проверки дизайна",
+  "plugins.social.compose.designChecks.altText": "Альтернативный текст",
+  "plugins.social.compose.designChecks.contrast": "Контраст AA",
+  "plugins.social.compose.designChecks.imageResolution": "Разрешение изображения",
+  "plugins.social.compose.designChecks.issues": "Проблемы",
+  "plugins.social.compose.designChecks.missingAlt": "Нет альтернативного текста",
+  "plugins.social.compose.designChecks.notChecked": "Не проверено",
+  "plugins.social.compose.designChecks.passed": "Пройдено",
+  "plugins.social.compose.designChecks.result": "{check}: {status}",
+  "plugins.social.compose.designChecks.safeZone": "Безопасная зона",
+  "plugins.social.compose.keywordListPicker": "Списки ключевых слов",
+  "plugins.social.compose.retryKeywordLists": "Повторить загрузку списков ключевых слов",
+  "plugins.social.loadingAccounts": "Читаем данные подключённых аккаунтов"
 }

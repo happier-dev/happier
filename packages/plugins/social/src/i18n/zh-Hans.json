@@ -337,5 +337,18 @@
   "plugins.social.settings.posts": "帖子",
   "plugins.social.settings.posts.row": "队列、已发布的帖子和回复",
   "plugins.social.settings.posts.row.detail": "在 Growth 中，与你的站点并列",
-  "plugins.social.settings.posts.needsYou": "{count} 项需要你处理"
+  "plugins.social.settings.posts.needsYou": "{count} 项需要你处理",
+  "plugins.social.compose.designChecks": "设计检查",
+  "plugins.social.compose.designChecks.altText": "替代文本",
+  "plugins.social.compose.designChecks.contrast": "AA 对比度",
+  "plugins.social.compose.designChecks.imageResolution": "图片分辨率",
+  "plugins.social.compose.designChecks.issues": "问题",
+  "plugins.social.compose.designChecks.missingAlt": "缺少替代文本",
+  "plugins.social.compose.designChecks.notChecked": "未检查",
+  "plugins.social.compose.designChecks.passed": "已通过",
+  "plugins.social.compose.designChecks.result": "{check}：{status}",
+  "plugins.social.compose.designChecks.safeZone": "安全区域",
+  "plugins.social.compose.keywordListPicker": "关键词列表",
+  "plugins.social.compose.retryKeywordLists": "重试加载关键词列表",
+  "plugins.social.loadingAccounts": "正在读取已连接的账户"
 }

@@ -6680,6 +6680,8 @@ const externalSessionOperationTranslations = { ca: {
     operationActionErrorInvalidState: 'Aquesta acció no està disponible en l’estat actual de l’operació.',
     operationActionErrorNotAllowed: 'No tens permís per controlar aquesta operació.',
     operationActionErrorUnavailable: 'No s’ha pogut completar l’acció. Torna-ho a provar des del progrés més recent.',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${agent} no està instal·lat a ${machine}. Instal·la’l allà i torna-ho a provar, o tria un altre agent.`,
     operationImportProgress: 'Progrés de la importació',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `${imported} missatges importats`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} de ~${total} missatges`,

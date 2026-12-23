@@ -685,5 +685,12 @@
   "plugins.database.actions.queries.save": "Save a draft query revision",
   "plugins.database.actions.queries.share": "Share saved query for viewing",
   "plugins.database.actions.queries.deprecate": "Deprecate a query revision",
-  "plugins.database.actions.queries.verify": "Verify saved query revision"
+  "plugins.database.actions.queries.verify": "Verify saved query revision",
+  "plugins.database.savedQuery.openingViewParameters": "Opening query parameters",
+  "plugins.database.savedQuery.saveViewChanges": "Save changes",
+  "plugins.database.savedQuery.viewParametersUnavailable": "Couldn’t open query parameters",
+  "plugins.database.savedQuery.viewUpdated": "Data View updated",
+  "plugins.database.savedQuery.openViewToEdit": "Open a saved chart to edit it",
+  "plugins.database.readSetup.providerReadRefusal": "The saved login could not be verified as read-only.",
+  "plugins.database.readSetup.providerReadNext": "Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login."
 }

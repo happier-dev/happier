@@ -349,5 +349,6 @@
   "plugins.social.settings.posts": "Posts",
   "plugins.social.settings.posts.row": "Queue, published posts and replies",
   "plugins.social.settings.posts.row.detail": "In Growth, beside your sites",
-  "plugins.social.settings.posts.needsYou": "{count} need you"
+  "plugins.social.settings.posts.needsYou": "{count} need you",
+  "plugins.social.loadingAccounts": "Reading connected accounts"
 }

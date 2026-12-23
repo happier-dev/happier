@@ -6596,6 +6596,8 @@ const externalSessionOperationTranslations = { zhHant: {
     operationActionErrorInvalidState: '目前的操作狀態下無法使用此操作。',
     operationActionErrorNotAllowed: '你沒有控制此操作的權限。',
     operationActionErrorUnavailable: '無法完成此操作。請從最新進度再試一次。',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${machine} 上尚未安裝 ${agent}。請在該機器上安裝後重試，或選擇其他代理程式。`,
     operationImportProgress: '匯入進度',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `已匯入 ${imported} 則訊息`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `約 ${imported} 則訊息中已匯入 ${total} 則`,

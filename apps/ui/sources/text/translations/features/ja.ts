@@ -6636,6 +6636,8 @@ const externalSessionOperationTranslations = { ja: {
     operationActionErrorInvalidState: '現在の処理状態ではこの操作を使用できません。',
     operationActionErrorNotAllowed: 'この処理を制御する権限がありません。',
     operationActionErrorUnavailable: '操作を完了できませんでした。最新の進行状況から再試行してください。',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${machine} に ${agent} がインストールされていません。そのマシンにインストールして再試行するか、別のエージェントを選んでください。`,
     operationImportProgress: 'インポートの進行状況',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `${imported} 件のメッセージをインポート済み`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `約 ${imported} 件中 ${total} 件`,

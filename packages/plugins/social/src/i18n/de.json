@@ -337,5 +337,18 @@
   "plugins.social.settings.posts": "Posts",
   "plugins.social.settings.posts.row": "Warteschlange, veröffentlichte Posts und Antworten",
   "plugins.social.settings.posts.row.detail": "In Growth, neben deinen Websites",
-  "plugins.social.settings.posts.needsYou": "{count} brauchen dich"
+  "plugins.social.settings.posts.needsYou": "{count} brauchen dich",
+  "plugins.social.compose.designChecks": "Designprüfungen",
+  "plugins.social.compose.designChecks.altText": "Alternativtext",
+  "plugins.social.compose.designChecks.contrast": "AA-Kontrast",
+  "plugins.social.compose.designChecks.imageResolution": "Bildauflösung",
+  "plugins.social.compose.designChecks.issues": "Probleme",
+  "plugins.social.compose.designChecks.missingAlt": "Alternativtext fehlt",
+  "plugins.social.compose.designChecks.notChecked": "Nicht geprüft",
+  "plugins.social.compose.designChecks.passed": "Bestanden",
+  "plugins.social.compose.designChecks.result": "{check}: {status}",
+  "plugins.social.compose.designChecks.safeZone": "Sicherer Bereich",
+  "plugins.social.compose.keywordListPicker": "Schlüsselwortlisten",
+  "plugins.social.compose.retryKeywordLists": "Schlüsselwortlisten erneut laden",
+  "plugins.social.loadingAccounts": "Verbundene Konten werden gelesen"
 }

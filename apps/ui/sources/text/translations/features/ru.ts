@@ -6711,6 +6711,8 @@ const externalSessionOperationTranslations = { ru: {
     operationActionErrorInvalidState: 'Это действие недоступно в текущем состоянии операции.',
     operationActionErrorNotAllowed: 'У вас нет разрешения управлять этой операцией.',
     operationActionErrorUnavailable: 'Не удалось выполнить действие. Повторите попытку с актуального состояния.',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${agent} не установлен на машине ${machine}. Установите его на этой машине и повторите попытку или выберите другого агента.`,
     operationImportProgress: 'Ход импорта',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `Импортировано сообщений: ${imported}`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} из примерно ${total} сообщений`,

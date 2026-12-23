@@ -6687,6 +6687,8 @@ const externalSessionOperationTranslations = { it: {
     operationActionErrorInvalidState: 'Questa azione non è disponibile nello stato attuale dell’operazione.',
     operationActionErrorNotAllowed: 'Non disponi dell’autorizzazione per controllare questa operazione.',
     operationActionErrorUnavailable: 'Non è stato possibile completare l’azione. Riprova dall’avanzamento più recente.',
+    nativeImportCliMissing: ({ agent, machine }: { agent: string; machine: string }) =>
+        `${agent} non è installato su ${machine}. Installalo lì e riprova, oppure scegli un altro agente.`,
     operationImportProgress: 'Avanzamento importazione',
     operationImportCountUnknown: ({ imported }: { imported: number }) => `${imported} messaggi importati`,
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} di ~${total} messaggi`,
