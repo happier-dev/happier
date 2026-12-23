@@ -13,7 +13,11 @@ import {
     signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
@@ -205,7 +209,10 @@ describe("Team member and Group routes (SQLite integration)", () => {
         });
         const detail = await post("/v1/teams/get", person.id, { v: 1, teamId });
         expect(detail.statusCode).toBe(200);
-        expect(TeamSummaryV1Schema.parse(detail.json())).toEqual(listed);
+        // Only the list says whether this sign-in satisfies the Team's authentication policy.
+        const { authenticationQualification, ...summary } = listed!;
+        expect(authenticationQualification).toEqual({ ok: true });
+        expect(TeamSummaryV1Schema.parse(detail.json())).toEqual(summary);
         for (const [url, payload] of [
             ["/v1/teams/members/list", { v: 1, teamId, filter: "all" }],
             ["/v1/teams/members/get", { v: 1, teamId, membershipId }],
@@ -520,7 +527,9 @@ describe("Team member and Group routes (SQLite integration)", () => {
 
     it("completes real Team and Group GET -> open/seal -> PATCH -> recipient-open journeys through the mounted routes", async () => {
         const manager = await encryptedAccount();
-        const target = await encryptedAccount();
+        const rotated = await createRotatedE2eeAccount({ seed: 71 });
+        const { recipient } = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [rotated.accountId]))).get(rotated.accountId)!;
+        const target = { account: { id: rotated.accountId } };
         const team = await db.team.create({ data: { name: "Mounted encrypted history" } });
         const admitted = await inTx(async (tx) => ({
             manager: await admitTeamMemberInTx(tx, {
@@ -606,12 +615,12 @@ describe("Team member and Group routes (SQLite integration)", () => {
             });
             expect(openedByManager).toEqual(dataKey);
 
+            const { recipientAccountId: _targetId, ...envelope } = await sealAccountRecipientDataKey({
+                purpose: "session", dataKey: openedByManager!, recipient: { kind: "other", recipient }, randomBytes: tweetnacl.randomBytes,
+            });
             const patch = await request("PATCH", subject.url, manager.account.id, {
                 recipientAccountId: target.account.id,
-                entries: [{
-                    sessionId: subject.session.id,
-                    encryptedDataKey: Buffer.from(seal(openedByManager!, target.contentPublicKey)).toString("base64"),
-                }],
+                entries: [{ sessionId: subject.session.id, ...envelope }],
             });
             expect(patch.statusCode).toBe(200);
             expect(patch.json()).toEqual({ appliedCount: 1 });
@@ -624,7 +633,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
             } });
             expect(openEncryptedDataKeyEnvelopeV1({
                 envelope: new Uint8Array(stored.encryptedDataKey),
-                recipientSecretKeyOrSeed: target.contentSecretKey,
+                purpose: "session", recipient: rotated.currentRecipient, kem: await loadXWingDraft11(),
             })).toEqual(dataKey);
         }
     });
