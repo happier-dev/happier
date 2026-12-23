@@ -1746,6 +1746,35 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     expect(events.filter((event) => event.kind === 'session-ended')).toHaveLength(1);
   });
 
+  it('ends unresolved tool rows from the active and previous turns when the app-server exits', async () => {
+    const runtime = createRuntime();
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    await runtime.send({ text: 'start command' }, { turnId: 'host-turn-1' });
+    emitNotification('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: {
+      type: 'commandExecution', id: 'command-1', command: 'sleep 10', cwd: '/workspace',
+      status: 'inProgress', commandActions: [], processId: null, aggregatedOutput: null,
+      exitCode: null, durationMs: null,
+    } });
+    emitNotification('turn/completed', completedTurn('turn-1'));
+    await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+    expect(events.filter(event => event.kind === 'tool-result')).toEqual([]);
+
+    await runtime.send({ text: 'start script' }, { turnId: 'host-turn-2' });
+    // The recorded 0.162.1 code-mode call arrives before its separate output receipt.
+    emitNotification('rawResponseItem/completed', { threadId: 'thread-1', turnId: 'turn-2', item: {
+      type: 'custom_tool_call', status: 'completed', call_id: 'script-1', name: 'exec',
+      input: 'const r = await tools.exec_command({cmd:"pwd"}); text(JSON.stringify(r));',
+    } });
+    clientState.emitExit({ exitCode: 17, signal: null, stdout: '', stderr: '' });
+    expect(events.filter(event => event.kind === 'tool-result')).toEqual([
+      expect.objectContaining({ turnId: 'host-turn-1', toolCallId: 'command-1', isError: true }),
+      expect.objectContaining({ turnId: 'host-turn-2', toolCallId: 'script-1', isError: true }),
+    ]);
+    expect(events.map(event => event.kind).slice(-3)).toEqual(['tool-result', 'turn-failed', 'session-ended']);
+    await runtime.dispose();
+  });
+
   it('uses a fresh session turn id for each runtime instance when the host does not provide one', async () => {
     const firstRuntime = createRuntime({ happierSessionId: 'session-1' });
     const firstEvents: CodexAppServerEvent[] = [];

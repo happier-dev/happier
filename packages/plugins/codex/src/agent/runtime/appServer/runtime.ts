@@ -148,7 +148,7 @@ import {
   resolveCodexAppServerCollaborationModeSelection,
 } from './state/controls.js';
 import { createCodexNativeChildObserver, type NativeChildProjectionContext } from './nativeChildren.js';
-import { createCodexAppServerToolEventProjector } from './projection/toolEvents.js';
+import { createCodexAppServerToolEventProjector, type CodexAppServerProjectedToolEvent } from './projection/toolEvents.js';
 import {
   extractCodexGeneratedMediaCandidate,
   type CodexGeneratedMediaCandidate,
@@ -1957,6 +1957,14 @@ export function createCodexAppServerRuntime(
         activeMatch.promptCache = { ...activeMatch.promptCache, lastNonModelItemCompletedAtMs: completedAtMs };
       }
     }
+    return publishProjectedToolEvents(hostTurnId, activeMatch, publishable);
+  };
+
+  const publishProjectedToolEvents = (
+    hostTurnId: string,
+    activeMatch: PendingTurn | null,
+    publishable: readonly CodexAppServerProjectedToolEvent[],
+  ): boolean => {
     if (publishable.length === 0) return false;
     if (activeMatch) flushBufferedTranscriptSegments({ reason: 'tool-call-boundary' });
     let published = false;
@@ -2355,9 +2363,15 @@ export function createCodexAppServerRuntime(
       const exitDescription = result.signal
         ? `signal ${result.signal}`
         : `exit code ${result.exitCode ?? 'unknown'}`;
-      failPendingTurn(Object.assign(new Error(`Codex app-server exited unexpectedly (${exitDescription}).`), {
-        code: 'codex_app_server_unexpected_exit',
-      }));
+      const message = `Codex app-server exited unexpectedly (${exitDescription}).`;
+      const code = 'codex_app_server_unexpected_exit';
+      // A detached endpoint can keep running after its connection closes.
+      if (!params.appServerTransport && !params.appServerEndpoint) {
+        for (const { scopeId, events } of toolEventProjector.endTransport({ code, message })) {
+          publishProjectedToolEvents(scopeId, pendingTurn?.sessionTurnId === scopeId ? pendingTurn : null, events);
+        }
+      }
+      failPendingTurn(Object.assign(new Error(message), { code }));
       publishRuntimeEvent({
         kind: 'session-ended',
         reason: 'codex_app_server_unexpected_exit',

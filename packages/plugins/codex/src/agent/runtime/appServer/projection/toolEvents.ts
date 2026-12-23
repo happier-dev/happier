@@ -514,7 +514,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
         output: { output: script.output.length <= 1 ? script.output[0] ?? script.result.output : script.output } });
     }
   };
-  return {
+  const projector = {
     clear: () => {
       publishedByScope.clear();
       lateResultCallIdsByScope.clear();
@@ -655,5 +655,27 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       }
       return admit(scopeId, projected, raw, params.lateResultOnly === true);
     },
+    *endTransport(output: unknown): IterableIterator<{
+      scopeId: string;
+      events: CodexAppServerProjectedToolEvent[];
+    }> {
+      // Flush open scripts before retiring their scopes, as on a native interrupted turn.
+      for (const scopeId of new Set([...publishedByScope.keys(), ...scopes.keys()])) {
+        const events = projector.project({ method: 'turn/interrupted', notificationParams: null, scopeId });
+        if (events.length > 0) yield { scopeId, events };
+      }
+      for (const [scopeId, callIds] of lateResultCallIdsByScope) {
+        const events: ToolResult[] = [];
+        for (const callId of callIds) {
+          events.push({
+            type: 'tool-result', callId, output, isError: true,
+            sidechainId: publishedChildParents.get(childParentKey(scopeId, callId)) ?? null,
+          });
+        }
+        yield { scopeId, events };
+      }
+      projector.clear();
+    },
   };
+  return projector;
 }
