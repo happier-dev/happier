@@ -34,7 +34,10 @@ import { DiscussionMessageContentV1Schema, readDiscussionAttachmentReferencesV1 
 
 const { axiosRequest } = vi.hoisted(() => ({ axiosRequest: vi.fn() }));
 // Home HTTP is the transport boundary; the real Discussion codec and Actions run below it.
-vi.mock('axios', () => ({ default: { defaults: {}, request: axiosRequest } }));
+vi.mock('axios', async importOriginal => {
+  const { default: axios } = await importOriginal<typeof import('axios')>();
+  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } }, request: axiosRequest } };
+});
 const credentials = { token: 'token-1', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
 const keyless = { token: 'token-1', encryption: null };
 const plain = { mode: 'plain' as const, ctx: null };
@@ -329,7 +332,10 @@ describe('Channels to Discussion native acceptance', () => {
       const occurrence = backgroundOccurrence;
       addInbound('alice@example.com', 'mail-A');
       const supervising = occurrence.run(() => journey.kit.invokeAction('journey/supervise', {}, {
-        surface: 'plugin', signal: occurrence.signal, services: channelsTargetedContributionServices(journey.kit),
+        surface: 'plugin', signal: occurrence.signal, services: { ...channelsTargetedContributionServices(journey.kit),
+          // The supervisor also listens for replies; this journey drives incoming mail only.
+          events: { host: { subscribe: () => ({ dispose() {} }) },
+            plugin: { emit: async () => ({ status: 'admitted', sequence: 1, subscriberCount: 0 }), subscribe: () => ({ dispose() {} }) } } },
       }));
       void supervising.catch(() => undefined);
       const ingressRows = () => [...journey.state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
@@ -339,7 +345,6 @@ describe('Channels to Discussion native acceptance', () => {
         addInbound('alice@example.com', 'mail-B', '<thread-B@example.test>');
         await vi.advanceTimersByTimeAsync(5_000);
         await vi.waitFor(() => expect(coordinator.getLiveWaiterCount(approvalId(1))).toBe(1));
-        expect([...journey.state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-census')).toHaveLength(2);
         expect(ingressRows()).toHaveLength(2);
         const pendingRows = ingressRows();
         for (let tick = 0; tick < 5; tick += 1) {
@@ -392,13 +397,16 @@ describe('Channels to Discussion native acceptance', () => {
     // Keep a rejection observed even if an assertion interrupts the journey.
     void accepted.catch(() => undefined);
     if (requiresApproval) {
-      await vi.waitFor(() => expect(coordinator.getLiveWaiterCount(approvalId(0))).toBe(1));
+      await vi.waitFor(() => expect(coordinator.getLiveWaiterCount(approvalId(0)), JSON.stringify(actionFailures)).toBe(1));
       const pendingRows = [...journey.state.rows.values()];
       const ticks: Promise<unknown>[] = [];
       for (const status of decision === 'approve' && !replaceGeneration ? ['open', 'approved'] as const : ['open'] as const) {
         if (status === 'approved') {
-          expect(await writeApproval({ ...ApprovalRequestV2Schema.parse(approval), status, updatedAtMs: Date.now(),
-            decision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() } })).toMatchObject({ ok: true });
+          const asked = ApprovalRequestV2Schema.parse(approval);
+          const consent = { kind: 'approve' as const, authority: 'present_user' as const, decidedAtMs: Date.now() };
+          expect(await writeApproval({ ...asked, status, updatedAtMs: Date.now(), decision: consent,
+            ...(asked.automaticChecks ? { automaticChecks: { ...asked.automaticChecks, phase: 'passed', humanDecision: consent } } : {}),
+          })).toMatchObject({ ok: true });
         }
         for (let tick = 0; tick < 5; tick += 1) {
           vi.setSystemTime(Date.now() + 750);
@@ -510,7 +518,7 @@ describe('Channels to Discussion native acceptance', () => {
       expect(posts).toHaveLength(0);
       return;
     }
-    expect(posts, JSON.stringify([...journey.state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation'))).toHaveLength(1);
+    expect(posts, JSON.stringify(actionFailures) + JSON.stringify([...journey.state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation'))).toHaveLength(1);
     const inboundMessage = messages[1]!;
     expect(openSessionStoredContent({ ...crypto, content: inboundMessage.content })).toMatchObject({ v: 1,
       parts: [{ t: 'text', text: 'Private inbound' }, ...(withFiles ? [{ t: 'attachment', attachment: { name: 'evidence.bin' } }] : [])], externalSource: { kind: 'channel', providerPluginId: providerId,
@@ -538,9 +546,10 @@ describe('Channels to Discussion native acceptance', () => {
     expect([...journey.state.rows.values()]).toEqual(settledRows);
     expect(posts).toHaveLength(1);
     expect(approvalCreates).toBe(requiresApproval ? 1 : 0);
-    const occurrences = [...journey.state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-census');
-    expect(occurrences.length).toBeGreaterThan(0);
-    for (const occurrence of occurrences) expect(occurrence.value.payload).toMatchObject({ normalizedIngress: null });
+    // One record keeps the outcome of each mail; the words of the mail leave it once it is settled.
+    const settledIngress = settledRows.filter(row => row.value['record-kind'] === 'ingress-obligation');
+    expect(settledIngress.length).toBeGreaterThan(0);
+    for (const row of settledIngress) expect(row.value.payload).toMatchObject({ normalizedIngress: null });
     expect(JSON.stringify([...journey.state.rows.values()])).not.toContain('Private inbound');
     await inbound('alice@example.com', 'followup', threadEndpoint.id, withFiles ? 'filesOnly' : undefined);
     expect(posts).toHaveLength(2);

@@ -355,7 +355,7 @@ describe('requestInactiveSessionResume', () => {
     expect(callMachineRpc.mock.calls[0]?.[0]?.request).toMatchObject({ type: 'resume-session', modelSelection });
   });
 
-  it('resumes with the predecessor explicit offline launch family while retaining canonical Session identity', async () => {
+  it('resumes with the predecessor explicit offline launch family while retaining the Session identity and its admitted Preset', async () => {
     callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
     const request = { credentials, sessionId: 'session-1', localId: 'workflow-launch', rawSession: rawSession(),
       metadata: metadataWithLaunchCorrespondence().metadata,
@@ -367,7 +367,7 @@ describe('requestInactiveSessionResume', () => {
       } };
     await expect(requestInactiveSessionResume(request)).resolves.toEqual({ ok: true });
     expect(callMachineRpc.mock.calls[0]?.[0]?.request).toMatchObject({ type: 'resume-session', sessionId: 'session-1', directory: '/repo',
-      profileId: 'incoming-profile', terminal: { mode: 'plain' }, windowsRemoteSessionLaunchMode: 'windows_terminal',
+      profileId: 'profile-shared', terminal: { mode: 'plain' }, windowsRemoteSessionLaunchMode: 'windows_terminal',
       windowsTerminalWindowName: 'Incoming window', agentModeId: 'incoming-mode', transcriptStorage: 'persisted',
       connectedServices: { v: 2, bindingsByServiceId: {} },
       capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },

@@ -470,13 +470,16 @@ afterAll(async () => {
   resetActiveAccountSettingsSnapshotForTests();
   await rm(runtimeHome, { recursive: true, force: true });
 });
+const originalFetch = globalThis.fetch;
 async function closeFixtureSessionHosts() {
   await Promise.all(storage.sessionHostCleanups.splice(0).map(close => close()));
 }
 beforeEach(async () => {
   // Test-finish callbacks run in reverse registration order. Each case first
-  // retires its transports, then this shared teardown removes their Home.
+  // retires its transports, then this shared teardown removes their Home. Only
+  // it puts fetch back, so a case that ran out of time can't unstub the next one.
   onTestFinished(async () => {
+    vi.stubGlobal('fetch', originalFetch);
     await closeFixtureSessionHosts();
     spawnEnvironment.restore();
     restoreCatalogReads?.();
@@ -1378,8 +1381,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const previousGet = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation((url, config) => new URL(String(url)).pathname === '/v1/account/profile'
       ? Promise.resolve(homeResponse({ id: 'df38-owner' })) : previousGet(url, config));
-    const originalFetch = globalThis.fetch;
-    onTestFinished(() => { vi.stubGlobal('fetch', originalFetch); });
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
@@ -1462,7 +1463,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 0 });
       return previousRead(url, config);
     });
-    const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v1/account/profile') return Response.json({ id: attribution.accountId });
@@ -1553,7 +1553,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       } });
     } finally {
       if (requester) await releaseUnretainedRequesterSessionRuntimeContext(requester, []);
-      vi.stubGlobal('fetch', originalFetch);
     }
   }, 120_000);
 
@@ -1631,7 +1630,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
         },
       });
       let committedSessions = 0;
-      const originalFetch = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: string | URL | Request) => {
         const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
         if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
@@ -1661,7 +1659,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         const warnings = inspect(warn.mock.calls, { depth: null });
         expect(warnings.split("'requester_material_cleanup_failed'")).toHaveLength(retirement === 'retire-failed' ? 2 : 1);
         expect(warnings).not.toContain('private-cleanup-cause');
-      } finally { writes.mockRestore(); vi.stubGlobal('fetch', originalFetch); }
+      } finally { writes.mockRestore(); }
     } finally { memberRunAs.resolvedPath = ''; memberRunAs.sessionLaunches = null; input.destroy(); output.destroy(); }
   });
 
@@ -1694,7 +1692,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let row: V2SessionByIdResponse['session'] | undefined;
     installFixtureSessionMetadataWrites(sessionId, () => row, session => { row = session; });
     const mutations: SessionTurnMutationV1[] = [];
-    const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
@@ -1807,7 +1804,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(await directories.resolveForSession({ sessionId, path: allocation.directory, sessionCreationTag }))
         .toMatchObject({ ok: true, directory: allocation.directory });
     } finally {
-      env.restore(); reads.mockRestore(); writes.mockRestore(); vi.stubGlobal('fetch', originalFetch);
+      env.restore(); reads.mockRestore(); writes.mockRestore();
     }
   });
 
@@ -1887,7 +1884,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const sessionId = 'crefusedsource000000000001';
     let row: V2SessionByIdResponse['session'] | undefined;
     let committedStartingAt: number | undefined;
-    const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
@@ -1985,7 +1981,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally {
       storage.uncertainTmuxCommands = null;
       env.restore(); reads.mockRestore(); writes.mockRestore(); metadataWrites.mockRestore();
-      vi.stubGlobal('fetch', originalFetch);
       storage.io.mockReset();
       if (originalSocket) storage.io.mockImplementation(originalSocket);
     }
@@ -2116,8 +2111,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       throw new Error(`Unexpected preflight POST ${path}`);
     });
     onTestFinished(() => post.mockRestore());
-    const originalFetch = globalThis.fetch;
-    onTestFinished(() => { vi.stubGlobal('fetch', originalFetch); });
     vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0]) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return Response.json({ id: 'df38-owner' });
@@ -2346,7 +2339,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const stopWriteStarted = createDeferred();
     const releaseStopWrite = createDeferred();
     let localStop: Promise<Response> | undefined;
-    const originalFetch = globalThis.fetch;
     const originalSocket = storage.io.getMockImplementation();
     let retainedDescriptor: ReturnType<typeof RuntimeDescriptorV1Schema.parse> | undefined;
     if (nativeResume || outcome === 'delayed-local-stop-resume' || managerResume) {
@@ -2605,7 +2597,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       await mutationCustody.close();
       reads.mockRestore(); writes.mockRestore(); kill.mockRestore(); metadataWrites.mockRestore(); stopTransport.mockRestore();
       if (originalSocket) storage.io.mockImplementation(originalSocket); else storage.io.mockReset();
-      vi.stubGlobal('fetch', originalFetch);
       storage.runnerCommand = ''; storage.runnerExited = false; storage.runnerWrapperPid = 0;
       storage.runnerSpawn = null; storage.runnerBootstrapPath = ''; storage.sourceChecks = null;
     })();
@@ -3285,7 +3276,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path.endsWith('/access-key')) return homeResponse({ success: true });
       throw new Error(`Unexpected FIX54 Home read ${path}`);
     });
-    const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (url: string | URL | Request) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return new Response(JSON.stringify({ id: 'df38-owner' }), { status: 200 });
@@ -3344,7 +3334,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally {
       await closePreflight(); await machine.shutdown();
       if (previousIo) storage.io.mockImplementation(previousIo); else storage.io.mockReset();
-      reads.mockRestore(); network.mockRestore(); vi.stubGlobal('fetch', originalFetch);
+      reads.mockRestore(); network.mockRestore();
       restoreRequestAdapter();
     }
   });
@@ -4104,7 +4094,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let secondResume: ReturnType<Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>['spawnSession']> | undefined;
     const repairsTopology = retirement === 'topology-repair' || retirement === 'topology-repair-stop' || retirement === 'post-stop-resume';
     const sessionId = 'cpr536restart0000000000001';
-    const originalFetch = globalThis.fetch;
     const spies: Array<{ mockRestore(): void }> = [{ mockRestore: installAxiosRequestMethodAdapter() }];
     onTestFinished(() => { for (const spy of spies.reverse()) spy.mockRestore(); });
     installPlainLaunchHomeBoundary();
@@ -4234,7 +4223,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       await daemonMutationCustody.close();
       if (previousSocketBoundary) storage.io.mockImplementation(previousSocketBoundary);
       else storage.io.mockReset();
-      vi.stubGlobal('fetch', originalFetch);
       storage.runnerCommand = ''; storage.runnerExited = false; storage.runnerWrapperPid = 0;
       storage.runnerWrapperStartTimeMs = 2; storage.procfsRoot = '';
       storage.runnerSpawn = null; storage.runnerBootstrapPath = '';
@@ -5619,7 +5607,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       return previousRead(url, config);
     });
-    const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v1/account/profile') return Response.json({ id: member });

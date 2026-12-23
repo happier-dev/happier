@@ -58,7 +58,6 @@ import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { openSessionRequesterHandoffBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encrypt } from '@/api/encryption';
 
@@ -190,10 +189,10 @@ describe('createTrackedSessionHandoffCoordinator', () => {
             return transferCapability;
           }
           if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3) {
-            const opened = openSessionRequesterHandoffBootstrapRpcRequestV1({ request, machineId: 'target',
-              installationId: 'target-installation', installationPrivateKey: targetKeys.secretKey });
-            expect(opened?.requesterBootstrap.credentials.rotatedContent).toEqual({ contentRoot: Buffer.from(contentRoot).toString('base64'),
-              recoveryLocator: Buffer.from(credentials.encryption.recoveryLocator).toString('base64') });
+            // The person's own Machine opens the Session with the keys it holds; the request carries a proof, never a key.
+            expect(request).toHaveProperty('requesterBootstrap.accountKeyProof');
+            expect(request).toHaveProperty('requesterBootstrap.credentials', { token: credentials.token,
+              accountXWingPublicKey: expect.any(String) });
             return { handoffId: status.handoffId, status: { ...status, status: 'ready_for_cutover', phase: 'staging_target' },
               remoteSessionId: 'native-session', directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
               resume: { directory: '/target', agent: 'claude', resume: 'native-session', transcriptStorage: 'persisted',
@@ -826,8 +825,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null };
       const fields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-      const relation = { v: 1 as const, relationshipId: 'physical-link', controllerMachineId: 'parent',
-        alphaWorkspaceRefId: 'parent-ref', betaWorkspaceRefId: 'target-ref', mode: 'keep_synced' as const,
+      const relation = { v: 1 as const, relationshipId: 'child-link', controllerMachineId: 'child',
+        alphaWorkspaceRefId: 'child-ref', betaWorkspaceRefId: 'target-ref', mode: 'keep_synced' as const,
         contentPolicy: { ...fields, policyDigest: computeWorkspaceSyncPolicyDigest(fields) }, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
       const refs = [
         { id: 'parent-ref', serverId: home, machineId: 'parent', rootPath: '/host/project', createdAtMs: 1 },
@@ -968,7 +967,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         await operation;
       }
       expect(await operation).toMatchObject({ ok: false, errorCode: 'peer_unavailable' });
-      expect(reads).toEqual(expect.arrayContaining(['/v1/machines/child', '/v1/machines/parent', '/v1/machines/target']));
+      expect(reads).toEqual(expect.arrayContaining(['/v1/machines/child', '/v1/machines/target']));
       expect(workspaceInputs).toEqual([expect.objectContaining({ sourceMachineId: 'child', targetMachineId: 'target',
         sourceWorkspaceRefId: 'child-ref', targetWorkspaceRefId: 'target-ref', sourceRootPath: '/work/custom', targetRootPath: '/target' })]);
       expect(nativeRequests).toEqual([expect.objectContaining({ machineId: 'target', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE })]);
@@ -1693,7 +1692,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       targetMachineId: 'target-1',
       sessionStorageMode: 'persisted',
       preferredTransportStrategies: ['direct_peer', 'server_routed_stream'],
-      ...(receiptId ? { handoffTargetReplacementApprovalReceiptId: receiptId } : {}),
+      handoffTargetReplacementApprovalReceiptId: 'approval-receipt-1',
     });
     expect(calls.map(({ machineId, method }) => [machineId, method])).toEqual([
       ['target-1', RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET],
