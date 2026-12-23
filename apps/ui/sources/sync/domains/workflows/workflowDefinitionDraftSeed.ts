@@ -73,13 +73,13 @@ export function readWorkflowDefinitionDraftSeed(id: string, scope?: ServerAccoun
 
 /**
  * Open a private authoring copy. The regular editor owns saving it. A page that opens the template for one subject
- * (an Environment's regression check) passes its known Run values and its trigger intent; saving and arming stay with
+ * (an Environment's regression check) passes its known values, for a Run by hand and for its triggers, and its trigger intent; saving and arming stay with
  * the editor and its native trigger owner.
  */
 export async function preparePluginWorkflowTemplateDraft(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
-    seed?: Pick<WorkflowDefinitionDraftSeed, 'inputValues' | 'eventSeed'>;
+    seed?: Pick<WorkflowDefinitionDraftSeed, 'inputValues' | 'triggers' | 'eventSeed'>;
 }> & (Readonly<{ workflow: string }> | Readonly<{
     source: Pick<WorkflowPluginSourceV1, 'title' | 'description' | 'definition'>;
     name?: string;

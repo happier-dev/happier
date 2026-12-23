@@ -40,10 +40,11 @@ export function useOpenTelemetryRegressionWorkflow(
         deploymentEnvironment,
         controllerMachineId: environment.controllerMachineId ?? environment.telemetryMachineId ?? undefined,
       });
+      const inputs = { configuration: { serverId, environmentId: environment.id } };
       const route = await preparePluginWorkflowTemplateDraft({
         accountLifetime: lifetime,
         workflow: REGRESSION_WORKFLOW,
-        seed: { inputValues: { configuration: { serverId, environmentId: environment.id } }, ...(eventSeed ? { eventSeed } : {}) },
+        seed: { inputValues: inputs, triggers: { project: null, rows: [], inputs }, ...(eventSeed ? { eventSeed } : {}) },
       });
       if (!route || !lifetime.isCurrent()) {
         if (lifetime.isCurrent()) Modal.alert(t('deploymentTelemetry.sheet.regressionFailed'));

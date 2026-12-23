@@ -3,6 +3,7 @@ import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployme
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
+import { restoreWorkflowTriggerSnapshot } from '@/components/workflows/triggers/workflowTriggerDraft';
 
 const router = await vi.hoisted(async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock(),
@@ -47,6 +48,20 @@ function seedPluginWorkflowResponse() {
 }
 
 describe('useOpenTelemetryRegressionWorkflow', () => {
+  it('starts every deployment with this Environment, as well as a run by hand', async () => {
+    seedPluginWorkflowResponse();
+    const hook = await renderHook(() => useOpenTelemetryRegressionWorkflow(lifetime, {
+      id: 'env-releases', projectSourceId: 'source-releases', controllerMachineId: 'machine-controller',
+    } as never));
+
+    await act(async () => { expect(await hook.getCurrent().open()).toBe(true); });
+    const route = router.spies.push.mock.calls.at(-1)?.[0] as { params?: { definitionDraftSeedId?: string } };
+    const seed = readWorkflowDefinitionDraftSeed(String(route?.params?.definitionDraftSeedId), (lifetime as { scope: { serverId: string; accountId: string } }).scope);
+    const inputs = { configuration: { serverId: 'home-fa35', environmentId: 'env-releases' } };
+    expect(seed?.inputValues).toEqual(inputs);
+    expect(restoreWorkflowTriggerSnapshot(null, seed!.triggers!).context).toEqual({ inputs });
+  });
+
   it('seeds monitoringMachineId from telemetryMachineId when a Home-hosted Environment has no controllerMachineId', async () => {
     seedPluginWorkflowResponse();
     const hook = await renderHook(() => useOpenTelemetryRegressionWorkflow(lifetime, {
