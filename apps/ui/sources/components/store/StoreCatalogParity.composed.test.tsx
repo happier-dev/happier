@@ -121,7 +121,8 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
             if (catalogResponse) return catalogResponse;
             const transported = await transport?.(path, init);
             if (transported) return transported;
-            const route = routes.get(`${init?.method ?? 'GET'} ${path}`) ?? routes.get(path);
+            const route = routes.get(`${init?.method ?? 'GET'} ${path}`) ?? routes.get(path)
+                ?? routes.get(path.split('?')[0]!);
             if (!route) return null;
             const response = 'select' in route ? await route.select(JSON.parse(String(init?.body ?? 'null'))) : route;
             return Response.json(response.body);
@@ -179,13 +180,13 @@ it('opens a Store Bot copy against its exact Community source', async () => {
     const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
     const { resolveArtifactOpenRoute } = await import('@/components/artifacts/artifactBrowserModel');
     const { readBotTemplateRecipientRoute } = await import('@/components/sessions/bots/templates/botTemplateRecipientDestination');
-    const source = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
+    const source = { sourceId, itemId: 'garden-bot', version: '1' };
     const publication = BotTemplateArtifactV1Schema.parse({
         v: 1,
         state: 'released',
         release: {
             v: 1,
-            version: source.version,
+            version: '1.0.0',
             releasedAtMs: 1,
             changelog: 'First release',
             content: BotTemplateContentV1Schema.parse({
@@ -201,19 +202,27 @@ it('opens a Store Bot copy against its exact Community source', async () => {
         },
     });
     const header = projectBotTemplateArtifactHeaderV1(publication);
-    answer('/v1/community-index/listings/garden-bot/versions/1.0.0', { body: {
+    answer('/v1/community-index/listings/garden-bot/versions/1', { body: {
         fetchedAt: 1,
         summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
         payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
     } });
-    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
-    const account = await captureLazyActionAccountContext(fixture.home.id);
-    try {
-        await act(async () => { await adoptStoreWave2Artifact('botTemplate', source, account.accountLifetime); });
-    } finally {
-        account.dispose();
-    }
+    let state: ListingState = { kind: 'unavailable' };
+    const open = vi.fn();
+    await renderScreen(<StoreListingController reference={{ type: 'registryItem', kind: 'botTemplate', ...source }}
+        onClose={() => {}} onOpen={open}>{value => { state = value; return null; }}</StoreListingController>);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'botTemplate', item: expect.anything() }));
+    const listing = state as ListingState;
+    if (listing.kind !== 'botTemplate' || !listing.item || !listing.config.detailFooter) throw new Error('Expected the Bot Template Use action');
+    const useBotTemplate = listing.config.detailFooter(listing.item).primary.onPress;
+    await act(async () => { await useBotTemplate(); });
+    expect(open).toHaveBeenCalledOnce();
+    const [destination] = open.mock.calls[0]!;
+    expect(destination.pathname).toBe('/bot-template');
+    expect(readBotTemplateRecipientRoute(destination.params)).toEqual({
+        source: { kind: 'registry', registryItem: source },
+        serverId: fixture.home.id,
+    });
     const [copy] = fixture.boundary.list();
     if (!copy) throw new Error('Expected the Store Bot copy');
     const copyHeader = BotTemplateArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(copy.header));

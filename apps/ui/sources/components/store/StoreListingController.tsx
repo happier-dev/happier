@@ -23,6 +23,7 @@ import { useStoreBrowserProfileScope, useStoreMachineScope } from '@/components/
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { StoreMcpListing, type StoreMcpListingState } from './StoreMcpListing';
 import { StoreSkillListing, type StoreSkillListingState } from './StoreSkillListing';
@@ -221,9 +222,10 @@ const styles = StyleSheet.create(theme => ({
     tags: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));
 
-function StoreArtifactListing({ kind, reference, children }: Readonly<{
+function StoreArtifactListing({ kind, reference, openRoute, children }: Readonly<{
     kind: 'designTemplate' | 'designSystem' | 'asset' | 'workflow' | Wave2CommunityArtifactKindV1;
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
+    openRoute: (href: Href) => void;
     children: (state: RegistryListingState) => React.ReactNode;
 }>): React.ReactNode {
     const reportTarget = useCommunityReportTarget(reference.sourceId);
@@ -295,11 +297,14 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                                 : null;
                 if (!itemId) return null;
                 adoption.recordStoreUse(reportScope, source);
+                if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
+                    openRoute(buildBotTemplateRecipientRoute({ kind: 'registry', registryItem: source }, lifetime.scope.serverId));
+                }
                 // An installed pack says Added from its own copy, so Uninstall brings Use back.
                 return payload.kind === 'asset' ? null : { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [engagement, kind, likeInFooter, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [engagement, kind, likeInFooter, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
@@ -374,11 +379,13 @@ export function StoreBrowserExtensionKindListing({ reference, children }: Regist
     </StoreBrowserExtensionListing>;
 }
 
-export function StoreArtifactKindListing({ reference, children }: RegistryListingProps) {
+export function StoreArtifactKindListing(props: RegistryListingProps) {
+    const { reference, children } = props;
     const { kind } = reference;
+    const openRoute = useOpenStoreListingRoute(props);
     if (kind !== 'designSystem' && kind !== 'asset' && kind !== 'designTemplate' && kind !== 'workflow'
         && !isWave2CommunityArtifactKindV1(kind)) return children({ kind: 'unavailable' });
-    return <StoreArtifactListing kind={kind} reference={reference}>
+    return <StoreArtifactListing kind={kind} reference={reference} openRoute={openRoute}>
         {state => children({ kind, ...state })}
     </StoreArtifactListing>;
 }
