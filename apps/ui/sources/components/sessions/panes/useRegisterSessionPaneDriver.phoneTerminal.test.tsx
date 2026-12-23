@@ -15,10 +15,6 @@ installAppPaneScopeHostCommonModuleMocks({
     getLocalSetting: (key: string) => (key === 'uiMultiPanePanelsEnabled' ? true : null),
 });
 
-vi.mock('@/utils/platform/responsive', () => ({
-  useDeviceType: () => currentDeviceType,
-}));
-
 // The pane scope as the desktop left it: its bottom pane is open on the Terminal.
 vi.mock('@/components/appShell/panes/AppPaneProvider', () => {
   const scope = {
@@ -64,12 +60,6 @@ vi.mock('./SessionDetailsPanel', () => ({
 }));
 vi.mock('./bottom/SessionBottomPanel', () => ({
   SessionBottomPanel: () => React.createElement('SessionBottomPanel'),
-}));
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
-  useSessionMachineTarget: () => ({
-    machineId: 'machine-s1',
-    basePath: '/repo',
-  }),
 }));
 vi.mock(
   '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession',

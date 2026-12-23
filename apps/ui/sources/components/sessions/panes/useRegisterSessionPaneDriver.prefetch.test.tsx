@@ -19,9 +19,6 @@ vi.mock('@/components/appShell/panes/AppPaneProvider', () => {
     };
 });
 
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
-    useSessionMachineTarget: () => null,
-}));
 
 vi.mock('@/components/plugins/projection/useScopedPluginUiProjection', () => ({
     useScopedPluginUiProjection: () => ({

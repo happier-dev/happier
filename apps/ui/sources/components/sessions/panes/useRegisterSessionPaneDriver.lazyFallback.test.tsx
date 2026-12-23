@@ -1,10 +1,12 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
+    createSessionFixture,
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,9 +48,6 @@ vi.mock('./bottom/SessionBottomPanel', () => ({
     SessionBottomPanel: () => React.createElement('SessionBottomPanel'),
 }));
 
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
-    useSessionMachineTarget: () => ({ machineId: 'machine-s1', basePath: '/repo' }),
-}));
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
     usePreferredServerIdForSession: () => 'server-s1',
@@ -70,8 +69,16 @@ describe('useRegisterSessionPaneDriver (right pane loading)', () => {
         capturedDriver = null;
         const { useRegisterSessionPaneDriver } = await import('./useRegisterSessionPaneDriver');
 
+        const originalState = storage.getState();
+        onTestFinished(() => storage.setState(originalState, true));
+        storage.getState().applySessions([createSessionFixture({
+            id: 's1',
+            serverId: 'server-s1',
+            metadata: { machineId: 'machine-s1', path: '/repo', homeDir: '/home/test', host: 'machine-s1.test' },
+        })]);
+
         const Probe = () => {
-            useRegisterSessionPaneDriver('s1');
+            useRegisterSessionPaneDriver('s1', 'server-s1');
             return React.createElement('Probe');
         };
 
