@@ -2847,8 +2847,13 @@ describe('mounted Usage page scope commands', () => {
         recordPresentation();
         expect(batches(), 'cold visible widgets and inventory share one mount batch').toHaveLength(1);
         expect(memberSets.size, 'cold admission publishes one exact Resource member set').toBe(1);
+        // Sky, Steering, A day in agents and Run length fill the first view, and each asks something different; the filter
+        // choices are the fifth. (Run length took Your planet's place when half cards came to share rows.)
         expect(normalizeUsageQueryBatchInput(JSON.parse([...memberSets][0]!)).queries, 'four far frames add no cold demand')
-            .toHaveLength(4);
+            .toHaveLength(5);
+        // Three of them differ only in Session evidence, which has its own read, so the Home answers three.
+        expect((batches()[0]!.body as { queries: readonly unknown[] }).queries, 'the Home answers each accounting question once')
+            .toHaveLength(3);
         console.info('Usage cold batch bytes', JSON.stringify({ resource: [...memberSets][0], http: batches()[0]!.body }));
         expect(layoutReads, 'cold admission reads the selected layout once').toHaveLength(1);
         const layoutRead = layoutReads[0]!;
