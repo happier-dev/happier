@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, onTestFinished } from 'vitest';
+import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
+import { isProcessAlive } from '../../src/testkit/process/processTree';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
-import { MachineProcessesAnswerV1Schema, MachineProcessesScopedWatchResultV1Schema, MachineProcessesWatchResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesAnswerV1Schema, MachineProcessesScopedWatchResultV1Schema, MachineProcessesWatchResultV1Schema,
+  type MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
@@ -20,9 +24,12 @@ import {
   FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
   readFakeClaudeLogEvents,
 } from '../../src/testkit/fakeClaude';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 
 let fixture: ProjectDaemonFixture | undefined;
@@ -264,4 +271,144 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   const grants = MachineAccessGrantsListResponseV1Schema.parse(remaining.result);
   expect(grants.grants.some(grant => grant.principal.kind === 'account'
     && [memberId, observerId].includes(grant.principal.accountId))).toBe(false);
+});
+
+it.skipIf(process.platform === 'win32')('scoped detail returns only the selected disclosed Session through Machine Use', async ({ signal }) => {
+  const testDir = createRunDirs({ runLabel: 'session-resources' }).testDir('scoped-detail');
+  fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    serverEnv: { HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1' } });
+  const { actionServerApiUrl } = fixture;
+  const owner = await fixture.createAccount('custodian');
+  const member = await fixture.createAccount('member');
+  const outsider = await fixture.createAccount('ungranted');
+  const releaseTurn = join(testDir, 'release-scoped-resources-turns');
+  const provider = await createIsolatedFakeClaudeControlShim({
+    testDir,
+    scenario: 'daemon-runtime-continuity',
+    runtimeContinuityReleaseFile: releaseTurn,
+    captureEnvironmentKeys: [],
+    logFullStdin: false,
+  });
+  const machine = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: provider.executablePath } });
+  const ownerId = readAccountIdFromToken(owner.credentials.token);
+  const memberId = readAccountIdFromToken(member.credentials.token);
+  if (!ownerId || !memberId) throw new Error('Account identity unavailable');
+  const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
+  await setUsername(fixture.server.baseUrl, owner.credentials.token, `src${suffix}`);
+  await setUsername(fixture.server.baseUrl, member.credentials.token, `srm${suffix}`);
+  const scopedMethod = RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1;
+  // The ungranted Account cannot fetch the Machine's content key. Use its real
+  // Account socket to check the admission refusal before content can be relayed.
+  async function checkUngrantedRefusal(sessionId: string) {
+    const outsideSocket = createUserScopedSocketCollector(actionServerApiUrl, outsider.credentials.token,
+      { declareCurrentAccountStoredContentCompatibility: true });
+    try {
+      outsideSocket.connect();
+      await waitFor(() => outsideSocket.isConnected(), { context: 'ungranted Account socket connects to Home' });
+      const controlRefusal = await outsideSocket.rpcCall(`${machine.target.machineId}:${RPC_METHODS.DAEMON_PROCESSES_WATCH}`,
+        { ...machine.target, scope: 'happier', view: 'tree' });
+      expect(controlRefusal).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+        failureCause: { phase: 'rpc.admission.machine', errorCode: expect.any(String) }, effectAttempted: false });
+      const scopedRefusal = await outsideSocket.rpcCall(`${machine.target.machineId}:${scopedMethod}`,
+        { ...machine.target, kind: 'detail', sessionId });
+      expect(scopedRefusal).toEqual(controlRefusal);
+    } finally {
+      outsideSocket.close();
+    }
+  }
+  await addFriend(fixture.server.baseUrl, owner.credentials.token, memberId);
+  await addFriend(fixture.server.baseUrl, member.credentials.token, ownerId);
+  expect(await owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
+    principal: { kind: 'account', accountId: memberId }, level: 'view' })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+  expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
+  // The host can serve multiple Sessions. Use signed Session starts and wait for
+  // each provider's own process before testing per-Session disclosure.
+  onTestFinished(installPersonFirstUseAnswerBoundary());
+  const { sessionId: otherSessionId } = await fixture.assertKnownGoodSessionControl(owner, machine, { surface: 'person' });
+  const memberCredential = await selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}resources-member`);
+  const started = await joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
+    executionTarget: machine.target,
+    directory: { kind: 'path', path: machine.workspaceDir },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    permissionMode: 'read-only', approvalProfileId: null, terminal: { mode: 'plain' },
+    connectedServices: { v: 2, bindingsByServiceId: {} }, ...memberCredential,
+  }, { signal }));
+  if (!started.ok) throw new Error(`Member Session creation refused (${started.errorCode})`);
+  const selected = SessionSpawnNewActionResultV1Schema.parse(started.result);
+  if (selected.type !== 'success') throw new Error(`Member Session creation settled as ${selected.type}`);
+  expect(await member.readSessionMetadata(selected.sessionId)).toMatchObject({ machineId: machine.target.machineId });
+  const title = 'Same title, distinct Session ownership';
+  expect(await member.executeAsPerson('session.title.set', { serverId: machine.target.serverId,
+    sessionId: selected.sessionId, title }, { signal })).toMatchObject({ ok: true });
+  expect(await owner.executeAsPerson('session.title.set', { serverId: machine.target.serverId,
+    sessionId: otherSessionId, title }, { signal })).toMatchObject({ ok: true });
+  const watch = (account: typeof owner, sessionId: string, ref?: string, cursor?: string) => callExactMachineRpc({
+    credentials: account.credentials, serverUrl: actionServerApiUrl, machineId: machine.target.machineId,
+    method: scopedMethod, signal, request: { ...machine.target, kind: 'detail', sessionId,
+      ...(ref ? { process: { ref } } : {}), ...(cursor ? { cursor } : {}) },
+  }).then(value => MachineProcessesScopedWatchResultV1Schema.parse(value));
+  // The Person Action client uses the one active Account connection in this
+  // worker. The provider turns stay held while each signed client closes.
+  const custodianPid = await holdResourcesTurn(owner, otherSessionId, provider.logPath, 'SCOPED_CUSTODIAN', signal);
+  const memberPid = await holdResourcesTurn(member, selected.sessionId, provider.logPath, 'SCOPED_MEMBER', signal);
+  expect(custodianPid).not.toBe(memberPid);
+  const processFor = (view: MachineProcessesAnswerV1, id: string, pid: number) => view.owners
+    .find(row => row.owner.kind === 'session' && row.owner.sessionId === id)?.members.find(row => row.pid === pid);
+  const listFor = async (account: typeof owner) => {
+    const list = await account.executeAsPerson('machines.processes.list', { ...machine.target, scope: 'happier', view: 'tree' }, { signal });
+    if (!list.ok) throw new Error(`Ordinary Machine Processes refused (${list.errorCode})`);
+    return MachineProcessesAnswerV1Schema.parse(list.result);
+  };
+  let selectedProcess: ReturnType<typeof processFor>;
+  let otherProcess: ReturnType<typeof processFor>;
+  await waitFor(async () => {
+    const aliveBefore = [isProcessAlive(custodianPid), isProcessAlive(memberPid)];
+    const broad = await listFor(owner);
+    selectedProcess = processFor(broad, selected.sessionId, memberPid);
+    otherProcess = processFor(broad, otherSessionId, custodianPid);
+    console.info(JSON.stringify({ observation: 'custodian-processes-list', state: broad.state, reason: broad.reason,
+      runners: [{ role: 'custodian', pid: custodianPid, aliveBefore: aliveBefore[0], aliveAfter: isProcessAlive(custodianPid), rowPresent: Boolean(otherProcess) },
+        { role: 'member', pid: memberPid, aliveBefore: aliveBefore[1], aliveAfter: isProcessAlive(memberPid), rowPresent: Boolean(selectedProcess) }] }));
+    return broad.state === 'live' && Boolean(selectedProcess && otherProcess);
+  }, { context: 'ordinary Machine Processes exposes both live provider processes to the custodian' });
+  if (!selectedProcess || !otherProcess) throw new Error('Both real Session providers must appear in ordinary Machine Processes');
+  const memberBroad = await listFor(member);
+  expect(processFor(memberBroad, selected.sessionId, memberPid)).toMatchObject({ ref: selectedProcess.ref });
+  expect(JSON.stringify(memberBroad)).not.toContain(otherProcess.ref);
+  expect(await watch(owner, selected.sessionId, selectedProcess.ref)).toMatchObject({ changed: true,
+    answer: { kind: 'detail', state: 'live', sessionId: selected.sessionId, process: { row: { ref: selectedProcess.ref } } } });
+
+  const result = await watch(member, selected.sessionId, selectedProcess.ref);
+  expect(result).toMatchObject({ changed: true, cursor: expect.any(String), answer: { kind: 'detail', state: 'live',
+    sessionId: selected.sessionId, sessionOwner: { owner: { kind: 'session', sessionId: selected.sessionId } },
+    process: { row: { ref: selectedProcess.ref } } } });
+  expect(JSON.stringify(result)).not.toContain(otherProcess.ref);
+  if (!result.changed) throw new Error('Expected the cursor for the selected process');
+  const sampled = await watch(member, selected.sessionId, selectedProcess.ref, result.cursor);
+  expect(sampled).toMatchObject({ changed: true, answer: { kind: 'detail', state: 'live',
+    process: { row: { ref: selectedProcess.ref }, history: expect.arrayContaining([expect.objectContaining({ capturedAtMs: expect.any(Number) })]) } } });
+  expect(JSON.stringify(sampled)).not.toContain(otherProcess.ref);
+  expect(await watch(member, selected.sessionId, otherProcess.ref)).toMatchObject({ changed: true,
+    answer: expect.not.objectContaining({ process: expect.anything() }) });
+  const inaccessible = await watch(member, otherSessionId);
+  expect(inaccessible).toMatchObject({ changed: true, answer: { kind: 'detail', state: 'empty', sessionId: otherSessionId } });
+  await checkUngrantedRefusal(selected.sessionId);
+  if (!inaccessible.changed) throw new Error('Expected the hidden Session to return an empty cursor');
+  const readyToSend = Promise.withResolvers<void>();
+  const waiting = callExactMachineRpc({ credentials: member.credentials, serverUrl: actionServerApiUrl,
+    machineId: machine.target.machineId, method: scopedMethod, timeoutMs: null, signal,
+    prepareRequest() {
+      readyToSend.resolve();
+      return { ...machine.target, kind: 'detail', sessionId: otherSessionId, cursor: inaccessible.cursor };
+    },
+  }).then(value => ({ result: MachineProcessesScopedWatchResultV1Schema.parse(value) }),
+    error => ({ refusal: readRpcErrorCode(error) }));
+  // The attachment test verifies the receiving wait is registered before teardown.
+  // With the actual connection here, closing the daemon settles the open invocation.
+  await Promise.race([readyToSend.promise, waiting.then(() => { throw new Error('Scoped watch exited before dispatch'); })]);
+  await writeFile(releaseTurn, '');
+  await machine.daemon.stop();
+  const settled = await waiting;
+  if ('result' in settled) expect(settled.result).toEqual({ changed: false });
+  else expect(settled.refusal).toEqual(expect.any(String));
 });
