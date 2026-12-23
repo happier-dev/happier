@@ -371,6 +371,7 @@ export type SessionTranscriptsActionResultById = {
                 teamShareStatementV1?: undefined | {
                     v: 1;
                     teamIds: string[];
+                    accountIds?: string[] | undefined;
                 };
             };
         };
