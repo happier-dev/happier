@@ -361,6 +361,11 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const causalPermissionContext = nativeChoices === undefined
       ? options
       : { ...options, nativeChoices };
+    if (nativeChoices && new Set(nativeChoices.choices.map(choice => choice.id)).size !== nativeChoices.choices.length) {
+      // Two answers with one id cannot be told apart when the person picks one: nobody is asked, and nothing runs.
+      logger.warn(`${this.getLogPrefix()} Refused a permission offer whose answers share an id: ${toolName} (${toolCallId})`);
+      return { decision: 'denied' };
+    }
     const disposition = resolvePendingRunToolPermission(toolName, causalPermissionContext, mcpTool);
     if (disposition) return await applyNativePermissionImmediateDecision(disposition, causalPermissionContext);
     if (!effective.ok) {
