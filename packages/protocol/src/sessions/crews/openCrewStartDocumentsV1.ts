@@ -6,6 +6,7 @@ import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibil
 import { isLaunchProfileV2 } from '../../profiles/read.js';
 import type { LaunchProfileV2 } from '../../profiles/v2/schema.js';
 import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
+import type { RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
 import type { ResolvedRoleV1, ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import {
   inheritSessionCrewV1, readSessionCrewRowTitleV1, selectSessionCrewRowsV1,
@@ -75,6 +76,8 @@ export async function openCrewStartDocumentsV1(
   }>,
   ports: Readonly<{
     roles: ResolvedRolesSnapshotV1;
+    /** The Session's own engine, which its Roles snapshot gives to a Role that names no Agent. */
+    isSessionEngine?: (engine: RoleEngineV1) => boolean;
     openRole?: (roleId: string) => Promise<Readonly<{ ok: true; role: ResolvedRoleV1 }> | ActionExecuteFailure>;
     openCrew: (crewId: string) => Promise<OpenedCrewV1 | ActionExecuteFailure>;
     readRecipientChoices?: (crewId: string) => Promise<CrewRecipientChoicesV1 | undefined>;
@@ -197,6 +200,6 @@ export async function openCrewStartDocumentsV1(
     job: startedFrom.job,
     ...(startedFrom.instructions === undefined ? {} : { instructions: startedFrom.instructions }),
   } : undefined;
-  const takesSessionAgent = assignment && !launchRole?.engine && !(row && getProfileDefaultBackendTarget(row));
+  const takesSessionAgent = assignment && (!launchRole?.engine || ports.isSessionEngine?.(launchRole.engine)) && !(row && getProfileDefaultBackendTarget(row));
   return { ok: true, role: launchRole, row, rowPreset, crew, startedCrewRow, ...(takesSessionAgent ? { takesSessionAgent } : {}) };
 }

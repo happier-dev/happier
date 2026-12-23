@@ -280,15 +280,22 @@ describe('Preset capabilities at new Session admission', () => {
   });
 
   it.each([
-    ['takes the lead’s model and accounts when it names no Agent', undefined, true],
-    ['keeps its own Agent’s defaults when it names one', 'own-agent', false],
-  ] as const)('a Crew Session row %s', async (_what, setup, inherits) => {
+    ['takes the lead’s model and accounts when it names no Agent', undefined, undefined, true],
+    // The lead's snapshot fills a Role that names no Agent with the lead's Agent and model id.
+    ['takes them when its Role names no Agent', undefined, { modelId: 'lead-model' }, true],
+    ['keeps its Role’s own model when that names one', undefined, { modelId: 'role-model' }, false],
+    ['keeps its own Agent’s defaults when it names one', 'own-agent', undefined, false],
+  ] as const)('a Crew Session row %s', async (_what, setup, roleEngine, inherits) => {
     const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
     const targetKey = buildBackendTargetKeyV2(target);
     const crew: SessionCrewRosterV1 = { source: { kind: 'crew', crewId: 'release', crewName: 'Release', revision: { headerVersion: 1, bodyVersion: 1 } },
       rows: [{ rowId: 'builder', as: 'session', label: 'Builder', job: 'Prepare the release',
+        ...(roleEngine ? { roleId: 'mechanic' } : {}),
         ...(setup ? { setup: { kind: 'custom', setup: { preferredAgentTargetKey: targetKey } } } : {}) }] };
-    const modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId: 'lead-model' } } as const;
+    const modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: roleEngine ? 'pc_lead' : null, modelId: 'lead-model' } } as const;
+    const roles = roleEngine ? { mechanic: { roleId: 'mechanic', name: 'Mechanic', enabled: true, workspaceWrites: 'allow', secondOpinion: 'off',
+      instructions: roleInstructionsFromTextV1('Mend it.'), runsAs: { kind: 'session' },
+      engine: { agentTargetKey: targetKey, ...roleEngine } } as const } : {};
     const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
     const executor = createActionExecutor({
       readSessionStartAgentRouting: key => key === targetKey ? { target, key: targetKey } : undefined,
@@ -308,14 +315,16 @@ describe('Preset capabilities at new Session admission', () => {
         actionCaller: caller, callerPermissionMode: 'default',
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
         sessionInputSource: { sourceSessionId: 'lead', sourceTurnId: 'turn', via: 'action' },
-        agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+        agentStartContext: { caller, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4, roles,
           crew,
           baseline: { machineId: 'machine', directory: '/repo', configuration: { agentTarget: target, modelSelection, connectedServices } } },
       });
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
     expect(births).toHaveLength(1);
-    expect(births[0]?.admittedInput?.modelSelection).toEqual(inherits ? modelSelection : undefined);
-    expect(births[0]?.admittedInput?.connectedServices).toEqual(inherits ? connectedServices : undefined);
+    if (inherits) expect(births[0]?.admittedInput?.modelSelection).toEqual(modelSelection);
+    else expect(births[0]?.admittedInput?.modelSelection).not.toEqual(modelSelection);
+    expect(births[0]?.admittedInput?.connectedServices).toEqual(inherits && !roleEngine ? connectedServices : undefined);
+    if (roleEngine) return;
 
     // A person starts the same row from the Agents panel.
     const started = await executor.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, { creationKey: 'row-person', crewRowId: 'builder',

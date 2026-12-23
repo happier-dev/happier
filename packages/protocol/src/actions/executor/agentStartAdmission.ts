@@ -1064,6 +1064,14 @@ export function readAgentStartTargetV1(value: unknown) {
     const parsed = PersistedBackendTargetRefV2Schema.safeParse(value);
     return parsed.success ? parsed.data : null;
 }
+/** The calling Session's own Agent and model. Its Roles snapshot gives this engine to every Role that names no Agent. */
+export function isCallerEngineV1(engine: RoleEngineV1, baseline: AgentStartContextV1['baseline']): boolean {
+    const caller = baseline.configuration;
+    const callerModel = baseline.appliedTeamModelSelection?.ref.modelId
+        ?? (caller?.modelSelection && ('ref' in caller.modelSelection ? caller.modelSelection.ref : caller.modelSelection).modelId);
+    return engine.modelId === callerModel && caller?.agentTarget !== undefined
+        && engine.agentTargetKey === buildBackendTargetKeyV2(caller.agentTarget);
+}
 export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknown>>, stamped: Extract<ReturnType<typeof admitAgentStartV1>, {
     ok: true;
 }>['stamped'], kind: 'spawn_new' | 'execution_run', context: AgentStartContextV1): Record<string, unknown> {

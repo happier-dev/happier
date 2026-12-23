@@ -679,7 +679,7 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, openCrewRunStartV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
+  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, openCrewRunStartV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
@@ -3453,13 +3453,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           directory: start.baseline.directory && !selectsNewSessionProject(input)
             ? { kind: 'path' as const, path: start.baseline.directory } : undefined,
         } : undefined;
+        const { baseline } = start;
         const parentRoster = start.caller.kind === 'session' && start.crew
           ? { sessionId: start.caller.sessionId, crew: start.crew } : undefined;
         const crewStart = parentRoster || crewId || input.crewRowId
           ? await openCrewStartDocumentsV1({ kind: 'session', crewId,
             crewRowId: input.crewRowId, roleId, parent: parentRoster,
             inheritDefaultList: !selectsNewSessionProject(input) }, {
-            roles: start.roles, ...createCrewStartDocumentPortsV1(deps, ctx),
+            roles: start.roles, isSessionEngine: engine => isCallerEngineV1(engine, baseline), ...createCrewStartDocumentPortsV1(deps, ctx),
           }) : undefined;
         if (crewStart && !crewStart.ok) return crewStart;
         const role = crewStart?.startedCrewRow ? crewStart.role : roleId ? start.roles[roleId] : undefined;
