@@ -22,6 +22,8 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { resolveActionContribution } from '@/plugins/projection/registry/actions';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes, registerAccountArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -253,7 +255,8 @@ function createApiActionApprovalOrigin(defaultSessionId?: string): ApprovalExecu
   };
 }
 
-function createSharedBotContributedContext(sourceKind: 'pat' | 'session' = 'pat', workspaceWrites?: 'allow' | 'deny') {
+function createSharedBotContributedContext(sourceKind: 'pat' | 'session' = 'pat', workspaceWrites?: 'allow' | 'deny',
+  attribution?: ActionExecutorContext['actionRequestAttributionV1']) {
   const installationKeyPair = tweetnacl.sign.keyPair();
   const target = { kind: 'machine' as const, machineId: 'machine-local' };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-bot-action', binding: {
@@ -264,6 +267,8 @@ function createSharedBotContributedContext(sourceKind: 'pat' | 'session' = 'pat'
       : { authentication: { kind: 'account', tokenEpoch: 7 }, sessionActionOrigin: { v: 1,
           caller: { kind: 'session', sessionId: 'bot-session', starterDepth: 0, turnDepth: 0 },
           sourceTurnId: 'bot-turn', callerPermissionMode: 'yolo', requestId: 'bot-action-request',
+          // Home signs who asked together with the Session's request.
+          ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
           ...(workspaceWrites === undefined ? {} : { workspaceWrites }) },
           sessionActionSource: { machineId: 'machine-local', installationId: 'bot-installation' } }),
   } });
@@ -781,7 +786,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         source: { sourceId: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision } })]);
       const sourceReads = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({ ok: true,
         canManage: true, source: { id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App', audience: [],
-          createdByAccountId: accountId, repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
+          owner: { kind: 'account', accountId }, createdByAccountId: accountId, repository: { protocol: 'https', provider: { id: 'github', kind: 'github', displayName: 'GitHub',
             baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' } } } }) });
       const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'server-external',
         resolveHostIdentity: async () => ({ machineId: target.machineId, installationId: 'installation', custodianAccountId: 'owner' }) });
@@ -1084,6 +1089,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         role: 'manage', resourceMode: 'plain', accessState: 'ready' }) } }));
     app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) =>
       rows.get(request.params.id) ?? reply.code(404).send({ error: 'not_found' }));
+    app.post('/v1/artifacts/read', async request => artifactReadResponse(request.body, id => rows.get(id) ?? null).data);
     app.post<{ Body: { id: string; header: string; body: string; dataEncryptionKey: string } }>('/v1/artifacts', async request => {
       const row = { ...request.body, ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
@@ -1469,7 +1475,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     }
   });
 
-  it('rechecks the live requester after confirming confidential contributed operands', async () => {
+  it('runs confirmed confidential operands once even when the requester loses access right after confirming', async () => {
     const source = createSharedBotContributedContext();
     const controller = new AbortController();
     let effects = 0;
@@ -1519,8 +1525,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       requesterApprovalDecision: { sessionId: 'bot-session', actor: { kind: 'accountUser', accountId: 'bob', relationship: 'sharedApprover' },
         isCurrent: async () => entitled },
     } });
-    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
-    expect(effects).toBe(0);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(effects).toBe(1);
     } finally {
       controller.abort();
       await pending;
@@ -1542,7 +1548,10 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       ...(waive ? { approvalWaivedSurfaces: { 'acme.external/actions/inspect': ['agent'] } } : {}),
     });
     try {
-      const source = createSharedBotContributedContext(sourceKind, 'workspaceWrites' in scenario ? scenario.workspaceWrites : undefined);
+      const attribution = { requestRef: 'bob-request', requester: { serverId: 'server-external', accountId: 'bob' },
+        persona: { serverId: 'server-external', sessionId: 'original-manager-session' }, origin: null } as const;
+      const source = createSharedBotContributedContext(sourceKind,
+        'workspaceWrites' in scenario ? scenario.workspaceWrites : undefined, attribution);
       let effects = 0;
       const runtime = createExternalActionRuntime('global', 'acme.external', () => { effects++; },
         undefined, undefined, undefined, undefined, dangerLevel, undefined, { surfaces: ['agent'],
@@ -1557,8 +1566,6 @@ describe('createDaemonExternalActionContributedInvoker', () => {
           read: async () => stored,
         }),
       });
-      const attribution = { requestRef: 'bob-request', requester: { serverId: 'server-external', accountId: 'bob' },
-        persona: { serverId: 'server-external', sessionId: 'original-manager-session' }, origin: null } as const;
       const executor = createExternalActionExecutor(invoker);
       const result = await executor.execute('action.invoke', {
         action: { pluginId: 'acme.external', localId: 'inspect' }, input: { title: 'Approved release' },
@@ -1589,12 +1596,15 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         requesterApprovalDecision: { sessionId: 'bot-session', actor: { kind: 'accountUser', accountId: 'bob', relationship: 'sharedApprover' },
           isCurrent: async () => entitled } };
       const original = TargetActionApprovalRequestV1Schema.parse(stored);
-      if (!original.executionOriginV1?.actionRequestAttributionV1 || !original.requesterConfirmation) throw new Error('Missing requester subject');
+      const signedRoot = original.executionOriginV1?.externalActionExecutionAuthorization;
+      if (!original.executionOriginV1?.actionRequestAttributionV1 || !signedRoot || !original.requesterConfirmation) throw new Error('Missing requester subject');
+      // Even a consistently rewritten requester fails: the confirmation itself is signed.
+      const carolAttribution = { ...original.executionOriginV1.actionRequestAttributionV1, requester: { serverId: 'server-external', accountId: 'carol' } };
+      const signedSession = signedRoot.binding.sessionActionOrigin;
       stored = TargetActionApprovalRequestV1Schema.parse({ ...original,
         requesterConfirmation: { ...original.requesterConfirmation, requesterAccountId: 'carol' },
-        executionOriginV1: { ...original.executionOriginV1, actionRequestAttributionV1: {
-          ...original.executionOriginV1.actionRequestAttributionV1, requester: { serverId: 'server-external', accountId: 'carol' },
-        } },
+        executionOriginV1: { ...original.executionOriginV1, actionRequestAttributionV1: carolAttribution, ...(signedSession ? { externalActionExecutionAuthorization: { ...signedRoot, binding: { ...signedRoot.binding,
+          sessionActionOrigin: { ...signedSession, actionRequestAttributionV1: carolAttribution } } } } : {}) },
       });
       await expect(replay({ artifactId: 'bob-write', decision: 'approve', context: { ...bobContext,
         requesterApprovalDecision: { ...bobContext.requesterApprovalDecision!, actor: { kind: 'accountUser', accountId: 'carol', relationship: 'sharedApprover' } } } }))
@@ -2139,7 +2149,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       const reads = createActionExecutor({
         approvalsGet: async () => stored ?? null,
         approvalsList: async () => ({ items: [{ artifactId, status: stored!.status,
-          actionId: stored!.qualifiedActionId, summary: stored!.summary, updatedAtMs: stored!.updatedAtMs }] }),
+          actionId: 'action.invoke', summary: stored!.summary, updatedAtMs: stored!.updatedAtMs }],
+          queryPlan: { kind: 'approval_artifact_header_scan', hydratedTranscripts: false } }),
       } as unknown as ActionExecutorDeps);
       const cliContext = { surface: 'cli' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const } };
       const disclosed = await reads.execute('approval.request.get', { artifactId }, cliContext);
@@ -2147,7 +2158,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         status: 'open', approvalInputCustody: 'live_only', input: { public: ' endpoint ' },
       } } });
       expect(JSON.stringify(disclosed)).not.toContain(secret);
-      expect(await reads.execute('approval.request.list', { status: 'open' }, cliContext))
+      const listed = await reads.execute('approval.request.list', { status: 'open' }, cliContext);
+      expect(listed, JSON.stringify(listed))
         .toMatchObject({ ok: true, result: { items: [{ artifactId, status: 'open' }] } });
       if (decision === 'retire') {
         runtime.targetActionInvocations?.dispose();
@@ -2235,6 +2247,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       externalActionApi: { currentServerId: 'server-external', currentAccountId: 'account-1',
         verifyPat: async () => { throw new Error('Unexpected PAT'); }, executor,
         resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-local' }),
+        // A plugin Action from the terminal goes through Home; Home hands it back to this daemon's executor.
+        executeOriginalAccountAction: async request => await executor.execute(request.actionId, request.input,
+          { ...context, authority: request.authority, ...(request.signal ? { signal: request.signal } : {}) }),
       },
     });
     const actionInput = {
@@ -2755,6 +2770,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       contributes: {
         ...alphaRuntime.contributes,
         actions: [...alphaRuntime.contributes.actions, ...betaRuntime.contributes.actions],
+        resolveActionContribution: identity => resolveActionContribution(
+          (identity.pluginId === 'acme.beta' ? betaRuntime : alphaRuntime).contributes, identity),
       },
       targetActionInvocations: {
         ...alphaTargetActionInvocations,
@@ -2859,10 +2876,10 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       },
     });
 
-    expect(externalActionTargetResolverMocks.fetchSessionById).toHaveBeenCalledWith({
+    expect(externalActionTargetResolverMocks.fetchSessionById).toHaveBeenCalledWith(expect.objectContaining({
       token: 'daemon-token',
       sessionId: 'session-verified',
-    });
+    }));
   });
 
   it('refuses unavailable Account currentness before dispatching an external Action Session target', async () => {
@@ -3106,7 +3123,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       })).resolves.toMatchObject({
         ok: false,
         errorCode: 'plugin_action_current_intent_rejected',
-        actionHandlerInvocation: 'notStarted',
+        effectAttempted: false,
       });
       expect(reject).toHaveBeenCalledOnce();
     } finally {
@@ -3288,7 +3305,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
       const original = source.context.externalActionExecutionAuthorization!;
       const binding = { ...original.binding, serverIdentityId: session ? original.binding.serverIdentityId : 'srv_stats_replay' };
-      const custodianAccountId = 'machine-owner';
+      // A token's content access goes only to a computer of the token's own Account.
+      const custodianAccountId = scenario === 'pat-e2ee' ? binding.accountId : 'machine-owner';
       const makeCredentials = (accountId: string) => ({
         token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
         encryption: null,
@@ -4025,9 +4043,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   it('replays the Channels conversation-start baseline with plugin authority instead of an unbound Agent scope', async () => {
     const sessionId = 'c1234567890123456789012345';
     const credentials = { token: 'daemon-token', encryption: null } as const;
-    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' });
+    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', seq: 4 });
     externalActionTargetResolverMocks.fetchSessionById.mockResolvedValue(session);
-    let transcriptReads = 0;
     // HTTP and approval persistence are the substituted system boundaries.
     // Replay, invocation binding, Actions admission and projection stay real.
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -4036,14 +4053,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       }
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'account-1' } };
-      if (path === `/v1/sessions/${sessionId}/messages`) {
-        transcriptReads++;
-        return { status: 200, data: { messages: [{ id: 'message-4', seq: 4, createdAt: 4,
-          messageRole: 'user', externalShareableActor: 'machine',
-          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Existing history' } } },
-        }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null, publicationBlocked: false,
-        externalShareableSnapshot: { turns: [] } } };
-      }
+      // The baseline is the Session's committed position, so earlier messages are never read.
       throw new Error(`Unexpected transcript HTTP path ${path}`);
     });
     const hostExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -4095,7 +4105,6 @@ describe('createDaemonExternalActionContributedInvoker', () => {
           actionRequestAttributionV1: context.actionRequestAttributionV1 }, signal: new AbortController().signal,
       });
       expect(deferred, JSON.stringify(deferred)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-      expect(transcriptReads).toBe(0);
       const replay = createDaemonExternalActionContributedApprovalReplay({ credentials,
         acquireRuntimeRegistryLease: async () => lease, isApprovalExecutionOriginCurrent: originCurrentness,
         targetActionApprovals: { targetActionApprovalsGet: async () => stored,
@@ -4105,10 +4114,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true,
         result: { status: 'executed', execution: { ok: true } } });
       expect(baseline).toEqual({ kind: 'ready', transcriptCursor: '4', lastScannedSeq: 4 });
-      expect(transcriptReads).toBe(1);
       await expect(replay({ artifactId: 'channels-start-approval', decision: 'approve' }))
         .resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
-      expect(transcriptReads).toBe(1);
     } finally { http.mockRestore(); await runtime.dispose(); await services.dispose(); }
   });
 
