@@ -30,7 +30,7 @@ export const ACCOUNT_LIFECYCLE_ACTION_SPECS: readonly AccountLifecycleActionSpec
     inputHints: { ...common.inputHints, description: 'Remove this Account’s sign-in from this device. Other Homes stay signed in.', },
     safety: 'safe', sideEffectClass: 'write', bindings: { mcpToolName: 'account_sign_out' },
     inputSchema: inputs['account.signOut'], outputSchema: outputs['account.signOut'] },
-  { ...common, id: 'account.credentials.forgetAll', approval: {result: 'required'}, title: 'Forget all credentials on this device',
+  { ...common, id: 'account.credentials.forgetAll', approval: {result: 'required'}, title: 'Sign out everywhere on this device',
     irreversible: true,
     accountAuthorityRetirementStatuses: ['forgotten'],
     description: 'Forget every Home and sign-in-service credential stored on this device.',

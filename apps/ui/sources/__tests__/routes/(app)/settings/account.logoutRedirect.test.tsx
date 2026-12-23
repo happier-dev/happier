@@ -202,7 +202,7 @@ describe('Settings → Account logout redirect', () => {
     });
 
     it.each(['settings-account-logout', 'settings-account-device-action:here'])(
-        'reviews current-device sign-out from %s before revoking the original Home credential', async button => {
+        'reviews current-device sign-out from %s, clears this device, then revokes at the original Home', async button => {
             const current = { id: 'here', kind: 'account', method: 'email_password', label: 'My browser',
                 createdAt: 1_700_000_000_000, lastSeenAt: null, machineId: null, current: true } satisfies AccountSignIn;
             const credentialsAtRevocation: unknown[] = [];
@@ -222,7 +222,8 @@ describe('Settings → Account logout redirect', () => {
 
             await screen.pressByTestIdAsync(button);
             await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
-            expect(credentialsAtRevocation).toEqual([credentials]);
+            // This device signs out first; the Home is told afterwards.
+            expect(credentialsAtRevocation).toEqual([null]);
             expect(await storedCredential('other')).not.toBeNull();
             expect(alertAsync).not.toHaveBeenCalled();
         });

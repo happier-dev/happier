@@ -396,7 +396,7 @@ export const pl = {
     account_signOut: "Wyloguj się z tego Home",
     account_signIns_list: "Zalogowane urządzenia",
     account_signIns_revoke: "Wyloguj",
-    account_credentials_forgetAll: "Zapomnij wszystkie poświadczenia na tym urządzeniu",
+    account_credentials_forgetAll: "Wyloguj się wszędzie na tym urządzeniu",
     account_delete: "Usuń swoje konto w tym Home",
     account_recoveryKey_rotate: "Zastąp klucz odzyskiwania",
     home_identity_connections_list: "Wyświetl połączenia tożsamości Home",

@@ -396,7 +396,7 @@ export const es = {
     account_signOut: "Cerrar sesión en este Home",
     account_signIns_list: "Dispositivos con sesión iniciada",
     account_signIns_revoke: "Cerrar sesión",
-    account_credentials_forgetAll: "Olvidar todas las credenciales de este dispositivo",
+    account_credentials_forgetAll: "Cerrar sesión en todas partes en este dispositivo",
     account_delete: "Eliminar tu cuenta de este Home",
     account_recoveryKey_rotate: "Reemplazar la clave de recuperación",
     home_identity_connections_list: "Listar conexiones de identidad del Home",

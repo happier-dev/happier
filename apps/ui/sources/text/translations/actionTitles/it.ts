@@ -396,7 +396,7 @@ export const it = {
     account_signOut: "Esci da questa Home",
     account_signIns_list: "Dispositivi connessi",
     account_signIns_revoke: "Disconnetti",
-    account_credentials_forgetAll: "Dimentica tutte le credenziali su questo dispositivo",
+    account_credentials_forgetAll: "Disconnettiti ovunque su questo dispositivo",
     account_delete: "Elimina il tuo account su questa Home",
     account_recoveryKey_rotate: "Sostituisci la chiave di recupero",
     home_identity_connections_list: "Elenca le connessioni di identità della Home",

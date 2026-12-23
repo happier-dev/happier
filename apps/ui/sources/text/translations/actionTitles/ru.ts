@@ -396,7 +396,7 @@ export const ru = {
     account_signOut: "Выйти из этого Home",
     account_signIns_list: "Устройства со входом в аккаунт",
     account_signIns_revoke: "Выйти на устройстве",
-    account_credentials_forgetAll: "Забыть все учётные данные на этом устройстве",
+    account_credentials_forgetAll: "Выйти из всех аккаунтов на этом устройстве",
     account_delete: "Удалить свой аккаунт в этом Home",
     account_recoveryKey_rotate: "Заменить ключ восстановления",
     home_identity_connections_list: "Показать подключения идентификации Home",

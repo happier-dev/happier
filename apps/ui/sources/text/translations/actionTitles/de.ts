@@ -396,7 +396,7 @@ export const de = {
     account_signOut: "Von diesem Home abmelden",
     account_signIns_list: "Angemeldete Geräte",
     account_signIns_revoke: "Abmelden",
-    account_credentials_forgetAll: "Alle Zugangsdaten auf diesem Gerät vergessen",
+    account_credentials_forgetAll: "Überall auf diesem Gerät abmelden",
     account_delete: "Eigenes Konto auf diesem Home löschen",
     account_recoveryKey_rotate: "Wiederherstellungsschlüssel ersetzen",
     home_identity_connections_list: "Home-Identitätsverbindungen auflisten",

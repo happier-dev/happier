@@ -396,7 +396,7 @@ export const ja = {
     account_signOut: "この Home からサインアウト",
     account_signIns_list: "サインイン中の端末",
     account_signIns_revoke: "サインアウト",
-    account_credentials_forgetAll: "このデバイスの認証情報をすべて削除",
+    account_credentials_forgetAll: "このデバイスですべてのサインインを解除",
     account_delete: "この Home の自分のアカウントを削除",
     account_recoveryKey_rotate: "復旧キーを置き換える",
     home_identity_connections_list: "Home の認証接続一覧を表示",

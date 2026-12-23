@@ -406,7 +406,7 @@ const en = {
         account_signOut: "Sign out of this Home",
         account_signIns_list: "Signed-in devices",
         account_signIns_revoke: "Sign out",
-        account_credentials_forgetAll: "Forget all credentials on this device",
+        account_credentials_forgetAll: "Sign out everywhere on this device",
         account_delete: "Delete your Account on this Home",
         account_recoveryKey_rotate: "Replace recovery key",
         home_identity_connections_list: "List Home identity connections",
