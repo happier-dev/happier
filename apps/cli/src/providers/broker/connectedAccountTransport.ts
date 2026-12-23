@@ -8,6 +8,7 @@ import { projectRequestAuthQueryParameters } from '@/daemon/connectedServices/re
 import { resolveProviderAddresses } from '@/providers/registry/dnsEvidence';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 
+import { readProviderLimitFailure } from './providerLimitFailure';
 import { createProviderConnectionHttpTransport, type ProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
 
 /** Adapts one admitted Account-purpose binding to the shared pinned HTTP transport. */
@@ -17,7 +18,7 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
   materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization'];
   bindingLease: ConnectedAccountPurposeBindingLease;
   parentSessionId?: string;
-  requestAuth: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure'>;
+  requestAuth: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
   signal: AbortSignal;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   resolveAddresses?: typeof resolveProviderAddresses;
@@ -61,8 +62,15 @@ export async function openConnectedAccountProviderTransport(input: Readonly<{
           createStreamingSanitizer: redaction.createStreamingSanitizer,
           close: redaction.close,
           queryParameters: projectRequestAuthQueryParameters(materialization, material.facts),
-          onResponse: async (status: number, requestSignal: AbortSignal) => {
-            if (status !== 401) return;
+          onResponse: async (response, requestSignal) => {
+            const limit = await readProviderLimitFailure(response);
+            if (limit) {
+              // The pool's owner decides whether the next request uses another member.
+              await input.requestAuth.reportQuotaFailure({ subject, signal: requestSignal,
+                request: { credentialContext: material.credentialContext, normalizedFailure: limit } });
+              return;
+            }
+            if (response.status !== 401) return;
             // Recover through the current lease's owner for the next explicit turn.
             await input.requestAuth.refreshAfterAuthFailure({
               subject,

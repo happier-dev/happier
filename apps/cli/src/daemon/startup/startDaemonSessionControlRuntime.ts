@@ -1692,7 +1692,7 @@ export async function startDaemonSessionControlRuntime(
     flushProviderAccountUsagePersistence: (timeoutMs: number) => Promise<void>;
     connectedServiceRuntimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore;
     connectedAccountProviderRequestAuth: Pick<ReturnType<typeof createConnectedAccountRequestAuthService>,
-      'lookupRequestAuth' | 'refreshAfterAuthFailure'>;
+      'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
     connectedAccountUsage?: import('@/daemon/connectedServices/accountUsage/connectedAccountUsageAuthority').ConnectedAccountUsageAuthority;
     createAgentCatalogObservation: (
       infrastructure: Pick<
@@ -17851,6 +17851,7 @@ export async function startDaemonSessionControlRuntime(
     connectedAccountProviderRequestAuth: {
       lookupRequestAuth: connectedAccountRequestAuthService.lookupRequestAuth,
       refreshAfterAuthFailure: connectedAccountRequestAuthService.refreshAfterAuthFailure,
+      reportQuotaFailure: connectedAccountRequestAuthService.reportQuotaFailure,
     },
     ...(params.resolveManagedPurposeBindingIntentSelection && params.activatePurposeBindings ? {
       connectedAccountUsage: {

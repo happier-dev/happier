@@ -158,7 +158,8 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
         refreshAfterAuthFailure: rotateAtVendorBoundary, reportQuotaFailure: unexpected,
       });
       const lookupRequestAuth = vi.fn(auth.lookupRequestAuth);
-      const requestAuth = { lookupRequestAuth, refreshAfterAuthFailure: auth.refreshAfterAuthFailure };
+      const requestAuth = { lookupRequestAuth, refreshAfterAuthFailure: auth.refreshAfterAuthFailure,
+        reportQuotaFailure: auth.reportQuotaFailure };
       const resolveAddresses = async () => ['1.1.1.1'];
       let failCatalog = scenario === 'cold unavailable catalog';
       const client = createProviderProbeHttpClient({

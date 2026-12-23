@@ -32,7 +32,7 @@ async function fixture(protocol: 'openai-responses' | 'anthropic', address = '12
   if (!listenAddress || typeof listenAddress === 'string') throw new Error('Expected TCP upstream');
   const redaction = createProviderRedactionLease({ values: ['source-secret', 'companion-secret'] });
   const close = vi.fn(redaction.close);
-  const onResponse = vi.fn(async (_status: number, _signal: AbortSignal) => {});
+  const onResponse = vi.fn(async (_response: Readonly<{ status: number }>, _signal: AbortSignal) => {});
   const abort = new AbortController();
   const projection = await createProviderConnectionHttpTransport().open({
     applicationEndpointTemplateId: 'downstream',
@@ -122,7 +122,7 @@ describe('Provider Connection pinned HTTP transport', () => {
     const { access, requests, close, onResponse } = await fixture('openai-responses', '127.0.0.1', status);
     const response = await access.request({ method: 'POST', pathAndQuery: '/v1/responses' });
     expect(response.status).toBe(status);
-    expect(onResponse).toHaveBeenCalledExactlyOnceWith(status, expect.any(AbortSignal));
+    expect(onResponse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status }), expect.any(AbortSignal));
     const body = new TextDecoder().decode(await readProviderBrokerResponseBody(response.body));
     expect(body).toContain('data: ');
     expect(body).not.toContain('source-secret');

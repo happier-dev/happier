@@ -130,7 +130,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
   custody: ManagedProviderExplicitStartCustody;
   readModelProjection?: ReadConnectedAccountBrokerModelProjection;
   purposeBindings?: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
-  requestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure'>;
+  requestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
   resolveAddresses?: Parameters<typeof openConnectedAccountProviderTransport>[0]['resolveAddresses'];
   transport?: Parameters<typeof openConnectedAccountProviderTransport>[0]['transport'];
 }>): (request: ConnectedOpenInput) => Promise<TeamCredentialBrokerOpenedSource

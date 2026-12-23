@@ -15,7 +15,12 @@ type RuntimeCredentialLease = Extract<Awaited<ReturnType<typeof resolveRuntimePr
 export type RequestCredentialLease = Omit<RuntimeCredentialLease, 'credential'> & Readonly<{
   credential?: RuntimeCredentialLease['credential'];
   queryParameters?: Readonly<Record<string, string>>;
-  onResponse?(status: number, signal: AbortSignal): Promise<void>;
+  /** `readBody` keeps what it reads, so the caller still receives the whole response. */
+  onResponse?(response: Readonly<{
+    status: number;
+    headers: PinnedHttpStreamResponse['headers'];
+    readBody(): Promise<string>;
+  }>, signal: AbortSignal): Promise<void>;
 }>;
 
 type OpenInput = Readonly<{
@@ -102,6 +107,14 @@ function requestHeaders(input: OpenInput, request: ManagedServiceRequest, lease:
     Object.assign(headers, input.endpoint.publicHeaders, Object.fromEntries(material), { 'accept-encoding': 'identity' }));
 }
 
+/** Reads a refusal to its end and hands the same chunks to the next reader. */
+async function bufferResponse(response: PinnedHttpStreamResponse): Promise<Readonly<{ response: PinnedHttpStreamResponse; body: string }>> {
+  const chunks: Uint8Array[] = [];
+  for (let chunk = await response.read(); chunk !== null; chunk = await response.read()) chunks.push(chunk);
+  const body = Buffer.concat(chunks).toString('utf8');
+  return { body, response: { ...response, cancel: () => response.cancel(), read: async () => chunks.shift() ?? null } };
+}
+
 function streamResponseBody(response: PinnedHttpStreamResponse, signal: AbortSignal, lease: RequestCredentialLease): ReadableStream<Uint8Array> {
   const sanitizer = lease.createStreamingSanitizer();
   const encoder = new TextEncoder();
@@ -176,7 +189,7 @@ export function createProviderConnectionHttpTransport(
           const headers = requestHeaders(input, requestInput, lease);
           for (const [name, value] of Object.entries(lease.queryParameters ?? {})) target.searchParams.set(name, value);
           signal.throwIfAborted();
-          const response = await openHttp({
+          let response = await openHttp({
             url: target.href, validatedAddresses: input.endpoint.resolvedAddresses, headers,
             method: requestInput.method, body: requestInput.body, signal,
           });
@@ -187,8 +200,22 @@ export function createProviderConnectionHttpTransport(
             lease.close();
             return upstreamUnavailable();
           }
-          // The lease owner classifies the status for future requests. Preserve this response if recovery fails.
-          await lease.onResponse?.(response.status, signal).catch(() => undefined);
+          // The lease owner classifies the refusal for future requests. Preserve this response if recovery fails.
+          let bodyFailure: unknown;
+          await lease.onResponse?.({ status: response.status, headers: response.headers, readBody: async () => {
+            try {
+              const buffered = await bufferResponse(response);
+              response = buffered.response;
+              return buffered.body;
+            } catch (error) {
+              bodyFailure = error;
+              throw error;
+            }
+          } }, signal).catch(() => undefined);
+          if (bodyFailure !== undefined) {
+            response.cancel();
+            throw bodyFailure;
+          }
           const filtered = Object.fromEntries(Object.entries(response.headers).flatMap(([name, value]) => (
             value !== undefined && mayForwardHeader(name) && !lease.containsSensitiveValue(value) ? [[name, value]] : []
           )));

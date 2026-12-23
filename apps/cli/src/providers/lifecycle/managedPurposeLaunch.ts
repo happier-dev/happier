@@ -44,7 +44,7 @@ export type ManagedPurposeLaunchContext = Readonly<{
   signal?: AbortSignal;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
   purposeBindings?: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
-  connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure'>;
+  connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
   restartCredentialAdmission?: Readonly<{
     operationId: string;
     binding: QualifiedConnectedAccountPurposeBindingV1;
@@ -217,8 +217,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const withSource = async <T>(scope: ManagedPurposeScope,
     prepare: (source: Source, endpointUrl: string, resources: ProviderLaunchResourceScope) => T | Promise<T>,
   ): Promise<T | ManagedPurposeRefusal> => {
-    const exactTarget = { kind: 'account' as const, account: selection.resolved.account };
-    const purpose = candidate.binding.purpose;
+    // A pool stays the binding's target, so each request asks for its current member.
+    const { binding } = selection;
+    const { purpose } = binding;
     const resources = createProviderLaunchResourceScope();
     try {
       const managedRuntime = provider.definition.managedRuntime;
@@ -230,8 +231,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         const runtime = resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: provider.identity,
           definition: { ...provider.definition, managedRuntime }, connectedAccountDeclarations: provider.connectedAccountDeclarations });
         const purposeBindings = await resolveManagedProviderPurposeBindingSnapshot({ implementationIdentity: provider.identity,
-          connectedAccounts: [group.source.family], purposeBindingIntents: { v: 1, bindings: [{ purpose, target: exactTarget }] },
-          resolveBindingIntent: async () => ({ purpose, target: exactTarget }), signal });
+          connectedAccounts: [group.source.family], purposeBindingIntents: { v: 1, bindings: [binding] },
+          resolveBindingIntent: async () => binding, signal });
         const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
           contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
           operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings,
@@ -254,7 +255,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
           subject: { kind: 'operation', operationId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId,
             consumer: provider.identity, ...(scope.kind === 'session' ? { sessionId: scope.sessionId } : {}),
             isCurrent: () => !signal.aborted },
-          purposes: [purpose], bindings: [{ purpose, target: exactTarget }],
+          purposes: [purpose], bindings: [binding],
         });
         resources.register(() => lease.dispose());
         const opened = await openConnectedAccountProviderTransport({
