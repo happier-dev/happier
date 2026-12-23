@@ -515,6 +515,7 @@ describe("authenticated billing sessions", () => {
         const now = Date.now();
         const dayMs = 86_400_000;
         let currency = "usd";
+        let discounted = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
@@ -522,7 +523,8 @@ describe("authenticated billing sessions", () => {
                     items: [{
                         id: "sub-live-entry", status: "active", product_id: entryProductId, recurring_interval: "month",
                         product: { metadata: { happier_kind: "entry" } }, metadata: { reference_id: accountId },
-                        amount: 299, currency, recurring_interval_count: 1, discount_id: null,
+                        amount: discounted ? 99 : 299, currency, recurring_interval_count: 1,
+                        discount_id: discounted ? "3df01fe8-9346-41a7-a800-5e77860b7f7f" : null,
                         current_period_start: new Date(now - 15 * dayMs).toISOString(),
                         current_period_end: new Date(now + 15 * dayMs).toISOString(),
                     }],
@@ -537,6 +539,9 @@ describe("authenticated billing sessions", () => {
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toEqual({ estimate: { amountMinor: 200, currency: "usd" } });
             expect(result.headers["cache-control"]).toBe("no-store");
+            // A waiting referral credit lowers Polar's amount, and Polar credits the unused time from that amount.
+            discounted = true;
+            expect((await app.inject(preview)).json()).toEqual({ estimate: { amountMinor: 300, currency: "usd" } });
             currency = "eur";
             expect((await app.inject(preview)).json()).toEqual({ estimate: null });
             expect((await app.inject({ ...preview, headers: {} })).statusCode).toBe(401);

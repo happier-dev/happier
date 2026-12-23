@@ -92,10 +92,12 @@ export async function estimatePolarAccountPlanSwitch(
         };
     }
     const currency = subscription.currency?.toLowerCase();
+    // Polar credits unused time from its own amount, after a discount. The discount may also lower the new plan's
+    // first bill, so the estimate is never below what is charged.
     const currentAmount = subscription.amount;
     const changesInterval = current.interval !== target.interval;
     if (subscription.status !== 'active' || subscription.recurring_interval_count !== 1
-        || subscription.discount_id !== null || !subscription.product_id
+        || !subscription.product_id
         || !currency || !/^[a-z]{3}$/.test(currency) || currency !== targetCurrency
         || currentAmount == null || !Number.isSafeInteger(currentAmount) || currentAmount < 0
         || !(start <= at && at < end)) return { estimate: null };
