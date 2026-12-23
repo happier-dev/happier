@@ -1286,7 +1286,12 @@ async function settleRuntimeCredentialRefresh(input: Readonly<{
   | Readonly<{
       status: 'credential_refreshed';
       result: ConnectedServiceCredentialRefreshResult;
-      restartRequested: boolean;
+      restartRequested: false;
+    }>
+  | Readonly<{
+      status: 'credential_refresh_restart_pending';
+      result: ConnectedServiceCredentialRefreshResult;
+      completeRestart: () => Promise<void>;
     }>
   | RuntimeAuthRecoveryActionRequired
   | RuntimeAuthCredentialRefreshProviderOutcomeWaiting
@@ -1315,31 +1320,36 @@ async function settleRuntimeCredentialRefresh(input: Readonly<{
     return null;
   }
   if (result.status === 'refreshed') {
-    input.switchAttemptTracker?.recordCredentialRefreshSuccess?.(attempt);
-    await input.onRuntimeAuthRecoverySuccess?.({
-      sessionId: input.sessionId,
-      serviceId: input.selection.serviceId,
-      groupId: input.classification.groupId,
-      profileId,
-      status: 'credential_refreshed',
-      generation: null,
-    });
-    const restart = input.retiredRunner || hasExitedChildProcess(input.tracked)
-      ? requestRuntimeAuthRestart({
-          sessionId: input.sessionId,
-          tracked: input.tracked,
-          source: 'credential_refresh',
-          restartSession: input.restartSession,
-          onRestartFailure: input.onRestartFailure,
-        })
-      : null;
-    if (restart) {
-      return {
+    const recordSuccess = async () => {
+      input.switchAttemptTracker?.recordCredentialRefreshSuccess?.(attempt);
+      await input.onRuntimeAuthRecoverySuccess?.({
+        sessionId: input.sessionId,
+        serviceId: input.selection.serviceId,
+        groupId: input.classification.groupId,
+        profileId,
         status: 'credential_refreshed',
+        generation: null,
+      });
+    };
+    if (input.restartSession && (input.retiredRunner || hasExitedChildProcess(input.tracked))) {
+      return {
+        status: 'credential_refresh_restart_pending',
         result,
-        restartRequested: true,
+        completeRestart: async () => {
+          const completion = await requestRuntimeAuthRestart({
+            sessionId: input.sessionId,
+            tracked: input.tracked,
+            source: 'credential_refresh',
+            restartSession: input.restartSession,
+            onRestartFailure: input.onRestartFailure,
+          });
+          if (!completion) throw new Error('connected_service_restart_unavailable');
+          if (!completion.ok) throw completion.error;
+          await recordSuccess();
+        },
       };
     }
+    await recordSuccess();
     await maybeContinueAfterRuntimeAuthTargetAdoption({
       tracked: input.tracked,
       sessionId: input.sessionId,
@@ -1815,6 +1825,11 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       });
     },
   });
+  if (result.status === 'credential_refresh_restart_pending') {
+    // Replacement spawn and credential distribution use the session queue themselves.
+    await result.completeRestart();
+    return { status: 'credential_refreshed', result: result.result, restartRequested: true };
+  }
   if (
     groupRefreshReconnectAction
     && result.status === 'switch_attempted'

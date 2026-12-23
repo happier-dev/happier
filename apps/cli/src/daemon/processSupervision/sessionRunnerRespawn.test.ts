@@ -34,7 +34,7 @@ describe('createSessionRunnerRespawnManager', () => {
       startedBy: 'daemon',
       pid: 111,
       happySessionId: 'sess-1',
-      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'vendor-sess-1' } as any,
+      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'vendor-sess-1', spawnNonce: 'previous-launch' } as any,
     };
 
     manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
@@ -48,6 +48,7 @@ describe('createSessionRunnerRespawnManager', () => {
         approvedNewDirectoryCreation: true,
       }),
     );
+    expect(spawnSession.mock.calls[0]?.[0]).not.toHaveProperty('spawnNonce');
   });
 
   it('uses tracked vendorResumeId when spawnOptions has no resume', async () => {
@@ -706,7 +707,7 @@ describe('createSessionRunnerRespawnManager', () => {
     expect(spawnSession).toHaveBeenCalledTimes(1);
   });
 
-  it('respawns on a forced connected-service restart even when stop was requested', async () => {
+  it('keeps an explicit Stop authoritative for a forced connected-service restart', async () => {
     vi.useFakeTimers();
     const spawnSession = vi.fn(async (_opts: unknown) => ({ type: 'success' as const, pid: 123 }));
 
@@ -723,9 +724,6 @@ describe('createSessionRunnerRespawnManager', () => {
       logWarn: () => {},
     });
 
-    // A stale stop flag (e.g. from an earlier manual stop that the resume path never cleared) must
-    // NOT veto a connected-service-initiated forced restart — otherwise the forced kill leaves the
-    // session dead (the exit-143 "crash" RCA).
     manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
 
     const tracked: TrackedSession = {
@@ -741,8 +739,53 @@ describe('createSessionRunnerRespawnManager', () => {
       { forceRestart: true },
     );
     await vi.advanceTimersByTimeAsync(50);
-    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(spawnSession).not.toHaveBeenCalled();
   });
+
+  it.each(['stop_requested', 'already_running'] as const)(
+    'suppresses a respawn when %s arrives while preparing its launch options',
+    async (reason) => {
+      vi.useFakeTimers();
+      let releasePreparation!: () => void;
+      const preparation = new Promise<void>((resolve) => { releasePreparation = resolve; });
+      const resolveRespawnOptions = vi.fn<SessionRunnerRespawnOptionsResolver>(async ({ defaultOptions }) => {
+        await preparation;
+        return defaultOptions;
+      });
+      let replacementRunning = false;
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const, pid: 123 }));
+      const onRespawnTerminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({
+        enabled: false,
+        maxRestarts: 1,
+        baseDelayMs: 50,
+        maxDelayMs: 50,
+        jitterMs: 0,
+        isSessionAlreadyRunning: () => replacementRunning,
+        spawnSession,
+        resolveRespawnOptions,
+        onRespawnTerminal,
+        random: () => 0,
+        logDebug: () => {},
+        logWarn: () => {},
+      });
+      manager.handleUnexpectedExit({
+        startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
+        spawnOptions: { directory: '/tmp', spawnNonce: 'accepted-first-launch' },
+      }, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolveRespawnOptions).toHaveBeenCalledOnce();
+      if (reason === 'stop_requested') {
+        manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
+      } else {
+        replacementRunning = true;
+      }
+      releasePreparation();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(onRespawnTerminal).toHaveBeenCalledWith({ sessionId: 'sess-1', previousPid: 111, reason });
+    },
+  );
 
   it('resets restart state when a replacement session is already running before the timer fires', async () => {
     vi.useFakeTimers();

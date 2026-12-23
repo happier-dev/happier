@@ -3204,7 +3204,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     expect(restartSession).not.toHaveBeenCalled();
   });
 
-  it('requests one relaunch after credential refresh when the failing runner already exited', async () => {
+  it.each([false, true])('reports refresh recovery only after the exited runner relaunches (launch fails: %s)', async (launchFails) => {
     const refreshConnectedServiceCredentialForRuntimeAuthFailure = vi.fn(async () => ({
       status: 'refreshed' as const,
       credential: buildConnectedServiceCredentialRecord({
@@ -3233,7 +3233,12 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         refreshWindowMs: 60_000,
       },
     }));
-    const restartSession = vi.fn(async () => {});
+    const restartFailure = new Error('Replacement failed to start');
+    const restartSession = vi.fn(async () => {
+      if (launchFails) throw restartFailure;
+    });
+    const switchAttemptTracker = new ConnectedServiceRuntimeAuthSwitchAttemptTracker({ nowMs: () => 1_000, windowMs: 60_000 });
+    const onRuntimeAuthRecoverySuccess = vi.fn();
     const continueAfterRuntimeAuthSwitch = vi.fn(async () => {});
     const exitedChildProcess = {
       exitCode: 1,
@@ -3260,7 +3265,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       },
     };
 
-    await expect(handleConnectedServiceRuntimeAuthFailureForSession({
+    const result = handleConnectedServiceRuntimeAuthFailureForSession({
       getChildren: () => [tracked],
       switchCoordinator: { switchAfterClassifiedFailure: vi.fn() },
       credentialRefreshService: {
@@ -3268,6 +3273,8 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       },
       continueAfterRuntimeAuthSwitch,
       restartSession,
+      switchAttemptTracker,
+      onRuntimeAuthRecoverySuccess,
       sessionId: 'sess_1',
       switchesThisTurn: 0,
       classification: {
@@ -3281,10 +3288,17 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         rateLimits: null,
         source: 'structured_provider_error',
       },
-    })).resolves.toMatchObject({
-      status: 'credential_refreshed',
-      restartRequested: true,
     });
+    if (launchFails) {
+      await expect(result).rejects.toBe(restartFailure);
+      expect(onRuntimeAuthRecoverySuccess).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ status: 'credential_refreshed', restartRequested: true });
+      expect(onRuntimeAuthRecoverySuccess).toHaveBeenCalledOnce();
+    }
+    expect(switchAttemptTracker.hasFreshSuccessfulCredentialRefreshAttempt({
+      sessionId: 'sess_1', serviceId: 'openai-codex', profileId: 'primary', reason: 'auth_expired',
+    })).toBe(!launchFails);
 
     expect(restartSession).toHaveBeenCalledWith(tracked);
     expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
