@@ -2263,6 +2263,9 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          # The test launcher prepares its own sources and generated clients, so
+          # building every workspace package here only delays the tests.
+          HAPPIER_INSTALL_SCOPE: none
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
@@ -2281,7 +2284,7 @@ jobs:
 
       - name: Run public page integration tests
         if: ${{ !cancelled() && matrix.part == 1 }}
-        run: pnpm --dir apps/server exec vitest run --isolate -c vitest.ui.integration.config.ts
+        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.ui.integration.config.ts
 
   home-iroh-real:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}
