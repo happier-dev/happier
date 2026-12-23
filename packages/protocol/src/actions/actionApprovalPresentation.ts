@@ -1404,7 +1404,7 @@ export function describeApprovalActionFields(input: Readonly<{
       ? readApprovalPresentationPreview(input)?.actionArgs : input.actionArgs) : null;
   if (review?.projectInput && !storedReview?.success && !spec.inputSchema.safeParse(input.actionArgs).success) {
     // History settled before this review was retained kept no operands to show.
-    if (settled && input.actionArgs == null) return { rows: [] };
+    if (settled && input.actionArgs == null) return { rows: [], unrepresentable: null };
     const reason = 'missing_required_context' as const;
     return { rows: [{ kind: 'unrepresentable', path: '', title: spec.title, reason }],
       unrepresentable: { path: '', reason } };
