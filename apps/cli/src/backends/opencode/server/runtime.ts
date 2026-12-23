@@ -2025,14 +2025,14 @@ export function createOpenCodeServerRuntime(params: {
       observedEventSequence = completedSettlementEventSequence;
 
       let c: OpenCodeServerRuntimeClient | undefined;
-      let history: readonly unknown[] = [];
+      let inventory: readonly unknown[] | null = null;
       try {
         c = await ensureClient();
         if (!isStillSettling()) return;
         const rawMessages = c.sessionMessagesListRaw
           ? await c.sessionMessagesListRaw({ sessionId: ownedSessionId })
           : await c.sessionMessagesList({ sessionId: ownedSessionId });
-        if (Array.isArray(rawMessages)) history = rawMessages;
+        if (Array.isArray(rawMessages)) inventory = rawMessages;
       } catch (error) {
         logger.debug('[OpenCodeServer] failed to read current-turn settlement history (non-fatal)', {
           sessionId: ownedSessionId,
@@ -2040,7 +2040,11 @@ export function createOpenCodeServerRuntime(params: {
         });
       }
       if (!isStillSettling()) return;
-      const apiGeneration = await readSettlementApiGenerationBestEffort(c, ownedSessionId);
+      const executionFailed = settlementSignal.kind === 'failed-execution';
+      // A missed read cannot disprove the failure wake. Let the existing control loop try again.
+      if (executionFailed && inventory === null) return;
+      const settlementGeneration = executionFailed ? 'v2' : await readSettlementApiGenerationBestEffort(c, ownedSessionId);
+      const history = inventory ?? [];
       if (!isStillSettling()) return;
       if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
       refreshCurrentTurnForegroundToolStateFromHistory(history);
@@ -2050,7 +2054,6 @@ export function createOpenCodeServerRuntime(params: {
       }
       if (pendingTaskChildSessionDiscoveryCallKeys.size > 0) return;
 
-      const settlementGeneration = settlementSignal.kind === 'failed-execution' ? 'v2' : apiGeneration;
       const hasTerminalAssistantEvidence = () => isTerminalAssistantEvidence(turnTerminalAssistantEvidence, settlementGeneration);
       const needsTerminalEvidence = (
         !hasTerminalAssistantEvidence()
@@ -2062,13 +2065,13 @@ export function createOpenCodeServerRuntime(params: {
             history,
             providerSessionId: ownedSessionId,
             apiGeneration: settlementGeneration,
-            executionFailed: settlementSignal.kind === 'failed-execution',
+            executionFailed,
             needsTerminalEvidence,
             isStillSettling,
           })
         : false;
       if (!isStillSettling()) return;
-      if (settlementSignal.kind === 'failed-execution' && !hasConfirmedExecution) {
+      if (executionFailed && !hasConfirmedExecution) {
         // A session-scoped failure is a hint until its durable execution is identified.
         idleSignal = null;
         return;

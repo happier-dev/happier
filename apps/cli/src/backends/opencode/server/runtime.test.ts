@@ -7292,7 +7292,9 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each([false, true])('surfaces V2 output-limit failure across the provider execution (steered: %s)', async (steered) => {
+  it.each(['ordinary', 'steered', 'transient history failure'] as const)('surfaces V2 output-limit failure across the provider execution (%s)', async (scenario) => {
+    const steered = scenario === 'steered';
+    const retriesHistory = scenario === 'transient history failure';
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
@@ -7347,6 +7349,8 @@ describe('createOpenCodeServerRuntime', () => {
         env: {
           ...process.env,
           HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25',
+          HAPPIER_OPENCODE_SERVER_ACTIVE_CONTROL_POLL_INTERVAL_MS: '25',
           HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
           HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
         },
@@ -7380,6 +7384,9 @@ describe('createOpenCodeServerRuntime', () => {
       }
       executionFinished = true;
 
+      const readsBeforeFailure = client.sessionMessagesList.mock.calls.length;
+      if (retriesHistory) client.sessionMessagesList.mockRejectedValueOnce(new Error('Settlement history temporarily unavailable'));
+
       const normalizedFailed = normalizeOpenCodeV2Event('session.execution.failed', {
         sessionID: 'ses_1',
         error: { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' },
@@ -7388,6 +7395,11 @@ describe('createOpenCodeServerRuntime', () => {
         directory: '/tmp',
         payload: { type: normalizedFailed.type, properties: normalizedFailed.properties },
       });
+      if (retriesHistory) {
+        await advanceTimersAndFlush(5);
+        expect(outcome.status).toBe('pending');
+        expect(client.sessionMessagesList.mock.calls.length - readsBeforeFailure).toBe(1);
+      }
       await advanceTimersAndFlush(25);
 
       expect(outcome.status).toBe('rejected');
@@ -7397,6 +7409,8 @@ describe('createOpenCodeServerRuntime', () => {
         expect.objectContaining({ code: 'opencode_idle_without_terminal_assistant' }),
       ]));
       expect(started.session.sessionTurnLifecycle.failTurn).toHaveBeenCalledTimes(1);
+      expect(client.sessionMessagesList.mock.calls.length - readsBeforeFailure).toBe(retriesHistory ? 2 : 1);
+      expect(client.sessionStatusList).not.toHaveBeenCalled();
     } finally {
       await runtime?.cancel().catch(() => {});
       await promptPromise?.catch(() => undefined);
