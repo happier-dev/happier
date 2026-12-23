@@ -111,6 +111,18 @@ describe('classifyAgentCliInstall', () => {
     });
   });
 
+  it.skipIf(process.platform === 'win32')('only offers a vendor updater for a real executable in the declared home location', async () => {
+    const vendorDir = join(home, '.local', 'share', 'claude');
+    const unrelated = join(home, 'unrelated-cli');
+    const command = join(vendorDir, 'claude');
+    const params = { runtimeSpec: runtimeSpec(), command, source: 'system' as const, platform, env: { HOME: home } };
+    await mkdir(vendorDir, { recursive: true });
+    await writeFile(unrelated, '#!/bin/sh\n', { mode: 0o755 });
+    expect(classifyAgentCliInstall(params)).toMatchObject({ installSource: 'other', updateSupported: false });
+    await symlink(unrelated, command);
+    expect(classifyAgentCliInstall(params)).toMatchObject({ installSource: 'other', updateSupported: false });
+  });
+
   it.skipIf(process.platform === 'win32')('attributes a Homebrew cask and the managed package name of a managed-package agent', async () => {
     const caskBin = join(home, 'Caskroom', 'claude-code', '2.1.0');
     await mkdir(caskBin, { recursive: true });

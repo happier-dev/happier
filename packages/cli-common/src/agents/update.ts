@@ -51,8 +51,8 @@ const OTHER: AgentCliUpdateFacts = {
 };
 
 function toComparablePath(path: string, platform: AgentCliInstallPlatform): string {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const normalized = platform === 'win32' ? path.replace(/\\/g, '/').toLowerCase() : path;
+  return normalized.replace(/\/+$/, '');
 }
 
 function isSameOrWithin(candidate: string, root: string): boolean {
@@ -72,11 +72,11 @@ function resolveUserHomeDir(env: NodeJS.ProcessEnv, platform: AgentCliInstallPla
   return fromEnv.trim() || homedir();
 }
 
-function realPathOrOriginal(path: string): string {
+function resolveRealPath(path: string): string | null {
   try {
     return realpathSync(path);
   } catch {
-    return path;
+    return null;
   }
 }
 
@@ -147,16 +147,18 @@ export function classifyAgentCliInstall(params: Readonly<{
   if (params.source === 'override') return OTHER;
 
   const env = params.env ?? process.env;
-  const realPath = realPathOrOriginal(params.command);
+  const resolvedPath = resolveRealPath(params.command);
+  const realPath = resolvedPath ?? params.command;
   const paths = [params.command, realPath].map((path) => toComparablePath(path, platform));
 
   const nativeUpdate = runtimeSpec.nativeUpdate ?? null;
-  if (nativeUpdate) {
+  if (nativeUpdate && resolvedPath) {
     const home = resolveUserHomeDir(env, platform);
-    // Both sides of the ownership check must use the same home spelling when a link is resolved.
-    const homes = new Set([home, realPathOrOriginal(home)].map(path => toComparablePath(path, platform)));
-    const roots = [...homes].flatMap(root => nativeUpdate.installPaths.map(relative => toComparablePath(`${root}/${relative}`, platform)));
-    if (paths.some((path) => roots.some((root) => isSameOrWithin(path, root)))) {
+    const resolvedHome = resolveRealPath(home) ?? home;
+    const executable = toComparablePath(resolvedPath, platform);
+    if (nativeUpdate.installPaths.some(relative =>
+      isSameOrWithin(executable, toComparablePath(join(resolvedHome, relative), platform)),
+    )) {
       const args = 'args' in nativeUpdate ? nativeUpdate.args : null;
       const hasRecipe = runtimeSpec.managedInstall === null && runtimeSpec.manualInstallKind === 'vendor_recipe'
         && Boolean(runtimeSpec.manualInstallRecipes?.[platform]?.length);
