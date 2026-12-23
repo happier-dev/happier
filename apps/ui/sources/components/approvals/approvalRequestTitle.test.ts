@@ -73,6 +73,18 @@ describe('resolveApprovalRequestTitle', () => {
         expect(result.title.endsWith(`\u00b7 ${name}`)).toBe(true);
         expect(result.actionTitle).toBeNull();
     });
+    it.each([
+        ['plugins.uninstall', { machineId: 'm', pluginId: 'acme.tools' }, 'acme.tools'],
+        ['plugins.disable', { machineId: 'm', pluginId: 'acme.tools' }, 'acme.tools'],
+        ['plugins.pack', { machineId: 'm', projectRoot: '/workspace/reviewed-plugin/' }, 'reviewed-plugin'],
+    ] as const)('names the plugin a generated %s request acts on', (actionId, actionArgs, name) => {
+        const spec = getActionSpec(actionId);
+        for (const storedTitle of [actionId, buildApprovalPreviewSummary(spec, actionArgs)]) {
+            const result = resolveApprovalRequestTitle({ actionId, actionArgs, storedTitle });
+            expect(result.title.endsWith(`\u00b7 ${name}`)).toBe(true);
+            expect(result.actionTitle).toBeNull();
+        }
+    });
     it('keeps a plugin install request\'s own authored sentence', () => {
         const result = resolveApprovalRequestTitle({ actionId: 'plugins.install', storedTitle: 'Install reviewed plugin',
             actionArgs: { machineId: 'm', kind: 'path', path: '/workspace/reviewed-plugin' } });

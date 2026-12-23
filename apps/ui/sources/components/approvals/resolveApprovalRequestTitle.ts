@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isPluginDevLoopActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetLayoutFragmentApprovalNameV1 } from '@happier-dev/protocol/widgets';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -15,7 +15,7 @@ import {
   readApprovalPreviewSummary,
   type ActionApprovalPresentationInput,
 } from './actionApprovalPresentation';
-import { readPluginInstallSourceName } from './pluginInstallApprovalFacts';
+import { readPluginActionSubjectName, readPluginInstallSourceName } from './pluginInstallApprovalFacts';
 import {
   describeDeploymentBackupConfigureDecision,
   describeDeploymentReviewDecision,
@@ -89,9 +89,12 @@ export function resolveApprovalRequestTitle(
   } catch { /* Authored/plugin requests retain their copy. */ }
   const generated = isRawId || isSpecCopy || firstLine === '';
   // A generated install title names what it installs: the reviewed plugin, else its own source until a review lands.
+  // Every other plugin Action names the plugin it acts on, so "Uninstall plugin" says which one.
   const subjectName = actionId === 'plugins.install'
     ? readPluginInstallApprovalPendingReview(input.preview)?.review.displayName.trim()
       || (generated ? readPluginInstallSourceName(input.actionArgs) : null)
+    : isPluginDevLoopActionIdV1(actionId)
+      ? generated ? readPluginActionSubjectName(input.actionArgs) : null
     : WidgetLayoutFragmentActionIdV1Schema.safeParse(actionId).success
       ? readWidgetLayoutFragmentApprovalNameV1(input.actionArgs, input.preview)
       : generated && !subject ? readPluginEventTriggerApprovalSummary(input, input.triggerEnvironmentName) : null;

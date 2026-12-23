@@ -1,5 +1,5 @@
 import { PluginChangePendingReviewResultSchema, type PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
-import { PluginInstallActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
+import { PluginInstallActionInputSchema, readPluginDevLoopApprovalSubject } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { describePluginContentOmissions, projectPendingInstallationReview } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import { t } from '@/text';
@@ -32,6 +32,12 @@ export function readPluginInstallSourceName(actionArgs: unknown): string | null 
     return source.kind === 'git' ? source.locator : source.kind === 'gitCatalog' ? source.itemId : source.pluginId;
   }
   return parsed.data.kind === 'npm' ? parsed.data.path : resolveWorkspacePathBasenameV1(parsed.data.path);
+}
+
+/** The plugin any other plugin Action acts on: the installed plugin's id, or the name of the folder it is developed in. */
+export function readPluginActionSubjectName(actionArgs: unknown): string | null {
+  const subject = readPluginDevLoopApprovalSubject(actionArgs);
+  return subject && /^(?:[\\/~]|[A-Za-z]:[\\/])/.test(subject) ? resolveWorkspacePathBasenameV1(subject) : subject;
 }
 
 /**
