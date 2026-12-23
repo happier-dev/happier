@@ -293,6 +293,12 @@ export async function executeSessionSpawnNewAction(
     const serverId = input.executionTarget.serverId;
     context.signal?.throwIfAborted();
     const observed = await execute('action.operations.get', { ...address, serverId, waitForTerminal: true }, context);
+    // A read that breaks off is no answer about a start the Machine already received: keep its receipt.
+    // A typed refusal of the read is an answer and passes through.
+    if (!observed.ok && (observed.errorCode === 'action_failed' || isActionOutcomeUnknownErrorCodeV1(observed.errorCode)
+        || observed.failureCause?.errorClass === 'HttpStatusError')) {
+        return { ok: true, result: spawn };
+    }
     if (!observed.ok) return observed;
     requireActionSuccess(observed);
     const parsed = ActionOperationGetV1ResponseSchema.safeParse(observed.result);

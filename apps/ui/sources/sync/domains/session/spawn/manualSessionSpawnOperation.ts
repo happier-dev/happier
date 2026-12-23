@@ -70,7 +70,7 @@ const UNREADABLE_START_OUTCOME = { type: 'pending', retryWithSameCreationKey: tr
 
 /**
  * Read the same local preparation result or join its admitted native operation. A read that breaks off says
- * nothing about the accepted start: read once more, then report the outcome as unknown, never as a failed start.
+ * nothing about the accepted start: report the outcome as unknown, never as a failed start.
  */
 export async function awaitManualSessionSpawnOperation(
     scope: ServerAccountScope,
@@ -104,6 +104,5 @@ export async function awaitManualSessionSpawnOperation(
         return await readManualSessionSpawnOperationDetails(scope, operation, () => !signal.aborted, { waitForTerminal: true, signal });
     };
     // Retiring this observation does not reject the daemon-owned operation.
-    return await readOutcome().catch(() => signal.aborted ? null : readOutcome())
-        .catch(() => signal.aborted ? null : UNREADABLE_START_OUTCOME);
+    return await readOutcome().catch(() => signal.aborted ? null : UNREADABLE_START_OUTCOME);
 }

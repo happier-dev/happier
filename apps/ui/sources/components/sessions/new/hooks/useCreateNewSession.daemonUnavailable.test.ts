@@ -2960,7 +2960,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       return { kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } };
     };
     context.storageState.applySessions([createSessionFixture({ id: result.sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
-    context.sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+    // The Machine's receipt names its operation, so the start Action makes the first read itself.
+    context.sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+      operation: { ...result.executionTarget, operationId: operation.operationId } });
     const router = { push: vi.fn(), replace: vi.fn() };
     const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
       draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,

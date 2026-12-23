@@ -278,6 +278,19 @@ describe('executeSessionSpawnNewAction tracking', () => {
         } finally { actionOperationStore.reset(); }
     });
 
+    it.each([
+        { read: 'lost connection', failure: { ok: false as const, errorCode: 'action_failed', error: 'Failed to fetch' } },
+        { read: 'gateway error', failure: { ok: false as const, errorCode: 'project_transport_unavailable', error: 'project_transport_unavailable',
+            failureCause: { phase: 'dispatch.delivery', errorClass: 'HttpStatusError' as const, errorCode: 'project_transport_unavailable', httpStatus: 502 } } },
+    ])('keeps an accepted start pending when its outcome read ends in a $read', async ({ failure }) => {
+        const receipt = { type: 'pending' as const, outcome: 'accepted' as const, retryWithSameCreationKey: true as const,
+            operation: { ...input.executionTarget, operationId: 'unanswered-operation' } };
+        frontDoorExecute.mockResolvedValueOnce({ ok: true, result: receipt }).mockResolvedValueOnce(failure);
+        await expect(executeSessionSpawnNewAction(input, { surface: 'ui', expectedAccountId: 'account-1' }))
+            .resolves.toEqual({ ok: true, result: receipt });
+        expect(frontDoorExecute.mock.calls.map(([actionId]) => actionId)).toEqual(['session.spawn_new', 'action.operations.get']);
+    });
+
     it('retains an exact-operation authorization refusal without falling back to Session creation', async () => {
         const address = { ...input.executionTarget, operationId: 'held-inaccessible-operation' };
         const denied = { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
