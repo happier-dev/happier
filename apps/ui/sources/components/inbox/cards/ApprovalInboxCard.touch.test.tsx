@@ -5,6 +5,7 @@ import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testk
 import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { storage } from '@/sync/domains/state/storageStore';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installApprovalCommonModuleMocks } from '../../approvals/approvalsTestHelpers';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -14,6 +15,9 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual('@/text') });
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+
+// The card asks for its Session's row through Sync, as in the App.
+await loadSyncSingletonForTests();
 
 // The primary pointer is read once per load, so a finger is a file of its own (a browser boundary).
 const initialState = storage.getState();
