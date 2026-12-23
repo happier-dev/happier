@@ -140,8 +140,8 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
         action: 'setEnabled';
-        enabled: boolean;
         connectionId: string;
+        enabled: boolean;
         machineId?: string | undefined;
     };
     readonly "providers.connections.secrets.bind": {
