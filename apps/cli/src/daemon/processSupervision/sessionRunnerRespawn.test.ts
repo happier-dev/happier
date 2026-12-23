@@ -34,7 +34,13 @@ describe('createSessionRunnerRespawnManager', () => {
       startedBy: 'daemon',
       pid: 111,
       happySessionId: 'sess-1',
-      spawnOptions: { directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, resume: 'vendor-sess-1', spawnNonce: 'previous-launch' } as any,
+      spawnOptions: {
+        directory: '/tmp',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        resume: 'vendor-sess-1',
+        spawnNonce: 'previous-launch',
+        approvedNewDirectoryCreation: false,
+      },
     };
 
     manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
@@ -45,7 +51,7 @@ describe('createSessionRunnerRespawnManager', () => {
       expect.objectContaining({
         existingSessionId: 'sess-1',
         resume: 'vendor-sess-1',
-        approvedNewDirectoryCreation: true,
+        approvedNewDirectoryCreation: false,
       }),
     );
     expect(spawnSession.mock.calls[0]?.[0]).not.toHaveProperty('spawnNonce');

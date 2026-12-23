@@ -127,7 +127,7 @@ function buildRespawnOptions(params: Readonly<{
     ...(effectiveResume ? { resume: effectiveResume } : {}),
     existingSessionId: params.sessionId,
     sessionId: undefined,
-    approvedNewDirectoryCreation: true,
+    approvedNewDirectoryCreation: params.spawnOptions.approvedNewDirectoryCreation !== false,
   };
 }
 
