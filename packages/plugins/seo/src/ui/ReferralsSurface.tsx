@@ -40,6 +40,8 @@ export function SeoSiteReferrals(
     now: number;
     /** The Search Console report the page already read; null while it loads or when none is connected. */
     report: SeoReport | null;
+    /** When this Site's stored Search or Bing history last changed. */
+    syncedAt: number | null;
     onAgent: (intent: SeoAgentIntent) => void;
     onChooseGoal: () => void;
   }>,
@@ -72,7 +74,7 @@ export function SeoSiteReferrals(
             { signal },
           ) as Promise<{ daily: DailyClicks }>
       : null,
-    [host, site.id, site.bingProperty, startDate, endDate],
+    [host, site.id, site.bingProperty, startDate, endDate, props.syncedAt],
   );
   const [channelRead] = useSeoRead(
     environmentId

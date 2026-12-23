@@ -1707,6 +1707,31 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }
   });
 
+  it('updates open Referrals when a Bing sync settles', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
+    let clicks = 3;
+    let content = history;
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+      ...boundary,
+      readResource: () => content,
+      watchResource: () => ({ digest: content.digest }),
+      executeAction: async (call) => {
+        if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
+        return json({ source: 'bing', property: site.bingProperty, dimensions: [],
+          daily: [{ date: '2026-12-02', clicks, impressions: 19, ctr: 0, position: 4 }] });
+      },
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing3'));
+    clicks = 8;
+    content = { ...history, digest: `sha256:${'d'.repeat(64)}`,
+      bytes: new TextEncoder().encode(JSON.stringify({ items: CRAWLS, searchSyncedAt: NOW + 1 })) };
+    await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing8'));
+  });
+
   it.each([
     { scenario: 'when Search Console cannot be read', searchUnavailable: true },
     { scenario: 'without a Social plugin boundary', searchUnavailable: false },
