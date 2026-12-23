@@ -21063,7 +21063,7 @@ const enMachine = {
     removeMachineSubtitle:
       'Revokes this machine and removes it from your account.',
     removeMachineConfirmBody:
-      'Removing a terminal-paired computer signs it out of your account and revokes its access keys and automation assignments. Dependent Automations pause, waiting Runs that can no longer execute are cancelled, and possibly-started Runs are marked Outcome uncertain. It keeps anything it already downloaded. You can reconnect later by signing in again from the CLI.',
+      'Removing a terminal-paired computer signs it out of your account and revokes its access keys and automation assignments. Dependent Automations pause, waiting Runs that can no longer execute are cancelled, and possibly-started Runs are marked Outcome uncertain. It keeps anything it already downloaded. You can reconnect later by signing in again from the CLI. The Happier app on that computer has its own sign-in, so sign out there too.',
     removeMachineAlreadyRemoved:
       'This machine has already been removed from your account.',
   },

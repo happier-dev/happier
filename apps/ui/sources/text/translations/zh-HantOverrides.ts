@@ -15168,6 +15168,12 @@ settingsSession: {
             likelyAlive: '可能正在執行',
         },
         stopDaemon: '停止守護程序',
+        actions: {
+            removeMachine: '移除機器',
+            removeMachineSubtitle: '撤銷此機器並將其從你的帳戶中移除。',
+            removeMachineConfirmBody: '移除透過終端機配對的電腦會將它從你的帳戶登出，並撤銷其存取金鑰和自動化指派。電腦上已下載的內容會保留。你之後可以在 CLI 再次登入來重新連線。那台電腦上的 Happier 應用程式有自己的登入，請在那裡也登出。',
+            removeMachineAlreadyRemoved: '此機器已從你的帳戶中移除。',
+        },
         replacementRepair: {
             replaceWithMachine: '標記為已取代',
             replaceWithMachineSubtitle: ({ machine }: { machine: string }) => `使用 ${machine} 作為此機器的取代機器。`,
