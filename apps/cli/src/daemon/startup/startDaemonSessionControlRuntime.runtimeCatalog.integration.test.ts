@@ -1803,6 +1803,73 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(await read(request)).toEqual({ status: 'unavailable', reason: 'not_registered' });
         } finally { await runtime.stopControlServer(); }
     });
+    it('answers a reattached Session without connected accounts only while its saved start and its Home both name none', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-reattached-parent-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
+        Object.assign(configuration, { happyHomeDir: directory, settingsFile: join(directory, 'settings.json'),
+            deviceLocalSecretKeyFile: join(directory, 'device.key') });
+        onTestFinished(async () => { resetFetchSessionByIdCompatMock(); Object.assign(configuration, originalConfiguration);
+            await rm(directory, { recursive: true, force: true }); });
+        const identity = await readProcessIdentityByPid(process.pid);
+        if (!identity?.processStartTimeMs || !identity.command) throw new Error('Expected the live fixture runner identity');
+        const none = { v: 2 as const, bindingsByServiceId: {} };
+        const named = { v: 2 as const, bindingsByServiceId: {
+            'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+        } };
+        const unreadable = { v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { source: 'later-kind' } } };
+        const home = vi.spyOn(axios, 'get').mockImplementation(async (rawUrl) => {
+            const { pathname } = new URL(String(rawUrl));
+            if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            throw new Error(`Unexpected reattached parent read ${pathname}`);
+        });
+        onTestFinished(() => home.mockRestore());
+        const another = { serverId: 'server', accountId: 'another-person', machineId: 'machine', installationId: 'installation' };
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon',
+            happySessionId: 'reattached-parent', reattachedFromDiskMarker: true,
+            runnerProcessIdentity: { pid: process.pid, processStartTimeMs: identity.processStartTimeMs,
+                processCommandHash: hashProcessCommand(identity.command) } };
+        const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId: 'server', externalActionAccountId: 'owner',
+            credentials: { token: 'daemon-fixture', encryption: null }, api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
+            onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+        });
+        try {
+            const read = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].readAppliedSessionConnectedServices;
+            if (!read) throw new Error('Production applied-parent reader was not registered');
+            const ask = async (saved: unknown, home: unknown, person: Partial<TrackedSession> = {}) => {
+                Object.assign(tracked, { requesterWorkAttributionV1: undefined, scopedSessionRequester: undefined,
+                    spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                        ...(saved === undefined ? {} : { connectedServices: saved }) } }, person);
+                fetchSessionByIdCompatMock.mockImplementation(async () => {
+                    if (home === 'unreachable') throw new Error('Home unreachable');
+                    return { id: 'reattached-parent', metadataVersion: 1, encryptionMode: 'plain',
+                        metadata: JSON.stringify(home === undefined ? {} : { connectedServices: home }) };
+                });
+                await runtime.initializeReattachedSessions();
+                return await read({ runnerPid: process.pid, sessionId: 'reattached-parent', agentId: 'claude' });
+            };
+            expect(await ask(none, none)).toEqual({ status: 'applied', connectedServices: none });
+            // A live change to an account reaches the Home first and never the saved start.
+            expect(await ask(none, named)).toMatchObject({ status: 'unavailable' });
+            expect(await ask(none, unreadable)).toMatchObject({ status: 'unavailable' });
+            expect(await ask(none, undefined)).toMatchObject({ status: 'unavailable' });
+            expect(await ask(none, 'unreachable')).toMatchObject({ status: 'unavailable' });
+            expect(await ask(undefined, none)).toMatchObject({ status: 'unavailable' });
+            expect(await ask(named, none)).toMatchObject({ status: 'unavailable' });
+            expect(await ask(unreadable, none)).toMatchObject({ status: 'unavailable' });
+            expect(await ask(none, none, { requesterWorkAttributionV1: another })).toMatchObject({ status: 'unavailable' });
+            expect(await ask(none, none, { scopedSessionRequester: { attribution: another, homeServerIdentityId: 'server' } }))
+                .toMatchObject({ status: 'unavailable' });
+        } finally { await runtime.stopControlServer(); }
+    });
     async function runPrivateManagedRequesterFixture(finiteWake = false, refreshRequesterPolicy = false,
         finiteRpc?: 'sealed-send' | 'allow' | 'ask' | 'revoked' | 'changed-root' | 'revoked-after-ask' | 'reviewer-retired-after-ask' | 'disconnect-after-admission',
         automaticSetup?: 'signed' | 'local' | 'retired-after-plan' | 'effects-changed', managedCodec?: 'plain' | 'e2ee', freshAcquisition = false) {

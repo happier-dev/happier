@@ -888,7 +888,7 @@ import {
   isProviderActivityTurnLifecycleEvent,
 } from '../connectedServices/recovery/providerActivityProofRecorder';
 import { verifyProviderActivityOutcome } from '../connectedServices/recovery/verifyProviderActivityOutcome';
-import { resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
+import { namesNoConnectedAccounts, resolveTrackedConnectedServiceBindingsRaw } from '../connectedServices/trackedSessionConnectedServiceBindings';
 
 import { createDaemonRunnerInvocationServices, type OpenRunnerAccountConnectionProviderBrokerAccess } from '@/daemon/agentRuntime/invocationServices';
 import { acquireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
@@ -17228,6 +17228,18 @@ export async function startDaemonSessionControlRuntime(
                   connectedServiceSelectionsEnv: {},
                   ...(tracked.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: tracked.requesterWorkAttributionV1 } : {}),
                 });
+              }
+              // A daemon restart drops that registration. The saved start alone can be out of date: a live
+              // account change is saved to the Home before it reaches the Agent, so both must name none.
+              // Another person's Session never gets this answer.
+              const readRegistered = () => connectedServiceRuntimeRegistry.getSessionTarget(tracked.pid, input.sessionId, tracked.trackingKey);
+              if (!readRegistered() && !accountContext && !tracked.scopedSessionRequester
+                && namesNoConnectedAccounts(resolveTrackedConnectedServiceBindingsRaw(tracked))) {
+                const saved = await readPersistedConnectedServiceSwitchSessionMetadata(input.sessionId);
+                if (resolveTracked() !== tracked) return { status: 'unavailable' as const };
+                if (!readRegistered() && namesNoConnectedAccounts(saved?.connectedServices)) {
+                  return { status: 'applied' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
+                }
               }
               return connectedServiceRuntimeRegistry.readAppliedSessionBindings(input, tracked);
             });
