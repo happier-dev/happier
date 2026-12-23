@@ -802,6 +802,48 @@ describe('sendBackendLongLivedRun (resume)', () => {
     }
   });
 
+  it('keeps a message that arrives while the Agent is still taking the previous one', async () => {
+    let admitFirst!: () => void;
+    const firstAdmission = new Promise<void>(resolve => { admitFirst = resolve; });
+    let completeFirstTurn!: () => void;
+    const firstTurn = new Promise<void>(resolve => { completeFirstTurn = resolve; });
+    const cancel = vi.fn(async () => {});
+    const deliverInput = vi.fn<ExecutionRunHostRuntime['deliverInput']>(async () => ({ status: 'admitted' }));
+    deliverInput.mockImplementationOnce(async () => { await firstAdmission; return { status: 'admitted' }; });
+    const waitForTurnCompletion = vi.fn(async () => {}).mockReturnValueOnce(firstTurn);
+    const { runtime } = createTestExecutionRunHostRuntime({ deliverInput, waitForTurnCompletion, cancel });
+    const run = createLongLivedResumableRun({ status: 'running' });
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'wait-for-admission', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'run-runtime', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+      streamWriter: null, cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+      turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null,
+      lastMarkerWriteAtMs: 0, failureSignal: failureSignal(), pendingHostBarrier: Promise.resolve(),
+      terminalPromise: new Promise(() => {}), resolveTerminal: () => {},
+    };
+    const send = (message: string) => sendBackendLongLivedRun({
+      runId: run.runId, params: { message }, runs: new Map([[run.runId, run]]), controllers: new Map([[run.runId, controller]]),
+      budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 1,
+      finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'codex',
+      streamedTranscriptSession: null, writeActivityMarker: async () => {},
+    });
+    try {
+      const first = send('first');
+      await vi.waitFor(() => expect(deliverInput).toHaveBeenCalledOnce());
+      const second = send('second');
+      admitFirst();
+      await expect(first).resolves.toEqual({ ok: true });
+      expect(deliverInput).toHaveBeenCalledOnce();
+      completeFirstTurn();
+      await expect(second).resolves.toEqual({ ok: true });
+      expect(cancel).not.toHaveBeenCalled();
+      expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(['first', 'second']);
+    } finally {
+      admitFirst();
+      completeFirstTurn();
+    }
+  });
+
   it('does not release ambiguous send custody when the completion observer also aborts', async () => {
     const sendPrompt = vi.fn(async () => {
       throw Object.assign(new Error('send outcome is ambiguous'), { name: 'AbortError' });

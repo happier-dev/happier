@@ -231,6 +231,15 @@ export async function sendBackendLongLivedRun(args: Readonly<{
 
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
 
+  const readRetiredRefusal = () => {
+    const currentRun = args.runs.get(args.runId);
+    if (!ctrl2.cancelled && args.controllers.get(args.runId) === ctrl2 && currentRun?.status === 'running') return null;
+    const error = currentRun?.error;
+    return error ? { ok: false, errorCode: error.code, error: error.message,
+      ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
+      : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
+  };
+
   while (ctrl2.turnInFlight) {
     const exactRefusal = readExactInFlightRunInputRefusal(args.params);
     if (exactRefusal) return exactRefusal;
@@ -242,6 +251,17 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
     const activeEpoch = ctrl2.turnEpoch;
+    const admission = ctrl2.directTurnAdmission;
+    if (admission?.epoch === activeEpoch) {
+      try {
+        await raceWithAbort(Promise.race([admission.settled, ctrl2.terminalPromise]), args.params.signal);
+      } catch {
+        return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+      }
+      const retired = readRetiredRefusal();
+      if (retired) return retired;
+      continue;
+    }
     const completion = ctrl2.directTurnCompletion;
     const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
     if (args.params.signal?.aborted) {
@@ -322,13 +342,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ctrl2.turnCancelReason = null;
       }
     }
-    const currentRun = args.runs.get(args.runId);
-    if (ctrl2.cancelled || args.controllers.get(args.runId) !== ctrl2 || currentRun?.status !== 'running') {
-      const error = currentRun?.error;
-      return error ? { ok: false, errorCode: error.code, error: error.message,
-        ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
-        : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
-    }
+    const retired = readRetiredRefusal();
+    if (retired) return retired;
     if (interrupt && (ctrl2.turnEpoch !== activeEpoch || ctrl2.turnInFlight)) {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
@@ -367,6 +382,12 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   };
   ctrl2.turnEpoch = thisEpoch;
   ctrl2.turnInFlight = true;
+  const inputAdmission = Promise.withResolvers<void>();
+  ctrl2.directTurnAdmission = { epoch: thisEpoch, settled: inputAdmission.promise };
+  const settleInputAdmission = () => {
+    if (ctrl2.directTurnAdmission?.epoch === thisEpoch) ctrl2.directTurnAdmission = undefined;
+    inputAdmission.resolve();
+  };
   ctrl2.buffer = '';
   ctrl2.turnResultContract = args.params.resultContract;
   ctrl2.sidechainStreamBuffer = '';
@@ -777,6 +798,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     // Attach completion handlers before any other awaited work to avoid unhandled rejections when
     // backends signal cancellation/completion on a near-zero timer.
     observeTurnCompletion();
+    settleInputAdmission();
     // Best-effort: record explicit user activity immediately so machine-level dashboards can
     // surface active long-lived runs even if model output streams are throttled.
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
@@ -819,6 +841,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     return { ok: false, errorCode: error.code, error: message,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+  } finally {
+    settleInputAdmission();
   }
 
   return { ok: true };

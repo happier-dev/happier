@@ -123,6 +123,8 @@ export type ExecutionRunBackendController = {
   pendingHostBarrier?: Promise<void>;
   /** Child job completion is part of bounded settlement. Stop still drains only publication. */
   heldChildJobs?: import('./heldChildJobs').ExecutionRunHeldChildJobs;
+  /** The Agent is still taking this direct turn's input; a later message waits for its answer. */
+  directTurnAdmission?: Readonly<{ epoch: number; settled: Promise<void> }>;
   /** The existing completion of an admitted direct turn, joined by replacement delivery. */
   directTurnCompletion?: Readonly<{ epoch: number; settled: Promise<void> }>;
   /** Exact retained completion queued by the runtime listener, private to this controller. */
