@@ -3,7 +3,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { normalizePluginUiDestinationBindingV1, PluginUiDestinationBindingV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection, normalizePluginInstalledUiDeclarations, createPluginUiProjectedActionResolver, type PluginUiInstalledPackageProjection } from '@/sync/domains/plugins/ui/projection';
+import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection, normalizePluginInstalledUiDeclarations, createPluginUiProjectedActionResolver, isPluginUiDestinationSurfacePlacementProjection, type PluginUiInstalledPackageProjection } from '@/sync/domains/plugins/ui/projection';
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { mergeInstalledPluginUiProjections, readPluginUiContributionSupplies, unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -712,10 +712,12 @@ describe('plugin surface execution requirement', () => {
             expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(true);
             // The page's own column is mounted under its own id and runs on the page's Machine.
             const shownPage = pageEntryForRender!;
+            if (!isPluginUiDestinationSurfacePlacementProjection(shownPage)) throw new Error('The fixture page is not a destination');
             const column = resolvePluginPages({ target: { kind: 'app' }, placements: [{ ...shownPage, column: {
                 binding: shownPage.binding, renderer: shownPage.renderer, availability: shownPage.availability } }],
             })[0]?.columnPlacement;
-            expect(column?.id).not.toBe(shownPage.id);
+            if (!column) throw new Error('The page has no column');
+            expect(column.id).not.toBe(shownPage.id);
             pageEntryForRender = column;
             await hook.rerender();
             expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(true);
