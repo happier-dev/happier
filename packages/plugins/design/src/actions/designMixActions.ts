@@ -313,7 +313,7 @@ export const designMixActions = {
             }
             // An already-saved frame can be opened by its exact revision.
             const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
-            const text = ['Implement the attached Design selection.', input.displayedVersion, authoredInstructions(input)].filter(Boolean).join('\n\n');
+            const text = ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', input.displayedVersion, authoredInstructions(input)].filter(Boolean).join('\n\n');
             const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
                 v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
                 delivery: 'send', idempotencyKey: input.idempotencyKey,

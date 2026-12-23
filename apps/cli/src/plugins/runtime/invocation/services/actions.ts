@@ -19,6 +19,7 @@ import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/act
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readPressedSessionDestinationV1 } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -42,7 +43,7 @@ import type {
     PluginInvocationSurface,
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -488,7 +489,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
     // A contributed child can inherit the UI origin for its own approval
     // policy. Only the pressed Action owns the confirmed Send grant.
     const claimSend = params.seed.surface === 'ui'
-        && params.seed.presentUserIntent === 'confirmed' && confirmedTargets?.length === 1
+        && (params.seed.presentUserIntent === 'confirmed' || confirmedSource?.mountedHostedUiEffect)
+        && confirmedTargets?.length === 1
         ? createConfirmedSessionSendClaimV1(confirmedTargets[0], (admitted, destination) =>
             areServerProfileIdentifiersEquivalent(admitted, destination, identifier =>
                 identifier === confirmedSource?.serverId || identifier === confirmedSource?.serverIdentityId
@@ -942,9 +944,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             }) ?? actionExecutor
             : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
-        const pressedSend = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isJsonObject(parsedPluginInput.data as JsonValue | undefined)
-            ? claimSend?.((parsedPluginInput.data as Readonly<Record<string, JsonValue>>).sessionId, (sessionAddress?.serverId ?? source?.serverId) ?? undefined)
-            : undefined;
+        const pressedSend = claimSend?.(readPressedSessionDestinationV1(actionId, parsedPluginInput.data),
+            (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {
             ...(machineId ? { contributedActionMachineTarget: { machineId, availability: options?.machineAvailability } } : {}),

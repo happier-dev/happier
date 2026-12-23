@@ -422,7 +422,10 @@ describe('plugin invocation ActionsService', () => {
     it.each([
         { surface: 'ui', first: 'accepted' },
         { surface: 'plugin', first: 'held' },
-    ] as const)('spends the confirmed daemon Session Send authority at most once on $surface', async ({ surface, first }) => {
+        // A press in the plugin's own hosted UI, handing its input to the Session.
+        { surface: 'ui', first: 'accepted', hosted: true },
+    ] as const)('spends the confirmed daemon Session Send authority at most once on $surface', async ({ surface, first, ...press }) => {
+        const hosted = 'hosted' in press;
         const address = { serverId: 'bound-home', sessionId: 'pressed-session' };
         const pluginId = 'example.session-author';
         const resolveSessionReference: NonNullable<ActionExecutorDeps['resolveSessionReference']> = async ({ sessionId }) => ({
@@ -445,8 +448,10 @@ describe('plugin invocation ActionsService', () => {
                 sourceCustody: { kind: 'development', registeredRootId: 'session-send-root' },
                 resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
                 surface, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
-                presentUserIntent: 'confirmed',
-                approvalContext: { serverId: address.serverId, runtimeAccountId: 'bound-account', sessionTargetsV1 },
+                ...(hosted ? {} : { presentUserIntent: 'confirmed' as const }),
+                approvalContext: { serverId: address.serverId, runtimeAccountId: 'bound-account', sessionTargetsV1,
+                    ...(hosted ? { mountedHostedUiEffect: true as const, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+                        approvalWaivedSurfaces: { 'session.input.handoff': ['ui', 'plugin'] } }) } : {}) },
             },
             actionExecutor: createActionExecutorForTest({
                 resolveSessionReference,
@@ -456,9 +461,14 @@ describe('plugin invocation ActionsService', () => {
             }),
             invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
         });
-        const send = (idempotencyKey: string) => service.execute('session.message.send', {
-            sessionId: address.sessionId, message: 'Continue this Session', idempotencyKey,
-        }, { sessionAddress: address });
+        const send = async (idempotencyKey: string) => {
+            if (!hosted) return await service.execute('session.message.send', {
+                sessionId: address.sessionId, message: 'Continue this Session', idempotencyKey,
+            }, { sessionAddress: address });
+            const handoff = await service.execute('session.input.handoff', { v: 1, delivery: 'send', idempotencyKey,
+                sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [address] } }, input: { text: 'Build this' } });
+            return handoff && 'result' in handoff ? handoff.result : handoff;
+        };
         await expect(send('daemon-first-send')).resolves.toMatchObject({ status: first });
         await expect(send('daemon-second-send')).resolves.toMatchObject({ status: 'held' });
     });
