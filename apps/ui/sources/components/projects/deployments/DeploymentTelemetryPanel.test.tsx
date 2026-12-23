@@ -1688,9 +1688,10 @@ describe('Environment Telemetry tabs', () => {
   });
 
   it('says the collector Machine is not answering, with Retry, when its read fails while it is offline', async () => {
-    await publishMachineInventoryForTest(lifetime.scope, [
-      createMachineFixture({ id: 'collector', active: false, activeAt: 1 }),
-    ]);
+    const collectorMachine = createMachineFixture({
+      id: 'collector', active: false, activeAt: Date.now(), presenceProtocolVersion: 1,
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [collectorMachine]);
     let reachable = false;
     const { invoke, calls } = collector((call) => {
       if (!reachable)
@@ -1705,6 +1706,9 @@ describe('Environment Telemetry tabs', () => {
         screen.findByTestId('project-deployments.telemetry.offline'),
       ).not.toBeNull();
       reachable = true;
+      await publishMachineInventoryForTest(lifetime.scope, [
+        { ...collectorMachine, active: true, activeAt: Date.now() },
+      ]);
       await screen.pressByTestIdAsync('project-deployments.telemetry.retry');
       await settle();
       expect(calls).toHaveLength(2);
@@ -2370,8 +2374,11 @@ describe('Environment Telemetry capability views', () => {
         .find(node => node.props.testID === 'project-deployments.telemetry.llm.costFacts.total.basis.detail')
         ?.props.datum.subtitle ?? '');
       // Worth at API prices: $0.0018 of gpt-5-mini and $0.001 of embeddings, said once as the card's lead (D2).
-      expect(textIn('project-deployments.telemetry.llm.costFacts').match(/\$0\.0028/g)).toHaveLength(1);
-      expect(textIn('project-deployments.telemetry.llm.costFacts')).not.toContain('Value at current API prices');
+      const prefix = 'project-deployments.telemetry.llm.costFacts';
+      const costText = screen.findHostByTestId(`${prefix}.frame`)!.findAll(node => node.type === 'Text')
+        .flatMap(node => [node.props.children].flat().filter((child): child is string => typeof child === 'string'));
+      expect(costText.join(' ').match(/\$0\.0028/g)).toHaveLength(1);
+      expect(costText.join(' ')).not.toContain('Value at current API prices');
       // An app's calls have no agents: the provider reported that cost, kept as its own disclosed fact.
       expect(basisDisclosure).toContain('Provider-reported cost');
       expect(basisDisclosure).toContain('USD 0.0042');
