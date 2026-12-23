@@ -2553,7 +2553,7 @@ export function createAdmissionBroker({ root,
   }
   function diskPhaseSupported(slot) {
     return releasesDiskSpaceWhenIdle(slot) || Boolean(slot.diskRequest?.revisionInstall)
-      || (rotationalDisk && Boolean(slot.diskRequest) && slot.diskRequest.className !== 'dependency-install');
+      || (rotationalDisk && slot.diskRequest?.className === 'validation');
   }
   async function connectSlot(slot) {
     const peer = createConnection(slot.address);

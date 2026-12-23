@@ -2890,10 +2890,9 @@ source for each phase and can use the same compatible dependency installation
 across phases. Disk admission covers a full checkout.
 
 On a rotational worker, an exact phase holds the write turn through checkout
-and dependency preparation. It yields the turn before running a test suite, in
-every resource class, while its checkout space, memory and CPU reservations
-remain active until the phase exits. Installs, builds, typechecks and suites
-marked as writing keep the turn. Another checkout still has to fit the physical disk
+and dependency preparation. It yields the turn before running the test or
+compiler, while its checkout space, memory and CPU reservations remain active
+until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
 An ordinary focused CLI run proven to need only source files can share a
