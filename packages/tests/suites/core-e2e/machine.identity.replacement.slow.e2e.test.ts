@@ -252,7 +252,6 @@ describe('core e2e: machine installation identity replacement', () => {
         if (!credentials?.encryption || credentials.encryption.type !== 'dataKey') {
           throw new Error('Registration fixture omitted its Account recipient key');
         }
-        const contentPublicKey = credentials.encryption.publicKey;
         const identity = MachineInstallationIdentityV1Schema.parse(JSON.parse(
           await readFile(join(homeDir, 'installation-identity.json'), 'utf8')));
         const api = await ApiClient.create(credentials);
@@ -261,7 +260,8 @@ describe('core e2e: machine installation identity replacement', () => {
           metadata: { host: 'registration-winner', platform: process.platform,
             happyCliVersion: 'composed-fixture', homeDir, happyHomeDir: homeDir },
           registrationIdentity: buildInstallationProofForMachine({ identity, machineId,
-            token: credentials.token, contentPublicKey }),
+            token: credentials.token,
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(credentials.encryption.publicKey) }),
         }));
         const published = await fetchJson<{ machine: unknown }>(`${fixture!.server.baseUrl}/v1/machines/${machineId}`, {
           headers: { Authorization: `Bearer ${account.auth.token}` },
