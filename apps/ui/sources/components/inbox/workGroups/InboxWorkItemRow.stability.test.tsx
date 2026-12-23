@@ -7,6 +7,7 @@ import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { buildInboxWorkGroups, type InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { en } from '@/text/translations/en';
 import { buildInboxItems } from '../inboxItems';
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -135,6 +136,26 @@ describe('Inbox Work row stability', () => {
             expect(navigate).toHaveBeenCalledTimes(1);
             expect(screen.findAllByType(WorkspaceDestinationRow).map(node => node.props.href)).toEqual([navigate.mock.calls[0]?.[0]]);
         } finally { await screen.unmount(); }
+    });
+
+    it.each([true, false])('says an unread Session is unread once (state column: %s)', async (wide) => {
+        const responsive = await import('@/utils/platform/responsive');
+        const tablet = vi.spyOn(responsive, 'useIsTablet').mockReturnValue(wide);
+        const session = createSessionFixture({ id: 'read-later', serverId: 'home', active: true, activeAt: 1000, latestTurnStatus: 'completed',
+            metadata: { path: '/home/alice/garden', host: 'test-host', displayName: 'Compost notes' },
+            viewer: { latestFailureSeq: null, readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null },
+                relevance: { relevant: true, reasons: ['owned_by_me'] }, follow: { follows: false, notificationLevel: null, includeInVoice: true },
+                notification: { level: 'important', source: 'owner' },
+                attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' } } });
+        const candidate = buildSessionActivityAttention({ session, nowMs: 1000 });
+        const item = { kind: 'session', key: 'session:read-later', entry: { candidate, pendingPermissions: [], pendingUserActions: [] } } as unknown as InboxWorkItem;
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="screen" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        try {
+            const word = candidate.workStatus.word.toLowerCase();
+            expect(word).not.toBe('');
+            expect(screen.getTextContent().toLowerCase().split(word)).toHaveLength(2);
+        } finally { await screen.unmount(); tablet.mockRestore(); }
     });
 
     it('opens failed Run updates directly from the run row', async () => {

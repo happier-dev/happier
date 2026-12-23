@@ -46,7 +46,7 @@ import type { InboxItem } from '../inboxItems';
 
 import type { InboxItemFocus } from '../inboxItemFocus';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
-import { buildInboxSessionContextLine } from './inboxSessionContextLine';
+import { buildInboxSessionContextLine, readInboxSessionNeed } from './inboxSessionContextLine';
 import { buildInboxWorkflowReasonFacts, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
 import { useOpenResource } from '@/utils/url/openResource';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
@@ -306,7 +306,9 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     facts={[
                         item.foldedUnderRunId ? t('inbox.work.rows.step') : null,
                         // A failed wake says why in the wake owner's words instead of where the session runs.
-                        wake.sentence ?? buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, worker: readRowWorker(props) }),
+                        wake.sentence ?? buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, worker: readRowWorker(props),
+                            // The state column already says this word ("Unread"); the line does not repeat it.
+                            showNeed: !statusColumn || readInboxSessionNeed(candidate)?.toLowerCase() !== status.word.toLowerCase() }),
                     ]}
                     time={time}
                     status={status}
