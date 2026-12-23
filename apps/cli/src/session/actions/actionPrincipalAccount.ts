@@ -15,15 +15,30 @@ const OWNER_TURN_ONLY = {
   error: 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request.',
 };
 
+const OWNER_SAFETY_SETTING_ONLY = {
+  ok: false as const, errorCode: 'permission_denied',
+  error: 'Only the Session owner can change this Session\u2019s permission or agent mode. A mode chosen with a message applies to that message only.',
+};
+
 /**
- * Work that names another person, such as their turn or a Workflow it started, reaches nothing in this
- * person's open App unless this person approved that Action. Work that names nobody stays the Session owner's here.
+ * Work that names another person, such as their turn or a Workflow it started, and that the Session owner
+ * didn't approve. Work that names nobody stays the Session owner's here.
  */
-export function readContributorClientActionRefusal(context: ClientActionRequesterContext | undefined) {
+function isUnapprovedWorkForAnotherPerson(context: ClientActionRequesterContext | undefined): boolean {
   const requesterAccountId = context?.actionCaller?.kind === 'host' ? undefined : context?.actionRequestAttributionV1?.requester?.accountId;
   const principalAccountId = readActionPrincipalAccountId(context);
-  if (!requesterAccountId || requesterAccountId === principalAccountId) return null;
-  return principalAccountId && context?.presentUserApproval?.decidingAccountId === principalAccountId ? null : OWNER_TURN_ONLY;
+  if (!requesterAccountId || requesterAccountId === principalAccountId) return false;
+  return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
+}
+
+/** Another person's work reaches nothing in the Session owner's open App. */
+export function readContributorClientActionRefusal(context: ClientActionRequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPerson(context) ? OWNER_TURN_ONLY : null;
+}
+
+/** The modes saved on a Session decide how much the owner's later turns ask, so another person's work never changes them. */
+export function readContributorSafetySettingRefusal(context: ClientActionRequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPerson(context) ? OWNER_SAFETY_SETTING_ONLY : null;
 }
 
 /**

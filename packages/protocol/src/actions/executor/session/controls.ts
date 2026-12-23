@@ -386,7 +386,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
               return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
             }
           }
-          const res = await deps.sessionModeSet({ sessionId, modeId });
+          const res = await deps.sessionModeSet({ sessionId, modeId, context: ctx });
           return completeActionResult(res);
         }
 

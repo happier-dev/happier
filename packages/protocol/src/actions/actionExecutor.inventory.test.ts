@@ -3453,7 +3453,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
 
     expect(res.ok).toBe(true);
-    expect(deps.sessionModeSet).toHaveBeenCalledWith({ sessionId: 's1', modeId: 'plan' });
+    expect(deps.sessionModeSet).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', modeId: 'plan' }));
   });
 
   it('allows session.mode.set when the available modes list is empty', async () => {
@@ -3466,7 +3466,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
 
     expect(res.ok).toBe(true);
-    expect(deps.sessionModeSet).toHaveBeenCalledWith({ sessionId: 's1', modeId: 'plan' });
+    expect(deps.sessionModeSet).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', modeId: 'plan' }));
   });
 
   it.each(['default', ''])('preserves default as a real mode id or explicit clear %s when available modes include default', async (modeId) => {
@@ -3482,7 +3482,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
 
     expect(res.ok).toBe(true);
-    expect(deps.sessionModeSet).toHaveBeenCalledWith({ sessionId: 's1', modeId });
+    expect(deps.sessionModeSet).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', modeId }));
   });
 
   it('rejects session.mode.set when the requested mode is unavailable', async () => {

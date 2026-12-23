@@ -1,4 +1,5 @@
 import type { CliActionDepsParams, PendingAgentRequestKind } from '../actions/cliActionDeps/types';
+import { readContributorSafetySettingRefusal } from '@/session/actions/actionPrincipalAccount';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { randomUUID } from 'node:crypto';
@@ -458,6 +459,8 @@ export function createCliPermissionActionDeps(
     },
 
     sessionPermissionModeSet: async ({ context, callerInputConstraints, sessionId, permissionMode }) => {
+      const refusal = readContributorSafetySettingRefusal(context);
+      if (refusal) return refusal;
       const credentials = params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

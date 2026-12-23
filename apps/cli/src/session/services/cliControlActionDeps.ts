@@ -5,6 +5,7 @@ import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_I
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { readContributorSafetySettingRefusal } from '@/session/actions/actionPrincipalAccount';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
@@ -310,7 +311,9 @@ export function createCliControlActionDeps(
       }
     }),
 
-    sessionModeSet: async ({ sessionId, modeId }) => {
+    sessionModeSet: async ({ sessionId, modeId, context }) => {
+      const refusal = readContributorSafetySettingRefusal(context);
+      if (refusal) return refusal;
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }

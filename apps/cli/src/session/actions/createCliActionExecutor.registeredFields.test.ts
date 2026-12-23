@@ -8,8 +8,11 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { ActionsSettingsV1Schema, SessionEffectiveAccessV1Schema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -100,8 +103,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 8 } };
   },
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
   fetchAccountEncryptionCurrentness: async () => { boundary.reads += 1;
     if (boundary.accountMode === 'e2ee') {
       const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: botMaterial });
@@ -122,14 +125,15 @@ vi.mock('@/session/transport/rpc/sessionRpc', async (importOriginal) => ({
 
 const sessionId = 'c123456789012345678901234';
 
-function actionDeps(actionsSettingsProvider?: Parameters<typeof createCliActionDeps>[0]['actionsSettingsProvider']) {
+function actionDeps(actionsSettingsProvider: Parameters<typeof createCliActionDeps>[0]['actionsSettingsProvider']
+  = createActionSettingsProvider({ accountSettings: accountSettingsParse({}) })) {
   return createCliActionDeps({
     token: 'token', credentials: { token: 'token', encryption: boundary.accountMode === 'e2ee' ? botMaterial : null,
       requesterSessionCredentialScope: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test' } },
     sessionId, ...(boundary.accountMode === 'e2ee'
       ? { mode: 'e2ee', ctx: { encryptionKey: botSecret, encryptionVariant: 'legacy' } } : { mode: 'plain', ctx: null }), serverId: 'home',
     serverHttpBaseUrl: 'https://home.example.test',
-    ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
+    actionsSettingsProvider,
   });
 }
 
@@ -593,5 +597,46 @@ describe('headless registered Session field Actions', () => {
     }
     expect(boundary.patches).toEqual([]);
     expect(boundary.session?.metadata).toBe(initialMetadata);
+  });
+
+  describe('a shared Session keeps its safety settings with its owner', () => {
+    const agentCaller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const workFor = (accountId: string | null, extra: Partial<ActionExecutorContext> = {}): ActionExecutorContext => ({
+      surface: 'agent', authority: 'account_automation', serverId: 'home', defaultSessionId: sessionId,
+      runtimeAccountId: 'owner', callerPermissionMode: 'safe-yolo', actionCaller: agentCaller,
+      ...(accountId ? { actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+        requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId }, origin: null,
+      }) } : {}),
+      ...extra,
+    });
+    const approvedBy = (actionId: ActionId, decidingAccountId: string) => ({ presentUserApproval: {
+      artifactId: 'approval', actionId, requestId: 'request', inputDigest: 'digest', requestSurface: 'agent' as const, decidingAccountId,
+    } });
+    const workflow = { actionCaller: { kind: 'workflowRun' as const, runId: 'run',
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'safe-yolo' as const } } };
+    const changes = [
+      ['session.permission_mode.set', { sessionId, permissionMode: 'safe-yolo' }],
+      ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }],
+      ['session.mode.set', { sessionId, modeId: 'bypass' }],
+    ] as const;
+
+    it.each(changes)('refuses %s %j in work another person asked for and saves nothing', async (actionId, input) => {
+      const owner = executor();
+      for (const context of [workFor('guest'), workFor('guest', workflow), workFor('guest', approvedBy(actionId, 'guest'))]) {
+        expect(await owner.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      }
+      expect(boundary.patches).toEqual([]);
+    });
+
+    it.each(changes)('saves %s %j for the owner, for work naming nobody and once the owner approved it', async (actionId, input) => {
+      const owner = executor();
+      const admitted = [workFor('owner'), workFor('owner', workflow), workFor(null), workFor('guest', approvedBy(actionId, 'owner'))];
+      for (const context of admitted) {
+        const saved = boundary.patches.length;
+        expect(await owner.execute(actionId, input, context)).toMatchObject({ ok: true });
+        expect(boundary.patches.length).toBeGreaterThan(saved);
+      }
+    });
   });
 });

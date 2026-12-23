@@ -3370,7 +3370,7 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
-  sessionModeSet?: (args: Readonly<{ sessionId: string; modeId: string }>) => Promise<unknown>;
+  sessionModeSet?: (args: Readonly<{ sessionId: string; modeId: string; context?: ActionExecutorContext }>) => Promise<unknown>;
   sessionControlSwitch?: (args: Readonly<{
     sessionId: string;
     to: 'remote' | 'local';

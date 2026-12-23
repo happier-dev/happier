@@ -290,6 +290,7 @@ This is a separate per-recipient setting, not a separate access level.
 
 In Happier 0.3, collaborators need this delegation to run a turn in a permission mode that bypasses permission prompts.
 Only the session owner changes the session's own permission mode in the app, because that mode decides the owner's waiting prompts too. A mode that a collaborator chooses applies to their next message only.
+The agent can't change the session's permission or agent mode for a collaborator either, whether they asked in a message or through a workflow it started. It can once the session owner approves that change.
 If Happier refuses a queued message for its permission mode, choose an allowed mode and send a new message, or ask the session owner to grant permission-approval delegation. The queue can continue with the next message.
 
 Use it when:
