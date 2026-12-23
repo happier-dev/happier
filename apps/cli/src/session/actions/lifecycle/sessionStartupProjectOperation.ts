@@ -69,7 +69,9 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         const result = context?.signal
             ? await input.spawnSession(spawnOptions, context.signal)
             : await input.spawnSession(spawnOptions);
-        if (result.type !== 'success' || !result.sessionId || !observeNativeOpen) return result;
+        if (result.type !== 'success') return result;
+        if (result.adoptedExistingRunner) return { type: 'success', sessionId: result.sessionId };
+        if (!result.sessionId || !observeNativeOpen) return result;
         // The native-fork owner awaits this same attestation inside its child
         // cleanup scope. Keep its physical child id available before refusal.
         if (options.nativeForkSource) return result;

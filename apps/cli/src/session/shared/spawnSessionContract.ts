@@ -296,6 +296,8 @@ export type SpawnSessionResult =
       sessionId?: string;
       spawnNonce?: string;
       sessionIdStatus?: 'pending' | 'available';
+      /** Host-only result of adopting a runner whose controls already serve this Session. */
+      adoptedExistingRunner?: true;
       /** Exact immediate `POST /v1/sessions` transaction fact, when observed. */
       sessionCreationOutcome?: SessionCreationOutcome;
     }

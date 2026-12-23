@@ -325,6 +325,7 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
     shortCircuitResult: {
       type: 'success',
       sessionId: normalizedExistingSessionId,
+      ...(decision?.action === 'use_existing' ? { adoptedExistingRunner: true } : {}),
     },
   };
 }

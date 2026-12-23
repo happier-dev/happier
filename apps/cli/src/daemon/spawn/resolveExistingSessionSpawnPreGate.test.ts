@@ -14,6 +14,8 @@ import { configuration } from '@/configuration';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
 import { waitForSessionWebhook } from './waitForSessionWebhook';
+import { awaitTrackedRunnerAgentSessionOpen } from '../agentRuntime/runnerAgentSessionOpenAttestation';
+import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
 import { refreshTrackedSessionsRuntimeSnapshot } from '../sessions/runtimeSnapshot/respawn';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 
@@ -122,6 +124,43 @@ describe('resolveExistingSessionSpawnPreGate', () => {
     expect(probeSessionRunnerPresence).toHaveBeenCalledWith(privateSessionId);
     expect(onAlreadyRunning).toHaveBeenCalledWith(privateSessionId);
     expect(serializeLogCalls(logDebug.mock.calls)).not.toContain(privateSessionId);
+  });
+
+  it.each(['adopted', 'pending'] as const)('settles native startup according to the pre-gate disposition (%s)', async (mode) => {
+    const sessionId = 'sess-live';
+    const trackingKey = legacyPidSessionTrackingKey(91234);
+    const tracked: TrackedSession = { trackingKey, pid: 91234, startedBy: 'daemon', happySessionId: sessionId };
+    const trackedSessionsByKey = new Map([[trackingKey, tracked]]);
+    const resume = createSessionStartupProjectSpawn({
+      context: undefined,
+      spawnSession: async ({ existingSessionId }) => {
+        const { shortCircuitResult } = await resolveExistingSessionSpawnPreGate({
+          existingSessionId, trackedSessionsByKey,
+          probeSessionRunnerPresence: async (id) => await observeRunnerPresence(id, true),
+          waitForExitTimeoutMs: 0, waitForExitPollIntervalMs: 50,
+          logDebug: vi.fn(), logWarn: vi.fn(),
+          onAlreadyRunning: async () => ({ action: 'use_existing' }),
+          pendingSessionStartup: {
+            spawnAwaiterByKey: mode === 'pending' ? new Map([[trackingKey, {}]]) : new Map(),
+            machineId: 'owner', happyHomeDir: '/home/owner', readSessionMetadata: async () => null,
+          },
+        });
+        if (!shortCircuitResult) throw new Error('Expected the existing runner to be reused');
+        return shortCircuitResult;
+      },
+      stopSession: async () => { throw new Error('Resume must not stop the existing runner'); },
+      awaitAgentSessionOpen: (request) => awaitTrackedRunnerAgentSessionOpen({
+        ...request, timeoutMs: 0, getTrackedSessions: () => [tracked], subscribeChanges: () => () => {},
+      }),
+    });
+    const result = resume({ directory: '/tmp/project', existingSessionId: sessionId });
+    if (mode === 'pending') {
+      await expect(result).resolves.toMatchObject({
+        type: 'error', errorDetail: { kind: 'launch_error', code: 'SESSION_WEBHOOK_TIMEOUT' },
+      });
+    } else {
+      await expect(result).resolves.toEqual({ type: 'success', sessionId });
+    }
   });
 
   it.each(['ready', 'pending', 'terminal'] as const)('only adopts a runner with the required workspace (%s)', async (mode) => {
