@@ -213,10 +213,12 @@ async function assertPathsExist(
             }
         }),
     );
+    const paths: string[] = [];
     for (const result of results) {
         if (!result.ok) throw result.error;
+        paths.push(result.path);
     }
-    return results.map((result) => result.path);
+    return paths;
 }
 
 function readModuleRecord(value: unknown): Readonly<Record<string, unknown>> | null {

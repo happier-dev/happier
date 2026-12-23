@@ -8,6 +8,7 @@ import type { DaemonConnectedAccountPurposeBindingRuntime } from '../purposeBind
 import type { resolveSystemToolLaunchPurposeDeclarations } from '../requestAuth/agentPurposeDeclarations';
 import type { ActionPurposeBindingAdmissionInput } from '../purposeBindings/teamDirectMaterialAdmission';
 import { assertLaunchPurposeDeliverySupported, mergeLaunchPurposeDeclarationSnapshots, selectBoundSystemToolLaunchPurposeDeclarations } from '../requestAuth/agentPurposeDeclarations';
+import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { materializeQualifiedConnectedAccountLaunchUses } from './materializeQualifiedConnectedAccountLaunchUses';
 import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -110,7 +111,8 @@ export async function prepareFiniteConnectedAccountProcessEnvironment(input: Rea
 /** Associated processes consume the Session's admitted selection, including an
  * explicitly unbound choice. They never resolve current Account defaults. */
 export async function materializeSessionConnectedAccountProcessEnvironment(input: Readonly<{
-  runtime: Pick<DaemonConnectedAccountPurposeBindingRuntime, 'owner' | 'readSessionPurposeBindingSnapshot'> | undefined;
+  runtime: Pick<DaemonConnectedAccountPurposeBindingRuntime, 'readSessionPurposeBindingSnapshot'>
+    & Readonly<{ owner: StablePluginConnectedAccountsOwner }> | undefined;
   /** Exact retained Session selections, never current Account defaults. Read only after lost in-memory admission. */
   readSessionBindings?: () => Promise<ConnectedServiceBindingsV2 | null>;
   declarations: ToolDeclarations;

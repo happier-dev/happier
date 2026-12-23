@@ -51,7 +51,7 @@ const RefSchema = lazyZodSchema(() => z.strictObject({
 const ReasonSchema = z.enum(REPOSITORY_CHECKPOINT_TURN_PROJECTION_UNAVAILABLE_REASONS);
 const AttributionScopeSchema = lazyZodSchema(() => RepositoryCheckpointTurnMetadataSchema.shape.attributionScope);
 const BaseRefSourceSchema = lazyZodSchema(() => RepositoryCheckpointTurnMetadataSchema.shape.baseRefSource);
-const KnownBaseRefSourceSchema = lazyZodSchema(() => BaseRefSourceSchema.check(z.refine(source => source !== 'unavailable')));
+const KnownBaseRefSourceSchema = lazyZodSchema(() => z.enum(BaseRefSourceSchema.options.filter((source): source is Exclude<typeof source, 'unavailable'> => source !== 'unavailable')));
 const ReceiptsSchema = lazyZodSchema(() => z.array(RepositoryCheckpointReceiptSchema));
 
 export const RepositoryCheckpointPhaseRequestSchema = lazyZodSchema(() => z.strictObject({

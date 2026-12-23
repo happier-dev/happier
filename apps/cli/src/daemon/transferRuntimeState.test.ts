@@ -6,7 +6,7 @@ import { createDaemonTransferRuntimeState, createDaemonTransferRuntimeStatePubli
 describe('createDaemonTransferRuntimeState', () => {
   it.each(['missing', 'previous-daemon'] as const)('publishes the current lazy Home declaration on attachment over %s state', async previous => {
     const initialState = createDaemonTransferRuntimeState({ directPeer: {
-      featureEnabled: false, serverEnabled: false, bindHost: '127.0.0.1', bindPort: 46001, advertisedHosts: [],
+      featureEnabled: false, serverEnabled: false,
     } });
     let state: DaemonState = { status: 'running', pid: 123,
       ...(previous === 'previous-daemon' ? { transfer: {
@@ -28,9 +28,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
       tailscaleServe: {
         enabled: true,
@@ -65,40 +62,11 @@ describe('createDaemonTransferRuntimeState', () => {
     });
   });
 
-  it('projects a legacy nonloopback bind configuration through the loopback-only runtime posture', () => {
-    const state = createDaemonTransferRuntimeState({
-      directPeer: {
-        featureEnabled: true,
-        serverEnabled: true,
-        bindHost: '0.0.0.0',
-        bindPort: 46001,
-        advertisedHosts: ['192.168.1.20'],
-      },
-    });
-
-    expect(state.listenerClasses).toEqual({
-      loopback_http: {
-        enabled: true,
-        configured: true,
-        active: false,
-      },
-      tailscale_serve_https: {
-        enabled: false,
-        configured: false,
-        active: false,
-        available: false,
-      },
-    });
-  });
-
   it('publishes lifecycle state changes through apiMachine.updateDaemonState after attachment', async () => {
     const initialState = createDaemonTransferRuntimeState({
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
     });
     const publishedStates: DaemonState[] = [];
@@ -158,9 +126,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
       tailscaleServe: {
         enabled: true,
@@ -209,9 +174,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
       tailscaleServe: {
         enabled: true,
@@ -261,9 +223,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
       tailscaleServe: {
         enabled: true,
@@ -324,9 +283,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
     });
     let quiescing = true;
@@ -376,9 +332,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
     });
     let quiescing = false;
@@ -428,9 +381,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
     });
     let quiescing = true;
@@ -473,9 +423,6 @@ describe('createDaemonTransferRuntimeState', () => {
       directPeer: {
         featureEnabled: true,
         serverEnabled: true,
-        bindHost: '127.0.0.1',
-        bindPort: 46001,
-        advertisedHosts: ['127.0.0.1'],
       },
     });
     const updateDaemonState = vi.fn(async () => {

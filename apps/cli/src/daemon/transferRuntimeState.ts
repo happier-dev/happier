@@ -8,9 +8,6 @@ const SUPPRESSED_MACHINE_PUBLICATION_OUTCOME = 'suppressed' satisfies MachinePub
 type DirectPeerRuntimeConfig = Readonly<{
   featureEnabled: boolean;
   serverEnabled: boolean;
-  bindHost: string;
-  bindPort: number;
-  advertisedHosts: readonly string[];
 }>;
 
 function createListenerState(params: DaemonTransferListenerState): DaemonTransferListenerState {

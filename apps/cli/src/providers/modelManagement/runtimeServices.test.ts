@@ -309,7 +309,7 @@ it('projects private native source tickets through the real source catalog and r
     if (!source.ok) throw new Error(source.error.code);
     await source.source.cleanup();
     const before = fixture.sourceReads;
-    expect(await services.projectModels(request, undefined, { signal: new AbortController().signal, machineAdmission: {
+    expect(await services.projectModels(request, undefined, { machineAdmission: {
       actorAccountId: 'member-account', custodianAccountId: 'controller-account', machineId: fixture.machineId,
       installationId: 'installation', role: 'use', encryptionMode: 'plain',
     } })).toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
@@ -1350,7 +1350,7 @@ describe('runtime provider model-management composition', () => {
         && group.rows[0]?.confidence === 'probe')).toBe(true);
       expect(nativeReads).toBe(1);
       const beforeForeign = targetReads;
-      await expect(services.projectModels(request, undefined, { signal: new AbortController().signal, machineAdmission: {
+      await expect(services.projectModels(request, undefined, { machineAdmission: {
         actorAccountId: 'recipient', custodianAccountId: 'custodian', machineId: fixture.machineId,
         installationId: 'installation', role: 'use', encryptionMode: 'plain',
       } })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });

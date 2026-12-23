@@ -943,7 +943,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       const snapshot = await listKnownPackIds(publicSnapshot);
       return await Promise.all(snapshot.packIds.map(async (packId) => await buildModelStatus(packId, publicSnapshot, snapshot)));
     },
-    getModelsStatus: (packIds, observation) => observation
+    getModelsStatus: (...[packIds, observation]) => observation
       ? observeModelChanges(null, observation.send, observation.signal)
       : getModelsStatus(packIds),
     waitForModelInstallChange: async (observed, signal) => await observeModelChanges(observed, async () => {}, signal),

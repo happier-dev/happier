@@ -267,7 +267,7 @@ export function managedMachinePresetPreparationNeedsNativeCleanupV1(prepared: Ma
 /** Place Archive with its native cleanup, using the Prepare host when the caller cannot execute it. */
 export type ManagedMachinePresetDestroyExecutionReaderV1 = (
   launch: ManagedMachinePresetPreparedV1['binding']['configuration']['launch'],
-) => Promise<Readonly<{ execution: PluginActionExecutionV2 | undefined; requiresNativeHost?: boolean }>>;
+) => Promise<Readonly<{ execution: Pick<PluginActionExecutionV2, 'target'> | undefined; requiresNativeHost?: boolean }>>;
 
 export async function resolveManagedMachinePresetArchiveExecutionTargetV1(input: Readonly<{
   prepared: ManagedMachinePresetPreparedV1 | undefined;

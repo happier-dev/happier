@@ -134,7 +134,7 @@ export function resolveDaemonVoiceRuntimePackAdapter(
             family: entry.runtimeFamily,
             artifacts: entry.runtimeArtifacts,
           }, manifest.files, declaredSupportArtifacts)
-        : entry
+        : entry && entry.runtimeFamily !== 'transformers_onnx'
           ? resolveVoiceModelPackArtifactsV1({
               family: entry.runtimeFamily,
               artifacts: entry.runtimeArtifacts,
@@ -148,7 +148,7 @@ export function resolveDaemonVoiceRuntimePackAdapter(
     runtime.family === 'sherpa_zipformer_streaming'
     || runtime.family === 'sherpa_parakeet_offline'
   ) {
-    if (resolved.family === 'sherpa_kokoro_offline') {
+    if (resolved.family === 'sherpa_kokoro_offline' || resolved.family === 'transformers_onnx') {
       return null;
     }
     return {

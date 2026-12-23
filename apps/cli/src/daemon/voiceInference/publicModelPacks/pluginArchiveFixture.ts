@@ -6,6 +6,7 @@ import * as tar from 'tar';
 
 import { createDaemonArchivePluginChangePreparer } from '@/plugins/daemon/archiveChangePreparer';
 import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { prepareInstallationOnly } from '@/plugins/daemon/installationPreparation.testkit';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import type { PluginRegistryRuntimeLifecycle } from '@/plugins/store/registry/currentState';
@@ -55,10 +56,10 @@ export async function installVoiceModelPackPluginArchiveFixture(params: Readonly
   const sourceIntegrity = archiveSha256IntegrityFromDigest(archiveSha256);
 
   const service = createDaemonPluginChangeService({
-    prepare: createDaemonArchivePluginChangePreparer({
+    prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
       happyHomeDir: params.happyHomeDir,
       runtimeLifecycle: VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE,
-    }),
+    })),
   });
   try {
     const begun = await service.requestPluginChange({

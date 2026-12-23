@@ -68,7 +68,7 @@ describe('lazy transfer declaration through Machine publication', () => {
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing loopback socket endpoint');
     const initialTransferState = createDaemonTransferRuntimeState({ directPeer: {
-      featureEnabled: false, serverEnabled: false, bindHost: '127.0.0.1', bindPort: 0, advertisedHosts: [],
+      featureEnabled: false, serverEnabled: false,
     } });
     const publisher = createDaemonTransferRuntimeStatePublisher({ initialTransferState });
     let runtime: BootstrapMachineSyncRuntimeResult | undefined;
@@ -117,7 +117,7 @@ describe('lazy transfer declaration through Machine publication', () => {
 
   it.each(['plain', 'e2ee'] as const)('publishes and refreshes the current Home application through real %s socket/codec wiring', async mode => {
     const initialTransferState = createDaemonTransferRuntimeState({ directPeer: {
-      featureEnabled: false, serverEnabled: false, bindHost: '127.0.0.1', bindPort: 0, advertisedHosts: [],
+      featureEnabled: false, serverEnabled: false,
     } });
     const machine: Machine = {
       id: 'lazy-transfer-machine', metadata: null, metadataVersion: 0, daemonStateVersion: 0,
