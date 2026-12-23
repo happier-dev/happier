@@ -281,6 +281,9 @@ function normalizeSegment(segment: string): Readonly<{
 
 const wrappedContinuationCandidatePattern = /\n {2,}\S/;
 const listItemLinePattern = /^\s*(?:[-*+]|\d+[.)])\s/;
+const listItemPrefixPattern = /^\s*(?:(?:[-*+]|\d+[.)])\s+)+/;
+/** Inside an item a fence sits at the item's own indentation, or directly after its marker. */
+const listItemFencePattern = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(?:`{3,}|~{3,})/;
 
 /**
  * The one rule for "does this line carry on the list item above it": `previous` is that item's last
@@ -293,7 +296,8 @@ const listItemLinePattern = /^\s*(?:[-*+]|\d+[.)])\s/;
 export function continuesListItem(previous: string, line: string): boolean {
     if (isBlankLine(previous) || isBlankLine(line) || readLeadingSpaceCount(line) < 2) return false;
     if (previous.endsWith('  ') || previous.endsWith('\\')) return false;
-    if (listItemLinePattern.test(line) || fenceBoundaryPattern.test(line) || line.includes('|')) return false;
+    if (listItemFencePattern.test(previous) || listItemFencePattern.test(line)) return false;
+    if (listItemLinePattern.test(line) || line.includes('|')) return false;
     const first = line.trimStart().charAt(0);
     return first !== '>' && first !== '#' && first !== '<';
 }
@@ -308,29 +312,41 @@ function joinListItemSoftWraps(markdown: string): string {
     const lines = markdown.split('\n');
     const out: string[] = [];
     let inItem = false;
-    let fence: CodeFenceMarker | null = null;
+    let itemContentIndent = 0;
+    let inIndentedCode = false;
+    let fence: (CodeFenceMarker & Readonly<{ indent: number }>) | null = null;
     let changed = false;
     for (const line of lines) {
         const leadingSpaces = readLeadingSpaceCount(line);
         if (fence) {
-            if (isClosingCodeFence(line, fence)) fence = null;
+            // The closing fence is measured from the opening one, which an item can indent by any amount.
+            if (isClosingCodeFence(line.slice(Math.min(leadingSpaces, fence.indent)), fence)) fence = null;
             out.push(line);
             continue;
         }
-        const opening = parseOpeningCodeFence(line, leadingSpaces);
+        const itemPrefix = listItemPrefixPattern.exec(line)?.[0].length ?? 0;
+        if (itemPrefix > 0) {
+            inItem = true;
+            itemContentIndent = itemPrefix;
+        } else if (!isBlankLine(line) && leadingSpaces < 2) inItem = false;
+        const fenceIndent = itemPrefix > 0 ? itemPrefix : inItem ? leadingSpaces : 0;
+        const opening = parseOpeningCodeFence(line.slice(fenceIndent), readLeadingSpaceCount(line.slice(fenceIndent)));
         if (opening) {
-            fence = opening;
+            fence = { ...opening, indent: fenceIndent };
             out.push(line);
             continue;
         }
         const previous = out.length > 0 ? out[out.length - 1]! : '';
-        if (inItem && continuesListItem(previous, line)) {
+        if (!isBlankLine(line)) {
+            // Four columns past the item's text, after a blank line, is an indented code block.
+            inIndentedCode = inItem && itemPrefix === 0 && leadingSpaces >= itemContentIndent + 4
+                && (inIndentedCode || isBlankLine(previous));
+        }
+        if (!inIndentedCode && inItem && continuesListItem(previous, line)) {
             out[out.length - 1] = `${previous} ${line.trim()}`;
             changed = true;
             continue;
         }
-        if (listItemLinePattern.test(line)) inItem = true;
-        else if (!isBlankLine(line) && leadingSpaces < 2) inItem = false;
         out.push(line);
     }
     return changed ? out.join('\n') : markdown;

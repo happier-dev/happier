@@ -238,6 +238,15 @@ describe('normalizeLooseListContinuations', () => {
         ].join('\n'));
     });
 
+    it.each([
+        ['a fence indented four columns', ['- Example', '', '    ```js', '    foo()', '      extra', '    ```']],
+        ['a fence directly after its marker', ['1. ```sh', '   cd app', '   pnpm test', '   ```']],
+        ['a paragraph right below a closed fence', ['- Example', '  ```sh', '  pnpm test', '  ```', '  Then read the log.']],
+        ['an indented code block', ['- Example', '', '      first line', '      second line', '', '      third line']],
+    ])('keeps the lines of code in a list item apart: %s', (_name, lines) => {
+        expect(normalizeLooseListContinuations(lines.join('\n'))).toBe(lines.join('\n'));
+    });
+
     it('leaves an indented line outside a list alone', () => {
         const markdown = ['A paragraph', '  indented but not in a list'].join('\n');
 
