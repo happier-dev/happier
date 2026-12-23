@@ -47,9 +47,10 @@ describe('Approval context age leaf', () => {
         const screen = await renderScreen(<Parent />);
         expect(screen.getTextContent()).toContain('Last updated 59m');
         const before = paints.mock.calls.length;
-        await act(async () => { vi.advanceTimersByTime(30_000); });
+        // Relative labels change together on the shared wall-clock minute, the first one after the hour is reached.
+        await act(async () => { vi.advanceTimersByTime(60_000); });
         expect(screen.getTextContent()).toContain('Last updated 1h');
-        await act(async () => { vi.advanceTimersByTime(270_000); });
+        await act(async () => { vi.advanceTimersByTime(240_000); });
         expect(clockFires).toBe(1);
         expect(screen.getTextContent()).toContain('session.homeFreshness.offline');
         expect(paints.mock.calls.length).toBe(before);
