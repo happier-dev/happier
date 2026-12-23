@@ -9746,7 +9746,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // The replay host refuses an approve it cannot spend before consent is
         // recorded, so the Ask stays open for a reviewer instead of failing late.
         const admittedDecision = spendsApproval && existing.v === 2 && existing.status === 'open'
-          && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ request: existing }) : null;
+          && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ artifactId, request: existing }) : null;
         if (admittedDecision && 'ok' in admittedDecision) return admittedDecision;
         // A standalone person decision can claim a local Account effect with
         // its consent. A signed proposal needs explicit local placement and
@@ -9768,8 +9768,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && !existing.requesterConfirmation && !isHistoricalPublishApprovalRequestV2(existing)
           && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)) {
           const blockingExecutor = isBlockingApprovalRequest(existing) ? resolveApprovalExecutor(existing) : null;
+          // The process that holds the live waiter decides here: it either answers `local` or has no
+          // forwarding port. Only a host that can reach another daemon forwards to it.
           const daemonOwnsBlockingDecision = blockingExecutor?.kind === 'live_invocation'
-            && Boolean(blockingExecutor.daemonMachineId);
+            && Boolean(blockingExecutor.daemonMachineId) && admittedDecision?.kind !== 'local'
+            && deps.approvalRequestApprovedReplay !== undefined;
           if (daemonOwnsBlockingDecision || (existing.approval?.flow === 'deferred' && deps.approvalRequestApprovedReplay)) {
             const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
             const forwarded = await deps.approvalRequestApprovedReplay?.({

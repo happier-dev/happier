@@ -64,7 +64,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); transport.mockRes
 const managerSessionId = 'c123456789012345678901234';
 
 describe('signed SDK Design upload approval', () => {
-  it.each(['approve', 'approve PAT', 'approve create', 'approve unsigned', 'reject', 'reject unsigned', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
+  it.each(['approve', 'approve PAT', 'approve create', 'approve unsigned', 'approve in the originating App', 'approve without waiter or forwarding port', 'reject', 'reject unsigned', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
     'keeps one reviewed upload with its requesting Account through %s', async decision => {
       await withConfiguredDaemonTestHome({ prefix: 'happier-design-upload-review-' }, async () => {
         const signal = new AbortController();
@@ -192,6 +192,28 @@ describe('signed SDK Design upload approval', () => {
         // Inbox forwards an Approve to the daemon holding the live upload, never writing it itself.
         const decide = (accountId: string, choice: 'approve' | 'reject', read = deps.approvalsGet) => {
           const visible = accountId === requester ? read : async () => null;
+          if (decision === 'approve without waiter or forwarding port') {
+            // A process with neither the waiter nor a port to reach another daemon cannot resume the save.
+            return createActionExecutor({ ...deps, approvalsGet: visible, approvalsResolveBlockingDecision: createBlockingApprovalCoordinator().resolveBlockingDecision,
+            }).execute('approval.request.decide', { artifactId: approvalId, decision: choice }, {
+              surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+              serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
+            });
+          }
+          if (decision === 'approve in the originating App') {
+            // The App that holds the original waiter decides in place, though the Ask names the daemon's Machine.
+            return createActionExecutor({ ...deps, approvalsGet: visible,
+              admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
+              // The App's real adapter answers null while it holds the waiter, and refuses to forward otherwise.
+              approvalRequestApprovedReplay: async ({ artifactId }) => {
+                if (coordinator.getLiveWaiterCount(artifactId) > 0) return null;
+                throw new Error('Only the App holding the waiter may decide here');
+              },
+            }).execute('approval.request.decide', { artifactId: approvalId, decision: choice }, {
+              surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+              serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
+            });
+          }
           const daemon = createActionExecutor({ ...deps, approvalsGet: visible });
           return createActionExecutor({
             actionAutomations: deps.actionAutomations, readActionsSettings: deps.readActionsSettings,
@@ -211,8 +233,19 @@ describe('signed SDK Design upload approval', () => {
             serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
           });
         };
-        if (decision === 'approve' || decision === 'approve PAT' || decision === 'approve unsigned' || creates) {
-          expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
+        if (decision === 'approve without waiter or forwarding port') {
+          // Nothing here can resume the save: it refuses with a typed reason and writes nothing. The recorded
+          // consent stays on the Ask for the process that does hold the waiter; the Ask is not failed or lost.
+          const refused = await decide(requester, 'approve');
+          expect(refused).toMatchObject({ ok: false, effectAttempted: false });
+          expect(stored).toMatchObject({ status: 'approved' });
+          expect(updateAuthorizations).toEqual([]);
+          signal.abort('original invocation ended');
+          await outcome;
+          expect((await store.read(artifactId))?.revision).toEqual({ headerVersion: 1, bodyVersion: 1 });
+        } else if (decision === 'approve' || decision === 'approve PAT' || decision === 'approve unsigned' || decision === 'approve in the originating App' || creates) {
+          const decided = await decide(requester, 'approve');
+          expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
           const written = creates ? 1 : 2;
           expect(await outcome).toEqual({ result: { artifactId, revision: { headerVersion: written, bodyVersion: written } } });
           expect(await decide(requester, 'approve')).toMatchObject({ ok: true });

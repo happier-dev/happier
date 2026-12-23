@@ -1760,6 +1760,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const executePluginPermissionGrantAction = createPluginPermissionGrantHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const executePluginWebhookAction = createPluginWebhookEndpointHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const approvalCoordinator = getSharedBlockingApprovalCoordinator();
+  const holdsLiveApprovalWaiter = (artifactId: string) => approvalCoordinator.getLiveWaiterCount(artifactId) > 0;
   const notifyBlockingApprovalPending = (
     { artifactId, request, signal }: Readonly<{ artifactId: string; request: ApprovalRequest; signal?: AbortSignal | undefined }>,
     scope: ServerAccountScope,
@@ -4185,8 +4186,10 @@ function deferActionPort<T>(create: () => T): () => T {
 
     get presentUserActionConfirmation() { return readConfirmationPresenter(); },
 
-    admitOpenApprovalDecision: ({ request }) => {
+    admitOpenApprovalDecision: ({ artifactId, request }) => {
       if (!accountContext) return null;
+      // This App holds the original waiter: the decision resolves it here, whichever Machine the Ask names.
+      if (holdsLiveApprovalWaiter(artifactId)) return { kind: 'local' };
       const executor = resolveApprovalExecutor(request);
       if (executor.kind === 'app') return { kind: 'local' };
       // Leave the Ask open when the exact daemon needs an Account credential.
@@ -4254,7 +4257,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       if (executor.kind === 'live_invocation') {
         if (decision === 'reject' || decision === 'cancel') return null;
-        if (approvalCoordinator.getLiveWaiterCount(artifactId) > 0
+        if (holdsLiveApprovalWaiter(artifactId)
           && accountContext && (context.surface === 'ui' || context.surface === 'voice') && context.authority === 'present_user'
           && !context.externalActionCredential && !context.externalActionExecutionAuthorization
           && !context.rpcSessionAuthorization && (!context.actionCaller || context.actionCaller.kind === 'host')) return null;
@@ -5987,7 +5990,7 @@ function deferActionPort<T>(create: () => T): () => T {
 
     targetActionApprovalReplay: createUiTargetActionApprovalReplay({
       account: accountContext ?? null,
-      hasLocalInvocation: artifactId => approvalCoordinator.getLiveWaiterCount(artifactId) > 0,
+      hasLocalInvocation: holdsLiveApprovalWaiter,
       read: async (artifactId, initialRead) => {
         const parsed = TargetActionApprovalRequestV1Schema.safeParse(initialRead
           ? initialRead.request : await deps.approvalsGet?.({ artifactId, serverId: null }));
