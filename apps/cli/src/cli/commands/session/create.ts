@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invalidCommandArguments, hasFlag } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import type { StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
@@ -132,7 +132,8 @@ export async function cmdSessionCreate(
     externalActionClient: true,
     ...(spawnRequest.machineId ? { machineId: spawnRequest.machineId } : {}),
   });
-  if (!spawnRequest.machineId) {
+  const useProjectPlacement = spawnRequest.projectContext !== undefined && hasStoredSessionCredentialProvenance(credentials);
+  if (!spawnRequest.machineId && !useProjectPlacement) {
     const machineTarget = await executor.resolveMachineTarget();
     if (!machineTarget.ok) {
       if (structuredCreationOutput) {

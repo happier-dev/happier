@@ -14,6 +14,8 @@ const SESSION_CREATE_HELP = [
   '    Aliases include read_only, ro, safe, full-access, accept-edits, and bypass-permissions.',
   '  [--config-option <id=value>] [--reasoning-effort <value>]',
   '  [--config-overrides-json <json>] [--launch-profile <profile-id>]',
+  '  [--project-context-json <json>] [--approval-profile <id|null>]',
+  '    Project JSON: {"projectRef":{"serverId":"<home-id>","projectKey":"<project-key>"}}',
   '  [--env <KEY=VALUE>]',
   '  [--auth <default|native|cs:<id>>|--connected-services <selector>|--auth-json <json>]',
   '  [--skill <name>] [--no-skill <name>] [--mcp <name>] [--no-mcp <name>] (repeatable)',
