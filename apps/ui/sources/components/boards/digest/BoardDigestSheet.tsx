@@ -268,7 +268,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                 <TriggerRunsOnRow testID="board-digest.runs-on" target={value.project} onChange={next => change({ project: next })}
                     description={t('boards.digest.runsOnDescription')} />
             </FieldCardRowsContext.Provider>
-            {props.widgets.length > 0 || removed.length > 0 ? <ItemGroup accessibilityLabel={t('boards.widgets.group')}>
+            {props.widgets.length > 0 || removed.length > 0 ? <ItemGroup title={t('boards.widgets.group')}>
                 {props.widgets.map(widget => {
                     const checked = value.widgets.includes(widget.id);
                     const unsendable = widget.reach === 'unsendable';
@@ -276,12 +276,12 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                         subtitle={widget.reach === 'text' ? t('boards.digest.reasonText')
                             : widget.reach === 'unknown' ? t('boards.digest.reasonUnknown')
                                 : unsendable ? t('boards.digest.reasonUnsendable') : undefined}
-                        rightElement={<SelectionCheckGlyph state={checked && !unsendable ? 'checked' : 'unchecked'} />}
+                        leftElement={<SelectionCheckGlyph state={checked && !unsendable ? 'checked' : 'unchecked'} />}
                         accessibilityRole="checkbox" accessibilityChecked={checked && !unsendable}
                         disabled={unsendable} showChevron={false} onPress={() => toggle(widget.id)} />;
                 })}
                 {removed.map(id => <Item key={id} testID={`board-digest.removed.${id}`} title={t('boards.digest.removedTitle')}
-                    subtitle={t('boards.digest.removedSubtitle')} rightElement={<SelectionCheckGlyph state="unchecked" />}
+                    subtitle={t('boards.digest.removedSubtitle')} leftElement={<SelectionCheckGlyph state="unchecked" />}
                     accessibilityRole="checkbox" accessibilityChecked={false} disabled showChevron={false} />)}
             </ItemGroup> : null}
             {e2ee ? <FieldCardRowsContext.Provider value>

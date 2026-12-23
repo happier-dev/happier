@@ -986,6 +986,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 testID={testID}
                 frameStyle={frameStyle}
                 placement={placement}
+                narrow={narrow}
                 mark={itemMark}
                 title={heading}
                 {...(source ? { source } : {})}

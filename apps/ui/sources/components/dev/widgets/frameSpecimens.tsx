@@ -201,10 +201,10 @@ const MACHINE_CHIP_CARDS = [
 
 function MachineChipBoard(props: Readonly<{ phone: boolean }>) {
     return (
-        <View style={props.phone ? stylesheet.column : stylesheet.states}>
+        <View style={props.phone ? stylesheet.phonePane : stylesheet.states}>
             {MACHINE_CHIP_CARDS.map(card => (
                 <View key={card.id} style={props.phone ? null : stylesheet.stateCell}>
-                    <WidgetFrame testID={`specimen-machine-${card.id}`} frameStyle="card" placement="board" mark="puzzle-piece"
+                    <WidgetFrame testID={`specimen-machine-${card.id}`} frameStyle="card" placement="board" narrow mark="puzzle-piece"
                         title={card.title} source={card.source} menu={<Icon name="dots-three" size={20} />}
                         body={{ kind: 'content', children: <>
                             <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{

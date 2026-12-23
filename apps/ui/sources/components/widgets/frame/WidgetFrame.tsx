@@ -147,6 +147,8 @@ export type WidgetFrameProps = Readonly<{
      * (lab wgusage), where a plain glance among grouped rows is labelled quietly (lab crows B).
      */
     pageSection?: boolean;
+    /** A card its host measured as narrow (a Board in a side pane): its header makes room for the title as a phone's does. */
+    narrow?: boolean;
     /** The widget's controls at the end of the header: its ⋯ menu. */
     menu?: React.ReactNode;
     /**
@@ -568,7 +570,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             frameStyle={props.frameStyle}
             placement={props.placement}
             summary={summary}
-            anatomy={props.anatomy ?? (props.placement === 'board' && phone && headerAction !== null ? 'row' : undefined)}
+            anatomy={props.anatomy ?? (props.placement === 'board' && (phone || props.narrow) && headerAction !== null ? 'row' : undefined)}
             cardStyle={styles.card}
             gradient={resolveThemeSurfaceFinish(theme, 'card')}
             renderMaterialSurface={renderThemeMaterialSurface}
