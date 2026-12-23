@@ -4353,6 +4353,7 @@ export async function startDaemon(
             coverage: 'unread',
           };
         },
+        restartWithReceivedAccountKey: requestControlServerSelfRestart,
         onMachineControlReadinessChange: machineControlReady => {
           if (admissionDrain.isPublicationQuiescing()) return;
           // Registration may finish before bootstrap begins reading status.

@@ -349,9 +349,13 @@ it('gets the Account key for a paired 0.2 computer from a trusted device, replac
         const answer = await answerFromTrustedDevice();
         if (!answer) throw new Error('Expected the trusted device to answer');
         slot = { phase: 'delivered', request: asked, sealed: answer.sealed };
-        await upgradeOwnMachineContentRoot(scope);
+        expect(await upgradeOwnMachineContentRoot(scope)).toBe('account_key_saved');
+        const upgraded = await readStoredCredentials();
+        expect(upgraded).toMatchObject({ encryption: { type: 'dataKey', contentRoot } });
+        expect(sent, 'the daemon that asked does not confirm').toHaveLength(2);
+
+        expect(await upgradeOwnMachineContentRoot({ ...scope, credentials: upgraded! })).toBeUndefined();
         expect(sent.at(-1)).toMatchObject({ op: 'acknowledge', delivery: answer.sealed.delivery });
-        expect(await readStoredCredentials()).toMatchObject({ encryption: { type: 'dataKey', contentRoot } });
         expect(asked.request).toMatchObject({ installationId: identity.installationId, signInId: null });
     }, 'data key');
 }, 90_000);

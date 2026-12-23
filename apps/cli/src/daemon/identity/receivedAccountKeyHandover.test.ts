@@ -5,13 +5,13 @@ import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { computeAccountPqEnrollmentPredecessorInstallationId, enrollAccountFromRecoverySecretV1,
     type AccountPqEnrollmentV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { signMachineContentRootRequestV1, type MachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { createMachineContentRootAccountKeyProofV1, signMachineContentRootRequestV1, type MachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
-import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { z } from 'zod/mini';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -24,8 +24,8 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, extras: { sess
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.resetModules(); });
 
-it('publishes the installation key binding when a running daemon receives its content root', async () => {
-    await withTempDir('saved-root-binding-', async home => {
+it('hands over to a fresh daemon when a running daemon receives the Account key', async () => {
+    await withTempDir('received-account-key-', async home => {
         for (const [name, value] of Object.entries({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: serverUrl, HAPPIER_API_TOKEN: undefined,
             HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined, HAPPY_ENABLE_V2_CHANGES: '1' })) vi.stubEnv(name, value);
         vi.resetModules();
@@ -35,7 +35,7 @@ it('publishes the installation key binding when a running daemon receives its co
         const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
         const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
         const serverId = configuration.activeServerId;
-        const recoverySecret = new Uint8Array(32).fill(17), machineKey = new Uint8Array(32).fill(18);
+        const recoverySecret = new Uint8Array(32).fill(17), machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
         const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(42));
         const identity = { version: 1 as const, installationId: 'installation-upgraded', createdAt: 1,
             publicKey: encodeBase64(signer.publicKey, 'base64url'), privateKey: encodeBase64(signer.secretKey, 'base64url') };
@@ -65,7 +65,8 @@ it('publishes the installation key binding when a running daemon receives its co
         const request = { v: 1 as const, homeId, accountId, machineId, installationId: identity.installationId,
             installationEd25519Pk: identity.publicKey, signInId: null, xwingPk: encodeBase64(xwingPk, 'base64url') };
         const pending: MachineContentRootUpgradeStateV1 = { enrollment, slot: { phase: 'pending', request: { op: 'request', request,
-            installationSignature: signMachineContentRootRequestV1(request, signer.secretKey) } } };
+            installationSignature: signMachineContentRootRequestV1(request, signer.secretKey),
+            accountKeyProof: createMachineContentRootAccountKeyProofV1(request, machineKey) } } };
         const delivered = await preparePendingMachineContentRootDeliveryV1({ state: pending, homeId, accountId, machineId, recoverySecret, randomBytes });
         if (!delivered || !pending.slot) throw new Error('Expected a delivered content root');
 
@@ -74,7 +75,7 @@ it('publishes the installation key binding when a running daemon receives its co
         const enrolled = { ...before, version: 2, pqEnrollmentAvailable: true as const };
         const publishedMachine = { id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null,
             daemonStateVersion: 0, dataEncryptionKey: null, installationId: identity.installationId };
-        const registrations: Record<string, unknown>[] = [];
+        const restarted = vi.fn(async () => {});
         let acknowledged = false;
         const network = (await import('axios')).default;
         vi.spyOn(network, 'get').mockImplementation(async url => {
@@ -86,12 +87,8 @@ it('publishes the installation key binding when a running daemon receives its co
             if (url.endsWith(`/machines/${machineId}`)) return { status: 200, data: { machine: publishedMachine } };
             throw new Error(`Unexpected GET ${url}`);
         });
-        vi.spyOn(network, 'post').mockImplementation(async (url, body: unknown) => {
+        vi.spyOn(network, 'post').mockImplementation(async url => {
             if (url.endsWith('/content-root-upgrade')) { acknowledged = true; return { status: 200, data: { phase: 'ready' } }; }
-            if (url.endsWith('/v1/machines')) {
-                registrations.push(body as Record<string, unknown>);
-                return { status: 200, data: { machine: publishedMachine } };
-            }
             throw new Error(`Unexpected POST ${url}`);
         });
         const { ApiMachineClient } = await import('@/api/apiMachine');
@@ -100,23 +97,18 @@ it('publishes the installation key binding when a running daemon receives its co
             encryptionKey: machineKey, encryptionVariant: 'dataKey' as const };
         const socket = createApiSessionSocketStub();
         bindApiSessionSocketMock(io, socket);
-        const client = new ApiMachineClient(token, machine, undefined, { loadMachine: async () => machine, resolveCurrentServerIdentityId: () => homeId });
+        const client = new ApiMachineClient(token, machine, undefined, { loadMachine: async () => machine, resolveCurrentServerIdentityId: () => homeId,
+            restartWithReceivedAccountKey: restarted });
         try {
             await expect(client.resolveAuthenticatedAccountId()).resolves.toBe(accountId);
             const detach = client.readSessionHostAccountCurrentnessSource({ accountId, credentialEpoch: 0 })?.subscribe(() => {});
             socket.trigger('update', { id: 'enrollment', seq: 2, createdAt: 2,
                 body: { t: 'update-account', id: accountId, encryptionCurrentness: enrolled } });
             detach?.();
-            await vi.waitFor(() => expect(acknowledged).toBe(true), { timeout: 10_000 });
-            const contentRoot = deriveAccountContentRootV2(recoverySecret);
-            expect((await readStoredCredentials())?.encryption).toMatchObject({ type: 'dataKey', contentRoot });
-            await vi.waitFor(() => expect(registrations).toHaveLength(1), { timeout: 10_000 });
-            const [published] = registrations;
-            expect(published).toMatchObject({ id: machineId, installationId: identity.installationId });
-            expect(verifyMachineInstallationKeySelfBindingV1({ binding: published!.installationKeySelfBindingV1, contentRoot, expected: {
-                homeId, accountId, machineId, installationId: identity.installationId, installationPublicKey: signer.publicKey,
-                installationXWingPublicKey: decodeBase64(String(published!.installationXWingPublicKey), 'base64url') } })).toBe(true);
-            expect(published!.installationXWingPublicKey).toBe(request.xwingPk);
+            await vi.waitFor(() => expect(restarted).toHaveBeenCalledOnce(), { timeout: 10_000 });
+            expect((await readStoredCredentials())?.encryption).toMatchObject({
+                type: 'dataKey', contentRoot: deriveAccountContentRootV2(recoverySecret) });
+            expect(acknowledged, 'the Home waits for the fresh daemon').toBe(false);
         } finally { await client.shutdown(); }
     });
 }, 90_000);

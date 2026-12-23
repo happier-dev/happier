@@ -112,7 +112,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { latestMachineOutcomeSummaries, retainMachineOutcomeSummary, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { retainInstalledBackupOutcomeSummary, type InstalledBackupOutcomeEventV1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { createCliAccountKvJsonCollectionTransport } from './client/accountKvJsonTransport';
-import { readCurrentMachineContentRootCredential, readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import { createExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
@@ -613,6 +613,8 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     predecessorDaemonPid?: number;
     /** Publish this client’s acknowledged control readiness to daemon-local status. */
     onMachineControlReadinessChange?: (ready: boolean) => void;
+    /** Hands over to a fresh daemon: every part of a daemon uses the sign-in it read at its start. */
+    restartWithReceivedAccountKey?: () => Promise<void>;
     /** A committed Workflow original return wakes the incumbent custody reader. */
     onWorkflowReplyReturned?: (workflowRunId: string) => Promise<void>;
     /** The daemon's one outside-install copy owner consumes current Prompt Library reads. */
@@ -1940,17 +1942,9 @@ export class ApiMachineClient {
                 await runSessionDataKeyPreparationDetached(
                     JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, wake, authority.transportGeneration]),
                     async () => {
-                        await upgradeOwnMachineContentRoot({ ...input, installation });
-                        // Registration published no installation key binding without the root. Publish it as soon as
-                        // the root is saved, so this computer can receive the Account's secrets without a restart.
-                        const received = authority.credential.encryption;
-                        if (received?.type !== 'dataKey' || received.contentRoot || !this.machine.metadata) return;
-                        const current = await readCurrentMachineContentRootCredential(machineRuntimeServerId, authority.credential);
-                        if (current === authority.credential || !authority.isCurrent()) return;
-                        const { ApiClient } = await import('./api');
-                        const client = await ApiClient.create(current);
-                        await client.getOrCreateMachine({ machineId: installation.machineId, metadata: this.machine.metadata,
-                            publishInstallationKeySelfBinding: true });
+                        if (await upgradeOwnMachineContentRoot({ ...input, installation }) === 'account_key_saved') {
+                            await this.lifecycleDependencies.restartWithReceivedAccountKey?.();
+                        }
                     },
                 );
             })().catch(error => {
