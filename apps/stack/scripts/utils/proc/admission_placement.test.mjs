@@ -25,9 +25,9 @@ async function startBroker(t, readMemory, cpuCores = 8) {
 
 test('capacity watch relays an armed memory recovery and broker exit', linux, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let memoryFullPressureAvg10 = 80;
+  let availableMemoryKiB = 0;
   const { root, broker } = await startBroker(t,
-    () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100, memoryFullPressureAvg10 }));
+    () => ({ availableMemoryKiB, totalMemoryKiB: 100 }));
   const watch = watchAdmissionSamples(root, { capacity: true, signal: t.signal });
   const { capacityChanged, capacityWatchId, capacityWatchSequence } = (await watch.next()).value;
   assert.equal(capacityChanged, false);
@@ -47,7 +47,7 @@ test('capacity watch relays an armed memory recovery and broker exit', linux, as
   const blocked = await requestAdmissionSample(root);
   assert.equal(blocked.activeCount, 0);
   assert.equal(blocked.unreservedMemoryKiB, 0);
-  memoryFullPressureAvg10 = 0;
+  availableMemoryKiB = 100;
   t.mock.timers.tick(DEFAULT_FILE_CHANGE_CATCH_UP_MS);
   await new Promise(resolve => setImmediate(resolve));
   t.mock.timers.tick(DEFAULT_FILE_CHANGE_CATCH_UP_MS);

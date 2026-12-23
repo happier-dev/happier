@@ -2762,7 +2762,7 @@ test('worker compiler queues at live emergency and only explicit measurements ca
       [measuredKey]: [37_739_112], [cliKey]: [15 * gib - 128], [warmedCliKey]: [16.5 * gib],
     }));
     const emergencyKiB = 10_000_000_000 / 1024;
-    let hostAvailable = emergencyKiB + 43.5 * gib - 1;
+    let hostAvailable = emergencyKiB + 36 * gib - 1;
     let completedPeakBytes = null;
     let hostTotal = 128 * gib;
     let onQueued;
@@ -2845,7 +2845,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
             }
             if (parsed.kind === 'queued') {
               onQueued?.();
-              if (parsed.floorKiB === 43.5 * gib) observeRequeuedCompiler?.();
+              if (parsed.floorKiB === 36 * gib) observeRequeuedCompiler?.();
             }
           } catch {}
         }
@@ -2863,7 +2863,8 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       ...extra,
     });
 
-    // The cold coherence request is one KiB short of its 43.5 GiB reservation.
+    // The coherence request books its measured 36 GiB peak, without headroom,
+    // and waits one KiB short of it.
     let settledStatus;
     const observed = new Promise(resolve => { onQueued = resolve; });
     const pending = runAdmissionCommand({
@@ -2892,7 +2893,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.ok(!stderrLines.some(line => line.includes('HSTACK_HOST_MEMORY_FLOOR')),
       `must wait for admission without HSTACK_HOST_MEMORY_FLOOR: ${stderrLines.join(' | ')}`);
 
-    hostAvailable = emergencyKiB + 43.5 * gib;
+    hostAvailable = emergencyKiB + 36 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await pending, 0, `compiler must succeed at the emergency boundary: ${stderrLines.join(' | ')}`);
     const coherenceLimit = await readFile(limitFile, 'utf8');
@@ -2900,7 +2901,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     // Outside pressure consumed headroom after the offer, before the launch handshake.
     const requeued = new Promise(resolve => {
       beforeNextReady = () => {
-        hostAvailable = emergencyKiB + 43.5 * gib - 1;
+        hostAvailable = emergencyKiB + 36 * gib - 1;
         observeRequeuedCompiler = () => resolve('waiting');
       };
     });
@@ -2922,7 +2923,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       'the same request should keep waiting when memory falls before launch');
     assert.equal(admittedMessages.length, launchesBeforeDip, 'a deferred offer must not be recorded as a grant');
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
-    hostAvailable = emergencyKiB + 43.5 * gib;
+    hostAvailable = emergencyKiB + 36 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await launchAfterDip, 0);
     assert.equal(acquires.length, 2, 'the second compiler kept its original acquire on the same connection');
@@ -3038,14 +3039,14 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     hostAvailable = 46 * gib;
     assert.equal(await runWarmedCli(), 0);
     assert.equal(await readFile(limitFile, 'utf8'), 'max');
-    assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib, 'broker must still charge the learned price');
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 16.5 * gib, 'broker must still charge the learned price');
 
     await writeFile(limitFile, 'max');
     completedPeakBytes = 6 * gib * 1024;
     hostTotal = hostAvailable = 44 * gib;
     assert.equal(await runWarmedCli(), 0);
     assert.equal(await readFile(limitFile, 'utf8'), 'max');
-    assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib);
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 16.5 * gib);
 
     await writeFile(limitFile, 'max');
     hostAvailable = emergencyKiB + 22 * gib;

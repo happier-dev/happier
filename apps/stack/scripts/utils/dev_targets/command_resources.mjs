@@ -111,7 +111,7 @@ const declarationComparisonMemory = COMMAND_MEMORY_MEASUREMENTS['gate-declaratio
 const declarationComparisonFloorKiB = Math.ceil(declarationComparisonMemory.maxKiB / declarationComparisonMemory.roundingKiB)
   * declarationComparisonMemory.roundingKiB;
 const declarationComparisonResources = Object.freeze({
-  memoryKiB: declarationComparisonFloorKiB, minimumMemoryKiB: declarationComparisonFloorKiB,
+  memoryKiB: declarationComparisonFloorKiB,
   cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation',
 });
 export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
@@ -125,14 +125,12 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // with no blanket margin. Three loaded deployment-protocol suite runs
   // peaked at 1,825,056 KiB; validation-floor-sizing-1104/measurements.json.
   validation: { memoryKiB: 2 * 1024 * 1024, cpuCores: 3, diskClass: 'validation' },
-  // Browser-owned Expo reserves at least 8 GiB at admission. On nl4 an
-  // inherited compiler drove the outer slot to 102 GiB, above its 12.5 GiB
-  // learned estimate. Use the broker's successful class peak when available.
-  [PLAYWRIGHT_UI_ADMISSION_CLASS]: { memoryKiB: PLAYWRIGHT_UI_MEMORY_KIB,
-    minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
+  // Browser-owned Expo books 8 GiB until its class has a successful peak.
+  // On nl4 an inherited compiler drove the outer slot to 102 GiB, above its
+  // 12.5 GiB learned estimate, so the broker books the class's largest peak.
+  [PLAYWRIGHT_UI_ADMISSION_CLASS]: { memoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
     reservesMeasuredClassPeak: true },
-  [QA_BROWSER_ADMISSION_CLASS]: { memoryKiB: QA_BROWSER_MEMORY_KIB,
-    minimumMemoryKiB: QA_BROWSER_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
+  [QA_BROWSER_ADMISSION_CLASS]: { memoryKiB: QA_BROWSER_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
     reservesMeasuredClassPeak: true },
   // 2026-11-04 loaded Linux workers, focused UI/CLI/server/package files:
   // largest successful sampled tree RSS 779,072 KiB, rounded without margin.

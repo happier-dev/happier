@@ -109,10 +109,12 @@ function admissionScriptClass(request) {
 const IDENTITY_PEAK_WINDOW = 20;
 const nearestRank = (values, percentile) => values.toSorted((a, b) => a - b)[Math.ceil(values.length * percentile) - 1];
 const IDENTITY_FLOOR_ROUNDING_KIB = 512 * 1024;
-// Reuse the 20% compiler headroom calibrated for compilation-ui-tsrs. A
-// cold or cap-censored identity can grow past its catalog reservation.
-const COMPILER_PEAK_HEADROOM = 1.2;
 const IDENTITY_PEAKS_FILENAME = 'identity-kernel-peaks.json';
+// Per-scope peaks are working sets. Rows under the earlier 'memory.peak' prefix
+// held kernel peaks with page cache (nl3 2026-12-23: compilation 15.4 GiB
+// against an 8.6 GiB working set) and are dropped when the history loads.
+const SCOPE_PEAK_PREFIX = 'working-set.peak';
+const RETIRED_SCOPE_PEAK_PREFIX = 'memory.peak';
 const EXACT_CLI_HOST_NATIVE_VITEST_ENTRY = 'vitest host-native';
 // P03 ORCH 2026-11-18 (P03-BROKER-W2): a request without its run's duration (a
 // preparation step or a producer inside a run) is projected by its own identity's
@@ -146,12 +148,14 @@ function slotResidentKiB(slot, residentByRoot) {
   return slot.workingSetKiB ?? residentByRoot?.get(slot.pid) ?? 0;
 }
 
-// MemAvailable already accounts for resident pages. A started payload can
-// still grow to its admitted peak, even after a temporary working-set dip.
+// MemAvailable already accounts for resident pages. Owner 2026-12-21 (r277)
+// with P03 2026-12-23: a running job counts only what it still needs to reach
+// its measured peak, and nothing once it has reached it.
 // An interactive browser stays open for hours between uses. While its CPU
 // counter is idle it counts with what it uses (nl3 2026-12-23: idle browsers
 // held 0.3 GiB each and reserved 8 GiB). It regains its peak once it works.
-const growthKiB = (slot, residentKiB) => slot.idleBrowser ? 0 : Math.max(0, slot.floorKiB - residentKiB);
+const growthKiB = (slot, residentKiB) => slot.idleBrowser || slot.peakWorkingSetKiB >= slot.floorKiB ? 0
+  : Math.max(0, slot.floorKiB - residentKiB);
 const isQaBrowser = item => (item.resourceClass ?? item.className) === QA_BROWSER_ADMISSION_CLASS;
 
 const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
@@ -458,7 +462,7 @@ export function createAdmissionBroker({ root,
         if (!Array.isArray(peaks) || !peaks.length || !peaks.every(peak => Number.isSafeInteger(peak) && peak > 0)) continue;
         try {
           const identity = JSON.parse(key);
-          if (Array.isArray(identity) && identity.length === 4
+          if (Array.isArray(identity) && identity.length === 4 && identity[0] !== RETIRED_SCOPE_PEAK_PREFIX
             && identity.slice(0, 3).every(part => typeof part === 'string')
             && Array.isArray(identity[3]) && identity[3].every(project => typeof project === 'string')) {
             const normalized = hasRawEphemeralPath(key) ? normalizeIdentityTuple(...identity) : identity;
@@ -526,7 +530,7 @@ export function createAdmissionBroker({ root,
       : entry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY ? entry : '';
     // A CLI/server comparison reached 14.8 GiB while the six-project comparison needed 31.2 GiB.
     const projects = isCoherence(item) ? normalizeIdentityProjects(identityProjects(item)) : [];
-    return JSON.stringify(['memory.peak', resourceClass, scope, projects]);
+    return JSON.stringify([SCOPE_PEAK_PREFIX, resourceClass, scope, projects]);
   }
   // Focused classes carry both unit tests and heavier wrappers. Use the
   // command's own successful peaks once measured, retaining a cold fallback.
@@ -534,7 +538,7 @@ export function createAdmissionBroker({ root,
     const resourceClass = item.resourceClass ?? item.className;
     if (!FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) return;
     const key = item.identityKey ?? identityKey(item);
-    return key && JSON.stringify(['memory.peak', resourceClass, key, []]);
+    return key && JSON.stringify([SCOPE_PEAK_PREFIX, resourceClass, key, []]);
   }
   function recordedScopePeakKiB(item) {
     const history = recordedIdentityPeaks();
@@ -609,32 +613,21 @@ export function createAdmissionBroker({ root,
     }
     return item.floorKiB;
   }
+  // Owner 2026-12-21 (r277): a job books its measured peak, without headroom or
+  // a class minimum. A job without a measurement books its class's catalog
+  // value, the recorded worst case behind that class.
   function recordedIdentityFloorKiB(item, scopePeak = recordedScopePeakKiB(item),
     peak = scopePeak ?? recordedIdentityPeakKiB(item)) {
     if (item.compilerMemoryMeasurement === true) return item.requestedFloorKiB ?? item.floorKiB;
-    if (scopePeak !== null) return Math.min(scopePeak, item.compilerBudget?.scopeLimitKiB ?? Infinity);
-    const floor = peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
-    if (isCoherence(item)) {
-      if (isScopedCoherence(item)) {
-        const peaks = recordedIdentityPeaks().get(identityKey(item))?.samples;
-        if (peaks?.length) return roundPeak(Math.max(...peaks) * 1.5);
-      }
-      const declaredFloor = isFullCoherence(item) ? item.requestedFloorKiB ?? item.floorKiB : 0;
-      return Math.max(floor, declaredFloor, HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB);
-    }
-    const minimum = HEAVYWEIGHT_COMMAND_RESOURCES[item.resourceClass ?? item.className]?.minimumMemoryKiB ?? 0;
-    return Math.max(floor, minimum);
-  }
-  function compilerBudgetFloorKiB(item, peak, reservationFloorKiB, resourceClass) {
-    const { scopeLimitKiB = Infinity } = item.compilerBudget;
-    const classFloorKiB = Math.max(item.requestedFloorKiB ?? item.floorKiB,
-      HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
-    const targetKiB = Math.max(reservationFloorKiB, roundPeak(Math.max(classFloorKiB, peak ?? 0) * COMPILER_PEAK_HEADROOM));
-    const hostLimitKiB = Math.min(sample.totalMemoryKiB, (sample.hostTotalMemoryKiB ?? Infinity) - hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB));
-    // Trim only the headroom on a smaller host. A host below the declared or
-    // observed load still fails the existing capacity check.
-    const minimumKiB = Math.max(classFloorKiB, roundPeak(peak ?? 0));
-    return Math.min(scopeLimitKiB, Math.max(minimumKiB, Math.min(targetKiB, hostLimitKiB)));
+    const resourceClass = item.resourceClass ?? item.className;
+    // A comparison's need follows its own project set (8-46 GiB on nl3,
+    // 2026-12-23), so related comparisons cannot stand in for it.
+    const ownPeaks = isCoherence(item) && scopePeak === null ? recordedIdentityPeaks().get(identityKey(item))?.samples : undefined;
+    const identityPeak = isCoherence(item) ? ownPeaks && nearestRank(ownPeaks, 0.95) : peak;
+    const measured = scopePeak ?? (identityPeak === undefined ? undefined : roundPeak(identityPeak));
+    const catalogKiB = item.compilerBudget || isCoherence(item) ? HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.memoryKiB ?? 0 : 0;
+    const floorKiB = measured ?? Math.max(requestedColdFloorKiB(item), catalogKiB);
+    return Math.min(floorKiB, item.compilerBudget?.scopeLimitKiB ?? Infinity);
   }
   /** Worker-count options follow the same identity rule: with a recorded peak,
    * offer the worker counts whose modelled floor fits inside it (else the
@@ -643,10 +636,7 @@ export function createAdmissionBroker({ root,
     const resourceClass = item.resourceClass ?? item.className;
     const scopePeak = recordedScopePeakKiB(item);
     const peak = scopePeak ?? recordedIdentityPeakKiB(item);
-    const reservationFloorKiB = recordedIdentityFloorKiB(item, scopePeak, peak);
-    item.floorKiB = item.compilerBudget && scopePeak === null
-      ? compilerBudgetFloorKiB(item, peak, reservationFloorKiB, resourceClass)
-      : reservationFloorKiB;
+    item.floorKiB = recordedIdentityFloorKiB(item, scopePeak, peak);
     const workerGrant = usesElasticAdmissionWorkers(resourceClass);
     const cold = resolveColdAdmissionCpuCost(resourceClass);
     // Retained clients can resend either legacy CPU field after succession.
@@ -782,14 +772,7 @@ export function createAdmissionBroker({ root,
     return p99DurationMs > 0 && Number.isFinite(slot.admittedAt)
       ? slot.admittedAt + p99DurationMs - now : undefined;
   }
-  // Full PSI counts time when every non-idle task is stalled on memory.
-  const memoryFullPressureThreshold = 10;
-  const admissionMemoryStalled = (memory = sample) => memory.memoryFullPressureAvg10 > memoryFullPressureThreshold;
-  function memoryWaitReason(check, requiredKiB, availableKiB, memory = sample) {
-    return admissionMemoryStalled(memory)
-      ? { check: 'psi', requiredKiB, thresholdPercent: memoryFullPressureThreshold, observedPercent: memory.memoryFullPressureAvg10 }
-      : { check, requiredKiB, availableKiB };
-  }
+  const memoryWaitReason = (check, requiredKiB, availableKiB) => ({ check, requiredKiB, availableKiB });
   function slotResourceBudget(observation = cpu) {
     const { pressure, slotCharges } = observation;
     let pendingKiB = 0;
@@ -802,7 +785,7 @@ export function createAdmissionBroker({ root,
     return { pendingKiB, reservedMemoryKiB: pendingKiB + (sample.residentMemoryKiB ?? 0),
       totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
       unreservedCpuCores: Math.max(0, totalCpuCores - reservedCpuCores - pressure),
-      unreservedMemoryKiB: admissionMemoryStalled() ? 0 : Math.max(0, availableKiB - pendingKiB) };
+      unreservedMemoryKiB: Math.max(0, availableKiB - pendingKiB) };
   }
   function canRepriceCpu(slot) {
     return hasSlotPayload(slot) && (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
@@ -965,7 +948,7 @@ export function createAdmissionBroker({ root,
     const reason = item?.waitReason;
     if (!reason) return null;
     const { device, ...detail } = reason;
-    if (reason.check === 'psi' || reason.check === 'protected-turn' || reason.diskGate === 'io-pressure') return detail;
+    if (reason.check === 'protected-turn' || reason.diskGate === 'io-pressure') return detail;
     let blockingSlot;
     for (const slot of slots.values()) {
       if (slot === item.slot) continue;
@@ -2001,7 +1984,7 @@ export function createAdmissionBroker({ root,
    * memory, there is no projection (null). */
   function projectedArrivalStartMs(now, arrival, budget = slotResourceBudget(), namedPlacement = false, projectedWaiters) {
     const namedFloor = namedPlacement ? minimumFloor(arrival) : arrival?.floorKiB;
-    if (admissionMemoryStalled() || (namedFloor ?? 1) > sample.achievableMemoryKiB) return null;
+    if ((namedFloor ?? 1) > sample.achievableMemoryKiB) return null;
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
     const queued = waiting.filter(item => !item.slot && canHoldHead(item, budget)
@@ -2920,9 +2903,9 @@ export function createAdmissionBroker({ root,
             const host = readHostMemory();
             const { pendingKiB } = slotResourceBudget();
             const roomKiB = hostRoomKiB(host);
-            if (admissionMemoryStalled(host) || !(roomKiB >= pendingKiB)) {
+            if (!(roomKiB >= pendingKiB)) {
               hostMemoryFits = false;
-              item.waitReason = memoryWaitReason('memory-budget', pendingKiB, roomKiB, host);
+              item.waitReason = memoryWaitReason('memory-budget', pendingKiB, roomKiB);
             }
           }
         }

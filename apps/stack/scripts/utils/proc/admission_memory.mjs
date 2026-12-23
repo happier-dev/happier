@@ -4,7 +4,6 @@ import { basename } from 'node:path';
 /** Match native_process_priority.sh's user-systemd payload placement, even
  * when the broker itself runs outside the jobs slice. */
 const jobsSlice = uid => `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice`;
-const jobsSliceDirectory = () => `/sys/fs/cgroup${jobsSlice(process.getuid())}`;
 
 /** Native reentry can reuse an existing jobs slice for the payload. */
 export function isInAdmissionJobsSlice(pid) {
@@ -235,13 +234,7 @@ export function readLinuxHostMemory() {
   // MemAvailable already charges resident Shmem and the resident swap cache.
   // Report swap separately. It is not a second reservation against MemAvailable.
   const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
-  // Sibling slices can stall at their own memory.high with plenty of host
-  // RAM left. Admission gates on its jobs slice, with host PSI for hosts
-  // without that slice or cgroup PSI. MemAvailable still bounds both cases.
-  const memoryFullPressureAvg10 = readFullPressureAvg10(`${jobsSliceDirectory()}/memory.pressure`)
-    ?? readLinuxFullPressureAvg10('memory');
-  return { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB,
-    ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
+  return { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB };
 }
 
 export function readLinuxAdmissionMemory() {

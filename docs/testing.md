@@ -898,9 +898,11 @@ a free lock, the wait diagnostic identifies that queued owner explicitly.
 
 In current 0.3 development, Linux worker admission uses live host
 `MemAvailable`. Each grant must leave the smaller of 10 GB (9,765,625 KiB) and 15% of `MemTotal`
-after its own peak and the outstanding growth of every active grant.
-Live available memory already accounts for resident pages. The broker holds
-only the positive difference between each grant and its current working set.
+after its own measured peak and the remaining need of every active grant that
+has not yet reached its peak (owner 2026-12-21, r277). Live available memory
+already accounts for resident pages. The broker holds only the positive
+difference between each grant and its current working set, and nothing once the
+slot's peak working set has reached its grant.
 An open QA browser whose CPU stays below 1% of a core for a one-minute sample
 counts only with its current working set. It holds room for its class peak
 again at the first busy sample.
@@ -970,8 +972,8 @@ When a protected head must wait for a compiler whose release estimate is
 missing or has elapsed, a follower can use only the memory and cores that will
 remain after the compiler exits and the head starts. The broker charges
 pending launches and checks live host memory
-and the CPU budget. Outside memory growth can consume that surplus. The same
-memory pressure gate and per-scope limits still apply.
+and the CPU budget. Outside memory growth can consume that surplus. Per-scope
+limits still apply.
 Broker status exposes `headWait` with the capacity check and its observed
 threshold. It identifies a blocking slot and its lifecycle phase when that
 slot alone accounts for the shortfall. `completed-slot-memory.jsonl` records
@@ -1710,12 +1712,12 @@ Development command placement uses the native `apps/stack/bin/hstack-exec` owner
 
 Two sequential public TS7 app checks on Linux ARM64 on 2026-10-09 observed
 maximum process-tree metrics of 18,909,772 KiB for UI and 13,688,852 KiB for CLI.
-Adding the same headroom gives `compilation-ui` 20 GiB and `compilation-cli` 15 GiB.
+Adding headroom gave the cold catalog values `compilation-ui` 20 GiB and `compilation-cli` 15 GiB.
 These measurements used incomplete import graphs and remain estimates.
 On 2026-12-20 the U11 Home compiler on mac3-linux reached 20,447,236 KiB
 in its job cgroup before the kernel killed it. Rounding this lower bound up
-to whole GiB gives `compilation-server` a 20 GiB floor. With ordinary compiler
-headroom, a worker with sufficient capacity grants 24 GiB for a cold Home check.
+to whole GiB gives `compilation-server` a 20 GiB floor. A cold Home check books
+that value without added headroom; a measured one books its measured peak.
 
 Unscoped and mixed-package checks, commit finalizers, and unmeasured builds start with a 17 GiB cold `compilation` reservation. The 2026-11-19 controller maximum was 11,364,896 KiB of dedicated-cgroup working set across four completed compilation identities. The cold value rounds that maximum × 1.5 up to a whole GiB. Each broker learns independently from its local completed scopes. Serial projects within one package retain their package class. For UI typechecks, `resolveTypeScriptCliInvocation.mjs` selects the compiler once and the resource catalog consumes that selection: Microsoft retains `compilation-ui` at 20 GiB, while tsrs uses `compilation-ui-tsrs` at 12 GiB. The 2026-11-27 UI replay on a Linux build worker reached 10,678,538,240 bytes of cgroup `memory.peak` during declaration preparation, which includes the Node wrapper and concurrent dependency builds. Adding 20% and rounding up to whole GiB yields 12 GiB. The worker checks host availability for its configured floor plus the scope cap before starting the compiler workload. The cap and the Node heap budget apply to the admitted scope.
 
@@ -1776,7 +1778,7 @@ its launch. When the launcher's stdout or stderr is blocked, draining the
 output starts a fresh idle window. The broker still reports CPU idleness for
 the admitted scope during these waits.
 
-Until the class has kernel peak history, a new identity uses a median
+Until the class has scope peak history, a new identity uses a median
 of related identities' typical working sets. Matching
 command entries with a containing project set come first, followed by the command
 family, the same project set, and the resource class. Each identity contributes
@@ -1794,28 +1796,35 @@ keeps its script (`pnpm run test`), a script runner (`node`, `tsx`, `bash`) its 
 and any other program is identified by its name alone, so `pnpm exec vitest run
 <files>` is `apps/ui` + `vitest` whatever the file list.
 
-The broker keeps up to 20 successful job-scope `memory.peak` readings per resource
+The broker keeps up to 20 successful job-scope peak readings per resource
 class in `identity-kernel-peaks.json`, alongside its working-set and CPU
-history. It reserves the largest retained class peak, rounded up to KiB.
-Generic, CLI and UI focused validation use the largest successful kernel peak for the
+history. A reading is the scope's peak working set when no gap between samples
+exceeded twice the catch-up interval, and the cgroup `memory.peak` otherwise.
+Rows written under the earlier `memory.peak` key held page cache (nl3
+2026-12-23: compilation 15.4 GiB against an 8.6 GiB working set) and are dropped
+when the history loads. The broker reserves the largest retained class peak,
+rounded up to KiB, with no headroom or class minimum (owner 2026-12-21, r277).
+Generic, CLI and UI focused validation use the largest successful scope peak for the
 same component and command identity once available. Until then they keep the
 class estimate. This separates package checks from multi-process end-to-end
 tests without lowering the estimate for an unmeasured command.
 When a completion changes the estimate, the broker updates both queued jobs
 and parked offers before deciding which callers to wake.
-Full commit type comparisons reuse kernel peaks only for the same project set,
+Full commit type comparisons reuse scope peaks only for the same project set,
 regardless of order. A smaller comparison cannot size a larger one.
-Until a matching kernel reading exists, the existing reservation applies.
+Until a matching reading exists, the comparison books its own identity's p95
+working set, and without one its class catalog value.
 Explicit compiler measurement runs still request their full measurement
 budget. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
 clients, the existing stall observer can also establish CPU progress between
 scope readings. A successor measures running scopes when it adopts them.
-Starting a payload does not release its memory commitment. A working-set
-dip restores the corresponding growth charge until the slot ends. Missing
+Starting a payload does not release its memory commitment. Until a slot
+reaches its peak, a working-set dip restores the corresponding growth charge;
+after that the slot holds no further charge. Missing
 measurements retain the full grant. The broker records peaks for future grants.
 Before each subsequent fitting offer, the
-broker samples memory and pressure again. Waiters that cannot fit still
+broker samples memory again. Waiters that cannot fit still
 share the same observation.
 
 Load policy and broker catalog changes together when adding a class: an already-running broker caches its disk owner and can refuse an unfamiliar class before payload start. Use the identity-checked broker reload owner, which preserves active slots. Changing only a numeric memory floor does not need that reload because each admission request supplies its floor.
@@ -1952,7 +1961,7 @@ Heavyweight ranking adds normalized CPU load to the selected class envelope divi
 
 In current 0.3 development, placement derives nested demand from the canonical package script and lifecycle graph, including supported shell command sequences with login flags. Runtime validation placement also reads the workspace preparation producer's component scope and build graph. Its placement envelope covers the strongest required phase; preparation and the payload retain their own admission classes and publication leases.
 
-Selection excludes machines whose total RAM is below the selected class's requirement. For a routed command admitted under its placement class, that requirement is per worker: the probe names the command's admission identity (cwd, argv and project set, exactly as the remote admission receives them), and each worker's broker answers the floor it would reserve for it (`identityFloorKiB`: the class kernel peak when available, otherwise the existing identity estimate or class reservation), so placement and admission size the command by one rule. Linux remote placement, including explicit target pins, excludes a host when its broker reports that the requirement exceeds total physical memory. The jobs slice remains the kernel crash guard. Achievable memory below the requirement does not exclude: the broker keeps such a request queued, so AUTO orders that host after hosts whose achievable memory holds the floor. Workers that can start now rank by live pressure. Among otherwise equally eligible hosts that have to wait, AUTO compares the broker sample's `expectedStartMs` plus the worker's recorded run-time p99 for the dispatch class, when available. The broker simulates its queue in service order against achievable memory: admitted slots release at their remaining recorded p99, each waiter starts at the first release that frees its floor, and a new arrival starts once every waiter ahead has started and the memory left holds the smallest floor ahead (unrecorded run times take the mean of recorded ones). Floors that cannot run together therefore run one after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host had looked like the fleet's earliest start). When a projection is missing, or a zero projection conflicts with the command's sampled CPU or memory requirements, AUTO falls back to the larger of the queued-memory and queued-CPU ratios. When projected starts tie at zero, the same backlog ratios break the tie before host load. Ranking uses the same broker sample as the candidate's load score, even if another dispatch has refreshed the shared telemetry. A Darwin worker in the command pool runs no admission broker, so it never counts as "fits now": it takes runtime test overflow (`targeted-validation`/`full-validation`/`validation` dispatch classes, not typechecks) only while its load is below its core count and its available memory holds the emergency headroom and the class reservation for each active dispatch and the new job, ahead of every queued Linux worker and behind any Linux worker that can start now. A Darwin worker that cannot take the command as overflow is not an AUTO candidate for it (`HSTACK_PLACEMENT_EXCLUDED … reason=overflow-only`, as for light commands), so it never turns the projected ranking off for the Linux workers. Heavyweight explicit pins use the same memory headroom check and return 75 while headroom is insufficient. Linux admission keeps the smaller of 10 GB and 15% of host memory as emergency headroom. It charges the remaining growth from each granted peak while the slot is active. The resident portion already counts through live `MemAvailable`. The broker continues to check full memory pressure and CPU availability. Reservations follow client-held socket witnesses. Nested commands reuse their containing job's fixed floor; a larger nested request refuses rather than enlarging that floor or taking a second slot. Explicit `--local` bypasses remote placement and uses this same admission against local memory. Light local commands remain immediate. `dev-targets status` consumes cached available, reserved and queued memory with active/waiting counts. The floors reserve admission headroom but do not cap a command's actual memory use. Runtime publication placement uses the retained-demand broker described below; busy admission keeps the build remote, and only unavailable capable workers permit configured local fallback. Darwin selection applies the total-capacity filter and load ranking; its existing execution path has no admission queue. Native Windows command routing remains local.
+Selection excludes machines whose total RAM is below the selected class's requirement. For a routed command admitted under its placement class, that requirement is per worker: the probe names the command's admission identity (cwd, argv and project set, exactly as the remote admission receives them), and each worker's broker answers the floor it would reserve for it (`identityFloorKiB`: the class kernel peak when available, otherwise the existing identity estimate or class reservation), so placement and admission size the command by one rule. Linux remote placement, including explicit target pins, excludes a host when its broker reports that the requirement exceeds total physical memory. The jobs slice remains the kernel crash guard. Achievable memory below the requirement does not exclude: the broker keeps such a request queued, so AUTO orders that host after hosts whose achievable memory holds the floor. Workers that can start now rank by live pressure. Among otherwise equally eligible hosts that have to wait, AUTO compares the broker sample's `expectedStartMs` plus the worker's recorded run-time p99 for the dispatch class, when available. The broker simulates its queue in service order against achievable memory: admitted slots release at their remaining recorded p99, each waiter starts at the first release that frees its floor, and a new arrival starts once every waiter ahead has started and the memory left holds the smallest floor ahead (unrecorded run times take the mean of recorded ones). Floors that cannot run together therefore run one after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host had looked like the fleet's earliest start). When a projection is missing, or a zero projection conflicts with the command's sampled CPU or memory requirements, AUTO falls back to the larger of the queued-memory and queued-CPU ratios. When projected starts tie at zero, the same backlog ratios break the tie before host load. Ranking uses the same broker sample as the candidate's load score, even if another dispatch has refreshed the shared telemetry. A Darwin worker in the command pool runs no admission broker, so it never counts as "fits now": it takes runtime test overflow (`targeted-validation`/`full-validation`/`validation` dispatch classes, not typechecks) only while its load is below its core count and its available memory holds the emergency headroom and the class reservation for each active dispatch and the new job, ahead of every queued Linux worker and behind any Linux worker that can start now. A Darwin worker that cannot take the command as overflow is not an AUTO candidate for it (`HSTACK_PLACEMENT_EXCLUDED … reason=overflow-only`, as for light commands), so it never turns the projected ranking off for the Linux workers. Heavyweight explicit pins use the same memory headroom check and return 75 while headroom is insufficient. Linux admission keeps the smaller of 10 GB and 15% of host memory as emergency headroom. It charges the remaining growth toward each granted peak until the slot reaches it. The resident portion already counts through live `MemAvailable`. The broker also checks CPU availability. Reservations follow client-held socket witnesses. Nested commands reuse their containing job's fixed floor; a larger nested request refuses rather than enlarging that floor or taking a second slot. Explicit `--local` bypasses remote placement and uses this same admission against local memory. Light local commands remain immediate. `dev-targets status` consumes cached available, reserved and queued memory with active/waiting counts. The floors reserve admission headroom but do not cap a command's actual memory use. Runtime publication placement uses the retained-demand broker described below; busy admission keeps the build remote, and only unavailable capable workers permit configured local fallback. Darwin selection applies the total-capacity filter and load ranking; its existing execution path has no admission queue. Native Windows command routing remains local.
 
 In current 0.3 development source, only a request exceeding total physical memory is permanently infeasible and emits `HSTACK_ADMISSION_CAPACITY:<executionId>` before payload execution. AUTO excludes that worker for this invocation and re-evaluates the pool; an explicit pin returns the refusal. A physically fitting request with insufficient current unreserved memory is busy or waits. Achievable memory determines the current reserving head and remote placement eligibility (AUTO and explicit pins), never permanent capacity. An explicit remote request above achievable memory but within the ceiling queues like any other waiter. A waiting request above achievable memory keeps waiting without reserving a head floor until memory recovers. The broker samples the first arrival without existing memory demand, slot releases, disk reclamation and shared recovery ticks; later queued arrivals and cached placement/status reads reuse that observation.
 
@@ -2123,12 +2132,10 @@ source observations keep their nonblocking policy.
 The host observation publishes resident shared memory (`shmemKiB`) and swap
 usage. These are diagnostic values. Queued clients' resident pages stay
 charged in `MemAvailable`. The broker reserves outstanding growth and checks
-physical headroom and full memory pressure again at READY.
-When full memory PSI avg10 in `happier-jobs.slice` exceeds 10%, new grants
-wait on the broker's existing observation path. Sibling slices throttling
-at their own memory limit do not trigger this gate. Hosts without jobs-slice
-PSI use host PSI, and hosts without either measurement use the byte budget.
-Running work retains its grants. A package distribution build without exact identity history uses
+physical headroom again at READY. Memory pressure (PSI) does not gate
+admission (owner 2026-12-21, r277): on nl3 on 2026-12-23 the jobs slice sat
+near 9.5% full PSI with 84 GiB available. The jobs slice's `memory.high` and
+`memory.max` remain the crash guard. Running work retains its grants. A package distribution build without exact identity history uses
 the measured cold envelope because smaller related builds can be warm.
 Retained brokers adopt these changes when they next start with current source.
 
