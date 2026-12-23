@@ -136,7 +136,7 @@ describe('machine launch readiness', () => {
             await hook.unmount();
         }
     });
-    it('keeps Cloud available when the selected Controller has no native executable', async () => {
+    it('uses Cloud for a missing Agent only when a connected account can start it there', async () => {
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
         const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
         const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities');
@@ -152,6 +152,8 @@ describe('machine launch readiness', () => {
         }));
         inventory.publish(machine.id, { status: 'ready', items, lastCheckedAt: Date.now(),
             installedAgentIds: [], installedAgentsCheckedAt: Date.now(),
+            connectedServicesByAgentId: Object.fromEntries(['cursor', 'devin', 'codex'].map(agentId => [agentId,
+                [{ serviceId: agentId, title: agentId, connected: true, healthy: true, profileLabel: null }]])),
         });
         let machineAgents = inventory.read(machine.id);
         const options = {
@@ -167,7 +169,8 @@ describe('machine launch readiness', () => {
         try {
             const availability = hook.getCurrent();
             const selectable = entries.filter(availability.isBackendEntrySelectable).map(entry => entry.agentId);
-            expect(selectable.sort()).toEqual(['codex', 'cursor', 'devin', 'droid']);
+            // Factory has no account yet, and Codex Cloud runs through the local Codex: both open their setup here.
+            expect(selectable.sort()).toEqual(['cursor', 'devin']);
 
             const { buildNewSessionAgentPickerOptions } = await import('./buildNewSessionAgentPickerOptions');
             const { applyNewSessionDraftAgentIntent } = await import('./useNewSessionAgentPickerEngineSelectionState');
@@ -203,7 +206,9 @@ describe('machine launch readiness', () => {
             }
             expect(draftPlacements).toEqual(new Map(selectable.map(agentId => [agentId, 'cloud'])));
             const claude = entries.find(entry => entry.agentId === 'claude');
-            expect(picker.agentPickerOptions?.find(option => option.id === claude?.backendTargetKey)?.sectionId).toBe('notOnMachine');
+            for (const entry of entries.filter(candidate => !selectable.includes(candidate.agentId))) {
+                expect(picker.agentPickerOptions?.find(option => option.id === entry.backendTargetKey)?.sectionId).toBe('notOnMachine');
+            }
 
             machineAgents = { agents: [], status: 'loading', lastCheckedAt: null };
             await hook.rerender();

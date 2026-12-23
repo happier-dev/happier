@@ -32,6 +32,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { useSettingsSelector } from '@/sync/store/hooks';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { getAgentUiSettingsKeys } from '@/agents/catalog/useAgentUiSettings';
 import type {
     AgentPluginSettingsReadiness,
@@ -213,17 +214,23 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
         const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
             ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status });
-        const cloudPlacementAllowed = params.offersCloudPlacement?.(entry) && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
+        const machineAgent = getBackendEntryMachineAgent(entry);
+        // Cloud stands in for a missing Agent only when it could start with what the person already connected.
+        // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
+        const knownMissing = machineAgent && !machineAgent.installed && !machineAgent.stale && !machineAgent.unavailableReason;
+        const startsInCloud = !knownMissing || (machineAgent.signIn.connectedServices.some(service => service.connected)
+            && resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind !== 'native');
+        const cloudPlacementAllowed = startsInCloud && params.offersCloudPlacement?.(entry)
+            && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
         if (cloudPlacementAllowed) {
             // An unanswered native probe should not send a Cloud-capable Agent into local setup.
-            const machineAgent = getBackendEntryMachineAgent(entry);
             const knownLocal = entry.kind === 'configuredBackend'
                 || (machineAgent?.installed && !machineAgent.stale && !machineAgent.unavailableReason);
             if (machineRefusal !== null || !knownLocal) return { preferred: 'cloud', reason: null } as const;
         }
         if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
         return { preferred: null, reason: machineRefusal } as const;
-    }, [acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement]);
+    }, [acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.selectedMachineId]);
     const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
     const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
