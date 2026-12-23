@@ -43,3 +43,17 @@ describe('Session start input on the Machine CLI surface', () => {
       .toEqual([{ code: 'unrecognized_keys', keys: ['observeSessionCommit'] }]);
   });
 });
+
+describe('Session message input on the Voice surface', () => {
+  const spec = getActionSpec('session.message.send');
+  const message = { sessionId: 'session', message: 'Please run the tests.', messageMeta: { displayText: 'Please run the tests.' } };
+
+  it("admits what the App attaches to the person's own spoken words", () => {
+    expect(callerInputSchema(spec, { surface: 'voice' }).safeParse(message).success).toBe(true);
+  });
+
+  it.each(['mounted_client', 'named_only'] as const)('refuses the same field from the Voice model (%s)', voiceActionTransport => {
+    const parsed = callerInputSchema(spec, { surface: 'voice', voiceActionTransport }).safeParse(message);
+    expect(parsed.success).toBe(false);
+  });
+});

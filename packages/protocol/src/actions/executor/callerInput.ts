@@ -19,6 +19,9 @@ export function callerInputSchema(spec: ActionSpec, ctx: ActionExecutorContext) 
     if (ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
       && ctx.externalActionTarget?.kind === 'machine' && spec.executionPlacement === 'machine'
       && spec.bindings?.voiceActionById === 'mounted_client') return spec.inputSchema;
+    // Only a call of the Voice model names its transport. Without one, the App sends the person's own spoken or typed
+    // words, with what its Composer attaches; the narrower Voice form is for what the model may fill in.
+    if (ctx.surface === 'voice' && !ctx.voiceActionTransport && spec.id === 'session.message.send') return spec.inputSchema;
     return spec.surfaceBindings?.[ctx.surface]?.inputSchema ?? spec.inputSchema;
   }
   if (ctx.surface === 'api') {

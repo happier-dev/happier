@@ -199,7 +199,7 @@ export const VoiceHeldItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('k
 export type VoiceHeldItemV1 = z.infer<typeof VoiceHeldItemV1Schema>;
 // Voice's tool list keeps a field's description but not its named shape, so the description states the shape.
 const VOICE_HELD_ITEM_DESCRIPTION = 'Attaches what this call holds of the shared window, which text or an id in the message does not: {"kind":"picture"} for the picture the person marked, {"kind":"recording","recordingId":"..."} for the last finished recording, by the recordingId its start returned. The reason held_item_unavailable means this call no longer holds it; the Session itself was not contacted.';
-/** What the App's Composer attaches. Voice has none: a held item put there would be dropped, and the words alone sent. */
+/** What the App's Composer attaches. The Voice model has none: a held item put there would be dropped, and the words alone sent. */
 const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvidence: true } as const;
 const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
   z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), { heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)) })
