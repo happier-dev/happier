@@ -57,7 +57,7 @@ export function admitRealtimeVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: 
 function admit(ledger: VoiceSpokenDecisionLedger, seq: number, select: () => Promise<ReturnType<typeof readSelection> | null>) {
     const previous = visualTurns.get(ledger);
     if (previous?.seq === seq) return previous.selection;
-    if (previous) finishVoiceVisualTurn(ledger, previous.seq);
+    // Words that follow before the reply finished still refer to the same marks. This turn's end clears them.
     const selection = select().catch(() => null);
     visualTurns.set(ledger, { seq, selection });
     return selection;

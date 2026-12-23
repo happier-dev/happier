@@ -1753,6 +1753,8 @@ export function createBundledRealtimeProviderRuntime(
 
       // The provider's existing multimodal encoder puts the image before the response request.
       const events = config.encodeTextTurn('', observation.result.images);
+      // Only a reply that is really asked for may take its place before the person's next words.
+      runtime!.noteResponseRequested();
       for (const event of events) {
         if (cancelled()) return true;
         await connection.sendControl(event);
@@ -1796,9 +1798,9 @@ export function createBundledRealtimeProviderRuntime(
     ...(encodePostBargeInControls
       ? { continueAfterConfirmedSpeech: async () => {
           if (isPrivateEntryOpen()) return;
-          runtime!.noteResponseRequested();
           const binding = visualConnection;
           if (binding && await sendSpokenObservation(binding.connection, binding.signal)) return;
+          runtime!.noteResponseRequested();
           return sendEvents(encodePostBargeInControls());
         } }
       : {}),

@@ -1224,6 +1224,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         { id: 'covered', kind: 'blur', size: 's', rect: { x: 0, y: 0, width: 2, height: 2 } },
       ]);
       const start = sent().length;
+      // The person speaks on while the picture for the first words is still being prepared.
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'first-words', event_id: 'first_start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'first-words', event_id: 'first_end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'first-words', event_id: 'first_commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'first-words',
+        event_id: 'first_transcript', transcript: 'Look at this window.' });
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken', event_id: 'speech_start' });
       emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'spoken', event_id: 'speech_end' });
       emit({ type: 'input_audio_buffer.committed', item_id: 'spoken', event_id: 'commit' });

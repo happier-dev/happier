@@ -1373,13 +1373,13 @@ export function createVoiceConversationController(
       invalidatePendingReadout(attempt);
     }
     const connection = attempt.connection;
-    if (action === 'commit_input') attempt.responseRequested = true;
     await connection.sendControl(encoded);
     if (action === 'commit_input') {
       const ownsConnection = () => owns(attempt) && deps.isSelectionCurrent()
         && attempt.connection === connection && connection.state() === 'open';
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
       if (!await deps.onInputCommitted?.(connection, attempt.abortController.signal)) {
+        attempt.responseRequested = true;
         for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
           if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
           await connection.sendControl(event);

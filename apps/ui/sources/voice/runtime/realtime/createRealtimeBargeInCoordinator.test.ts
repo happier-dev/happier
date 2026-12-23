@@ -460,6 +460,20 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'connected' });
   });
 
+  it('answers a spoken Continue after handing shared control back', async () => {
+    const conversation = await startActualOpenAiConversation();
+    conversation.startSpeech();
+    conversation.stopSpeech();
+    await conversation.waitForControl('response.create');
+    conversation.finalizeUser('Continue.');
+    await conversation.waitForUser('Continue.');
+    conversation.emit({ type: 'response.created', response: { id: 'continue-reply' } });
+    conversation.emit({ type: 'output_audio_buffer.started', response_id: 'continue-reply' });
+    await vi.waitFor(() => expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'speaking' }));
+    expect(conversation.controller.isResponseStopped('continue-reply')).toBe(false);
+    expect(conversation.controls()).toEqual(['response.create']);
+  });
+
   it('cancels WebRTC playback for a short Stop in the protected speech head without restarting the reply', async () => {
     const conversation = await startActualOpenAiConversation();
     conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);

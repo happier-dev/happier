@@ -417,7 +417,8 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       idleReplyRequested = false;
       if (hook && confirmed) confirmed.continuation = undefined;
 
-      if (hook && cancelIdleReply) {
+      // "Continue" gives control back; the reply already asked for goes on with the work.
+      if (hook && cancelIdleReply && control !== 'continue') {
         const output = active ?? beginCandidate();
         const isStop = control === 'stop' || control === 'stop_speaking';
         const interrupt = isStop ? hook : deps.interrupt;
