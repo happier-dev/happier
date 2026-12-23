@@ -4168,7 +4168,6 @@ const ca: typeof en = {
         delegate: 'Tasca nova',
     },
     pane: {
-        cancelRun: 'Cancel·la l’execució',
         whenItFinishes: 'Quan acabi',
         sendToSession: ({ session }) => `Envia a ${session}`,
         replyTo: ({ agent }) => `Respon a ${agent}…`,
@@ -16368,7 +16367,7 @@ const runPageTranslations = { ca: {
         intentTitles: { review: 'Revisió', plan: 'Pla', delegate: 'Tasca delegada', sideQuestion: 'Pregunta addicional', scmDiffSummary: 'Resum dels canvis' },
         thisMachine: 'aquesta màquina',
         menu: {
-            cancelResponse: 'Cancel·la aquesta resposta',
+            cancelResponse: 'Atura aquesta resposta',
             copyResult: 'Copia el resultat',
             showInTranscript: 'Mostra a la transcripció',
             runDetails: 'Detalls de l’execució',

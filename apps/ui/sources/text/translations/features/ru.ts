@@ -4180,7 +4180,6 @@ const ru: typeof en = {
         delegate: 'Новая задача',
     },
     pane: {
-        cancelRun: 'Отменить запуск',
         whenItFinishes: 'Когда закончится',
         sendToSession: ({ session }) => `Отправить в ${session}`,
         replyTo: ({ agent }) => `Ответить ${agent}…`,
@@ -16409,7 +16408,7 @@ const runPageTranslations = { ru: {
         intentTitles: { review: 'Ревью', plan: 'План', delegate: 'Поручение', sideQuestion: 'Дополнительный вопрос', scmDiffSummary: 'Сводка изменений' },
         thisMachine: 'этой машине',
         menu: {
-            cancelResponse: 'Отменить этот ответ',
+            cancelResponse: 'Остановить этот ответ',
             copyResult: 'Скопировать результат',
             showInTranscript: 'Показать в переписке',
             runDetails: 'Сведения о запуске',

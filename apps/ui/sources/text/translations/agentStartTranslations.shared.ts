@@ -54,7 +54,6 @@ export const en = {
         delegate: 'New task',
     },
     pane: {
-        cancelRun: 'Cancel run',
         whenItFinishes: 'When it finishes',
         sendToSession: ({ session }: { session: string }) => `Send to ${session}`,
         replyTo: ({ agent }: { agent: string }) => `Reply to ${agent}…`,

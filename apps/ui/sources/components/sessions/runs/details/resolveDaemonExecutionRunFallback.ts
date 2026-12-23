@@ -7,7 +7,7 @@ import { machineExecutionRunsList } from '@/sync/ops/machineExecutionRuns';
 import { storage } from '@/sync/domains/state/storage';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
-import { t } from '@/text';
+import { formatDaemonRunProcessFacts } from '../runListPresentation';
 import { selectSessionViewShellSessionForRouteState } from '@/components/sessions/shell/sessionViewStableSession';
 
 export type ExecutionRunTranscriptFallback = Readonly<{
@@ -22,21 +22,7 @@ export type ExecutionRunDaemonFallback = Readonly<{
 }>;
 
 function buildDaemonProcessLine(entry: DaemonExecutionRunEntry | null): string | null {
-    const processInfo = entry?.process;
-    if (!processInfo || typeof processInfo !== 'object') return null;
-
-    const pid = typeof processInfo.pid === 'number' ? processInfo.pid : null;
-    const cpu = typeof processInfo.cpu === 'number' ? processInfo.cpu : null;
-    const memory = typeof processInfo.memory === 'number' ? processInfo.memory : null;
-    const memoryMb = typeof memory === 'number' && Number.isFinite(memory)
-        ? Math.round((memory / (1024 * 1024)) * 10) / 10
-        : null;
-    const parts = [
-        typeof pid === 'number' ? t('runs.detail.pid', { pid }) : null,
-        typeof cpu === 'number' ? t('runs.detail.cpu', { percent: String(cpu) }) : null,
-        typeof memoryMb === 'number' ? t('runs.detail.memory', { megabytes: memoryMb }) : null,
-    ].filter((value): value is string => Boolean(value));
-    return parts.length > 0 ? parts.join(' · ') : null;
+    return entry?.process ? formatDaemonRunProcessFacts(entry) : null;
 }
 
 function buildExecutionRunPublicStateFromDaemonEntry(params: Readonly<{

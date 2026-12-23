@@ -4127,7 +4127,6 @@ const ja: typeof en = {
         delegate: '新しいタスク',
     },
     pane: {
-        cancelRun: '実行をキャンセル',
         whenItFinishes: '完了したら',
         sendToSession: ({ session }) => `${session} に送信`,
         replyTo: ({ agent }) => `${agent} に返信…`,
@@ -16317,7 +16316,7 @@ const runPageTranslations = { ja: {
         intentTitles: { review: 'レビュー', plan: 'プラン', delegate: '委任したタスク', sideQuestion: '補足質問', scmDiffSummary: '変更の概要' },
         thisMachine: 'このマシン',
         menu: {
-            cancelResponse: 'この応答をキャンセル',
+            cancelResponse: 'この応答を停止',
             copyResult: '結果をコピー',
             showInTranscript: 'トランスクリプトで表示',
             runDetails: '実行の詳細',

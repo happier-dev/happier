@@ -3165,7 +3165,7 @@ export const de: TranslationStructure = {
             memory: ({ megabytes }: { megabytes: number }) => `${megabytes} MB`,
         },
         runDetails: {
-            failedToLoad: 'Run konnte nicht geladen werden',
+            failedToLoad: 'Lauf konnte nicht geladen werden',
             failedWithoutCause: "Dieser Lauf wurde mit einem Fehler beendet.",
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Letztes Tool-Ergebnis',
@@ -3174,18 +3174,18 @@ export const de: TranslationStructure = {
             resumeRun: 'Unterhaltung fortsetzen',
             controlFailed: 'Diese Unterhaltung konnte nicht aktualisiert werden',
             a11y: {
-                refreshRun: 'Run aktualisieren',
+                refreshRun: 'Lauf aktualisieren',
             },
         },
         stop: {
-            stopRunA11y: 'Run stoppen',
-            stopLabel: 'Run stoppen',
+            stopRunA11y: 'Lauf stoppen',
+            stopLabel: 'Lauf stoppen',
             stoppingLabel: 'Wird gestoppt…',
-            stopRunFailedTitle: 'Run stoppen fehlgeschlagen',
+            stopRunFailedTitle: 'Lauf ließ sich nicht stoppen',
             stopRunFailedBody:
-                'Diesen Run über Session-RPC zu stoppen ist fehlgeschlagen. Willst du stattdessen den gesamten Session-Prozess stoppen? Das ist destruktiv und stoppt alle Runs dieser Session.',
+                'Diesen Lauf über Session-RPC zu stoppen ist fehlgeschlagen. Willst du stattdessen den gesamten Session-Prozess stoppen? Das ist destruktiv und stoppt alle Läufe dieser Session.',
             stopSession: 'Session stoppen',
-            failedToStopRun: 'Run konnte nicht gestoppt werden',
+            failedToStopRun: 'Lauf konnte nicht gestoppt werden',
             failedToStopSession: 'Session konnte nicht gestoppt werden',
         },
         send: {

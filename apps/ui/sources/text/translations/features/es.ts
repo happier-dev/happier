@@ -4063,7 +4063,6 @@ const es: typeof en = {
         delegate: 'Nueva tarea',
     },
     pane: {
-        cancelRun: 'Cancelar ejecución',
         whenItFinishes: 'Cuando termine',
         sendToSession: ({ session }) => `Enviar a ${session}`,
         replyTo: ({ agent }) => `Responder a ${agent}…`,
@@ -16267,7 +16266,7 @@ const runPageTranslations = { es: {
         intentTitles: { review: 'Revisión', plan: 'Plan', delegate: 'Tarea delegada', sideQuestion: 'Pregunta aparte', scmDiffSummary: 'Resumen de cambios' },
         thisMachine: 'esta máquina',
         menu: {
-            cancelResponse: 'Cancelar esta respuesta',
+            cancelResponse: 'Detener esta respuesta',
             copyResult: 'Copiar resultado',
             showInTranscript: 'Mostrar en la transcripción',
             runDetails: 'Detalles de la ejecución',

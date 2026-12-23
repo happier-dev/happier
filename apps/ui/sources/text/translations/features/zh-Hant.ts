@@ -4093,7 +4093,6 @@ const zhHant: typeof en = {
         delegate: '新任務',
     },
     pane: {
-        cancelRun: '取消執行',
         whenItFinishes: '完成後',
         sendToSession: ({ session }) => `傳送到 ${session}`,
         replyTo: ({ agent }) => `回覆 ${agent}…`,
@@ -16277,7 +16276,7 @@ const runPageTranslations = { 'zh-Hant': {
         intentTitles: { review: '審查', plan: '計畫', delegate: '委派任務', sideQuestion: '旁支問題', scmDiffSummary: '變更摘要' },
         thisMachine: '這台機器',
         menu: {
-            cancelResponse: '取消這次回覆',
+            cancelResponse: '停止這次回覆',
             copyResult: '複製結果',
             showInTranscript: '在對話紀錄中顯示',
             runDetails: '執行詳細資訊',

@@ -87,6 +87,19 @@ describe('resolveDaemonExecutionRunFallback', () => {
         expect(machineExecutionRunsListSpy).toHaveBeenCalledWith('m1', { serverId: 'server_fallback' });
     });
 
+    it('states a measured process in the words of the Runs list', async () => {
+        const { resolveDaemonExecutionRunFallback } = await import('./resolveDaemonExecutionRunFallback');
+        const { formatDaemonRunProcessFacts } = await import('../runListPresentation');
+        const listed = await machineExecutionRunsListSpy();
+        const run = { ...listed.runs[0], process: { pid: 123, cpu: 0.004270605, memory: 614.52 * 1024 * 1024 } };
+        machineExecutionRunsListSpy.mockResolvedValue({ ok: true, runs: [run] });
+        const resolved = await resolveDaemonExecutionRunFallback({
+            sessionId: 's1', serverId: 'server_fallback', runId: 'run_1', transcriptFallback,
+        });
+        expect(resolved?.daemonProcessLine).toBe(formatDaemonRunProcessFacts(run));
+        expect(resolved?.daemonProcessLine).not.toContain('0.004270605');
+    });
+
     it('fails closed when the exact Home is unavailable', async () => {
         const { resolveDaemonExecutionRunFallback } = await import('./resolveDaemonExecutionRunFallback');
 

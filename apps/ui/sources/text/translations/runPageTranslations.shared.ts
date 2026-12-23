@@ -136,7 +136,7 @@ export const runPageTranslationsEnglish = { en: {
         intentTitles: { review: 'Review', plan: 'Plan', delegate: 'Delegated task', sideQuestion: 'Side question', scmDiffSummary: 'Change summary' },
         thisMachine: 'this machine',
         menu: {
-            cancelResponse: 'Cancel this response',
+            cancelResponse: 'Stop this response',
             copyResult: 'Copy result',
             showInTranscript: 'Show in transcript',
             runDetails: 'Run details',

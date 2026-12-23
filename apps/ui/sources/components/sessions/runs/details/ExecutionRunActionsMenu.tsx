@@ -7,8 +7,6 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
@@ -22,21 +20,14 @@ export type ExecutionRunMenuFact = Readonly<{
     value: string;
 }>;
 
-const stylesheet = StyleSheet.create((theme) => ({
+const stylesheet = StyleSheet.create({
     anchor: {
         flexShrink: 0,
     },
-    factValue: {
-        color: theme.colors.text.primary,
-        ...Typography.variant('body'),
-        fontVariant: ['tabular-nums'],
-        textAlign: 'right',
-        flexShrink: 1,
-    },
-}));
+});
 
 /**
- * The Run's ⋯ (agents lab MN; unified-work lab `convo-C1`): Cancel run, cancel the current response,
+ * The Run's ⋯ (agents lab MN; unified-work lab `convo-C1`): Stop run, stop the current response,
  * copy the result, show it in the transcript, send the result to the lead Session — then the Run's
  * facts in words, with its id last. While the run works, the result actions are named but wait
  * ("When it finishes"); otherwise the menu offers only the actions this Run really has.
@@ -88,7 +79,7 @@ export const ExecutionRunActionsMenu = React.memo((props: Readonly<{
             items.push({
                 id: 'cancel-run',
                 testID: 'session-run-details-stop',
-                label: t('agentStart.pane.cancelRun'),
+                label: t('runs.stop.stopLabel'),
                 icon: <Icon name="stop" size={ICON_SIZE.sm} color={iconColor} />,
                 disabled: cancelRun.pending,
                 onPress: () => {
@@ -193,9 +184,10 @@ export const ExecutionRunActionsMenu = React.memo((props: Readonly<{
             id: fact.id,
             testID: `session-run-menu-fact-${fact.id}`,
             label: fact.label,
-            right: <Text numberOfLines={1} selectable style={styles.factValue}>{fact.value}</Text>,
+            // The two long facts stand under their name in full; beside it they would push it out of the row.
+            ...(fact.id === 'agent' || fact.id === 'run' ? { subtitle: fact.value } : { value: fact.value }),
         }));
-    }, [processLine, props.facts, styles.factValue]);
+    }, [processLine, props.facts]);
 
     return (
         <View ref={anchorRef} collapsable={false} style={styles.anchor}>

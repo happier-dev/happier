@@ -4072,7 +4072,6 @@ const zhHans: typeof en = {
         delegate: '新任务',
     },
     pane: {
-        cancelRun: '取消运行',
         whenItFinishes: '完成后',
         sendToSession: ({ session }) => `发送到 ${session}`,
         replyTo: ({ agent }) => `回复 ${agent}…`,
@@ -16257,7 +16256,7 @@ const runPageTranslations = { 'zh-Hans': {
         intentTitles: { review: '审查', plan: '计划', delegate: '委派任务', sideQuestion: '旁支问题', scmDiffSummary: '变更摘要' },
         thisMachine: '这台机器',
         menu: {
-            cancelResponse: '取消本次回复',
+            cancelResponse: '停止本次回复',
             copyResult: '复制结果',
             showInTranscript: '在对话记录中显示',
             runDetails: '运行详情',

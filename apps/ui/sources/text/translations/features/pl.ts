@@ -4181,7 +4181,6 @@ const pl: typeof en = {
         delegate: 'Nowe zadanie',
     },
     pane: {
-        cancelRun: 'Anuluj uruchomienie',
         whenItFinishes: 'Gdy skończy',
         sendToSession: ({ session }) => `Wyślij do ${session}`,
         replyTo: ({ agent }) => `Odpowiedz ${agent}…`,
@@ -16399,7 +16398,7 @@ const runPageTranslations = { pl: {
         intentTitles: { review: 'Przegląd', plan: 'Plan', delegate: 'Zlecone zadanie', sideQuestion: 'Pytanie poboczne', scmDiffSummary: 'Podsumowanie zmian' },
         thisMachine: 'tej maszynie',
         menu: {
-            cancelResponse: 'Anuluj tę odpowiedź',
+            cancelResponse: 'Zatrzymaj tę odpowiedź',
             copyResult: 'Kopiuj wynik',
             showInTranscript: 'Pokaż w zapisie',
             runDetails: 'Szczegóły uruchomienia',
