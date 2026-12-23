@@ -376,7 +376,7 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
     const projection = React.useMemo(() => {
         const items: DiscussionOpenedSummaryV1[] = [];
         const keys = new Set<string>();
-        let unavailable = !view.spacesReady || !view.bound;
+        let unavailable = !view.filterReady || !view.bound;
         for (const row of !column || view.bound ? activeRows : []) {
             const result = column ? match(discussionListFilterFacts(row, row)) : 'match';
             if (result === 'match' && !keys.has(row.id)) { keys.add(row.id); items.push(row); }
@@ -388,7 +388,7 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
             : complete ? 'complete' : 'partial';
         const filterResult: EntityListFilterResultV1 = { matchedCount: keys.size, coverage };
         return { items, filterResult };
-    }, [activeRows, column, match, searched.incomplete, searched.status, searching, source.nextCursor, source.status, view.bound, view.spacesReady]);
+    }, [activeRows, column, match, searched.incomplete, searched.status, searching, source.nextCursor, source.status, view.bound, view.filterReady]);
     const actionOwner = React.useRef({ lifetime: props.accountLifetime, focused, filters, searchQuery: query,
         selectedSpaceId: view.selectedSpaceId, coverage: projection.filterResult.coverage, update, reset: view.reset });
     React.useLayoutEffect(() => { actionOwner.current = { lifetime: props.accountLifetime, focused, filters, searchQuery: query,
@@ -420,7 +420,7 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
         registry: discussionListFilterFieldsV1,
         bindings: conditionBindings,
         facets: discussionFacets,
-        ...(column && view.bound && view.spacesReady ? { readHeldFacts } : {}),
+        ...(column && view.bound && view.filterReady ? { readHeldFacts } : {}),
         result: projection.filterResult,
         defaultIcon: DISCUSSION_SPACE_ICON,
     });

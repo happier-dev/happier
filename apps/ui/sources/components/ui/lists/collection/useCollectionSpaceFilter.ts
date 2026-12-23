@@ -63,18 +63,18 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
         defaultName: input.defaultName, defaultFilter });
     const initial = (): CollectionSpaceDraftState<K> => ({ lifetime, filters: binding.savedSpace?.filter ?? defaultFilter,
         savedFilter: binding.savedSpace?.filter ?? defaultFilter, selectedSpaceId: binding.selectedSpaceId,
-        bound: binding.spacesReady, spacesEnabled: binding.spacesEnabled, searchQuery: '' });
+        bound: binding.filterReady, spacesEnabled: binding.spacesEnabled, searchQuery: '' });
     const [localState, setLocalState] = React.useState(initial);
     const sharedState = React.useSyncExternalStore(draft?.subscribe ?? subscribeNothing, draft?.get ?? readNothing, draft?.get ?? readNothing);
     const state = draft ? sharedState ?? initial() : localState;
     let current = state;
     const selected = binding.activeSpace;
     const enablementChanged = binding.spacesReady && state.spacesEnabled !== binding.spacesEnabled;
-    if (state.lifetime !== lifetime || binding.spacesReady && !state.bound || enablementChanged || selected && (selected.id !== state.selectedSpaceId
+    if (state.lifetime !== lifetime || binding.filterReady && !state.bound || enablementChanged || selected && (selected.id !== state.selectedSpaceId
         || !sameStrictJsonValue(selected.filter, state.savedFilter))) {
         const changedSpace = state.lifetime !== lifetime || enablementChanged || !state.bound || selected?.id !== state.selectedSpaceId;
         const savedFilter = selected?.filter ?? defaultFilter;
-        current = { lifetime, savedFilter, selectedSpaceId: binding.selectedSpaceId, bound: binding.spacesReady,
+        current = { lifetime, savedFilter, selectedSpaceId: binding.selectedSpaceId, bound: binding.filterReady,
             spacesEnabled: binding.spacesEnabled,
             filters: changedSpace || sameStrictJsonValue(state.filters, state.savedFilter) ? savedFilter : state.filters,
             searchQuery: changedSpace ? '' : state.searchQuery };
@@ -91,7 +91,7 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
         else setLocalState(next);
     }, [draft]);
     const write = React.useCallback((next: (previous: CollectionFilterMapV1[K]) => CollectionFilterMapV1[K], query?: string): boolean => {
-        if (!lifetime?.isCurrent() || !binding.spacesReady) return false;
+        if (!lifetime?.isCurrent() || !binding.filterReady) return false;
         setDraft(previous => {
             const filters = next(previous.filters);
             const searchQuery = query ?? previous.searchQuery;
@@ -99,7 +99,7 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
                 ? previous : { ...previous, filters, searchQuery };
         });
         return true;
-    }, [binding.spacesReady, lifetime, setDraft]);
+    }, [binding.filterReady, lifetime, setDraft]);
     // An Action's patch (admitted at the entity's typed mutation boundary) changes the fields it names.
     const update = React.useCallback((patch: Readonly<{ filters?: Partial<CollectionFilterMapV1[K]>; searchQuery?: string }>): boolean =>
         write(previous => patch.filters ? { ...previous, ...patch.filters } : previous, patch.searchQuery), [write]);
@@ -112,10 +112,10 @@ export function useCollectionSpaceFilter<K extends CollectionEntityKindV1>(entit
         setDraft(previous => previous.searchQuery === searchQuery ? previous : { ...previous, searchQuery });
     }, [lifetime, setDraft]);
     const reset = React.useCallback((): boolean => {
-        if (!lifetime?.isCurrent() || !binding.spacesReady) return false;
+        if (!lifetime?.isCurrent() || !binding.filterReady) return false;
         setDraft(previous => previous.filters === previous.savedFilter && previous.searchQuery === ''
             ? previous : { ...previous, filters: previous.savedFilter, searchQuery: '' });
         return true;
-    }, [binding.spacesReady, lifetime, setDraft]);
+    }, [binding.filterReady, lifetime, setDraft]);
     return { ...binding, filters: current.filters, searchQuery: current.searchQuery, bound: current.bound, update, setFilters, setSearchQuery, reset };
 }

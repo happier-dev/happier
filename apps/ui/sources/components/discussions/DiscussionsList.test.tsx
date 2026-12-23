@@ -365,6 +365,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
     });
     it.each([
         { homeList: true, activeDifferentHome: false },
+        { homeList: true, activeDifferentHome: true },
         { homeList: false, activeDifferentHome: false },
         { homeList: false, activeDifferentHome: true },
     ])('shows a declared Discussion detail only in its own Home (Home list: $homeList, different Home: $activeDifferentHome)', async ({ homeList, activeDifferentHome }) => {
@@ -388,10 +389,21 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         discussionApi.list.mockImplementation(async input => input.state === 'archived'
             ? succeededList([], null)
             : succeededList([summary('plugin-detail', { title: 'Release review', messageSeq: 17 })], null));
-        const { screen } = await renderConversations({ homeList, column: true, pluginUiProjection, activeDifferentHome });
+        const peerColumn = homeList && activeDifferentHome;
+        const { profile, screen } = await renderConversations({ homeList, column: true, pluginUiProjection, activeDifferentHome,
+            ...(peerColumn ? { savedFilter: { state: 'archived', attention: 'any', unreadOnly: false } } : {}),
+        });
         await flushHookEffects();
-        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-plugin-detail')).not.toBeNull());
+        if (peerColumn) {
+            const repository = readRegisteredDiscussionRepository({ serverId: profile.id, accountId: credentials.accountId }, { serverId: profile.id });
+            if (!repository) throw new Error('Expected mounted canonical Discussion repository');
+            await vi.waitFor(() => expect(repository.getListSnapshot().lists.active.status).toBe('ready'));
+            await flushHookEffects();
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId('session-discussion-row-plugin-detail')).not.toBeNull());
+        }
         const row = screen.findByTestId('session-discussion-row-plugin-detail');
+        expect(row, 'Peer Home did not mount the admitted Active Discussion').not.toBeNull();
         expect(row?.props.accessibilityLabel).toContain('Release review');
         if (activeDifferentHome) {
             expect(screen.getTextContent()).not.toContain('Conversation length: 17 messages');

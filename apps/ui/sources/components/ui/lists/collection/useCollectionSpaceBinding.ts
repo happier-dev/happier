@@ -25,6 +25,9 @@ export function useCollectionSpaceBinding<K extends CollectionEntityKindV1>(enti
     const masterEnabled = useSetting('collectionSpacesEnabled');
     const listEnabled = useSetting(COLLECTION_SPACE_ENABLEMENT_SETTING_KEYS_V1[entityKind]);
     const spacesReady = spaceSettingsScope !== null && areAccountSettingsScopesEqual(spaceSettingsScope, settingsScope) && settingsReady;
+    // This device holds saved Spaces only for the Account in use. A list of another Home has none to wait for.
+    const filterReady = spacesReady || (spaceSettingsScope !== null && activeScope !== null
+        && !areAccountSettingsScopesEqual(spaceSettingsScope, activeScope));
     const spacesEnabled = spacesReady && masterEnabled && listEnabled;
     const spaceAccountScopeKey = spaceSettingsScope ? accountSettingsScopeKeySuffix(spaceSettingsScope) : '';
     const selection = useCollectionSpaceSelection(spaceAccountScopeKey, entityKind);
@@ -38,5 +41,5 @@ export function useCollectionSpaceBinding<K extends CollectionEntityKindV1>(enti
     const savedSpace = React.useMemo(() => spaceSettingsScope && activeSpace ? {
         accountScopeKey: spaceAccountScopeKey, id: activeSpace.id, filter: activeSpace.filter,
     } : undefined, [activeSpace, spaceAccountScopeKey, spaceSettingsScope]);
-    return { spaces, selectedSpaceId, selectedSpace, activeSpace, spacesEnabled, spacesReady, spaceSettingsScope, spaceAccountScopeKey, admittedSpaces, savedSpace };
+    return { spaces, selectedSpaceId, selectedSpace, activeSpace, spacesEnabled, spacesReady, filterReady, spaceSettingsScope, spaceAccountScopeKey, admittedSpaces, savedSpace };
 }
