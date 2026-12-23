@@ -6,6 +6,8 @@
  *
  * One bearer writes to an Artifact another Account shared with it: through Inbox approval, again after its rules
  * change, and not at all once the person withdraws encrypted access.
+ * --team-operator-cli-home=DIR runs the same journey on an Artifact shared with a whole Team: a teammate reads every
+ * outcome, and a person outside the Team can't. DIR is the signed-in CLI home of a person who may create Teams on the Home.
  */
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -18,7 +20,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { readConnectCensusConfig, requireTestModule as require, loadTestSource as load } from './connectAssistantCensusConfig.mjs';
 
-const config = readConnectCensusConfig({});
+const config = readConnectCensusConfig({ 'team-operator-cli-home': { type: 'string' } });
+const operatorCliHome = config.values['team-operator-cli-home'];
 const app = config.origin('app-url');
 const home = config.origin('home-url');
 const appRevision = config.revision('app-sha');
@@ -83,14 +86,45 @@ async function createPerson(role) {
     await mkdir(cliHomeDir, { recursive: true, mode: 0o700 });
     const { machineId } = await seedCliAuthForTestAccount({ cliHome: cliHomeDir, serverUrl: home, mode: 'dataKey',
         auth: await createTestTerminalAuth(home, enrolled, 'ml-dsa-65'), expectedHomeServerIdentityId: homeId });
+    return { auth, id: account.id, token: auth.token, machineId, directory, cliHomeDir, ...cliActions(directory, cliHomeDir) };
+}
+
+function cliActions(directory, cliHomeDir) {
+    const invoke = (id, input) => runCliJson({ testDir: directory, cliHomeDir, serverUrl: home, webappUrl: app, env: process.env,
+        label: `${id}-${randomUUID()}`, args: ['actions', 'invoke', id, '--server-id', homeId, '--input-json', JSON.stringify(input), '--yes', '--json'],
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1] });
     const action = async (id, input) => {
-        const answer = await runCliJson({ testDir: directory, cliHomeDir, serverUrl: home, webappUrl: app, env: process.env,
-            label: `${id}-${randomUUID()}`, args: ['actions', 'invoke', id, '--input-json', JSON.stringify(input), '--yes', '--json'],
-            launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true } });
+        const answer = await invoke(id, input);
+        if (!answer.ok) log('Action refused', { id, code: code(answer.error?.code), detail: code(answer.error?.details?.code ?? answer.error?.details?.reason) });
         assert(answer.ok, `${id} was refused with ${code(answer.error?.code)}`);
         return answer.data;
     };
-    return { auth, id: account.id, token: auth.token, machineId, directory, cliHomeDir, action };
+    return { invoke, action };
+}
+
+/** The owner shares their own Artifact with a friend. */
+async function shareBetweenFriends(owner, requester) {
+    for (const person of [requester, owner]) await setUsername(home, person.token, `cw${randomBytes(6).toString('hex')}`);
+    await addFriend(home, owner.token, requester.id);
+    await addFriend(home, requester.token, owner.id);
+    const { artifactId } = await owner.action('artifact.create', { header, body: body(texts.original) });
+    await owner.action('artifact.access.grants.set', { artifactId, accessLevel: 'edit', principal: { kind: 'account', accountId: requester.id } });
+    return artifactId;
+}
+
+/** The owner shares their Artifact with the whole Team; the requester edits it as a member. */
+async function shareWithTeam(owner, requester) {
+    const directory = join(testDir, 'operator');
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const { id: teamId } = await cliActions(directory, operatorCliHome).action('teams.create', { v: 1, name: 'Encrypted write Team',
+        requestKey: randomUUID(), initialOwnerAccountId: owner.id });
+    await owner.action('teams.members.add', { v: 1, teamId, role: 'member', accountId: requester.id, historyAccess: 'all_existing' });
+    const { artifactId } = await owner.action('artifact.create', { header, body: body(texts.original) });
+    await owner.action('artifact.access.grants.set', { artifactId, accessLevel: 'edit', principal: { kind: 'team', teamId } });
+    const { artifact } = await requester.action('artifact.get', { artifactId });
+    assert(artifact.body === body(texts.original), 'A Team member reads the shared Artifact');
+    log('A Team member reads the encrypted Artifact shared with the Team');
+    return artifactId;
 }
 
 /** The person joins encrypted content to a Limited connection that follows their own profile. */
@@ -146,12 +180,9 @@ async function connectWithProfile(page, profileId) {
 async function encryptedWrites() {
     const requester = await createPerson('requester');
     const owner = await createPerson('owner');
-    phase = 'share an encrypted Artifact between friends';
-    for (const person of [requester, owner]) await setUsername(home, person.token, `cw${randomBytes(6).toString('hex')}`);
-    await addFriend(home, owner.token, requester.id);
-    await addFriend(home, requester.token, owner.id);
-    const { artifactId } = await owner.action('artifact.create', { header, body: body(texts.original) });
-    await owner.action('artifact.access.grants.set', { artifactId, accessLevel: 'edit', principal: { kind: 'account', accountId: requester.id } });
+    const outsider = operatorCliHome ? await createPerson('outsider') : undefined;
+    phase = operatorCliHome ? 'share an encrypted Artifact with a Team' : 'share an encrypted Artifact between friends';
+    const artifactId = await (operatorCliHome ? shareWithTeam : shareBetweenFriends)(owner, requester);
     const stored = async (person, id) => {
         const response = await signed(person.token, `/v1/artifacts/${encodeURIComponent(id)}`);
         assert.equal(response.status, 200);
@@ -225,6 +256,13 @@ async function encryptedWrites() {
     await page.getByTestId('approvals.approve').click();
     await expect.poll(async () => (await read()).body === body(texts.approved)).toBe(true);
     log('Inbox approval applied the encrypted write');
+    if (outsider) {
+        phase = 'keep the write from a person outside the Team';
+        assert.equal((await signed(outsider.token, `/v1/artifacts/${encodeURIComponent(artifactId)}`)).status, 404);
+        const answer = await outsider.invoke('artifact.get', { artifactId });
+        assert(!answer.ok || !answer.data?.artifact, 'The outsider opens nothing');
+        log('A person outside the Team can’t read it');
+    }
 
     phase = 'change the connection’s rules';
     await open(`/settings/actions/profiles/${encodeURIComponent(profileId)}/artifact.update`);
@@ -267,7 +305,8 @@ async function erase(account) {
         erased = await request();
     }
     const former = await signed(account.token, '/v1/account/profile');
-    log('retirement', { accountId: account.id, erasure: erased.status, formerProfile: former.status });
+    const refusal = erased.ok ? undefined : await erased.json().catch(() => undefined);
+    log('retirement', { accountId: account.id, erasure: erased.status, refusal: code(refusal?.error ?? refusal?.code), formerProfile: former.status });
     assert(erased.status === 200 && former.status === 401);
 }
 
