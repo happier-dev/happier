@@ -1635,6 +1635,27 @@ describe('the registered formal Review transition', () => {
         }
     });
 
+    it('carries the launch refusal\'s typed cause to the caller unchanged', async () => {
+        const reviewers = reviewReviewersForEngineIdsV1(['engine-a']);
+        const keys = reviewReviewerIdsForStartV1({ reviewers });
+        const failureCause = { phase: 'execution_run.provider_authorization', errorClass: 'Error',
+            errorCode: 'provider_authorization_changed', httpStatus: null, nativeErrorReason: 'run_runner_missing' };
+        const results = await fanoutStarts({ keys, startOne: async () => ({ ok: false, errorCode: 'provider_authorization_changed',
+            error: 'provider_authorization_changed', failureCause, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }) });
+        const h = await createTriagePullRequestReviewActionTestkit({
+            executeReview: async () => ({ intent: 'review', sessionId: 'session-a', results }) });
+        const prepared = TriagePreparePullRequestReviewResultV1Schema.parse(await h.invoke('entries/prepare-pull-request-review-v1', { ...h.savedInput, expectedHeadSha: TESTKIT_OBSERVED_REVISION.headSha }));
+        if (prepared.status !== 'prepared') throw new Error('Expected prepared PR');
+        const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN });
+        try {
+            const start = plugin.registration('actions', TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+            if (start === undefined) throw new Error('Expected registered Review start');
+            await expect(start({ v: 1, sessionId: 'session-a', review: prepared.review, comparisonId: prepared.comparisonId,
+                reviewInput: { reviewers, instructions: 'Review the pinned PR' } }, h.context))
+                .rejects.toMatchObject({ code: 'provider_authorization_changed', data: { failureCause } });
+        } finally { await plugin.dispose(); }
+    });
+
     /**
      * The fan-out owner reports each engine independently INSIDE an outer
      * success, so a start that reached no engine at all — the selected one

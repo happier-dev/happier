@@ -426,6 +426,8 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
             if (firstRefusal !== undefined) {
                 throw new PluginError({
                     code: firstRefusal.errorCode,
+                    // The launch owner's typed cause reaches the caller unchanged.
+                    ...(parsed.startRefusal?.failureCause === undefined ? {} : { failureCause: parsed.startRefusal.failureCause }),
                     diagnostics: otherRefusals.map(({ errorCode }) => ({ code: errorCode, severity: 'error' as const })),
                     details: projectNativeJsonValueForTransport({
                         reviewResult: fanout, review: parsed.reviewRound, failure: relationFailure,
