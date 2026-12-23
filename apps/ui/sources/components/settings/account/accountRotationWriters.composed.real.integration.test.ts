@@ -70,8 +70,10 @@ import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrga
 import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessionFolder';
 import { createSavedSecretResource, setSavedSecretResourceGrants, updateSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { repairTeamResourceEnvelopes } from '@/sync/ops/teams/resourceEnvelopeRepairs';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingCensusResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -1175,6 +1177,112 @@ it('still repairs a shared Saved Secret after a browser refuses the owner\'s ret
         await mounted.dispose();
         setRuntimeFetch(requestRealHome);
     }
+});
+
+it.each(['App repair', 'next edit'] as const)('keeps an owner\'s shared Task writable and shareable after key replacement through the %s', async route => {
+    const owner = await newAccount();
+    const [viewer, later] = [await newAccount(), await newAccount()];
+    await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    await makeShareEligibleForTest(owner.accountId, later.accountId);
+    const person = (accountId: string) => ({ kind: 'account', accountId }) as const;
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const taskClient = async (accountId: string, credentials: AuthCredentials) => {
+        const encryption = accountId === owner.accountId ? undefined : await createEncryptionFromAuthCredentials(credentials);
+        return createUiTaskResourceClient({ credentials, accountId, serverId: homeId, request: requestFor(credentials),
+            requireCurrent: () => {}, ...(encryption ? { resolveEncryption: async () => encryption } : {}) });
+    };
+    const address = await withMountedAccount(owner.credentials, async () => {
+        const created = await executeInternalTaskHostAction({ actionId: 'tasks.internal.create', input: { fields: { title: 'Shared before' } } });
+        if (created.status !== 'applied' || !('todo' in created) || !created.todo) throw new Error('Task creation did not apply');
+        const task = { ownerAccountId: owner.accountId, taskId: created.todo.id };
+        await (await taskClient(owner.accountId, owner.credentials)).share(task, person(viewer.accountId), 'view');
+        return task;
+    });
+    const readEnvelope = async (credentials: AuthCredentials) => {
+        const response = await requestFor(credentials)(`/v1/tasks/${address.ownerAccountId}/${address.taskId}`, { method: 'GET' });
+        expect(response.status).toBe(200);
+        return TaskResourceV1Schema.parse(await response.json()).encryptedDataKey;
+    };
+    const credentials = await rotate(owner);
+    const retained = await readEnvelope(credentials);
+    await withMountedAccount(credentials, async () => {
+        const client = await taskClient(owner.accountId, credentials);
+        if (route === 'App repair') {
+            const encryption = getSyncSingleton().encryption;
+            if (!encryption) throw new Error('Expected mounted owner encryption');
+            await repairTeamResourceEnvelopes({ scope, credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+                candidates: { savedSecrets: false, tasks: true, artifacts: false, machinePresets: false } });
+            expect(await readEnvelope(credentials) === retained, 'the owner copy is sealed to the current key').toBe(false);
+        }
+        const current = await client.read(address);
+        await client.save(current, { ...current.todo, title: 'Edited after' });
+        expect(await readEnvelope(credentials) === retained).toBe(false);
+        await client.share(address, person(later.accountId), 'view');
+    });
+    for (const recipient of [viewer, later]) {
+        expect((await (await taskClient(recipient.accountId, recipient.credentials)).read(address)).todo, 'recipient opens the edit')
+            .toMatchObject({ title: 'Edited after' });
+    }
+});
+
+it.each(['shared edit', 'ordinary write', 'first share'] as const)('keeps an owner\'s shared Collection row writable and shareable after key replacement through the %s', async route => {
+    const owner = await newAccount();
+    const [viewer, later] = [await newAccount(), await newAccount()];
+    await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    await makeShareEligibleForTest(owner.accountId, later.accountId);
+    await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.accountId, input: { manifest: collectionManifest } });
+    if (!collectionContract) throw new Error('Expected normalized Collection contract');
+    const contract = collectionContract;
+    const as = <T,>(credentials: AuthCredentials, run: (client: ReturnType<typeof createActivePluginCollectionClient>) => Promise<T>) =>
+        withMountedAccount(credentials, async () => {
+            const capture = await captureLazyActionAccountContext(homeId);
+            try { return await run(createActivePluginCollectionClient({ contract, accountLifetime: capture.accountLifetime })); }
+            finally { capture.dispose(); }
+        });
+    const person = (accountId: string) => ({ kind: 'account', accountId }) as const;
+    const rowId = randomUUID();
+    const address = { ownerAccountId: owner.accountId, rowId };
+    const value = { id: rowId, title: 'Shared before', privateNote: 'before' };
+    const next = { ...value, privateNote: 'edited after' };
+    await as(owner.credentials, async client => {
+        const written = await client.mutate([{ kind: 'put', value, expectedRevision: 'absent' }]);
+        if (written.status !== 'updated') throw new Error(JSON.stringify(written));
+        await client.sharing.setGrant(rowId, { principal: person(viewer.accountId), accessLevel: 'edit', expectedRevision: written.results[0]!.revision });
+    });
+    const paths = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+    const identity = { ...address, pluginId: contract.pluginId, collectionId: contract.collectionId };
+    const post = async (actor: AuthCredentials, path: string, body: object) => await requestFor(actor)(path, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...identity, ...body }) });
+    const readOwnerWrap = async (actor: AuthCredentials) => {
+        const census = PluginCollectionSharingCensusResponseV1Schema.parse(await (await post(actor, paths.census, {})).json());
+        const row = census.recipients.find(entry => entry.recipientAccountId === owner.accountId);
+        return { stored: census.dataEncryptionKey, own: census.callerDataEncryptionKey, currentFingerprint: row?.contentPublicKeyFingerprint };
+    };
+    const credentials = await rotate(owner);
+    const retained = await readOwnerWrap(viewer.credentials);
+    const revision = await as(credentials, async client => {
+        const current = await client.sharing.get(address);
+        expect(current.value).toMatchObject(value);
+        const edit = async (expectedRevision: number) => {
+            if (route !== 'ordinary write') return (await client.sharing.put({ ownerAccountId: owner.accountId, value: next, expectedRevision })).revision;
+            const written = await client.mutate([{ kind: 'put', value: next, expectedRevision }]);
+            if (written.status !== 'updated') throw new Error(JSON.stringify(written));
+            return written.results[0]!.revision;
+        };
+        const share = (expectedRevision: number) => client.sharing.setGrant(rowId, { principal: person(later.accountId), accessLevel: 'view', expectedRevision });
+        if (route === 'first share') await share(current.revision);
+        const edited = await edit(route === 'first share' ? (await client.sharing.get(address)).revision : current.revision);
+        if (route !== 'first share') await share(edited);
+        return (await client.sharing.get(address)).revision;
+    });
+    const refreshed = await readOwnerWrap(credentials);
+    expect(refreshed.stored !== retained.stored, 'the owner copy is sealed to the current key').toBe(true);
+    await as(credentials, async client => {
+        expect(await client.sharing.get(address), 'cold owner reopen').toMatchObject({ revision, value: next });
+    });
+    for (const recipient of [viewer, later]) await as(recipient.credentials, async client => {
+        expect(await client.sharing.get(address), 'recipient opens the edit').toMatchObject({ value: next });
+    });
 });
 
 it('reopens retained Session owner metadata and display after Account rotation', async () => {

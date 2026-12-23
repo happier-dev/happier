@@ -80,7 +80,7 @@ import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/a
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
-import { openResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import {
     getActiveAccountSettingsSnapshot,
@@ -2755,7 +2755,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             : row?.content.t === 'encrypted' && row.content.k === 'collection'
                                 ? row.encryptedDataKey ?? null : undefined;
                         if (resourceEnvelope !== undefined) {
-                            resourceDataKeys.set(rowId, await openCollectionResourceDataKey(resourceEnvelope, credentials));
+                            resourceDataKeys.set(rowId, await openCollectionResourceDataKey(resourceEnvelope, credentials).catch(async (error: unknown) => {
+                                if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
+                                // The shared row's key may still be sealed to a recovery key its owner has replaced.
+                                const refreshed = await (await sharingClient(operationSignal, 'key-preparation')).openOwnKeyForWrite(rowId);
+                                if (!refreshed) throw error;
+                                return refreshed;
+                            }));
                         }
                         // Only a live exact revision can be reused. The server
                         // compares it before applying a write and key promotion
@@ -2999,6 +3005,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
                             readWritePolicy: async () => encryption.writePolicy,
                             randomBytes,
+                            readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
                             openKey: async (encryptedDataKey, history) => {
                                 const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
                                     purpose: 'collection', history });

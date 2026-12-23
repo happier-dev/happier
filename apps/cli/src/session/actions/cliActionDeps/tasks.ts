@@ -3,7 +3,6 @@ import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1S
 import { executeInternalTaskAction, executeInternalTaskReorder } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
@@ -54,7 +53,8 @@ export function createCliTasksActionDeps(
           },
         }),
       });
-      if (getActionSpec(actionId).sideEffectClass !== 'read') return run();
+      // A shared Task's key can still be sealed for a recovery key its owner has replaced. The Home decides which writes need the refreshed copy.
+      if (tokenCreate) return run();
       return withCliReadRecoveryHistory({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
         allowUnavailableHistory: actionId === 'tasks.internal.list',
         resolveAuthorizationHeaders: () => resolveServerRequestHeaders(context, actionId, {

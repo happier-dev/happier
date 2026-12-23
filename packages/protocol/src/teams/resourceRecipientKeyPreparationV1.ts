@@ -198,15 +198,24 @@ export function isResourceRecipientEnvelopeOwedV1(
     || (channels.provenance === true && recipient.canReadProvenance !== false && !recipient.encryptedProvenanceDataKey);
 }
 
-/** A census owes envelopes only for a keyed E2EE resource, and never to its owner. */
+/**
+ * The owner's own copy is owed only where the resource stores its key fingerprint and that key was since replaced.
+ * Only the owner refreshes it, through refreshOwnResourceKeyCopyV1; without a fingerprint their own opening decides.
+ */
+function isResourceOwnerEnvelopeOwedV1(recipient: Parameters<typeof isResourceRecipientEnvelopeOwedV1>[0]): boolean {
+  return recipient.recipientContentPublicKeyFingerprint !== null && isResourceRecipientEnvelopeOwedV1(recipient);
+}
+
+/** Delivery owes only recipient envelopes. The owner repair census may also request its own stale copy. */
 export function listOwedResourceRecipientsV1<Recipient extends ResourceRecipientCensusRowV1 & Readonly<{ encryptedProvenanceDataKey?: string | null }>>(
   census: Readonly<{ ownerAccountId: string | null; encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'];
     dataEncryptionKey: string | null; recipients: readonly Recipient[] }>,
-  channels: Readonly<{ provenance?: boolean }> = {},
+  channels: Readonly<{ provenance?: boolean; includeOwnerRefresh?: boolean }> = {},
 ): Recipient[] {
   if (census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey) return [];
-  return census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId
-    && isResourceRecipientEnvelopeOwedV1(recipient, channels));
+  return census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId
+    ? channels.includeOwnerRefresh === true && isResourceOwnerEnvelopeOwedV1(recipient)
+    : isResourceRecipientEnvelopeOwedV1(recipient, channels));
 }
 
 /**

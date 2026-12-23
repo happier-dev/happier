@@ -1,5 +1,6 @@
 import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { log } from '@/log';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createUiTaskResourceCrypto, type TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypto';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
@@ -79,7 +80,9 @@ export async function prepareOwedTaskKeys(args: Readonly<{
   const requireCurrent = () => { if (!args.isCurrent()) throw new TaskResourceClientErrorV1('account_currentness_unavailable', 'failed'); };
   try {
     await createUiTaskResourceClient({ credentials: args.credentials, accountId: args.accountId, serverId: args.serverId,
-      request, requireCurrent }).prepareOwed();
+      request, requireCurrent }).prepareOwed(() => {
+        if (args.isCurrent()) log.log('Task owner key refresh deferred');
+      });
   } catch (error) {
     if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported') throw error;
   }

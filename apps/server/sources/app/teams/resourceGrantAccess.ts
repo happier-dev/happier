@@ -640,9 +640,9 @@ export function projectResourceRecipientCensusRow(input: ResourceCensusAccount &
         contentPublicKeyFingerprint: fingerprint,
         encryptedDataKey: ownerTag !== null && ownerEnvelope ? privacyKit.encodeBase64(new Uint8Array(ownerEnvelope))
             : prepared ? privacyKit.encodeBase64(prepared) : null,
-        // The owner slot has no persisted tuple fingerprint. Do not assign a new binding to old bytes.
-        recipientContentPublicKeyFingerprint: ownerTag !== null
-            ? ownerTag === ENCRYPTED_DATA_KEY_LEGACY_TAG && !currentRecipient ? classicalFingerprint : null
+        // Report only a stored tuple fingerprint for the owner slot. Do not assign a new binding to old bytes.
+        recipientContentPublicKeyFingerprint: ownerTag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+            ? currentRecipient ? null : classicalFingerprint
             : envelope?.recipientContentPublicKeyFingerprint ?? null,
     };
 }

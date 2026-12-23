@@ -1,6 +1,6 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1 } from './todoSessionLinkV1.js';
@@ -29,6 +29,8 @@ export type TaskResourceClientOptionsV1 = Readonly<{
     openAccount: (ciphertext: string) => Promise<Readonly<{ value: unknown }>>;
     sealAccount: (value: unknown) => Promise<string>;
     openKey: (envelope: string) => Promise<Uint8Array | null>;
+    /** The X-Wing public key this device derives from its own current recovery key. */
+    readOwnXWingPublicKey?: () => Promise<Uint8Array | null | undefined>;
     open: (ciphertext: string, key: Uint8Array) => Promise<unknown>;
     seal: (value: unknown, key: Uint8Array) => Promise<string>;
   }>;
@@ -136,7 +138,16 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   const save = async (current: OpenedTaskResourceV1, todo: TodoItemV1, expectedVersion = current.resource.version) => {
     const { resource, dataKey } = current;
     const content = await sealTaskResourceContentV1(current, todo, options.crypto);
-    const result = TaskResourceV1Schema.parse(await request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content }));
+    const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content });
+    const result = TaskResourceV1Schema.parse(await write().catch(async error => {
+      // The Home refuses, before writing, an owner whose stored key wrap predates their recovery key. Refresh it, then write once.
+      if (!dataKey || resource.access !== 'owner' || !(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_content_unavailable') throw error;
+      // Another device or this App's own repair may refresh it first. The Task key stays the same, so the write goes on.
+      await refreshOwnKeyCopy(resource, dataKey, (await census(resource)).recipients).catch(cause => {
+        if (!(cause instanceof TaskResourceClientErrorV1) || cause.code !== 'task_data_key_changed') throw cause;
+      });
+      return await write();
+    }));
     if (result.ownerAccountId !== resource.ownerAccountId || result.taskId !== resource.taskId) fail('task_content_invalid');
     return { resource: result, todo, dataKey };
   };
@@ -165,6 +176,23 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
     commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
   });
+  /** Reseal the owner's own copy of a Task key to their current recovery key, pinned to the key this device holds. */
+  const refreshOwnKeyCopy = async (resource: TaskResourceV1, dataKey: Uint8Array,
+    recipients: TaskAccessRecipientCensusResponseV1['recipients']) => {
+    const { content, encryptedDataKey, taskId } = resource;
+    if (content.t !== 'encrypted' || !encryptedDataKey) fail('task_encryption_mode_mismatch');
+    const [homeId, xWingPublicKey] = await Promise.all([options.readHomeId?.(), options.crypto.readOwnXWingPublicKey?.()]);
+    if (!homeId || !xWingPublicKey) fail('resource_encryption_material_unavailable');
+    const ownRecipient = await requireOwnAccountSealRecipientV1({ homeId, own: { accountId: options.accountId, xWingPublicKey },
+      signedXWingRecipient: recipients.find(recipient => recipient.recipientAccountId === options.accountId)?.signedXWingRecipient });
+    await refreshOwnResourceKeyCopyV1({ purpose: 'task', dataKey, openedDataEncryptionKey: encryptedDataKey, ownRecipient,
+      opensContent: async key => {
+        const opened = TodoItemV1StoredSchema.safeParse(await options.crypto.open(content.c, key).catch(() => null));
+        return opened.success && opened.data.id === taskId;
+      },
+      randomBytes: options.crypto.randomBytes, signal: options.signal,
+      commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(resource)}/recipients/commit`, body)) });
+  };
   // The caller can pair promotion with another write in the same server transaction.
   const preparePromotion = async (current: OpenedTaskResourceV1, principal?: PrincipalRefV1): Promise<{
     promotion: TaskResourcePromotionV1; dataKey: Uint8Array;
@@ -217,9 +245,9 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   /**
    * The owner's later-member repair, run on the membership-change wake: the server's owed census pages only
    * owned keyed Tasks that owe an envelope, and each runs the existing seal and fenced commit on that census.
-   * Nothing owed costs one request; content is never opened.
+   * Nothing owed costs one request; content is opened only to refresh the owner's own copy.
    */
-  const prepareOwed = () => prepareOwedResourceRecipientKeysV1({ signal: options.signal,
+  const prepareOwed = (onOwnerRefreshDeferred: () => void) => prepareOwedResourceRecipientKeysV1({ signal: options.signal,
     readOwedPage: async cursor => TaskOwedRecipientCensusPageV1Schema.parse(await request('GET',
       cursor === null ? '/v1/tasks/recipients/owed' : `/v1/tasks/recipients/owed?cursor=${encodeURIComponent(cursor)}`)),
     prepare: async owed => {
@@ -235,6 +263,20 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
           dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
           commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(address)}/recipients/commit`, body)),
         });
+        // Last, because the other recipients' commit compares against the copy that is stored now.
+        if (owed.recipients.some(recipient => recipient.recipientAccountId === owed.ownerAccountId)) {
+          // The census carries no content, so read the Task its key has to open.
+          try {
+            const current = await read(address);
+            try {
+              if (current.dataKey) await refreshOwnKeyCopy(current.resource, current.dataKey, owed.recipients);
+            } finally { current.dataKey?.fill(0); }
+          } catch {
+            options.signal?.throwIfAborted();
+            // A deferred owner refresh has its own outcome, independent of recipient delivery.
+            onOwnerRefreshDeferred();
+          }
+        }
       } finally { dataKey.fill(0); }
     },
   });

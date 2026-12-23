@@ -4,7 +4,7 @@ import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot }
 import axios from './credentialAxios';
 import { createCliAccountKvCipher, createCliAccountKvJsonCollectionTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
-import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 export function createCliTaskResourceOptions(params: Readonly<{
   credentials: StoredCredentials; accountId: string; serverBaseUrl: string; requireCurrent: () => void; signal?: AbortSignal;
@@ -55,6 +55,7 @@ export function createCliTaskResourceOptions(params: Readonly<{
       sealAccount: async value => (await accountCipher('fresh-authority')).sealEncrypted(value),
       openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee',
         dataEncryptionKey, purpose: 'task', history: params.readHistory })).dataKey,
+      readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(params.credentials),
     },
     request: async request => {
       const response = await axios.request<unknown>({ method: request.method, url: `${base}${request.path}`, data: request.body,

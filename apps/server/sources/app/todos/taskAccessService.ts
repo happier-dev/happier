@@ -135,7 +135,8 @@ function projectTaskRecipientCensusFromFacts(input: Readonly<{
     const ownerKey = ownerEnvelope?.encryptedDataKey ?? new Uint8Array();
     const caller = projectedAccounts.find(item => item.account.id === actorAccountId);
     const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
-    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient) : null;
+    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient,
+        'ordinary_read') : null;
     if (access.encryptionMode === 'e2ee' && classification.domain !== 'generic'
         && classification.representation !== 'current_resource_encrypted' && access.level === 'owner') {
         return { ok: true, value: { ownerAccountId: access.ownerAccountId, taskId,
@@ -351,7 +352,7 @@ export async function commitTaskRecipientKeyEnvelopesInTx(tx: Tx, input: TaskAct
         },
     };
     return { ok: true, value: await applyResourceRecipientKeyEnvelopesInTx(tx, lockedAdapter,
-        { resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes }) };
+        { resourceId: context.row.id, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId }) };
 }
 
 /**
@@ -530,7 +531,7 @@ export async function listOwedTaskRecipientCensusesInTx(tx: Tx, actorAccountId: 
     for (const row of candidates) {
         const census = censuses.get(row.id);
         if (!census?.ok || census.value.access !== 'owner') continue;
-        const owed = listOwedResourceRecipientsV1(census.value);
+        const owed = listOwedResourceRecipientsV1(census.value, { includeOwnerRefresh: true });
         if (owed.length) items.push({ ...census.value, recipients: owed });
     }
     return { items, nextCursor: null };

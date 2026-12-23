@@ -17,7 +17,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
-import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingGetRequestV1Schema, PluginCollectionSharingPutRequestV1Schema,
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingCommitKeysRequestV1Schema, PluginCollectionSharingGetRequestV1Schema, PluginCollectionSharingPutRequestV1Schema,
     type PluginCollectionSharingResourceV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
@@ -1194,8 +1194,12 @@ describe('Account plugin Data storage host', () => {
                 return { status: 200, data: { binding, possessionSignature, historyCapsule: wire(capsule) } };
             });
             const authenticatedHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-                expect(new URL(String(url)).pathname).toBe('/v1/features/authenticated');
-                expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+                const path = new URL(String(url)).pathname;
+                // Sealing to a recipient reads the Home's public identity; recovery history reads it signed in.
+                if (path !== '/v1/features') {
+                    expect(path).toBe('/v1/features/authenticated');
+                    expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+                }
                 return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
             });
             onTestFinished(() => { history.mockRestore(); authenticatedHome.mockRestore(); });
@@ -1234,6 +1238,36 @@ describe('Account plugin Data storage host', () => {
             const sharedCurrent = sharingResource ? await sharedResource(current, contentRoot, 'sharing-owner') : undefined;
             const sharedPrevious = sharingResource ? await sharedResource(previous, previousRoot, 'sharing-owner') : undefined;
             const sharedRetained = sharingResource ? await sharedResource(retained, olderRoot, accountId) : undefined;
+            // The Home's current state of the owner's shared row: its key copy, and whether an ordinary read serves it.
+            const ownerRow = { copy: sharedRetained?.encryptedDataKey ?? null, commits: 0, ordinary: false };
+            const currentRecipient = projectVerifiedOtherResourceRecipientV1({ ...binding });
+            const ownedRequest = (path: string, body: unknown): Readonly<{ status: number; data: unknown }> | null => {
+                const paths = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
+                const request = body as { ownerAccountId?: string; rowId?: string };
+                if (!sharedRetained || request.ownerAccountId !== accountId || request.rowId !== retained.rowId) return null;
+                const resource = { ...sharedRetained, encryptedDataKey: ownerRow.copy };
+                if (path === paths.get) return { status: 200, data: resource };
+                if (path === paths.census) return { status: 200, data: { ownerAccountId: accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                    rowId: retained.rowId, encryptionMode: 'e2ee', access: 'owner', dataEncryptionKey: ownerRow.copy, callerDataEncryptionKey: ownerRow.copy,
+                    recipients: [{ recipientAccountId: accountId, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                        signedXWingRecipient: { binding, possessionSignature }, recipientEd25519Pk: wire(locator),
+                        contentPublicKeyFingerprint: currentRecipient.bindingFingerprint, encryptedDataKey: ownerRow.copy,
+                        recipientContentPublicKeyFingerprint: ownerRow.copy === sharedRetained.encryptedDataKey ? null : currentRecipient.bindingFingerprint }] } };
+                if (path === paths.commitKeys) {
+                    const commit = PluginCollectionSharingCommitKeysRequestV1Schema.parse(body);
+                    expect(commit).toMatchObject({ expectedDataEncryptionKey: ownerRow.copy, recipientKeyEnvelopes: [{ recipientAccountId: accountId,
+                        recipientContentPublicKeyFingerprint: currentRecipient.bindingFingerprint }] });
+                    ownerRow.copy = commit.recipientKeyEnvelopes[0]!.encryptedDataKey;
+                    ownerRow.commits += 1;
+                    return { status: 200, data: { appliedRecipientAccountIds: [accountId], skippedRecipientAccountIds: [] } };
+                }
+                // Every write below is refused by the Home while the owner's stored copy is still the earlier one.
+                expect(ownerRow.copy).not.toBe(sharedRetained.encryptedDataKey);
+                if (path === paths.setGrant) return { status: 200, data: { changed: true } };
+                if (path !== paths.put) return null;
+                const put = PluginCollectionSharingPutRequestV1Schema.parse(body);
+                return { status: 200, data: { ...resource, row: { ...resource.row, revision: 2, content: put.content, projection: put.projection } } };
+            };
             const page = [current, previous, retained];
             const requests: string[] = [];
             let updatedContent = retained.content.c;
@@ -1246,7 +1280,8 @@ describe('Account plugin Data storage host', () => {
                 isCurrentAccount: () => accountCurrent,
                 credentials,
                 currentness,
-                get: async () => ({ status: 200, data: { row: current, absenceEpoch: 0 } }),
+                get: async () => ({ status: 200, data: { absenceEpoch: 0, row: ownerRow.ordinary && sharedRetained
+                    ? { ...sharedRetained.row, encryptedDataKey: ownerRow.copy } : current } }),
                 post: async (url, body) => {
                     const path = new URL(url).pathname;
                     requests.push(path);
@@ -1257,6 +1292,15 @@ describe('Account plugin Data storage host', () => {
                             })), changeCursor: 3 } };
                         }
                         return { status: 200, data: { rows: page, changeCursor: 3 } };
+                    }
+                    const owned = ownedRequest(path, JSON.parse(body));
+                    if (owned) return owned;
+                    if (sharedRetained && path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1) {
+                        expect(ownerRow.copy).not.toBe(sharedRetained.encryptedDataKey);
+                        const [operation] = PluginCollectionMutationRequestV1Schema.parse(JSON.parse(body)).operations;
+                        expect(operation).toMatchObject({ kind: 'put', content: { t: 'encrypted', k: 'collection' } });
+                        return { status: 200, data: { status: 'updated', changeCursor: 4,
+                            results: [{ rowId: retained.rowId, revision: 2, deleted: false }] } };
                     }
                     if (sharedCurrent && sharedPrevious && sharedRetained) {
                         const paths = PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1;
@@ -1329,15 +1373,29 @@ describe('Account plugin Data storage host', () => {
                 });
                 expect(history).toHaveBeenCalledTimes(3);
                 const grant = { principal: { kind: 'account', accountId: 'new-recipient' }, accessLevel: 'edit', expectedRevision: 1 } as const;
-                await expect(collection.sharing.setGrant(retained.rowId, grant)).rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
-                await expect(collection.sharing.put({ ...address, value: logical(sharedRetained).value, expectedRevision: 1 }))
-                    .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+                expect(ownerRow.commits, 'reading refreshes no key').toBe(0);
+                const edit = { ...logical(sharedRetained).value, privateNote: 'owner edit' };
+                const refreshesFor = async (write: () => Promise<unknown>) => {
+                    ownerRow.copy = sharedRetained.encryptedDataKey;
+                    const before = ownerRow.commits;
+                    await write();
+                    return ownerRow.commits - before;
+                };
+                expect(await refreshesFor(() => collection.sharing.setGrant(retained.rowId, grant)), 'share').toBe(1);
+                expect(await refreshesFor(() => collection.sharing.put({ ...address, value: edit, expectedRevision: 1 })), 'shared edit').toBe(1);
+                ownerRow.ordinary = true;
+                expect(await refreshesFor(() => collection.put(edit, { expectedRevision: 1 })), 'ordinary write').toBe(1);
+                ownerRow.ordinary = false;
+                await collection.sharing.put({ ...address, value: edit, expectedRevision: 1 });
+                expect(ownerRow.commits, 'a current copy is not refreshed again').toBe(3);
+                ownerRow.copy = sharedRetained.encryptedDataKey;
+                history.mockClear();
+                requests.length = 0;
                 const value = { ...logical(sharedCurrent).value, privateNote: 'next edit' };
                 await expect(collection.sharing.put({ ownerAccountId: sharedCurrent.ownerAccountId, value, expectedRevision: 1 }))
                     .resolves.toMatchObject({ revision: 2, value });
-                expect(history).toHaveBeenCalledTimes(3);
-                expect(requests).toEqual([paths.get, paths.sharedWithMe, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
-                    paths.get, paths.get, paths.get, paths.put]);
+                expect(history).not.toHaveBeenCalled();
+                expect(requests).toEqual([paths.get, paths.put]);
 
                 const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
                 const { createCliPluginCollectionSharingActionDeps } = await import('@/session/actions/cliActionDeps/pluginCollectionSharing');
@@ -1348,9 +1406,10 @@ describe('Account plugin Data storage host', () => {
                 onTestFinished(() => currentnessRoute.mockRestore());
                 postActionRequest = (path, body) => {
                     if (path === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) return { status: 200, data: { contract: admitted, access: 'writable' } };
-                    expect(path).toBe(paths.get);
-                    expect(PluginCollectionSharingGetRequestV1Schema.parse(body)).toMatchObject(address);
-                    return { status: 200, data: sharedRetained };
+                    if (path === paths.get) expect(PluginCollectionSharingGetRequestV1Schema.parse(body)).toMatchObject(address);
+                    const owned = ownedRequest(path, body);
+                    if (!owned) throw new Error(`Unexpected Action path ${path}`);
+                    return owned;
                 };
                 const createExecutor = (actionCredentials: StoredCredentials) => createActionExecutor(createCliPluginCollectionSharingActionDeps({ credentials: actionCredentials }, {
                     serverId: 'retained-collection', serverHttpBaseUrl: 'https://collection-action.invalid',
@@ -1368,12 +1427,14 @@ describe('Account plugin Data storage host', () => {
                 await expect(executor.execute(actionIds.get, { ...address, collectionRef }, context))
                     .resolves.toMatchObject({ ok: true, result: logical(sharedRetained) });
                 await expect(executor.execute(actionIds.put, { ownerAccountId: address.ownerAccountId,
-                    collectionRef, value: logical(sharedRetained).value, expectedRevision: 1 }, context))
-                    .resolves.toMatchObject({ ok: false, errorCode: 'resource_encryption_material_unavailable' });
+                    collectionRef, value: edit, expectedRevision: 1 }, context)).resolves.toMatchObject({ ok: true, result: { revision: 2, value: edit } });
+                expect(ownerRow.commits, 'the Action refreshes the owner copy').toBe(4);
+                ownerRow.copy = sharedRetained.encryptedDataKey;
+                history.mockClear();
                 const tokenExecutor = createExecutor({ ...credentials, credentialProvenance: 'api_token' });
                 await expect(tokenExecutor.execute(actionIds.get, { ...address, collectionRef }, context))
                     .resolves.toMatchObject({ ok: false, errorCode: 'resource_encryption_material_unavailable' });
-                expect(history.mock.calls.filter(([url]) => new URL(url).pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(4);
+                expect(history.mock.calls.filter(([url]) => new URL(url).pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toEqual([]);
                 return;
             }
             const query = collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' });

@@ -3,11 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { createCliTaskResourceOptions } from './taskResourceTransport';
 import { createCliTasksActionDeps } from '@/session/actions/cliActionDeps/tasks';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TaskRecipientKeyEnvelopeCommitInputV1Schema, TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -344,7 +344,7 @@ it('round trips a Task through a re-paired terminal using only rotated Account c
     expect(await crypto.openAccount(sealed)).toEqual({ value: task });
 });
 
-it('reads retained Task resources with one history borrow per Action and keeps edit custody current', async () => {
+it('reads retained Task resources with one history borrow per Action and refreshes the owner\'s key copy before an edit', async () => {
     const homeId = 'srv_task_recovery';
     const accountId = 'task-recovery-account';
     const serverBaseUrl = 'https://task-recovery.test';
@@ -490,16 +490,55 @@ it('reads retained Task resources with one history borrow per Action and keeps e
 
     post.mockClear();
     request.mockClear();
-    await expect(read({ context, actionId: 'tasks.internal.edit', input: { ...readInput, expectedVersion: 1, fields: { title: 'New title' } } }))
-        .resolves.toMatchObject({ status: 'failed', reason: 'resource_encryption_material_unavailable' });
-    await expect(read({ context, actionId: 'tasks.internal.edit',
-        input: { ...readInput, taskId: ownerOnly[0]!.taskId, expectedVersion: 1, fields: { title: 'New title' } } }))
-        .resolves.toMatchObject({ status: 'failed', reason: 'account_kv_content_unreadable' });
     const scoped = deps({ ...credentials, credentialProvenance: 'api_token' });
     await expect(scoped({ context, actionId: 'tasks.internal.read', input: readInput }))
         .resolves.toMatchObject({ status: 'failed', reason: 'resource_encryption_material_unavailable' });
     expect(post).not.toHaveBeenCalled();
     expect(request.mock.calls.every(([call]) => call.method === 'GET')).toBe(true);
+
+    // An edit: the Home refuses the retained copy before writing, takes the owner's refreshed one, then the same edit.
+    authenticatedHome.mockImplementation(async () =>
+        Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+    const editRetained = async (copyChangesFirst: boolean) => {
+        const row = { ...retained[1]! };
+        const calls: string[] = [];
+        request.mockImplementation(async ({ method, url, data }) => {
+            const path = new URL(url!).pathname;
+            calls.push(`${method} ${path.split('/').slice(4).join('/')}`);
+            if (path.endsWith('/recipients/census')) return { status: 200, data: { ownerAccountId: accountId, taskId: row.taskId, access: 'owner',
+                encryptionMode: 'e2ee', dataEncryptionKey: row.encryptedDataKey, callerDataEncryptionKey: row.encryptedDataKey, recipients: [{
+                    recipientAccountId: accountId, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                    signedXWingRecipient: account.currentness.signedXWingRecipient, recipientEd25519Pk: account.currentness.recipientEd25519Pk,
+                    contentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey: row.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: oldRecipient.bindingFingerprint }] } };
+            if (path.endsWith('/recipients/commit')) {
+                const commit = TaskRecipientKeyEnvelopeCommitInputV1Schema.parse(data);
+                const own = commit.recipientKeyEnvelopes[0]!;
+                expect(commit.expectedDataEncryptionKey).toBe(row.encryptedDataKey);
+                expect(own).toMatchObject({ recipientAccountId: accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint });
+                row.encryptedDataKey = own.encryptedDataKey;
+                return copyChangesFirst ? { status: 409, data: { error: 'task_data_key_changed' } }
+                    : { status: 200, data: { appliedRecipientAccountIds: [accountId], skippedRecipientAccountIds: [] } };
+            }
+            if (method === 'PUT') return row.encryptedDataKey === retained[1]!.encryptedDataKey
+                ? { status: 409, data: { error: 'task_content_unavailable' } }
+                : { status: 200, data: { ...row, version: 2, content: TaskResourceMutateRequestV1Schema.parse(data).content } };
+            return { status: 200, data: row };
+        });
+        await expect(read({ context, actionId: 'tasks.internal.edit', input: { ...readInput, expectedVersion: 1, fields: { title: 'New title' } } }))
+            .resolves.toMatchObject({ status: 'applied', todo: { title: 'New title', version: 2 } });
+        // The refreshed copy still holds the same Task key, now for the current recovery key alone.
+        const reopened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: row.encryptedDataKey!, purpose: 'task' });
+        expect(reopened).not.toHaveProperty('historical');
+        const sealed = retained[1]!.content;
+        if (sealed.t !== 'encrypted') throw new Error('Expected encrypted Task content');
+        await expect(crypto.open(sealed.c, reopened.dataKey!)).resolves.toMatchObject({ title: 'Title of retained-other-0' });
+        return calls;
+    };
+    expect(await editRetained(false)).toEqual(['GET retained-other-0', 'PUT retained-other-0', 'POST retained-other-0/recipients/census',
+        'POST retained-other-0/recipients/commit', 'PUT retained-other-0']);
+    // Another device refreshed it in between: the edit still goes through.
+    expect((await editRetained(true)).at(-1)).toBe('PUT retained-other-0');
 });
 
 it('writes from recovery-secret credentials using the data key', async () => {

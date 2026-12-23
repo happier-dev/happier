@@ -1156,9 +1156,12 @@ export function createActivePluginCollectionClient<
             const currentness = getPreparedCollectionOperationCurrentness(operation);
             if (currentness) return unavailable(currentness);
             for (let index = 0; index < pendingKeys.length; index += 1) {
-                const key = openedKeys[index];
+                const { rowId } = pendingKeys[index]!;
+                // A shared row's key may still be sealed to a recovery key its owner has replaced.
+                const key = openedKeys[index]
+                    ?? await withSharing(options, client => client.openOwnKeyForWrite(rowId), 'fresh-authority').catch(() => null);
                 if (!key) return unavailable('account-content-mismatch');
-                keys.set(pendingKeys[index]!.rowId, key);
+                keys.set(rowId, key);
             }
         }
         return { status: 'ready', keys };
@@ -1411,6 +1414,12 @@ export function createActivePluginCollectionClient<
                 },
                 crypto: { accountMaterial: operation.material, readPredecessorHistory: operation.readPredecessorHistory,
                     readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
+                    readOwnXWingPublicKey: async () => {
+                        const { credentials, targetServerUrl } = operation.authority.context;
+                        const encryption = credentials ? await resolveScopedAccountEncryption({ serverId: operation.lifetime.scope.serverId,
+                            serverUrl: targetServerUrl, credentials, observedIdentity: operation.encryptionIdentity }) : null;
+                        return await encryption?.readOwnAccountXWingPublicKey();
+                    },
                     openKey: async (envelope, history) => {
                         const current = await openCollectionResourceKey(envelope, operation, { currentDataKeyOnly: true, preserveFailure: true });
                         if (current) return { dataKey: current };

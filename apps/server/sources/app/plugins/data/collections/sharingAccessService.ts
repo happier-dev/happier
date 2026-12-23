@@ -211,6 +211,6 @@ export function commitCollectionRecipientKeys(actorAccountId: string, input: Plu
             expectedDataEncryptionKey: input.expectedDataEncryptionKey, recipientKeyEnvelopes: input.recipientKeyEnvelopes });
         if (error) throw new CollectionSharingError(error === 'data_key_changed' ? 'collection_revision_conflict' : 'collection_invalid_recipient_envelope');
         return applyResourceRecipientKeyEnvelopesInTx(tx, collectionRecipientEnvelopeStorageAdapter,
-            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes });
+            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId });
     });
 }
