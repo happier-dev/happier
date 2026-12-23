@@ -62,6 +62,7 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
         controllerAccountId: controllerBinding ? controller?.accountId : undefined,
         controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
+        poweringOff: runtime.state === 'stopping',
         observedPower: projected.observation?.power };
 }
 

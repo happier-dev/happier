@@ -771,6 +771,55 @@ describe('daemon managed policy census transport', () => {
             await runtime.stop();
         }
     });
+    it.each(['stop', 'suspend'] as const)('lets a submitted %s finish before it wakes the computer for a message', async intent => {
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        let machine = ManagedMachineV1Schema.parse({
+            id: 'managed', homeId: 'home', custodianAccountId: 'owner', controller, enrolledMachineId: 'guest',
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            allocation: 'bound', resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+            observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' },
+        });
+        const target = ManagedWakeTargetV1Schema.parse({ homeId: 'home', managedId: machine.id,
+            enrolledMachineId: 'guest', expectedIntentRevision: 1, controller, reason: 'admitted-work',
+            origin: { kind: 'session-input', session: { homeId: 'home', sessionId: 'session' }, pendingRequestId: 'pending', requestedAt: 1 } });
+        let targets: Awaited<ReturnType<typeof readManagedMachinePolicyCensus>>['targets'] = [];
+        const events: string[] = [];
+        let finishPowerOff!: () => void;
+        const powerOff = new Promise<void>(resolve => { finishPowerOff = resolve; });
+        let powerOffSignal: AbortSignal | undefined;
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            loadMachine: async id => ({ id, encryptionMode: 'plain', active: true, metadata: null, metadataVersion: 0,
+                daemonState: { status: 'running' }, daemonStateVersion: 1 }),
+            readCensus: async () => ({ machines: [machine], targets }),
+            executePolicy: async input => {
+                events.push(input.purpose.kind);
+                if (input.purpose.kind === 'retention') {
+                    powerOffSignal = input.signal;
+                    await powerOff;
+                    events.push('powered-off');
+                }
+                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            },
+        });
+        try {
+            await runtime.notifyChanged();
+            expect(events).toEqual(['retention']);
+            // The guest disconnects before the provider confirms its power-off.
+            machine = ManagedMachineV1Schema.parse({ ...machine, desired: intent, intentRevision: 1,
+                submittedNativeEffect: { intentRevision: 1, requestId: 'power-off', intent, controller } });
+            targets = [target];
+            await runtime.notifyChanged();
+            expect(powerOffSignal?.aborted).toBe(false);
+            expect(events).toEqual(['retention']);
+            finishPowerOff();
+            await vi.waitFor(() => expect(events).toEqual(['retention', 'powered-off', 'accepted-input-start']));
+        } finally {
+            finishPowerOff();
+            await runtime.stop();
+        }
+    });
     it('does not read policy work while controller prerequisites are absent and resumes when they become available', async () => {
         const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
         const requests: unknown[] = [];

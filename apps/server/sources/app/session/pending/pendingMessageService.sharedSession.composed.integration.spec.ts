@@ -77,6 +77,7 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { readManagedWakeTargets, assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
+import { reportManagedIntent } from '@/app/machines/managed/managedMutations';
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { registerSessionMessageRoutes } from "@/app/api/routes/session/registerSessionMessageRoutes";
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -8927,6 +8928,47 @@ describe("pendingMessageService (shared sessions)", () => {
         await updatePendingRequestedAction({ actorUserId: owner.id, sessionId: session.id, localId, requestedAction });
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
             .toMatchObject({ pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
+    });
+
+    it.each([
+        { intent: 'stop', power: 'stopped', wakeOnAcceptedMessage: true },
+        { intent: 'suspend', power: 'suspended', wakeOnAcceptedMessage: true },
+        { intent: 'stop', power: 'stopped', wakeOnAcceptedMessage: false },
+    ] as const)('wakes a cloud computer for the message sent while it was powering off ($intent, wake rule $wakeOnAcceptedMessage)', async ({ intent, power, wakeOnAcceptedMessage }) => {
+        const { owner, session, homeId, controller, guest, managed } = await createManagedPendingFixture();
+        const now = new Date();
+        const managedController = { machineId: controller.id, installationId: controller.installationId! };
+        const powerOff = { homeId, managedId: managed.id, controller: managedController, expectedIntentRevision: 0,
+            requestId: `power-off-${randomUUID()}` };
+        await db.machine.update({ where: { id: guest.id }, data: { active: true, lastActiveAt: now } });
+        await db.session.update({ where: { id: session.id }, data: { active: true, lastActiveAt: now } });
+        await db.managedMachine.update({ where: { id: managed.id }, data: { wakeOnAcceptedMessage, desired: 'start',
+            observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' } } });
+        const readTargets = async () => (await readManagedWakeTargets({ actorAccountId: owner.id,
+            request: { homeId, controller: managedController } })).targets;
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            // The App sees a running Session, so it sends an ordinary message without asking for a start.
+            const send = async (localId: string) => {
+                const result = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+                    headers: { 'x-test-user-id': owner.id }, payload: { localId, targetMachineId: guest.id,
+                        messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input' } });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            await send('before-power-off');
+            await db.managedMachine.update({ where: { id: managed.id }, data: { desired: intent,
+                admittedInput: { submittedEffect: { ...powerOff, intent } } } });
+            expect(await readTargets()).toEqual([]);
+            await send('while-powering-off');
+            await reportManagedIntent({ ...powerOff, result: { kind: 'confirmed' },
+                observation: { observedAt: Date.now(), availability: 'present', power, storage: 'retained' } });
+        });
+        expect(await readTargets()).toMatchObject(wakeOnAcceptedMessage
+            ? [{ managedId: managed.id, origin: { kind: 'session-input', pendingRequestId: 'while-powering-off' } }] : []);
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({ ok: true, pending: [
+            { localId: 'before-power-off', status: 'queued' },
+            { localId: 'while-powering-off', status: 'queued',
+                ...(wakeOnAcceptedMessage ? {} : { activationHoldReason: 'resume_not_requested' }) },
+        ] });
     });
 
     it('acknowledges only the exact managed activation owned by Home on Pending enqueue and replay', async () => {

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readManagedPresetAcquisitionRequestIdV1, type ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
@@ -246,7 +247,12 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             // Observed satisfaction and manual retirement precede reuse of an
             // outstanding driver lifetime with unchanged scheduling inputs.
             if (prior && isDeepStrictEqual(prior.signature, signature) && !prior.cancel.signal.aborted) return;
-            if (prior) abortPolicy(machine.id, prior.cancel, 'policy_replaced');
+            const pendingPower = resolveManagedMachinePendingPowerIntentV1(machine);
+            const finishesPowerOff = purpose.kind === 'accepted-input-start' && prior?.signature.purpose === 'retention'
+                && (pendingPower === 'stop' || pendingPower === 'suspend');
+            // A wake follows the power-off it was sent during. Cancelling that
+            // driver would leave its native outcome unobserved and the wake unconfirmed.
+            if (prior && !finishesPowerOff) abortPolicy(machine.id, prior.cancel, 'policy_replaced');
             // Controller publications only recheck an incumbent's currentness.
             // They cannot admit new work, including after that work has failed.
             if (!scheduleNew) return;

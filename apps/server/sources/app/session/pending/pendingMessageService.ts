@@ -1147,7 +1147,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 where: { id: sessionId },
                 select: {
                     tag: true,
-                    active: true,
                     archivedAt: true,
                     ...(recovery ? { latestTurnId: true, latestTurnStatus: true, runtimeActivityState: true } as const : {}),
                     encryptionMode: true,

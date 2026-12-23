@@ -208,6 +208,7 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
 
 export const PENDING_ACTIVATION_ARMING_SESSION_SELECT = {
     accountId: true,
+    active: true,
     lastActiveAt: true,
     pendingActivationRequestId: true,
     pendingActivationRequestedAt: true,
@@ -295,13 +296,14 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         || eligible.providerAction !== null
     ) return undefined;
     const requestedAction = parseStoredPendingRequestedActionFast(eligible.requestedAction);
-    if (
-        !requestedAction
-        || !shouldArmPendingActivationAuthorization({
-            requestedAction,
-            resumeWhenAvailable: params.resumeWhenAvailable,
-        })
-    ) return undefined;
+    if (!requestedAction) return undefined;
+    const resumeRequested = shouldArmPendingActivationAuthorization({
+        requestedAction,
+        resumeWhenAvailable: params.resumeWhenAvailable,
+    });
+    // The sender of a new message sees a running Session and asks for no start. Only a cloud
+    // computer that is powering off, or already gone, still needs one, under its own wake rule.
+    if (!resumeRequested && (requestedAction.kind === 'reset_start' || !params.admittedInTransaction?.session.active)) return undefined;
     const inputAdmissionReceipt = readStoredSessionInputAdmissionReceipt(eligible.inputAdmissionReceipt);
     if (
         !inputAdmissionReceipt
@@ -350,14 +352,15 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
         && session.pendingActivationRequestId === params.requestId ? retained.data : undefined;
     const managedTarget = admittedTarget
         ? await resolveManagedWakeTargetInTx(params.tx, { actorAccountId,
-            requireAcceptedInputWake: params.currentAccess.level !== 'owner',
+            requireAcceptedInputWake: params.currentAccess.level !== 'owner' || !resumeRequested,
+            acceptWhilePoweringOff: true,
             machineId: admittedTarget.machineId, origin: { kind: 'session-input',
                 session: { homeId: admittedTarget.homeId, sessionId: params.sessionId },
                 pendingRequestId: params.requestId, requestedAt: requestedAt.getTime() } })
         : undefined;
     // Shared input can trigger the custodian's existing managed wake policy;
     // it cannot acquire ordinary Session start authority or vendor control.
-    if (params.currentAccess.level !== 'owner' && !managedTarget) return undefined;
+    if ((params.currentAccess.level !== 'owner' || !resumeRequested) && !managedTarget) return undefined;
     if (inputAdmissionReceipt.issuer === 'authenticatedMachine' && !managedTarget && !admittedTarget) return undefined;
     if (priorTarget && managedTarget && priorTarget.managedId !== managedTarget.managedId) return undefined;
     await params.tx.session.update({

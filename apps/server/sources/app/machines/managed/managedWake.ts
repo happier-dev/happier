@@ -274,6 +274,8 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
 type ManagedWakeTargetInput = Readonly<{
     actorAccountId: string; machineId: string; origin: ManagedWakeTargetV1['origin'];
     requireAcceptedInputWake?: boolean;
+    /** Accepted input is kept for the wake that follows a power-off still in progress. */
+    acceptWhilePoweringOff?: boolean;
     requireInspection?: boolean;
     /** Internal projection of the verified original finite Action, never request JSON. */
     finiteActionId?: string;
@@ -282,7 +284,8 @@ type ManagedWakeTargetInput = Readonly<{
 function projectManagedWakeTarget(input: ManagedWakeTargetInput,
     binding: Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>): ManagedWakeTargetV1 | undefined {
     if (input.requireInspection && !binding?.inspectionRequired) return undefined;
-    if (input.requireAcceptedInputWake && !(binding?.inspectionRequired && binding.wakeOnAcceptedMessage)) return undefined;
+    if (input.requireAcceptedInputWake && !(binding?.wakeOnAcceptedMessage
+        && (binding.inspectionRequired || input.acceptWhilePoweringOff && binding.poweringOff))) return undefined;
     return binding && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, input.origin.kind, input.finiteActionId)
         ? ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: input.origin }) : undefined;
 }
