@@ -940,7 +940,8 @@ describe('captured Account Action response decoding', () => {
             const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
             const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
             const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Codex',
-                packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+                packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+                artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
             packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
             onTestFinished(() => { packagedPlugins.cold = undefined; });
             await ensureBundledPluginUiDeclarationsLoaded();
