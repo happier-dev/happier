@@ -3723,32 +3723,54 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
-  it('discards an accepted steering message before stopping the Pi turn', async () => {
+  it('leaves read steering delivered and reports unread steering as undelivered after Stop', async () => {
     const capture: Capture = { specs: [], written: [], pendingSteering: [] };
     const runtime = await createRuntime(capture);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(AgentSessionRuntimeEventSchema.parse(event)));
     try {
       const first = sendPrompt(runtime, 'first turn');
       await waitForWrittenCount(capture, 1);
       await ackLastCommand(capture);
       await expect(first).resolves.toEqual({ status: 'admitted' });
 
-      const steer = sendPrompt(runtime, 'unread addition', {
-        inputIds: ['pi-steer'],
+      const readSteer = sendPrompt(runtime, 'steering addition', {
+        inputIds: ['pi-read-steer'],
         delivery: { kind: 'steer', turnId: 'pi-turn-1' },
       });
       await waitForWrittenCount(capture, 2);
-      await ackLastCommand(capture);
+      await ackLastCommand(capture, { disposition: 'queued' });
+      await expect(readSteer).resolves.toEqual({ status: 'admitted' });
+      const consumedText = capture.pendingSteering!.shift();
+      await emit(capture, {
+        type: 'message_end',
+        message: { role: 'user', content: [{ type: 'text', text: consumedText }] },
+      });
+
+      const steer = sendPrompt(runtime, 'steering addition', {
+        inputIds: ['pi-steer'],
+        delivery: { kind: 'steer', turnId: 'pi-turn-1' },
+      });
+      await waitForWrittenCount(capture, 3);
+      await ackLastCommand(capture, { disposition: 'queued' });
       await expect(steer).resolves.toEqual({ status: 'admitted' });
-      expect(capture.pendingSteering).toEqual(['unread addition']);
+      expect(capture.pendingSteering).toEqual(['steering addition']);
 
       const stop = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
-      await waitForWrittenCount(capture, 3);
+      await waitForWrittenCount(capture, 4);
       expect(capture.written.at(-1)).toMatchObject({ type: 'abort' });
       const remainingAtAbort = [...capture.pendingSteering!];
       await emit(capture, { type: 'agent_end', willRetry: false });
       await ackLastCommand(capture);
       await expect(stop).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
       expect(remainingAtAbort).toEqual([]);
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['pi-read-steer'] }));
+      expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['pi-read-steer'] }));
+      expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['pi-steer'] }));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'input-rejected', inputIds: ['pi-steer'], retryable: false,
+        diagnostic: expect.objectContaining({ message: 'Stopped before Pi read this message' }),
+      }));
     } finally {
       await runtime.dispose();
     }

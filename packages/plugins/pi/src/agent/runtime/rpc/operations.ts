@@ -300,7 +300,7 @@ type PiRuntimeTurnOperations = Readonly<{
     onAccepted?: () => void,
     images?: PiRpcImage[],
   ): Promise<void>;
-  steerInFlightTurn(message: string, images?: PiRpcImage[]): Promise<void>;
+  steerInFlightTurn(request: AgentSessionSendRequest, message: string, images?: PiRpcImage[]): Promise<void>;
   waitForTurnCompletion(opts?: Readonly<Record<string, unknown>>): Promise<void>;
   subscribeRuntimeEvents(handler: PiConversationEventHandler, replayStartupEvents?: boolean): () => void;
   /**
@@ -614,6 +614,7 @@ function createRuntimeOperations(params: Readonly<{
   let publishedProviderSessionId: string | null = null;
   let pendingPromptAdmission: PendingPromptAdmission | null = null;
   let pendingCancellation: PendingCancellation | null = null;
+  const pendingSteering: { request: AgentSessionSendRequest; message: string }[] = [];
   let piCompactionInProgress = false;
   // Adopting a held Agent (`adoptsHeldAgent`): turn output before this runtime began
   // any turn is the rest of the turn the crashed runner started (its `agent_start`
@@ -666,7 +667,24 @@ function createRuntimeOperations(params: Readonly<{
     return turn;
   }
 
+  function publishSteeringCustody(
+    request: AgentSessionSendRequest,
+    outcome: Parameters<typeof publishAgentSessionInputCustody>[1],
+  ): void {
+    publishAgentSessionInputCustody(request, outcome, (event) => {
+      params.publishRuntimeEvent({ ...event, emittedAtMs: Date.now() });
+    });
+  }
+
+  function publishUnconfirmedSteering(request: AgentSessionSendRequest): void {
+    publishSteeringCustody(request, {
+      kind: 'unknown',
+      diagnostic: diagnostic('pi_input_outcome_unknown', 'Pi did not confirm delivery of this queued message'),
+    });
+  }
+
   function clearActiveTurn(): void {
+    for (const { request } of pendingSteering.splice(0)) publishUnconfirmedSteering(request);
     nativeMcpCalls.clear();
     nativeMcpInventory = null;
     nativeMcpInventoryIncomplete = false;
@@ -882,6 +900,16 @@ function createRuntimeOperations(params: Readonly<{
         || [...next].some(name => !nativeMcpInventory!.has(name)))) nativeMcpInventoryIncomplete = true;
       nativeMcpInventory = next;
       return;
+    }
+    if (type === 'message_end' && pendingSteering.length && isRecord(record.message) && record.message.role === 'user') {
+      const { content } = record.message;
+      const message = typeof content === 'string' ? content : Array.isArray(content)
+        ? content.flatMap(block => isRecord(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('')
+        : null;
+      if (message === pendingSteering[0]?.message) {
+        const [delivered] = pendingSteering.splice(0, 1);
+        publishSteeringCustody(delivered.request, { kind: 'accepted' });
+      }
     }
     const providerFailureDiagnostic = readPiProviderFailureDiagnostic(record);
     if (turn && type === 'message_start' && record.message && typeof record.message === 'object'
@@ -1217,15 +1245,22 @@ function createRuntimeOperations(params: Readonly<{
         }
       }
     },
-    async steerInFlightTurn(message: string, images?: PiRpcImage[]): Promise<void> {
+    async steerInFlightTurn(request: AgentSessionSendRequest, message: string, images?: PiRpcImage[]): Promise<void> {
       if (pendingPromptAdmission) {
         throw new Error('Pi prompt admission is already in progress');
       }
+      if (pendingCancellation) throw new Error('Pi is already stopping this turn');
       try {
-        await params.rpc.send({
+        const response = await params.rpc.send({
           type: 'prompt', message, streamingBehavior: 'steer',
           ...(images?.length ? { images } : {}),
         }, 30_000);
+        if (isRecord(response.data) && response.data.disposition === 'queued') {
+          if (activeTurn?.turnId === request.delivery.turnId) pendingSteering.push({ request, message });
+          else publishUnconfirmedSteering(request);
+        } else {
+          publishSteeringCustody(request, { kind: 'accepted' });
+        }
       } catch (error) {
         const promptError = error instanceof Error ? error : new Error(String(error));
         throw classifyPiRpcSubmissionFailure(promptError);
@@ -1255,10 +1290,22 @@ function createRuntimeOperations(params: Readonly<{
       if (!cancellation) return false;
       pendingCancellation = cancellation;
       try {
-        await params.rpc.send({ type: 'clear_queue' }).catch((error: unknown) => {
+        const cleared = await params.rpc.send({ type: 'clear_queue' }).catch((error: unknown) => {
           if (isPluginError(error) && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') throw error;
           params.logger.warn('[PiRuntime] Could not clear queued input before Stop');
         });
+        const dropped = cleared && isRecord(cleared.data) ? cleared.data.steering : undefined;
+        // Pi returns text without request IDs. Match the entire remaining queue before settling exact inputs.
+        if (Array.isArray(dropped) && dropped.length === pendingSteering.length
+          && pendingSteering.every(({ message }, index) => message === dropped[index])) {
+          for (const { request } of pendingSteering.splice(0)) {
+            publishSteeringCustody(request, {
+              kind: 'rejected',
+              diagnostic: diagnostic('session_input_cancelled', 'Stopped before Pi read this message'),
+              retryable: false,
+            });
+          }
+        }
         await params.cancelBlockingExtensionUiRequests();
         await params.rpc.send({ type: 'abort' }, 30_000);
       } catch (error) {
@@ -1458,9 +1505,7 @@ function createPiConversationRuntime(params: Readonly<{
             : undefined,
         );
         if (request.delivery.kind === 'steer') {
-          await params.operations.steerInFlightTurn(prompt, images);
-          publishAgentSessionInputCustody(request, { kind: 'accepted' }, publishCustody);
-          accepted = true;
+          await params.operations.steerInFlightTurn(request, prompt, images);
         } else {
           await params.operations.sendTurnPrompt(
             prompt,
