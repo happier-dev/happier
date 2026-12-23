@@ -33,6 +33,7 @@ const descriptor = { ...fixture, label: 'billing_dev', origin: { label: 'web' },
 const complete = { complete: true };
 const names = (stem: string, count: number) => Array.from({ length: count }, (_unused, index) => `${stem}_${index + 1}`);
 const invoices = { schema: 'public', name: 'invoices' };
+const RAIL_TABLES = [['customers', '12000'], ['subscriptions', '388000'], ['plans', '9']] as const;
 const columns = names('column', 18).map(name => ({ name, nativeType: 'text', semanticType: 'text', nullable: true }));
 
 /** A database with more of everything than one screen holds. */
@@ -41,7 +42,8 @@ async function answer({ action }: PluginUiTestkitExecuteActionInput) {
     if (is(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ targets: [descriptor], completeness: complete });
     if (is(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'schemas.list', schemas: [{ name: 'public' }], completeness: complete };
     if (is(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list', completeness: complete,
-        relations: ['invoices', ...names('table', 24)].map(name => ({ relation: { schema: 'public', name }, kind: 'table', estimatedRows: '40' })) });
+        relations: [...RAIL_TABLES, ...['invoices', ...names('table', 24)].map(name => [name, '40'] as const)]
+            .map(([name, estimatedRows]) => ({ relation: { schema: 'public', name }, kind: 'table', estimatedRows })) });
     if (is(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) return projectNativeJsonValueForTransport({ ok: true, operation: 'relation.structure', structure: {
         relation: invoices, kind: 'table', columns: columns.map(column => ({ ...column, generated: false })), primaryKey: ['column_1'],
         foreignKeys: [], incomingForeignKeys: [], capabilities: [],
@@ -57,17 +59,17 @@ async function answer({ action }: PluginUiTestkitExecuteActionInput) {
 }
 
 /** The page inside the app's own page frame, which clips, at the size the shell leaves it. */
-async function openPage(subPath: string, size: Readonly<{ width: number; height: number }>) {
+async function openPage(subPath: string, size: Readonly<{ width: number; height: number }>, textScale = 1) {
     const text = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
     const digest = `sha256:${computeSha256HexDigest(text)}`;
     return createPluginUiTestkit({
-        identity: { instanceId: `cut-${subPath}-${size.width}`, mountNonce: `cut-${subPath}-${size.width}` },
+        identity: { instanceId: `cut-${subPath}-${size.width}-${textScale}`, mountNonce: `cut-${subPath}-${size.width}-${textScale}` },
         authorPlugin: { id: 'happier.database', version: '0.0.0' },
         surface: context => <View testID="page-frame" style={[pluginPageContentFrameStyle, { flex: undefined, boxSizing: 'border-box', overflow: 'hidden', ...size }]}>
             <PluginPageColumnEdges>{renderSurface(context)}</PluginPageColumnEdges>
         </View>,
         launchInput: projectNativeJsonValueForTransport({ scope: { kind: 'worktree', accountId, installationId, projectKey, workspace }, descriptor }), subPath,
-        surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination',
+        surfaceContext: createSurfaceContextFixture({ textScale, mount: { kind: 'destination',
             destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: { executeAction: answer, readResource: async () => ({ contentType: 'application/json', digest, bytes: new TextEncoder().encode(text) }),
@@ -88,8 +90,9 @@ function overflowingAround(row: Element): readonly Readonly<{ scrolls: boolean; 
     return found;
 }
 
-const lastWithText = (pattern: RegExp) => Array.from(document.querySelectorAll('[data-testid="page-frame"] *'))
-    .filter(element => Array.from(element.childNodes).some(node => node.nodeType === 3 && pattern.test(node.textContent ?? ''))).at(-1);
+const withText = (pattern: RegExp) => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="page-frame"] *'))
+    .filter(element => Array.from(element.childNodes).some(node => node.nodeType === 3 && pattern.test(node.textContent ?? '')));
+const lastWithText = (pattern: RegExp) => withText(pattern).at(-1);
 
 // The room a page has beside the sidebar at 1440×900, and between the phone's bars at 390×844.
 const SIZES = [{ width: 1180, height: 840 }, { width: 390, height: 720 }];
@@ -118,4 +121,38 @@ it.each(PAGES.flatMap(page => SIZES.map(size => ({ ...page, ...size }))))('reach
         const around = overflowingAround(row!);
         expect(around).toEqual([{ scrolls: true, hiddenPx: expect.any(Number) }]);
     } finally { await opened.dispose(); }
+}, 300_000);
+
+/** Whether a text of the rail holds all of its words, and whether it shows inside every box that clips it. */
+function railText(pattern: RegExp): Readonly<{ whole: boolean; shown: boolean }> {
+    // The page lists its tables a second time beside the rail, which comes first.
+    const element = withText(pattern)[0]!;
+    const box = element.getBoundingClientRect();
+    let shown = box.width > 0 && box.height > 0;
+    for (let parent = element.parentElement; parent !== null && shown; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowY !== 'hidden') continue;
+        const frame = parent.getBoundingClientRect();
+        shown = box.top < frame.bottom - 1 && box.left < frame.right - 1;
+    }
+    return { whole: element.offsetWidth > 0 && element.scrollWidth <= element.offsetWidth + 1, shown };
+}
+
+it('keeps a table name whole in the rail at 2x text; the row count is what gives way', async () => {
+    const size = SIZES[0]!;
+    const draw = async (textScale: number) => {
+        const opened = await openPage('overview', size, textScale);
+        try {
+            const settle = async () => { for (let tick = 0; tick < 12; tick += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); };
+            const evidence = process.env.HAPPIER_TEST_WEB_LAYOUT_SHOTS;
+            const measure = () => measureWebLayout(document.body, { viewport: size, settle: replay => act(replay),
+                ...(evidence ? { screenshotPath: `${evidence}/rail-${textScale}x.png` } : {}) });
+            // Larger text widens the rail, which the page answers with another layout pass or two.
+            for (let pass = 0; pass < 4; pass += 1) { await settle(); await measure(); }
+            return { names: ['customers', 'subscriptions', 'plans'].map(name => railText(new RegExp(`^${name}$`, 'u'))),
+                counts: [/^~?388K$/u, /^9$/u].map(railText) };
+        } finally { await opened.dispose(); }
+    };
+    const whole = { whole: true, shown: true };
+    expect(await draw(1)).toEqual({ names: [whole, whole, whole], counts: [whole, whole] });
+    expect(await draw(2)).toEqual({ names: [whole, whole, whole], counts: [{ whole: true, shown: false }, whole] });
 }, 300_000);

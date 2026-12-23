@@ -7,12 +7,15 @@ import {
   resolveHappierCollectionRowIdentityMetrics,
   resolveHappierCollectionRowLineMetrics,
   resolveHappierCollectionRowTitleMetrics,
+  resolveHappierRowTextGrowth,
+  useHappierHostFontScale,
   type HappierCollectionRowContentProps,
   type HappierCollectionRowDensity,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { Text, type AppTextProps } from '@/components/ui/text/Text';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -31,6 +34,7 @@ export function CollectionRowContent(
   props: Omit<HappierCollectionRowContentProps, 'fills' | 'separator'>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
+  const iconScale = resolveHappierRowTextGrowth(props.textScale, useHappierHostFontScale(props.textScale));
   // The column's own row fills: the plane's selected chip and `Item`'s hover, as every navigation row draws them.
   const selectedFill = resolveNavigationSelectedFill(theme.colors, theme.dark);
   const fills = React.useMemo(
@@ -46,6 +50,8 @@ export function CollectionRowContent(
   return (
     <HappierCollectionRowContent
       {...props}
+      // The row grows its mark's column with the title; core's own icons in it read the same growth here.
+      identity={props.identity == null ? props.identity : <IconLabelScaleProvider value={iconScale}>{props.identity}</IconLabelScaleProvider>}
       fills={fills}
       separator={separator}
     />

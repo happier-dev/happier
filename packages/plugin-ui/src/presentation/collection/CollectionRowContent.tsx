@@ -26,7 +26,7 @@ import {
   resolveHappierListRowRuleShown,
 } from './CollectionList.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -178,10 +178,16 @@ export function resolveHappierCollectionRowLineMetrics(
 export function resolveHappierCollectionRowIdentityMetrics(
   density: HappierCollectionRowDensity,
   touchCompact = false,
+  /** How far the row's text has grown: the mark stands beside the title, so it and its column grow with it. */
+  textGrowth = 1,
 ): Readonly<{ slotSize: number; markSize: number }> {
-  return density === 'compact' && touchCompact
+  const resting = density === 'compact' && touchCompact
     ? HAPPIER_COLLECTION_ROW_METRICS.identity.touchCompact
     : HAPPIER_COLLECTION_ROW_METRICS.identity[density];
+  return textGrowth > 1 ? {
+    slotSize: resolveHappierIconBesideLabelPx(resting.slotSize, textGrowth),
+    markSize: resolveHappierIconBesideLabelPx(resting.markSize, textGrowth),
+  } : resting;
 }
 
 export function resolveHappierCollectionRowHeight(
@@ -436,12 +442,14 @@ export function HappierCollectionRowMain(
 function renderCollectionRowMain(
   props: HappierCollectionRowMainProps,
   titleStyle: ViewStyle,
+  textGrowth = 1,
 ): ReactElement {
   const touchCompact =
     props.touchCompact === true && props.density === 'compact';
   const identity = resolveHappierCollectionRowIdentityMetrics(
     props.density,
     touchCompact,
+    textGrowth,
   );
   const page = props.identityColumn === 'page';
   const column = props.identityColumn === 'column';
@@ -454,7 +462,7 @@ function renderCollectionRowMain(
             page ? PAGE_IDENTITY_COLUMN_STYLE : column ? COLUMN_IDENTITY_COLUMN_STYLE : { width: identity.slotSize, height: identity.slotSize },
           ]}
         >
-          {props.identity}
+          <HappierIconLabelGrowthContext.Provider value={textGrowth}>{props.identity}</HappierIconLabelGrowthContext.Provider>
         </View>
       ) : null}
       <View
@@ -513,7 +521,7 @@ export function HappierCollectionRowContent(
     identity: props.identity,
     title: props.title,
     children: props.children,
-  }, lines ? titleRowWithDetailLines : titleRow);
+  }, lines ? titleRowWithDetailLines : titleRow, growth);
   // Its own control can hold focus (a Session's request peek). Keyboard focus there engages the row, but the
   // status stays: hiding it would leave focus on a control that is invisible and out of the accessibility tree.
   const [restingFocused, setRestingFocused] = useState(false);
@@ -525,12 +533,12 @@ export function HappierCollectionRowContent(
     : content;
   // Beneath, the slot starts where the title does: past the identity column, when there is one.
   const titleEdge = props.identity != null
-    ? resolveHappierCollectionRowIdentityMetrics(props.density, touchCompact).slotSize + M.contentGap[props.density]
+    ? resolveHappierCollectionRowIdentityMetrics(props.density, touchCompact, growth).slotSize + M.contentGap[props.density]
     : 0;
   if (lines) {
     // The title line keeps the one-line row's place (same top inset); each detail line adds its pitch below it.
     const scale = growth;
-    const identitySlot = props.identity != null ? resolveHappierCollectionRowIdentityMetrics(props.density, touchCompact).slotSize : 0;
+    const identitySlot = props.identity != null ? resolveHappierCollectionRowIdentityMetrics(props.density, touchCompact, growth).slotSize : 0;
     const titleLinePx = Math.max(identitySlot,
       Math.ceil(resolveHappierCollectionRowTitleMetrics(props.density, Platform.OS, touchCompact).lineHeight * scale));
     const linePx = Math.max(M.detailLine.minHeight, Math.ceil(resolveHappierTypeScale(M.detailLine.role, Platform.OS).lineHeight * scale));

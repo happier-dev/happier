@@ -21,6 +21,7 @@ import { HappierTextField } from '../presentation/form/Fields.js';
 import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
 import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
+import { HappierIconLabelGrowthContext, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -264,13 +265,18 @@ function NavigationListTraversal({ children }: Readonly<{ children: ReactNode }>
 function NavigationListRoot<Item>(props: NavigationListProps<Item>): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey) ?? '';
+  const textScale = useOptionalHappierUiAccessibility()?.textScale;
+  const titleGrowth = resolveHappierRowTextGrowth(textScale, useHappierHostFontScale(textScale));
   // Dynamic rows mount in the List's window, so only the List can walk to a row it has not mounted.
   const isItemRow = props.isItemRow;
   const rovingFocus = useMemo(() => ({ isItemFocusable: isItemRow }), [isItemRow]);
   return (
     <HappierCollectionList
       host={NAVIGATION_LIST_HOST}
-      {...(props.titleControl === undefined ? { title } : { titleControl: props.titleControl })}
+      {...(props.titleControl === undefined ? { title } : {
+        // The identity's mark stands beside its name, so it grows with the text as the rows' icons do.
+        titleControl: <HappierIconLabelGrowthContext.Provider value={titleGrowth}>{props.titleControl}</HappierIconLabelGrowthContext.Provider>,
+      })}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       {...(props.count === undefined ? {} : { count: props.count })}
       {...(props.headerAction === undefined ? {} : { headerAction: props.headerAction })}

@@ -990,6 +990,9 @@ export function HappierListItem({
     );
 
     const titleColor = resolveHappierToneTextColor(resolvedTheme, tone);
+    // At larger text a navigation row's quiet fact gives way before its name is cut: it leaves the one title line whole.
+    const detailYieldsAtPx = navigationRow && rowTextGrowth > 1 && titleNumberOfLines === 1 && Boolean(detail) && !subtitle
+      ? Math.ceil(HAPPIER_COLLECTION_LIST_TEXT.rowTitle.lineHeight * rowTextGrowth) : undefined;
     const pageCompact = behavior.density === 'compact' || behavior.density === 'tight';
     return (
       <View
@@ -1049,14 +1052,14 @@ export function HappierListItem({
             <HappierIconLabelGrowthContext.Provider value={iconGrowth}>{icon}</HappierIconLabelGrowthContext.Provider>
           </View>
         ) : null}
-        <StackedTitleLine wrap={stackedTitleLine} gapPx={resolvedTheme.spacing.small}>
+        <StackedTitleLine wrap={stackedTitleLine} gapPx={resolvedTheme.spacing.small} detailYieldsAtPx={detailYieldsAtPx}>
         <View
           style={pageSection ? {
             // A page row decides placement by measurement, not by wrapping.
             ...(stackPageAccessory && includeAccessory && !icon && !stackedTitleLine ? { flexGrow: 0, flexShrink: 0 } : { flex: 1 }),
             minWidth: 0,
             gap: 0,
-          } : {
+          } : detailYieldsAtPx !== undefined ? DETAIL_YIELDING_TITLE_STYLE : {
             flex: 1,
             // Half the row when the accessory may wrap, because that is what
             // makes it wrap at all: a column free to shrink to nothing lets an
@@ -1133,6 +1136,7 @@ export function HappierListItem({
               // title's width, and changing counts or ages must not jitter.
               DETAIL_TEXT_STYLE,
               detailInlineMaxWidthPx === null ? null : { maxWidth: detailInlineMaxWidthPx },
+              detailYieldsAtPx === undefined ? null : YIELDING_DETAIL_STYLE,
             ]}
           >
             {detailContent ?? detail}
@@ -1515,8 +1519,21 @@ function ListRowRule(props: Readonly<{ startPx: number; endPx?: number; color: s
     ? <HappierListRowRule startPx={props.startPx} color={props.color} {...(props.endPx === undefined ? {} : { endPx: props.endPx })} /> : null;
 }
 
-/** The title block and its trailing value on one line, when the row's control stacks beneath them. */
-function StackedTitleLine(props: Readonly<{ wrap: boolean; gapPx: number; children: ReactNode }>): ReactElement {
+/** A detail that shows whole or, past the title's room, not at all. */
+const YIELDING_DETAIL_STYLE = { flexShrink: 0, maxWidth: '100%' } as const;
+/** A title that keeps its natural width, up to the whole line, ahead of the detail beside it. */
+const DETAIL_YIELDING_TITLE_STYLE = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, maxWidth: '100%' } as const;
+
+/**
+ * The title block and its trailing value on one line, when the row's control stacks beneath them. With
+ * `detailYieldsAtPx` (the line's height) a value that does not fit whole beside the title wraps onto a second line the
+ * row does not show, so the name keeps the room and no figure is cut in half. Pure layout, nothing measured.
+ */
+function StackedTitleLine(props: Readonly<{ wrap: boolean; gapPx: number; detailYieldsAtPx?: number | undefined; children: ReactNode }>): ReactElement {
+  if (props.detailYieldsAtPx !== undefined) {
+    return <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: props.gapPx,
+      height: props.detailYieldsAtPx, overflow: 'hidden' }}>{props.children}</View>;
+  }
   if (!props.wrap) return <>{props.children}</>;
   return <View style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', gap: props.gapPx, minWidth: 0 }}>{props.children}</View>;
 }

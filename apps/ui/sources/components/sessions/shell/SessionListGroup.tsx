@@ -125,7 +125,7 @@ export const SessionListGroupMoreRow = React.memo(function SessionListGroupMoreR
   const textScale = useSessionListGroupRowTextScale();
   const { itemDensity, densityViewState, readableNativePhoneMinimal, titleTextMetrics } =
     resolveSessionListGroupRowGeometry(props.density, { isTablet, windowWidth, ...textScale });
-  const identityMetrics = resolveSessionListRowIdentityMetrics({ density: props.density, readableNativePhoneMinimal });
+  const identityMetrics = resolveSessionListRowIdentityMetrics({ density: props.density, readableNativePhoneMinimal, ...textScale });
   return (
     <Item
       testID={props.testID}

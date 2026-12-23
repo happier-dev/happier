@@ -207,6 +207,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     const identityMetrics = resolveSessionListRowIdentityMetrics({
         density: props.density,
         readableNativePhoneMinimal,
+        ...textScale,
     });
     const agentId = resolveNewSessionDraftAgentId(props.draft);
     const machineId = resolveNewSessionDraftMachineId(props.draft);

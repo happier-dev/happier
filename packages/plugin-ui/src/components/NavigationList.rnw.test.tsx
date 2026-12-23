@@ -10,6 +10,7 @@ import { HappierListDetailLayout } from '../presentation/collection/ListDetailLa
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
+import { Icon } from './Icon.js';
 import { NavigationList } from './NavigationList.js';
 import { PluginUiProviderInternal } from './PluginUiProvider.js';
 
@@ -131,6 +132,18 @@ describe('NavigationList (public plugin column anatomy)', () => {
     for (const textScale of [1.5, 2]) {
       expect(iconAt(textScale)).toEqual({ px: resting.px * textScale, column: resting.column * textScale });
     }
+  });
+
+  it('grows the mark of the thing that names the column with its name', () => {
+    const markAt = (textScale: number) => {
+      const view = mount(<NavigationList titleControl={<Icon name="database" />}><NavigationList.Row title="customers" onPress={() => {}} /></NavigationList>,
+        { textScale, renderIcon: input => <i data-testid={`mark:${input.size}`} /> });
+      try {
+        return Number(view.container.querySelector<HTMLElement>('[data-testid^="mark:"]')!.dataset.testid!.slice('mark:'.length));
+      } finally { view.unmount(); }
+    };
+    const resting = markAt(1);
+    expect(markAt(2)).toBe(resting * 2);
   });
 
   it('fits a mark, readable title and trailing glyph below the standard rail default', () => {
