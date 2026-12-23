@@ -12069,9 +12069,10 @@ and a safe observation projection, which the spec schema enforces. Examples incl
   The CLI's ordinary default uses the current sign-in's Full Machine access
   from the signed-in Home. Unbound terminal sign-ins ask by default, and
   an explicit Ask-first setting applies on a Full Machine too.
-  Agent/MCP creation, including Session-origin requests, is refused as
-  `action_disabled` before approval or execution, so a new bearer never enters
-  an agent flow. Agents/MCP may request PAT revocation through the normal
+  The Agent and MCP Action interfaces refuse token creation as `action_disabled`
+  before approval or execution. A process using the signed-in CLI on your own
+  Full Machine can create a token under that terminal sign-in's approval policy.
+  Agents/MCP may request PAT revocation through the normal
   approval card; the effect runs after the person approves. The creating
   person's original live App or CLI invocation receives the once-shown bearer, while approval
   history, observers and repeated decisions retain only the non-secret summary.
