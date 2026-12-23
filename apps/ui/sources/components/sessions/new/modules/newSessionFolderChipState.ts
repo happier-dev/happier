@@ -21,7 +21,13 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     directoryReadFailure?: string | null;
     /** The directory owner says deliberate launch will prepare this requester. */
     launchPreparable?: boolean;
+    /** What a computer that is created for this session brings along: a repository, a folder, or nothing yet. */
+    broughtCode?: Readonly<{ repository?: string; folder?: string }>;
 }>): AgentInputFolderChipState {
+    if (params.broughtCode) {
+        const { repository, folder } = params.broughtCode;
+        return repository ? { kind: 'code', repository } : folder ? { kind: 'folder', path: folder } : { kind: 'none' };
+    }
     const path = formatSessionPath(params.selectedPath.trim(), params.machineHomeDir ?? undefined);
     const lastKnownPath = formatSessionPath(params.lastKnownPath?.trim() ?? '', params.machineHomeDir ?? undefined);
     if (params.machineUnavailableReason !== null) {

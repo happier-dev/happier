@@ -34,6 +34,15 @@ describe('resolveNewSessionFolderChipState', () => {
             .toEqual({ kind: 'folder', path: 'C:\\Users\\alice2' });
     });
 
+    it('names the repository or folder a created computer brings, and asks for one while nothing is chosen', () => {
+        const input = { directoryKind: 'path' as const, selectedPath: '', machineUnavailableReason: null };
+        expect(resolveNewSessionFolderChipState({ ...input, broughtCode: {} })).toEqual({ kind: 'none' });
+        expect(resolveNewSessionFolderChipState({ ...input, broughtCode: { repository: 'acme/web' } }))
+            .toEqual({ kind: 'code', repository: 'acme/web' });
+        expect(resolveNewSessionFolderChipState({ ...input, broughtCode: { folder: '/srv/web' } }))
+            .toEqual({ kind: 'folder', path: '/srv/web' });
+    });
+
     it('shows the folder, or no folder, from the directory intent', () => {
         expect(resolveNewSessionFolderChipState({ directoryKind: 'path', selectedPath: '~/code/happier', machineUnavailableReason: null }))
             .toEqual({ kind: 'folder', path: '~/code/happier' });

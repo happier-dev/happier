@@ -1449,8 +1449,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     const machinePolicySummary = selectedMachine?.metadata?.organizationPolicySummaryV1;
     const machinePolicyLimits = machinePolicySummary?.status === 'managed' ? machinePolicySummary.limits : undefined;
-    // A managed default names its preset in the composer: one record read, only while a default places one.
-    const managedPlacementPresetRecord = useMachinePreset(targetServerId ?? '', managedPlacementPreset?.presetId ?? '');
+    // A saved Machine preset is named in the composer, chosen or placed by a default: one record read, only then.
+    const managedPlacementPresetRecord = useMachinePreset(targetServerId ?? '', (managedMachineSelection?.selection.kind === 'preset'
+        ? managedMachineSelection.selection.id : managedPlacementPreset?.presetId) ?? '');
     const machines = useEnhancedSessionWizard ? readPlacementMachines() : EMPTY_PLACEMENT_MACHINES;
     const [managedMachineAcquisition, setManagedMachineAcquisition] = React.useState<ManagedMachineAcquisitionDraft | null>(
         () => !tempSessionData?.managedMachineSelection && persistedTargetMatches ? persistedDraft?.managedMachineAcquisition ?? null : null,
@@ -1963,12 +1964,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialModelIntent,
         teamCredentialModelRequirement,
         setModelMode,
+        correctModelMode,
         setModelSelection,
         setModelSelectionForBackendTarget,
         acpSessionModeId,
         setAcpSessionModeId,
         sessionConfigOptionOverrides,
         setSessionConfigOptionOverrides,
+        correctSessionConfigOptionOverrides,
         setEngineSelectionForBackendTarget,
         authoredEngineOptions,
         setAcpConfigOptionOverride,
@@ -2517,10 +2520,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             || (modelSelection && isSessionModelRefSourceBound(modelSelection.ref)) || selectedTeamCredentialModel) return;
         const reconciled = resolveCanonicalModelOptionId(modelOptions, modelMode, preflightModels);
         if (reconciled === modelMode) return;
-        setModelMode(reconciled);
+        correctModelMode(reconciled);
         rememberCurrentEngineSelection({ modelMode: reconciled });
     }, [connectedAccountSelected, modelIsManagedDefault, modelMode, modelOptions, modelOptionsProbeState.failed, modelOptionsProbeState.phase, modelSelection,
-        preflightModels, rememberCurrentEngineSelection, selectedTeamCredentialModel, setModelMode, teamCredentialModelRequirement.ready]);
+        preflightModels, rememberCurrentEngineSelection, selectedTeamCredentialModel, correctModelMode, teamCredentialModelRequirement.ready]);
 
     React.useEffect(() => {
         if (!teamCredentialModelRequirement.ready) return;
@@ -2542,12 +2545,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const retained = Object.entries(current).filter(([id]) => Object.hasOwn(reconciled, id));
         if (retained.length === Object.keys(current).length) return;
         const next = retained.length ? buildAcpConfigOptionOverridesV1({ updatedAt: Date.now(), overrides: Object.fromEntries(retained) }) : null;
-        setSessionConfigOptionOverrides(next);
+        correctSessionConfigOptionOverrides(next);
         rememberCurrentEngineSelection({ sessionConfigOptionOverrides: next });
     }, [connectedAccountSelected, acpConfigOptions, acpConfigOptionsUnavailable, acpConfigOptionsProbeState.failed, acpConfigOptionsProbeState.phase,
         acpConfigOptionsProbeState.rejectedConfigOptionOverrides, modelMode, modelOptions, modelOptionsProbeState.failed,
         modelOptionsProbeState.phase, modelSelection, preflightModels, rememberCurrentEngineSelection, selectedBackendTargetKey,
-        selectedTeamCredentialModel, sessionConfigOptionOverrides, setSessionConfigOptionOverrides, teamCredentialModelRequirement.ready]);
+        selectedTeamCredentialModel, sessionConfigOptionOverrides, correctSessionConfigOptionOverrides, teamCredentialModelRequirement.ready]);
 
     const selectTeamCredentialModel = React.useCallback(async (selection: TeamCredentialProviderModelSelectionV1) => {
         const selectedResource = teamCredentialSelectionContextRef.current.resources.find((resource) => (
@@ -5208,9 +5211,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? undefined : composerPathPopover;
     const machineUnavailableReason = connectionStatus?.recovery === 'machine' ? connectionStatus.text : null;
     const folderChipState = React.useMemo(() => cloudUsesManagedDirectory ? { kind: 'environment' as const, id: cloudEnvironmentId || null } :
-        !cloudUsesCheckout && cloudCode ? { kind: 'code' as const,
-        repository: cloudCode.selected?.source.repository.nameWithOwner
-            ?? (cloudCode.selectedFolder && 'directory' in cloudCode.selectedFolder ? cloudCode.selectedFolder.directory : null) } : resolveNewSessionFolderChipState({
+        resolveNewSessionFolderChipState({
+        broughtCode: !cloudUsesCheckout && cloudCode ? {
+            repository: cloudCode.selected?.source.repository.nameWithOwner,
+            folder: cloudCode.selectedFolder && 'directory' in cloudCode.selectedFolder ? cloudCode.selectedFolder.directory : undefined,
+        } : undefined,
         directoryKind: launchDirectoryKind,
         selectedPath,
         lastKnownPath: rememberedPath || displayedMachineHomeDir,
@@ -5396,16 +5401,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
             executionTarget: placementForPersistence.executionTarget,
             directoryKind: authoredDirectoryIntent?.kind === 'managed' ? 'managed' : undefined,
             selectedPath: authoredDirectoryIntent?.kind === 'path' ? authoredDirectoryIntent.path : null,
-            // Where each session runs is no edit of a Preset that leaves the place open.
-            placementExplicit: placementForPersistence.placementExplicit && Boolean(preset.placement),
+            // Where each session runs is no edit, unless the Preset names its Machine and the place was changed here,
+            // not brought along by the Project it opened from.
+            placementExplicit: placementForPersistence.placementExplicit && typeof preset.placement === 'object' && 'fixed' in preset.placement
+                && !(effectiveMachineIdParam && effectiveMachineIdParam === placementForPersistence.selectedMachineId
+                    && (!effectivePathParam || effectivePathParam === placementForPersistence.selectedPath)),
             checkoutCreationDraft,
             managedMachineSelection,
             ...authoredEngineOptions,
         }, preset);
         return setup.status === 'supported' && setup.editor?.changed ? preset.name : null;
     }, [approvalProfileId, authoredDirectoryIntent, authoredEngineOptions, capabilitySelection,
-        checkoutCreationDraft, draftAgentTarget, draftPersistenceEnabled, managedMachineSelection, modelSelectionForPersistence,
-        permissionModeExplicit, permissionModeForPersistence, placementForPersistence, preset, previewStart]);
+        checkoutCreationDraft, draftAgentTarget, draftPersistenceEnabled, effectiveMachineIdParam, effectivePathParam, managedMachineSelection,
+        modelSelectionForPersistence, permissionModeExplicit, permissionModeForPersistence, placementForPersistence, preset, previewStart]);
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
         {presetEdited ? <NewSessionPresetEdits presetName={presetEdited} onSave={saveSetupAsPreset} /> : null}

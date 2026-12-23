@@ -551,6 +551,29 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         });
     });
 
+    it('keeps a last-used model and effort nobody chose out of the setup when the catalog corrects them', async () => {
+        const hook = await renderHook(() => useNewSessionAgentAuthoringOptionsState({
+            agentType: 'claude',
+            backendTargetKey: 'agent:happier.agent.claude/claude',
+            hydratedTempAuthoringDraft: null,
+            hydratedPersistedAuthoringDraft: null,
+            rememberedEngineSelection: {
+                v: 1, updatedAt: 123, acpSessionModeId: null,
+                modelSelection: nativeSelection('agent:happier.agent.claude/claude', 'claude-sonnet-4-5', 123),
+                sessionConfigOptionOverrides: { v: 1, updatedAt: 123, overrides: { reasoning_effort: { updatedAt: 123, value: 'high' } } },
+            },
+        } as any));
+        await act(async () => {
+            hook.getCurrent().correctModelMode('claude-sonnet-4-6');
+            hook.getCurrent().correctSessionConfigOptionOverrides(null);
+        });
+        expect(hook.getCurrent()).toMatchObject({ modelMode: 'claude-sonnet-4-6', sessionConfigOptionOverrides: null, authoredEngineOptions: {} });
+        expect(hook.getCurrent().modelSelectionForPersistence).toBeUndefined();
+
+        await act(async () => hook.getCurrent().setModelMode('claude-opus-4-5'));
+        expect(hook.getCurrent().modelSelectionForPersistence?.ref.modelId).toBe('claude-opus-4-5');
+    });
+
     it('seeds a remembered dynamic backend model even when the static catalog is stale', async () => {
         const hook = await renderHook(() => useNewSessionAgentAuthoringOptionsState({
             agentType: 'codex',

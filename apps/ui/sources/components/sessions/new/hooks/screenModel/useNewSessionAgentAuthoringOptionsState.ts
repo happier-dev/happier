@@ -56,6 +56,11 @@ function useTargetScopedAuthoringState<Value>(backendTargetKey: string | null, r
             authored: true,
         }));
     }, []);
+    /** A correction from outside keeps whether a person chose the value. */
+    const correctState = React.useCallback((next: (current: TargetScopedState<Value>) => TargetScopedState<Value>) => {
+        setState(current => ({ ...next(current),
+            authored: current.authored && current.backendTargetKey === backendTargetKey }));
+    }, [backendTargetKey]);
     let value = state.backendTargetKey === backendTargetKey ? state.value : resolvedValue;
     let authored = state.backendTargetKey === backendTargetKey && state.authored;
     if (source.backendTargetKey !== backendTargetKey || source.signature !== signature) {
@@ -73,7 +78,7 @@ function useTargetScopedAuthoringState<Value>(backendTargetKey: string | null, r
             setState({ backendTargetKey, value, authored: false });
         }
     }
-    return [value, setAuthoredState, authored] as const;
+    return [value, setAuthoredState, authored, correctState] as const;
 }
 
 type TargetScopedEngineSelection = Readonly<{
@@ -226,6 +231,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
 }>): Readonly<{
     modelMode: ModelMode;
     setModelMode: React.Dispatch<React.SetStateAction<ModelMode>>;
+    /** The catalog names the model in use differently: the value changes, whether a person chose it does not. */
+    correctModelMode: (value: ModelMode) => void;
     modelSelection: SessionModelSelection | null;
     modelSelectionV2: SessionModelSelectionV2 | null;
     /** A catalog update can hide the choice without changing the admitted launch intent. */
@@ -243,6 +250,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     setAcpSessionModeId: React.Dispatch<React.SetStateAction<string | null>>;
     sessionConfigOptionOverrides: AcpConfigOptionOverridesV1 | null;
     setSessionConfigOptionOverrides: React.Dispatch<React.SetStateAction<AcpConfigOptionOverridesV1 | null>>;
+    correctSessionConfigOptionOverrides: (value: AcpConfigOptionOverridesV1 | null) => void;
     setEngineSelectionForBackendTarget: (backendTargetKey: string, selection: TargetScopedEngineSelection) => void;
     /** The mode and effort chosen in this composer; an inherited or remembered value is absent. */
     authoredEngineOptions: Readonly<{ acpSessionModeId?: string | null; sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null }>;
@@ -299,7 +307,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         targetScopedTempAuthoringDraft?.modelId,
         targetScopedTempAuthoringDraft?.modelSelection,
     ]);
-    const [currentModelState, setModelState, modelAuthored] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedModelState);
+    const [currentModelState, setModelState, modelAuthored, correctModelState] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedModelState);
     const explicitTeam = params.explicitTeamCredentialModel;
     const explicitTeamSelection = React.useMemo<SessionModelSelectionV2 | undefined>(() => explicitTeam
         && explicitTeam.agentTargetKey === effectiveModelTargetKey
@@ -350,8 +358,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         inheritedAccess: modelIsManagedDefault ? params.teamCredentialAccess : undefined,
     });
 
-    const setModelMode = React.useCallback<React.Dispatch<React.SetStateAction<ModelMode>>>((next) => {
-        setModelState((current) => {
+    const nextModelState = React.useCallback((next: React.SetStateAction<ModelMode>) =>
+        (current: TargetScopedState<ResolvedAuthoringModelState>): TargetScopedState<ResolvedAuthoringModelState> => {
             const currentValue = current.backendTargetKey === currentBackendTargetKey
                 ? current.value
                 : resolvedModelState;
@@ -378,8 +386,11 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
                             }),
                 },
             };
-        });
-    }, [currentBackendTargetKey, effectiveModelTargetKey, resolvedModelState]);
+        }, [currentBackendTargetKey, effectiveModelTargetKey, resolvedModelState]);
+    const setModelMode = React.useCallback<React.Dispatch<React.SetStateAction<ModelMode>>>(
+        next => setModelState(nextModelState(next)), [nextModelState, setModelState]);
+    /** The catalog's own name for the model in use; nobody chose anything. */
+    const correctModelMode = React.useCallback((next: ModelMode) => correctModelState(nextModelState(next)), [correctModelState, nextModelState]);
 
     const setModelSelection = React.useCallback((selection: SessionModelSelection | null) => {
         const parsed = resolveSessionModelSelectionForAgentTarget(selection === null ? null : SessionModelSelectionSchema.parse(selection), effectiveModelTargetKey);
@@ -454,6 +465,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         sessionConfigOptionOverrides,
         setSessionConfigOptionOverridesState,
         sessionConfigOptionsAuthored,
+        correctSessionConfigOptionOverridesState,
     ] = useTargetScopedAuthoringState(currentBackendTargetKey, initialSessionConfigOptionOverrides);
 
     const setSessionConfigOptionOverrides = React.useCallback<React.Dispatch<React.SetStateAction<AcpConfigOptionOverridesV1 | null>>>((next) => {
@@ -470,6 +482,10 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
             };
         });
     }, [currentBackendTargetKey, initialSessionConfigOptionOverrides]);
+
+    const correctSessionConfigOptionOverrides = React.useCallback((value: AcpConfigOptionOverridesV1 | null) => {
+        correctSessionConfigOptionOverridesState(() => ({ backendTargetKey: currentBackendTargetKey, value }));
+    }, [correctSessionConfigOptionOverridesState, currentBackendTargetKey]);
 
     const setEngineSelectionForBackendTarget = React.useCallback((
         backendTargetKey: string,
@@ -560,6 +576,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     return {
         modelMode: teamCredentialModelRequirement.ready ? modelMode : 'default',
         setModelMode,
+        correctModelMode,
         modelSelection: teamCredentialModelRequirement.ready ? modelSelection : null,
         modelSelectionV2: teamCredentialModelRequirement.ready ? modelSelectionV2 : null,
         modelSelectionForAuthoring: modelSelection,
@@ -575,6 +592,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         setAcpSessionModeId,
         sessionConfigOptionOverrides,
         setSessionConfigOptionOverrides,
+        correctSessionConfigOptionOverrides,
         setEngineSelectionForBackendTarget,
         authoredEngineOptions,
         setAcpConfigOptionOverride,

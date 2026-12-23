@@ -199,6 +199,26 @@ describe('remembered launch profile through real New Session state', () => {
             .toMatchObject({ selectedProfileId: profileId, permissionMode: 'read-only' });
         await unsaved.unmount();
         await empty.unmount();
+
+        // Opened from a Project: its Machine and folder came with the entry, so the built-in Work Preset is unedited.
+        const project = await renderHook(() => useNewSessionScreenModel({ draftId: 'from-a-project' }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider
+                host={{ ...host, params: { machineId: 'studio', path: '/home/owner/web', profileId: 'builtin:work' } }}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const projectLauncher = () => {
+            const current = project.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
+            return current.simpleProps;
+        };
+        expect(projectLauncher()).toMatchObject({ selectedProfileId: 'builtin:work', selectedPath: '/home/owner/web' });
+        const opened = await renderScreen(<>{projectLauncher().composerBottomContent}</>);
+        expect(Boolean(opened.findByTestId('new-session-save-as-preset'))).toBe(false);
+        await opened.unmount();
+        await act(async () => projectLauncher().handlePermissionModeChange('read-only'));
+        const changed = await renderScreen(<>{projectLauncher().composerBottomContent}</>);
+        expect(Boolean(changed.findByTestId('new-session-save-as-preset'))).toBe(true);
+        await changed.unmount();
+        await project.unmount();
         await projection.unmount();
     });
 

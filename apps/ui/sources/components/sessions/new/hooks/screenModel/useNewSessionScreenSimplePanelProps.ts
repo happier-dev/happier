@@ -172,7 +172,9 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
     const noMachineYet = hasMachine === false && !executionTarget && !selectedMachine && !managedMachineSelection && !managedPlacementPreset;
     const temporaryComputerName = describeExecutionTargetDestination(executionTarget);
     const resolvedRemoteWorkspaceChipLabel = remoteWorkspaceChipLabel?.trim() || null;
-    const machineName = resolvedRemoteWorkspaceChipLabel ?? temporaryComputerName ?? getMachineDisplayName(selectedMachine) ?? readManagedMachineSelectionName(managedMachineSelection)
+    const machineName = resolvedRemoteWorkspaceChipLabel ?? temporaryComputerName ?? getMachineDisplayName(selectedMachine)
+        ?? (managedMachineSelection?.selection.kind === 'preset' ? managedPlacementPresetName || undefined : undefined)
+        ?? readManagedMachineSelectionName(managedMachineSelection)
         ?? (managedPlacementPreset ? managedPlacementPresetName || t('managedMachines.picker.newMachine') : undefined);
     const destinationParts = machineName ? [machineName] : [];
     // Chips show the value only; which default placed a preset is said on its machine picker row (owner ruling 2026-11-16).

@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
 import { installNewSessionComponentsCommonModuleMocks } from '@/components/sessions/new/components/newSessionComponentsTestHelpers';
+import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { useNewSessionScreenSimplePanelProps as UseNewSessionScreenSimplePanelProps } from './useNewSessionScreenSimplePanelProps';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,6 +52,23 @@ describe('useNewSessionScreenSimplePanelProps destination naming', () => {
             managedPlacementPreset: { kind: 'preset', homeId: 'home-a', presetId: 'launch' },
         })));
         expect(rendered.getCurrent().machineName).toBe('managedMachines.picker.newMachine');
+        await rendered.unmount();
+    });
+
+    it('names a chosen saved Machine preset, not the kind of computer it makes', async () => {
+        const provider = { pluginId: 'happier.machine.lima', localId: 'lima' };
+        const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({
+            hasMachine: false,
+            managedMachineSelection: createManagedMachineSelectionDraft({
+                selection: { kind: 'preset', homeId: 'home-a', id: 'workshop', revision: 1 },
+                receipt: { launch: { provider, schemaVersion: 1, name: 'Docker container', choices: {} },
+                    controller: { machineId: 'devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            }),
+            managedPlacementPresetName: 'Workshop',
+        })));
+        expect(rendered.getCurrent().machineName).toBe('Workshop');
         await rendered.unmount();
     });
 
