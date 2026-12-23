@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { resolvePartialMachineReferenceReviewReaderV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 
+import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 
@@ -129,6 +130,10 @@ export function demoteOpaqueValues(presentation: ApprovalFieldsPresentation): Ap
 }
 
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
+/** What a folded card never folds away: the permission it asks for, and the App it will run in. */
+function isStandingRow(row: ApprovalFieldRow): boolean {
+    return row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || isPermissionRow(row);
+}
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
         || row.entries?.some(entry => entry.reference?.kind === 'approvalProfile') === true);
@@ -378,12 +383,12 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const subject = summary && props.request ? readActionApprovalSubject(props.request) : undefined;
     const subjectReading = useApprovalReferenceReading(subject, '', serverId, exactRead ? EXACT_READ : undefined);
     // The permission always stands on its own line: a sentence that happens to hold its word does not say its limit.
-    const permissionKeys = React.useMemo(() => new Set(props.collapsed
-        ? cardRows.filter((_, index) => isPermissionRow(rows[index]!)).map(row => row.key) : []), [cardRows, props.collapsed, rows]);
+    const standingKeys = React.useMemo(() => new Set(props.collapsed
+        ? cardRows.filter((_, index) => isStandingRow(rows[index]!)).map(row => row.key) : []), [cardRows, props.collapsed, rows]);
     // A value the card cannot show turns Approve off; its notice says why, so it never folds away either.
     const noticeKeys = React.useMemo(() => new Set(props.collapsed
         ? cardRows.filter((_, index) => rows[index]!.kind === 'unrepresentable').map(row => row.key) : []), [cardRows, props.collapsed, rows]);
-    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isPermissionRow(rows[index]!)
+    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isStandingRow(rows[index]!)
         || rows[index]!.kind === 'unrepresentable' || !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
@@ -435,11 +440,11 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // the remaining facts wait behind one quiet "Details" line.
         // A card that cannot be approved leads with only the reason why, so Deny stays in a phone tray's reach (VC p347).
         const isLead = (row: typeof foldedRows[number], index: number) => noticeKeys.size > 0
-            ? noticeKeys.has(row.key) : index === 0 || permissionKeys.has(row.key);
+            ? noticeKeys.has(row.key) : index === 0 || standingKeys.has(row.key);
         const leadRows = foldedRows.filter(isLead);
         const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
         return (
-            <FoldedApprovalFacts keepInView={permissionKeys.size > 0} before={threads}
+            <FoldedApprovalFacts keepInView={standingKeys.size > 0} before={threads}
                 lead={leadRows.length > 0 ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={leadRows} /> : null}
                 // "Details" names facts: with none left after the lead, the codes fold behind Technical details itself.
                 after={remainingRows.length === 0 ? technicalDetails : null}

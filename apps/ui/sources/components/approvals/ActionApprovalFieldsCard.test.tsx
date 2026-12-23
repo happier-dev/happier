@@ -994,6 +994,14 @@ it('shows a folded card\'s first fact, keeping only the remaining facts behind D
     expect(screen.getTextContent()).toContain('http://127.0.0.1:4000');
 });
 
+it('keeps the App an Action runs in above the fold', async () => {
+    const presentation = describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+        input: { mode: 'data', table: 'orders' }, answeringApp: { id: 'socket-1', deviceLabel: 'Studio Mac' } });
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed presentation={presentation} />);
+    expect(screen.getTextContent()).toContain('Studio Mac');
+    expect(screen.getTextContent()).not.toContain('orders');
+});
+
 it('keeps the permission and its limit above the fold, even when the sentence already says its name', async () => {
     const presentation = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: {
         backendTargetKeys: ['agent:codex'], instructions: 'Summarise the release notes', permissionMode: 'workspace_write' } });

@@ -334,7 +334,7 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
         execution: { executedAtMs: 3, ok: false, effectAttempted: false, errorCode: 'client_not_available', error: 'client_not_available' } }),
     });
     return [{ artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${scene}`, serverId: scope.serverId,
-      actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval), body: JSON.stringify(approval) },
+      actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval) },
       approval }];
   }
   if (scene === 'delivery') return deliveryRequests(scope);
