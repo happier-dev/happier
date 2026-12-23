@@ -831,6 +831,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (!page.success) return false;
             const openings: Promise<boolean>[] = [];
             let changed = false;
+            // The latest step each variant reached: a card can open after its design was drawn.
+            const reached = new Map<number, boolean>();
             for (const { index: record, progress } of page.data.invocationDetails ?? []) {
                 if (record.runId !== runId) continue;
                 const { blockId, scope: [iteration] } = progress.invocationPath;
@@ -839,15 +841,19 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (blockId === 'variant' && record.lifecycle === 'completed') {
                     const variant = DesignPanelCandidateSchema.safeParse(progress.result);
                     if (variant.success) openings.push(observe({ index, status: 'completed', results: { variant: variant.data } }));
-                } else if (blockId === 'draft' && record.lifecycle === 'running' && !outcomes.has(index)) {
-                    const row = rows.get(index);
-                    if (row?.variant.status === 'queued') {
-                        rows.set(index, { ...row, variant: { ...row.variant, status: 'building' } });
-                        changed = true;
-                    }
+                } else if ((blockId === 'draft' || blockId === 'variant')
+                    && ['admitting', 'running', 'waiting_for_approval', 'completed'].includes(record.lifecycle)) {
+                    reached.set(index, record.lifecycle === 'waiting_for_approval');
                 } else if ((blockId === 'draft' || blockId === 'variant') && record.lifecycle === 'failed' && !outcomes.has(index)) {
                     openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? 'The variant could not be drawn.' }));
                 }
+            }
+            for (const [index, awaitingApproval] of reached) {
+                const row = rows.get(index);
+                if (outcomes.has(index) || !row || row.variant.status !== 'queued' && row.variant.status !== 'building'
+                    || row.variant.status === 'building' && Boolean(row.variant.awaitingApproval) === awaitingApproval) continue;
+                rows.set(index, { ...row, variant: { ...row.variant, status: 'building', awaitingApproval } });
+                changed = true;
             }
             const opened = await Promise.all(openings);
             return changed || opened.includes(true);

@@ -328,6 +328,31 @@ describe('mounted Design panel result', () => {
         expect(createObjectURL).not.toHaveBeenCalled();
     });
 
+    it('says a drawn design waits for the person’s approval, also on a card opened after it was drawn', async () => {
+        const execute = vi.fn(async (actionId: string) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 ? get({ inputs: { engines: [{}, {}] } }) : new Promise<unknown>(() => {}));
+        let deliver!: (result: unknown) => void;
+        const step = (blockId: string, index: number, lifecycle: string, sequence: number) => ({
+            index: { id: `${blockId}-${index}`, runId, sequence: String(sequence), parentRecordId: null, memberOrdinal: '0', attempt: '0',
+                contentRevision: '1', lifecycle, createdAt: '2026-12-17T10:01:00Z', updatedAt: '2026-12-17T10:02:00Z' },
+            parentRevision: 1,
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: `${blockId}-${index}`,
+                invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'variants', index }] } },
+        });
+        const panel = await fixture(execute, launchInput, undefined, async (_run, receive) => { deliver = receive; return { dispose() {} }; });
+        const show = (invocationDetails: readonly unknown[]) => act(async () => {
+            deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails }));
+        });
+        await show([step('draft', 0, 'completed', 1), step('variant', 0, 'waiting_for_approval', 2), step('draft', 1, 'completed', 3)]);
+        const live = () => panel.element.querySelector('.dpc-live')?.textContent;
+        expect(live()).toMatch(/approve/i);
+        await act(async () => panel.tab(2).click());
+        expect(live()).toBe('Drawing…');
+        // Once approved it is being saved, so the card stops asking.
+        await act(async () => panel.tab(1).click());
+        await show([step('draft', 0, 'completed', 1), step('variant', 0, 'running', 2)]);
+        expect(live()).toBe('Drawing…');
+    });
+
     it('observes one terminal result and uses each candidate’s pinned Work in the card and handoffs', async () => {
         let finish!: (value: unknown) => void;
         const terminal = new Promise<unknown>(resolve => { finish = resolve; });

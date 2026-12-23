@@ -48,6 +48,8 @@ export type DesignPanelVariant = Readonly<{
   frameId?: string;
   /** `queued` hasn't started; `unopenable` was saved, but its exact revision couldn't be read. */
   status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable';
+  /** Drawn, and saving it waits for the person's approval. */
+  awaitingApproval?: boolean;
   /** Why a variant failed or couldn't be opened, as its owner said it. */
   error?: string;
   /** A failed improve round that was drawn, but not reviewed. */
@@ -543,6 +545,8 @@ function VariantState({
   keepFrom?: Readonly<{ title: string; onPress: () => void }>;
 }) {
   if (variant.status === 'queued') return <div className="dpc-state"><span>This design is next</span></div>;
+  if (variant.status === 'building' && variant.awaitingApproval)
+    return <div className="dpc-state"><span role="status">This design is drawn. Approve saving it to see it here.</span></div>;
   if (variant.status === 'building')
     return (
       <div className="dpc-state building" aria-busy="true">
@@ -708,7 +712,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const shape = drawnWork && drawnFrame ? designPreviewViewport(drawnWork, drawnFrame, true) : { width: 1280, height: 720 };
     const { rounds } = props;
     const tabName = (variant: DesignPanelVariant) =>
-      rounds ? variant.title : variant.status === 'queued' ? 'Next' : variant.status === 'building' ? 'Drawing…' : variant.title;
+      rounds ? variant.title : variant.status === 'queued' ? 'Next' : variant.status === 'building' ? variant.awaitingApproval ? 'Drawn' : 'Drawing…' : variant.title;
     // "Variant 2" already carries its number; only a hypothesis name gets the `#N` beside it.
     const numbered = (variant: DesignPanelVariant) => !rounds && tabName(variant) !== `Variant ${variant.index}`;
     const pickTab = (variantId: string) => {
@@ -976,7 +980,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                     className={`${on ? 'on' : ''}${variant.status === 'queued' ? ' next' : ''}`}
                     onClick={() => pickTab(variant.id)}
                   >
-                    {variant.status === 'building' ? (
+                    {variant.status === 'building' && !variant.awaitingApproval ? (
                       <i className="dce-spin" />
                     ) : variant.status === 'failed' || variant.status === 'unopenable' ? (
                       <DesignIcon name="alert" size={14} className="bad" />
