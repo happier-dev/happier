@@ -40,7 +40,7 @@ import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
 import { captureAuthBootstrapStorageSnapshot, installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema } from '@happier-dev/protocol/widgets';
-import { expect, test, type Page, type Request, type Response, type WebSocket } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response, type TestInfo, type WebSocket } from '@playwright/test';
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createHomeQrReverseInviteV2, encodeHomeQrInviteV2Payload, parseHomeQrInviteV2Payload, parseHomeQrPairingStatusV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { HAPPIER_APP_STORE_SHORT_URL, HAPPIER_GOOGLE_PLAY_SHORT_URL } from '@happier-dev/protocol/server/urls';
@@ -52,6 +52,9 @@ import { firstOpenAppUrl, requireFirstOpenFixtureHome, prepareFirstOpenExternalF
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
+import { repoRootDir } from '../../src/testkit/paths';
+import { prepareNativeCustody } from '../../../../apps/cli/src/test-setup';
+import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { resolveTestDbProvider, startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -528,6 +531,80 @@ test('J4 | phone signup lands at the root tab shell', async ({ page }) => {
     await expect(nav.getByTestId('main-header-account-avatar')).toBeVisible();
     await expect(page.getByTestId('tabbar-start-new-session')).toBeVisible();
     await expect(page.getByTestId('home-back')).toBeHidden();
+});
+
+/**
+ * A new person's own computer: Create Account, the terminal's own `auth login` approved in the App, then its daemon.
+ * Everything the computer knows comes from that link; only the Agent's executable is a stand-in.
+ */
+async function connectOwnComputer(page: Page, testInfo: TestInfo) {
+    if (!server) throw new Error('Connecting a computer needs its own Home');
+    const home = server.baseUrl;
+    // On Linux a source daemon starts Sessions through the CLI's own native helper.
+    if (process.platform === 'linux') await prepareNativeCustody(join(repoRootDir(), 'apps', 'cli'), undefined, { sessionTargets: false });
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    await page.getByTestId('welcome-primary-start').click();
+    await expectHome(page);
+
+    const cliHomeDir = testInfo.outputPath('cli-home');
+    const webappUrl = new URL(uiBaseUrl).origin;
+    const cliEnv = { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_VARIANT: 'dev' };
+    const cli = await startCliAuthLoginForTerminalConnect({
+        testDir: testInfo.outputPath('terminal'), cliHomeDir, serverUrl: home, webappUrl,
+        waitForConnectUrlReady: false, env: cliEnv,
+    });
+    try {
+        // A navigation error would print the link's pairing proof.
+        await openApp(page, `/terminal/connect${new URL(cli.connectUrl).hash}`).catch(() => { throw new Error('Could not open the terminal link'); });
+        const accept = page.getByTestId('terminal-connect-approve');
+        await expect(accept).toBeEnabled({ timeout: 60_000 });
+        await accept.click();
+        await cli.waitForSuccess();
+    } finally {
+        await cli.stop();
+    }
+    await expectHome(page);
+
+    return startTestDaemon({
+        testDir: testInfo.outputPath('daemon'),
+        happyHomeDir: cliHomeDir,
+        env: {
+            ...cliEnv, HOME: cliHomeDir, HAPPIER_SERVER_URL: home, HAPPIER_WEBAPP_URL: webappUrl,
+            HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+        },
+        requireMachineControlReady: true,
+    });
+}
+
+function transcriptMessage(page: Page, text: string) {
+    return page.locator('[data-testid^="transcript-message-"]:not([data-testid*=":"])').filter({ hasText: text }).first();
+}
+
+/** Asks from Home's composer, waits for the first reply and returns the Session's id. */
+async function askFromHome(page: Page, prompt: string) {
+    const resting = page.getByTestId('hub-composer.open').filter({ visible: true });
+    const input = page.getByTestId('hub-composer.intent').getByTestId('new-session-composer-input');
+    await expect(resting.or(input).first()).toBeVisible();
+    if (await resting.isVisible()) await resting.click();
+    await input.fill(prompt);
+    const send = page.getByTestId('new-session-composer-send').filter({ visible: true });
+    await expect(send).toBeEnabled({ timeout: 60_000 });
+    await send.click();
+    await expect(page).toHaveURL(url => url.pathname.startsWith('/session/'), { timeout: 120_000 });
+    await expect(transcriptMessage(page, prompt)).toBeVisible({ timeout: 120_000 });
+    await expect(transcriptMessage(page, 'FAKE_CLAUDE_OK_1')).toBeVisible({ timeout: 120_000 });
+    return decodeURIComponent(new URL(page.url()).pathname.split('/')[2]!);
+}
+
+test('J3 | a new person connects a computer, asks for something and reads the first reply', async ({ page }, testInfo) => {
+    test.setTimeout(900_000);
+    const daemon = await connectOwnComputer(page, testInfo);
+    try {
+        await askFromHome(page, 'Say hello from my new computer');
+    } finally {
+        await daemon.stop();
+    }
 });
 
 test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser }) => {
