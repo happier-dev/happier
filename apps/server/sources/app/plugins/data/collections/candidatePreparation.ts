@@ -19,7 +19,7 @@ import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import {
     PluginCollectionContractMaterializationError,
@@ -32,7 +32,6 @@ import {
     advancePluginCollectionRevision,
     assertNoActiveUniqueCollectionRelationDuplicatesInTx,
     assertPluginCollectionStoredContentForAccountTransition,
-    derivePluginCollectionRelationReplacement,
     finalizePluginCollectionDerivedStateForPromotionInTx,
     preparePluginCollectionDerivedStateForPromotionInTx,
     retireSupersededPluginCollectionIndexStatesInTx,
@@ -47,7 +46,7 @@ import {
     materializeCandidatePromotionSetwiseInTx,
     prepareCandidatePromotionMaterializedRows,
 } from "./candidatePreparationPromotion";
-import { transferPluginCollectionUsageContractInTx } from "./usageTotals";
+import { buildPluginCollectionUsageSnapshot, transferPluginCollectionUsageContractInTx } from "./usageTotals";
 import { retirePluginCollectionCandidatePreparationStagesTx } from "./candidatePreparationLifecycle";
 import {
     extendPluginCollectionAccountActivationUsageWithStoredRows,
@@ -1190,7 +1189,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
         }
         contracts.push(target);
         const sourceRef = writableCollectionsById.get(targetRef.collectionId);
-        const maximumBatchRows = readPluginsFeatureEnv(process.env).collectionLimits.maxBatchRows;
         const liveRowWhere = {
             accountId: input.accountId,
             pluginId: input.pluginId,
@@ -1263,227 +1261,94 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             targetContractId: target.id,
             candidateIdentity: selectedCandidateIdentity,
         });
-        if (await input.tx.pluginCollectionCandidatePreparationStage.count({ where: stageBindingWhere }) !== liveRowCount) {
+        const liveRows = await input.tx.pluginCollectionRow.findMany({
+            where: liveRowWhere,
+            select: {
+                id: true,
+                rowId: true,
+                revision: true,
+                contractId: true,
+                schemaVersion: true,
+                contractDigest: true,
+                contentEnvelope: true,
+                projections: { select: { fieldId: true, typedEncodedValue: true } },
+            },
+        });
+        if (liveRows.length !== liveRowCount) promotionNotReady();
+        const stages = await input.tx.pluginCollectionCandidatePreparationStage.findMany({
+            where: stageBindingWhere,
+            select: {
+                rowId: true,
+                candidateIdentity: true,
+                sourceRowDbId: true,
+                sourceRevision: true,
+                targetContentEnvelope: true,
+                targetProjection: true,
+            },
+        });
+        const promotionRows = buildCandidatePromotionRows({
+            accountId: input.accountId,
+            source,
+            target,
+            selectedCandidateIdentity,
+            encryptionMode: fence.account.currentness.encryptionMode,
+            liveRows,
+            stages,
+        });
+        if (!areAccountScopedWritesAllowedForFence(input.tx, input.accountId, fence,
+            promotionRows.flatMap(row => readPluginCollectionAccountScopedWrites(row.contentEnvelope)))) {
             promotionNotReady();
         }
-
-        let validatedLiveRows = 0;
         let maximumPromotedRevision = 0;
-        let lastRowId: string | null = null;
-        for (;;) {
-            const liveRows: CandidatePreparationPromotableLiveRow[] = await input.tx.pluginCollectionRow.findMany({
-                where: {
-                    ...liveRowWhere,
-                    ...(lastRowId ? { id: { gt: lastRowId } } : {}),
-                },
-                orderBy: { id: "asc" },
-                take: maximumBatchRows,
-                select: {
-                    id: true,
-                    rowId: true,
-                    revision: true,
-                    contractId: true,
-                    schemaVersion: true,
-                    contractDigest: true,
-                    contentEnvelope: true,
-                },
-            });
-            if (liveRows.length === 0) break;
-            if (liveRows.some((row) => !isExactPersistedRef({ row, materialized: source }))) {
-                promotionNotReady();
-            }
-            const stages: CandidatePreparationPromotionStageRow[] = [];
-            for (const rowIdChunk of portableQueryChunks({ values: liveRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 10 })) {
-                stages.push(...await input.tx.pluginCollectionCandidatePreparationStage.findMany({
-                    where: {
-                        ...stageBindingWhere,
-                        sourceRowDbId: { in: [...rowIdChunk] },
-                    },
-                    select: {
-                        rowId: true,
-                        candidateIdentity: true,
-                        sourceRowDbId: true,
-                        sourceRevision: true,
-                        targetContentEnvelope: true,
-                        targetProjection: true,
-                    },
-                }));
-            }
-            const promotionRows = buildCandidatePromotionRows({
-                accountId: input.accountId,
-                source,
-                target,
-                selectedCandidateIdentity,
-                encryptionMode: fence.account.currentness.encryptionMode,
-                liveRows,
-                stages,
-            });
-            if (!areAccountScopedWritesAllowedForFence(input.tx, input.accountId, fence,
-                promotionRows.flatMap(row => readPluginCollectionAccountScopedWrites(row.contentEnvelope)))) {
-                promotionNotReady();
-            }
-            try {
-                prepareCandidatePromotionMaterializedRows({
-                    contract: target.contract,
-                    rows: promotionRows,
-                });
-                await preparePluginCollectionRelationReplacementInTx({
-                    tx: input.tx,
-                    accountId: input.accountId,
-                    contract: target.contract,
-                    changes: promotionRows.map((row) => ({
-                        rowDbId: row.id,
-                        rowId: row.rowId,
-                        revision: advancePluginCollectionRevision(row.expectedRevision),
-                        projection: row.projection,
-                    })),
-                    maximumBatchRows,
-                    authentication: undefined,
-                    candidatePromotion: true,
-                });
-            } catch (error) {
-                if (error instanceof PluginCollectionMutationOperationError) {
-                    promotionNotReady();
-                }
-                throw error;
-            }
-            validatedLiveRows += liveRows.length;
-            for (const row of liveRows) {
-                maximumPromotedRevision = Math.max(
-                    maximumPromotedRevision,
-                    advancePluginCollectionRevision(row.revision),
-                );
-            }
-            lastRowId = liveRows[liveRows.length - 1]!.id;
-        }
-        if (validatedLiveRows !== liveRowCount) promotionNotReady();
-        let derived: ResolvedWritableCollection;
         try {
-            derived = await preparePluginCollectionDerivedStateForPromotionInTx({
+            const rows = prepareCandidatePromotionMaterializedRows({
+                contract: target.contract,
+                rows: promotionRows,
+            });
+            const maximumBatchRows = portableQueryMaxChunkSize({ bindingsPerValue: 12, fixedBindings: 6 });
+            const relations = await preparePluginCollectionRelationReplacementInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                contract: target.contract,
+                changes: promotionRows.map((row) => {
+                    const revision = advancePluginCollectionRevision(row.expectedRevision);
+                    maximumPromotedRevision = Math.max(maximumPromotedRevision, revision);
+                    return { rowDbId: row.id, rowId: row.rowId, revision, projection: row.projection };
+                }),
+                maximumBatchRows,
+                authentication: undefined,
+                candidatePromotion: true,
+            });
+            const beforeUsage = buildPluginCollectionUsageSnapshot({
+                rows: liveRows.map(row => ({ ...row, pluginId: input.pluginId, collectionId: targetRef.collectionId })),
+            });
+            const derived = await preparePluginCollectionDerivedStateForPromotionInTx({
                 tx: input.tx,
                 accountId: input.accountId,
                 encryptionMode: fence.account.currentness.encryptionMode,
                 contractId: target.id,
                 contract: target.contract,
             });
-        } catch (error) {
-            if (error instanceof PluginCollectionMutationOperationError) {
-                promotionNotReady();
-            }
-            throw error;
-        }
-        await retirePluginCollectionRelationsForSourceCollectionInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            pluginId: input.pluginId,
-            collectionId: targetRef.collectionId,
-        });
-        let promotedLiveRows = 0;
-        lastRowId = null;
-        for (;;) {
-            const liveRows: CandidatePreparationPromotableLiveRow[] = await input.tx.pluginCollectionRow.findMany({
-                where: {
-                    ...liveRowWhere,
-                    contractId: source.id,
-                    schemaVersion: source.ref.schemaVersion,
-                    contractDigest: source.ref.contractDigest,
-                    ...(lastRowId ? { id: { gt: lastRowId } } : {}),
-                },
-                orderBy: { id: "asc" },
-                take: maximumBatchRows,
-                select: {
-                    id: true,
-                    rowId: true,
-                    revision: true,
-                    contractId: true,
-                    schemaVersion: true,
-                    contractDigest: true,
-                    contentEnvelope: true,
-                },
-            });
-            if (liveRows.length === 0) break;
-            const stages: CandidatePreparationPromotionStageRow[] = [];
-            for (const rowIdChunk of portableQueryChunks({ values: liveRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 10 })) {
-                stages.push(...await input.tx.pluginCollectionCandidatePreparationStage.findMany({
-                    where: {
-                        ...stageBindingWhere,
-                        sourceRowDbId: { in: [...rowIdChunk] },
-                    },
-                    select: {
-                        rowId: true,
-                        candidateIdentity: true,
-                        sourceRowDbId: true,
-                        sourceRevision: true,
-                        targetContentEnvelope: true,
-                        targetProjection: true,
-                    },
-                }));
-            }
-            const promotionRows = buildCandidatePromotionRows({
-                accountId: input.accountId,
-                source,
-                target,
-                selectedCandidateIdentity,
-                encryptionMode: fence.account.currentness.encryptionMode,
-                liveRows,
-                stages,
-            });
-            let applied: boolean;
-            try {
-                const preparedRows = prepareCandidatePromotionMaterializedRows({
-                    contract: target.contract,
-                    rows: promotionRows,
-                });
-                // The preflight already admitted these exact stage/source
-                // revisions under this transaction's serializing Account lock.
-                const preparedRelations = derivePluginCollectionRelationReplacement({
-                    contract: target.contract,
-                    changes: promotionRows.map((row) => ({
-                        rowDbId: row.id,
-                        rowId: row.rowId,
-                        revision: advancePluginCollectionRevision(row.expectedRevision),
-                        projection: row.projection,
-                    })),
-                });
-                applied = await materializeCandidatePromotionSetwiseInTx({
-                    tx: input.tx,
-                    accountId: input.accountId,
-                    source: {
-                        contractId: source.id,
-                        schemaVersion: source.ref.schemaVersion,
-                        contractDigest: source.ref.contractDigest,
-                    },
-                    target: {
-                        contractId: target.id,
-                        schemaVersion: target.ref.schemaVersion,
-                        contractDigest: target.ref.contractDigest,
-                    },
-                    resolved: derived,
-                    rows: preparedRows,
-                    relations: preparedRelations,
-                    maximumBatchRows,
-                    finalizeDerivedState: false,
-                });
-            } catch (error) {
-                if (error instanceof PluginCollectionMutationOperationError) {
-                    promotionNotReady();
-                }
-                throw error;
-            }
-            if (!applied) promotionNotReady();
-            await publishCollectionSharingRowsChangedInTx(input.tx, { accountId: input.accountId,
-                pluginId: target.ref.pluginId, collectionId: target.ref.collectionId, rowIds: liveRows.map(row => row.rowId) });
-            await retirePluginCollectionCandidatePreparationStagesTx({
+            await retirePluginCollectionRelationsForSourceCollectionInTx({
                 tx: input.tx,
                 accountId: input.accountId,
-                sourceRowDbIds: liveRows.map((row) => row.id),
+                pluginId: input.pluginId,
+                collectionId: targetRef.collectionId,
             });
-            promotedLiveRows += liveRows.length;
-            lastRowId = liveRows[liveRows.length - 1]!.id;
-        }
-        if (promotedLiveRows !== liveRowCount) promotionNotReady();
-        promoted = true;
-        try {
+            const applied = await materializeCandidatePromotionSetwiseInTx({
+                tx: input.tx,
+                accountId: input.accountId,
+                source: { contractId: source.id, schemaVersion: source.ref.schemaVersion, contractDigest: source.ref.contractDigest },
+                target: { contractId: target.id, schemaVersion: target.ref.schemaVersion, contractDigest: target.ref.contractDigest },
+                candidateIdentity: selectedCandidateIdentity,
+                resolved: derived,
+                rows,
+                // Source relations for the whole Collection were retired above.
+                relations: { sourceRowDbIds: [], edges: relations.edges },
+                maximumBatchRows,
+                beforeUsage,
+            });
+            if (!applied) promotionNotReady();
             await assertNoActiveUniqueCollectionRelationDuplicatesInTx({
                 tx: input.tx,
                 accountId: input.accountId,
@@ -1500,6 +1365,18 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             }
             throw error;
         }
+        await publishCollectionSharingRowsChangedInTx(input.tx, {
+            accountId: input.accountId,
+            pluginId: target.ref.pluginId,
+            collectionId: target.ref.collectionId,
+            rowIds: liveRows.map(row => row.rowId),
+        });
+        await retirePluginCollectionCandidatePreparationStagesTx({
+            tx: input.tx,
+            accountId: input.accountId,
+            sourceRowDbIds: liveRows.map(row => row.id),
+        });
+        promoted = true;
         const finalTargetRows = await input.tx.pluginCollectionRow.aggregate({
             where: {
                 ...liveRowWhere,

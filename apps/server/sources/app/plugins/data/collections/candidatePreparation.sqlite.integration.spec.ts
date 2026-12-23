@@ -29,6 +29,7 @@ import { createPluginAvailabilityOperations } from "@/app/plugins/availability/o
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import {
     createLightSqliteHarness,
@@ -408,23 +409,20 @@ async function prepareAvailabilityPromotionFixture(input: Readonly<{
     } as const;
     const targetTitles = input.targetTitles ?? ["Target A", "Target B"];
     await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: ACCOUNT_ID }));
-    await stagePluginCollectionCandidatePreparation({
-        accountId: ACCOUNT_ID,
-        request: {
-            binding,
-            items: rowIds.map((rowId, index) => ({
-                source: { rowId, revision: input.sourceRevisions?.[index] ?? 1 },
-                target: {
-                    content: { t: "plain", v: {} },
-                    projection: {
-                        id: rowId,
-                        status: "open",
-                        title: targetTitles[index] ?? `Target ${rowId}`,
-                    },
-                },
-            })),
+    const stageItems = rowIds.map((rowId, index) => ({
+        source: { rowId, revision: input.sourceRevisions?.[index] ?? 1 },
+        target: {
+            content: { t: "plain", v: {} },
+            projection: { id: rowId, status: "open", title: targetTitles[index] ?? `Target ${rowId}` },
         },
-    });
+    }));
+    const maxBatchRows = readPluginsFeatureEnv(process.env).collectionLimits.maxBatchRows;
+    for (let first = 0; first < stageItems.length; first += maxBatchRows) {
+        await stagePluginCollectionCandidatePreparation({
+            accountId: ACCOUNT_ID,
+            request: { binding, items: stageItems.slice(first, first + maxBatchRows) },
+        });
+    }
     return { source, target, service: availabilityOperations() };
 }
 
@@ -1901,9 +1899,10 @@ describe("plugin Collection candidate preparation", () => {
         })).resolves.toEqual({ desiredVersion: SOURCE_VERSION, revision: BigInt(0) });
     });
 
-    it("pages and materializes a large candidate promotion in bounded row batches", async () => {
-        const rowIds = Array.from({ length: 5 }, (_, index) => `task-${index}`);
+    it.each([5, 151])("promotes %i staged rows without repeating reads or writes per source page", async (rowCount) => {
+        const rowIds = Array.from({ length: rowCount }, (_, index) => `task-${index}`);
         const { target } = await prepareAvailabilityPromotionFixture({ rowIds });
+        // The staging request's batch maximum must not multiply work in the final switch.
         harness.resetEnv({ HAPPIER_COLLECTION_MAX_BATCH_ROWS: "1" });
         const currentIntent = await db.accountPluginIntent.findUniqueOrThrow({
             where: { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } },
@@ -1916,101 +1915,34 @@ describe("plugin Collection candidate preparation", () => {
                 revision: true,
             },
         });
-        const observedBatchRows: number[] = [];
-        const readProperty = (value: unknown, property: PropertyKey): unknown => (
-            typeof value === "object" && value !== null
-                ? Reflect.get(value, property)
-                : undefined
-        );
-        await expect(inTx(async (tx) => {
-            const delegate = <T extends object>(name: string, value: T): T => new Proxy(value, {
-                get(targetDelegate, property, receiver) {
-                    if (property === "findMany") {
-                        const findMany = Reflect.get(targetDelegate, property, targetDelegate) as (
-                            ...args: unknown[]
-                        ) => Promise<unknown>;
-                        return async (...args: unknown[]) => {
-                            const request = args[0];
-                            if (name === "row") {
-                                const take = readProperty(request, "take");
-                                if (take !== undefined) observedBatchRows.push(Number(take));
-                            }
-                            if (name === "stage") {
-                                const sourceRowDbId = request && typeof request === "object"
-                                    && "where" in request
-                                    ? (request as { where?: { sourceRowDbId?: { in?: unknown[] } } }).where?.sourceRowDbId
-                                    : undefined;
-                                if (Array.isArray(sourceRowDbId?.in)) observedBatchRows.push(sourceRowDbId.in.length);
-                            }
-                            return await Reflect.apply(findMany, targetDelegate, args);
-                        };
-                    }
-                    if (property === "createMany") {
-                        const createMany = Reflect.get(targetDelegate, property, targetDelegate) as (
-                            ...args: unknown[]
-                        ) => Promise<unknown>;
-                        return async (...args: unknown[]) => {
-                            const request = args[0] as { data?: unknown[] } | undefined;
-                            const data = Array.isArray(request?.data) ? request.data : [];
-                            const rowIdentities = new Set(data.map((item) => {
-                                if (!item || typeof item !== "object") return item;
-                                const record = item as Record<string, unknown>;
-                                return record.rowDbId ?? record.sourceRowDbId ?? record.rowId;
-                            }));
-                            if (rowIdentities.size > 0) observedBatchRows.push(rowIdentities.size);
-                            return await Reflect.apply(createMany, targetDelegate, args);
-                        };
-                    }
-                    return Reflect.get(targetDelegate, property, receiver);
-                },
-            });
-            const boundedTx = new Proxy(tx, {
-                get(targetTx, property, receiver) {
-                    if (property === "pluginCollectionRow") return delegate("row", tx.pluginCollectionRow);
-                    if (property === "pluginCollectionCandidatePreparationStage") {
-                        return delegate("stage", tx.pluginCollectionCandidatePreparationStage);
-                    }
-                    if (property === "pluginCollectionProjection") return delegate("projection", tx.pluginCollectionProjection);
-                    if (property === "pluginCollectionIndexEntry") return delegate("index", tx.pluginCollectionIndexEntry);
-                    if (property === "pluginCollectionRelation") return delegate("relation", tx.pluginCollectionRelation);
-                    if (property === "$executeRawUnsafe") {
-                        const executeRawUnsafe = Reflect.get(targetTx, property, targetTx);
-                        if (typeof executeRawUnsafe !== "function") return executeRawUnsafe;
-                        return async (...args: unknown[]) => {
-                            const query = typeof args[0] === "string" ? args[0] : "";
-                            if (query.includes("PluginCollectionRow") && query.includes('WITH "candidate"')) {
-                                observedBatchRows.push((args.length - 1 - 4) / 7);
-                            }
-                            return await Reflect.apply(executeRawUnsafe, targetTx, args);
-                        };
-                    }
-                    return Reflect.get(targetTx, property, receiver);
-                },
-            });
-            await promotePluginCollectionCandidatePreparationInTx({
-                tx: boundedTx,
+        const statements = { sourceReads: 0, stageReads: 0, rowUpdates: 0, stageRetirements: 0 };
+        const stopObserving = observeSqliteRequests({ before: ({ model, action, rawSql }) => {
+            if (model === "PluginCollectionRow" && action === "findMany") statements.sourceReads++;
+            if (model === "PluginCollectionCandidatePreparationStage" && action === "findMany") statements.stageReads++;
+            if (rawSql?.includes('UPDATE "PluginCollectionRow"')) statements.rowUpdates++;
+            if (model === "PluginCollectionCandidatePreparationStage" && action === "deleteMany") statements.stageRetirements++;
+        } });
+        try {
+            await inTx(tx => promotePluginCollectionCandidatePreparationInTx({
+                tx,
                 accountId: ACCOUNT_ID,
                 pluginId: PLUGIN_ID,
                 currentIntent,
                 targetReleaseVersion: TARGET_VERSION,
                 targetContracts: [target],
-            });
-            return await preparePluginCollectionWritableContractsTx({
-                // Writable-contract readiness also runs the Account quota
-                // census, whose byte-bounded pages are independent of the
-                // promotion row-operation batch ceiling observed above.
-                tx,
-                accountId: ACCOUNT_ID,
-                pluginId: PLUGIN_ID,
-                contracts: [target],
-            });
-        })).resolves.toEqual({ contracts: [target] });
-
-        expect(observedBatchRows.length).toBeGreaterThan(rowIds.length);
-        expect(observedBatchRows.every((size) => size <= 1)).toBe(true);
+            }));
+        } finally {
+            stopObserving();
+        }
         await expect(db.pluginCollectionRow.count({
             where: { accountId: ACCOUNT_ID, schemaVersion: target.schemaVersion, revision: 2 },
-        })).resolves.toBe(rowIds.length);
+        })).resolves.toBe(rowCount);
+        await expect(db.pluginCollectionCandidatePreparationStage.count({
+            where: { accountId: ACCOUNT_ID },
+        })).resolves.toBe(0);
+        await assertPluginCollectionUsageTotalsMatchRows(ACCOUNT_ID);
+        // Read the source payload once, then verify the target index and resolve its sharing audience.
+        expect(statements).toEqual({ sourceReads: 3, stageReads: 1, rowUpdates: 1, stageRetirements: 1 });
     });
 
     it("keeps a target index building until every promoted row has an index entry", async () => {

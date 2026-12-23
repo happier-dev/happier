@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import { expectBuildsShareOneStagedCopy, expectPromotedRowsMatchOrdinaryWrites, expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -24,12 +24,8 @@ async function seedPromotionRows(rowCount: number): Promise<Readonly<{
     accountId: string;
     source: Readonly<{ contractId: string; schemaVersion: number; contractDigest: string }>;
     target: Readonly<{ contractId: string; schemaVersion: number; contractDigest: string }>;
-    rows: readonly Readonly<{
-        id: string;
-        expectedRevision: number;
-        nextRevision: number;
-        contentEnvelopeJson: string;
-    }>[];
+    candidateIdentity: string;
+    rowCount: number;
 }>> {
     const suffix = randomUUID();
     const accountId = `candidate-promotion-${suffix}`;
@@ -40,7 +36,7 @@ async function seedPromotionRows(rowCount: number): Promise<Readonly<{
             pluginId,
             collectionId,
             schemaVersion: 1,
-            contractDigest: `source-${suffix}`,
+            contractDigest: randomBytes(32).toString("base64url"),
             normalizedSchema: {},
             indexes: [],
             relations: [],
@@ -52,7 +48,7 @@ async function seedPromotionRows(rowCount: number): Promise<Readonly<{
             pluginId,
             collectionId,
             schemaVersion: 2,
-            contractDigest: `target-${suffix}`,
+            contractDigest: randomBytes(32).toString("base64url"),
             normalizedSchema: {},
             indexes: [],
             relations: [],
@@ -76,7 +72,30 @@ async function seedPromotionRows(rowCount: number): Promise<Readonly<{
     const persistedRows = await db.pluginCollectionRow.findMany({
         where: { accountId },
         orderBy: { rowId: "asc" },
-        select: { id: true },
+        select: { id: true, rowId: true },
+    });
+    const candidateIdentity = randomBytes(32).toString("base64url");
+    const staged = persistedRows.map((row) => ({
+        accountId,
+        pluginId,
+        collectionId,
+        candidateIdentity,
+        sourceRowDbId: row.id,
+        rowId: row.rowId,
+        sourceContractId: sourceContract.id,
+        sourceSchemaVersion: 1,
+        sourceContractDigest: sourceContract.contractDigest,
+        sourceRevision: 1,
+        targetContractId: targetContract.id,
+        targetSchemaVersion: 2,
+        targetContractDigest: targetContract.contractDigest,
+        candidateReleaseVersion: "2.0.0",
+        candidateArtifactDigest: "artifact",
+        targetContentEnvelope: { t: "plain", v: { value: row.rowId, migrated: true } },
+        targetProjection: {},
+    }));
+    await db.pluginCollectionCandidatePreparationStage.createMany({
+        data: [...staged, { ...staged[0]!, candidateIdentity: randomBytes(32).toString("base64url"), targetContentEnvelope: { t: "plain", v: {} } }],
     });
     return {
         accountId,
@@ -90,12 +109,8 @@ async function seedPromotionRows(rowCount: number): Promise<Readonly<{
             schemaVersion: targetContract.schemaVersion,
             contractDigest: targetContract.contractDigest,
         },
-        rows: persistedRows.map((row, index) => ({
-            id: row.id,
-            expectedRevision: 1,
-            nextRevision: 2,
-            contentEnvelopeJson: JSON.stringify({ t: "plain", v: { value: index, migrated: true } }),
-        })),
+        candidateIdentity,
+        rowCount,
     };
 }
 
@@ -134,7 +149,8 @@ describe("Collection candidate-promotion native database contract", () => {
             accountId: fixture.accountId,
             source: fixture.source,
             target: fixture.target,
-            rows: fixture.rows,
+            candidateIdentity: fixture.candidateIdentity,
+            rowCount: fixture.rowCount,
         }))).resolves.toBe(true);
 
         await expect(db.pluginCollectionRow.count({
@@ -146,6 +162,10 @@ describe("Collection candidate-promotion native database contract", () => {
                 revision: 2,
             },
         })).resolves.toBe(maximumBatchRows);
+        await expect(db.pluginCollectionRow.findFirstOrThrow({
+            where: { accountId: fixture.accountId, rowId: "task-0" },
+            select: { contentEnvelope: true },
+        })).resolves.toEqual({ contentEnvelope: { t: "plain", v: { value: "task-0", migrated: true } } });
     });
 
     it(`rolls back one configured maximum batch after an injected late failure on ${current}`, async () => {
@@ -160,7 +180,8 @@ describe("Collection candidate-promotion native database contract", () => {
                 accountId: fixture.accountId,
                 source: fixture.source,
                 target: fixture.target,
-                rows: fixture.rows,
+                candidateIdentity: fixture.candidateIdentity,
+                rowCount: fixture.rowCount,
             });
             expect(promoted).toBe(true);
             throw new Error("injected late candidate-promotion failure");

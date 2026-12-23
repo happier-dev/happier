@@ -5,7 +5,7 @@ import type { Tx } from "@/storage/inTx";
 import { applyCandidatePromotionRowUpdatesSetwiseInTx } from "./candidatePreparationPromotion";
 
 describe("candidate preparation promotion row adapter", () => {
-    it("applies one exact revision-fenced SQLite batch through one statement", async () => {
+    it("applies the exact SQLite candidate through one statement", async () => {
         const executeRawUnsafe = vi.fn(async () => 2);
         const tx = { $executeRawUnsafe: executeRawUnsafe } as unknown as Pick<Tx, "$executeRawUnsafe">;
 
@@ -23,40 +23,18 @@ describe("candidate preparation promotion row adapter", () => {
                 schemaVersion: 2,
                 contractDigest: "target-digest",
             },
-            rows: [
-                {
-                    id: "row-a",
-                    expectedRevision: 3,
-                    nextRevision: 4,
-                    contentEnvelopeJson: JSON.stringify({ t: "plain", v: { note: "A" } }),
-                },
-                {
-                    id: "row-b",
-                    expectedRevision: 7,
-                    nextRevision: 8,
-                    contentEnvelopeJson: JSON.stringify({ t: "plain", v: { note: "B" } }),
-                },
-            ],
+            candidateIdentity: "candidate",
+            rowCount: 2,
         })).resolves.toBe(true);
 
         expect(executeRawUnsafe).toHaveBeenCalledTimes(1);
         expect(executeRawUnsafe).toHaveBeenCalledWith(
-            expect.stringContaining('WITH "candidate"'),
-            "row-a",
-            3,
-            2,
-            4,
-            "target-contract",
-            "target-digest",
-            JSON.stringify({ t: "plain", v: { note: "A" } }),
-            "row-b",
-            7,
-            2,
-            8,
-            "target-contract",
-            "target-digest",
-            JSON.stringify({ t: "plain", v: { note: "B" } }),
+            expect.stringContaining('FROM "PluginCollectionCandidatePreparationStage"'),
             "account-1",
+            "candidate",
+            "target-contract",
+            2,
+            "target-digest",
             "source-contract",
             1,
             "source-digest",
@@ -81,20 +59,8 @@ describe("candidate preparation promotion row adapter", () => {
                 schemaVersion: 2,
                 contractDigest: "target-digest",
             },
-            rows: [
-                {
-                    id: "row-a",
-                    expectedRevision: 3,
-                    nextRevision: 4,
-                    contentEnvelopeJson: JSON.stringify({ t: "plain", v: { note: "A" } }),
-                },
-                {
-                    id: "row-b",
-                    expectedRevision: 7,
-                    nextRevision: 8,
-                    contentEnvelopeJson: JSON.stringify({ t: "plain", v: { note: "B" } }),
-                },
-            ],
+            candidateIdentity: "candidate",
+            rowCount: 2,
         })).resolves.toBe(false);
     });
 });

@@ -9,7 +9,6 @@ import {
     advancePluginCollectionRevision,
     buildPluginCollectionIndexEntries,
     buildPluginCollectionIndexValues,
-    finalizePluginCollectionDerivedStateForPromotionInTx,
     materializePluginCollectionRelationReplacementInTx,
     PluginCollectionMutationOperationError,
     type PluginCollectionIndexValue,
@@ -19,8 +18,8 @@ import {
 import {
     applyPluginCollectionUsageDeltaInTx,
     buildPluginCollectionUsageSnapshot,
-    capturePluginCollectionUsageInTx,
     createPluginCollectionUsageDelta,
+    type PluginCollectionUsageSnapshot,
 } from "./usageTotals";
 
 type CandidatePromotionContract = Readonly<{
@@ -29,20 +28,14 @@ type CandidatePromotionContract = Readonly<{
     contractDigest: string;
 }>;
 
-type CandidatePromotionRowUpdate = Readonly<{
-    id: string;
-    expectedRevision: number;
-    nextRevision: number;
-    contentEnvelopeJson: string;
-}>;
-
 type CandidatePromotionRowUpdateInput = Readonly<{
     tx: Pick<Tx, "$executeRawUnsafe">;
     provider: DbProvider;
     accountId: string;
     source: CandidatePromotionContract;
     target: CandidatePromotionContract;
-    rows: readonly CandidatePromotionRowUpdate[];
+    candidateIdentity: string;
+    rowCount: number;
 }>;
 
 type CandidatePromotionMaterializedRow = Readonly<{
@@ -50,7 +43,6 @@ type CandidatePromotionMaterializedRow = Readonly<{
     rowId: string;
     expectedRevision: number;
     contentEnvelope: unknown;
-    contentEnvelopeJson: string;
     projections: readonly Readonly<{
         fieldId: string;
         typedEncodedValue: string;
@@ -63,228 +55,62 @@ type CandidatePromotionMaterializationInput = Readonly<{
     accountId: string;
     source: CandidatePromotionContract;
     target: CandidatePromotionContract;
+    candidateIdentity: string;
     resolved: ResolvedWritableCollection;
     rows: readonly CandidatePromotionMaterializedRow[];
     relations: PluginCollectionPreparedRelationReplacement;
     maximumBatchRows: number;
-    finalizeDerivedState?: boolean;
+    beforeUsage: PluginCollectionUsageSnapshot;
 }>;
 
-function jsonParameter(value: unknown): string {
-    const serialized = JSON.stringify(value);
-    if (serialized === undefined) {
-        throw new TypeError("Candidate promotion content must be JSON serializable.");
-    }
-    return serialized;
-}
-
-function rowParameters(input: CandidatePromotionRowUpdateInput): unknown[] {
-    return input.rows.flatMap((row) => [
-        row.id,
-        row.expectedRevision,
-        input.target.schemaVersion,
-        row.nextRevision,
-        input.target.contractId,
-        input.target.contractDigest,
-        row.contentEnvelopeJson,
-    ]);
-}
-
-function sqlitePromotionRowUpdateQuery(input: CandidatePromotionRowUpdateInput): Readonly<{
-    query: string;
-    parameters: unknown[];
-}> {
-    const values = input.rows.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ");
-    return {
-        query: `
-            WITH "candidate"(
-                "id",
-                "expectedRevision",
-                "nextSchemaVersion",
-                "nextRevision",
-                "nextContractId",
-                "nextContractDigest",
-                "nextContentEnvelope"
-            ) AS (VALUES ${values})
-            UPDATE "PluginCollectionRow" AS "row"
-            SET
-                "schemaVersion" = (
-                    SELECT "nextSchemaVersion" FROM "candidate"
-                    WHERE "candidate"."id" = "row"."id"
-                ),
-                "revision" = (
-                    SELECT "nextRevision" FROM "candidate"
-                    WHERE "candidate"."id" = "row"."id"
-                ),
-                "contractId" = (
-                    SELECT "nextContractId" FROM "candidate"
-                    WHERE "candidate"."id" = "row"."id"
-                ),
-                "contractDigest" = (
-                    SELECT "nextContractDigest" FROM "candidate"
-                    WHERE "candidate"."id" = "row"."id"
-                ),
-                "contentEnvelope" = json((
-                    SELECT "nextContentEnvelope" FROM "candidate"
-                    WHERE "candidate"."id" = "row"."id"
-                )),
-                "updatedAt" = CURRENT_TIMESTAMP
-            WHERE
-                "row"."accountId" = ?
-                AND "row"."deletedAt" IS NULL
-                AND "row"."contractId" = ?
-                AND "row"."schemaVersion" = ?
-                AND "row"."contractDigest" = ?
-                AND EXISTS (
-                    SELECT 1 FROM "candidate"
-                    WHERE
-                        "candidate"."id" = "row"."id"
-                        AND "candidate"."expectedRevision" = "row"."revision"
-                )
-        `,
-        parameters: [
-            ...rowParameters(input),
-            input.accountId,
-            input.source.contractId,
-            input.source.schemaVersion,
-            input.source.contractDigest,
-        ],
-    };
-}
-
-function postgresPromotionRowUpdateQuery(input: CandidatePromotionRowUpdateInput): Readonly<{
-    query: string;
-    parameters: unknown[];
-}> {
-    let position = 0;
-    const parameter = (cast: string): string => `$${++position}::${cast}`;
-    const values = input.rows.map(() => `(
-        ${parameter("text")},
-        ${parameter("integer")},
-        ${parameter("integer")},
-        ${parameter("integer")},
-        ${parameter("text")},
-        ${parameter("text")},
-        ${parameter("jsonb")}
-    )`).join(", ");
-    const accountId = parameter("text");
-    const sourceContractId = parameter("text");
-    const sourceSchemaVersion = parameter("integer");
-    const sourceContractDigest = parameter("text");
-    return {
-        query: `
-            UPDATE "PluginCollectionRow" AS "row"
-            SET
-                "schemaVersion" = "candidate"."nextSchemaVersion",
-                "revision" = "candidate"."nextRevision",
-                "contractId" = "candidate"."nextContractId",
-                "contractDigest" = "candidate"."nextContractDigest",
-                "contentEnvelope" = "candidate"."nextContentEnvelope",
-                "updatedAt" = CURRENT_TIMESTAMP
-            FROM (VALUES ${values}) AS "candidate"(
-                "id",
-                "expectedRevision",
-                "nextSchemaVersion",
-                "nextRevision",
-                "nextContractId",
-                "nextContractDigest",
-                "nextContentEnvelope"
-            )
-            WHERE
-                "candidate"."id" = "row"."id"
-                AND "row"."accountId" = ${accountId}
-                AND "row"."deletedAt" IS NULL
-                AND "row"."contractId" = ${sourceContractId}
-                AND "row"."schemaVersion" = ${sourceSchemaVersion}
-                AND "row"."contractDigest" = ${sourceContractDigest}
-                AND "row"."revision" = "candidate"."expectedRevision"
-        `,
-        parameters: [
-            ...rowParameters(input),
-            input.accountId,
-            input.source.contractId,
-            input.source.schemaVersion,
-            input.source.contractDigest,
-        ],
-    };
-}
-
-function mysqlPromotionRowUpdateQuery(input: CandidatePromotionRowUpdateInput): Readonly<{
-    query: string;
-    parameters: unknown[];
-}> {
-    const selects = input.rows.map((_, index) => (
-        index === 0
-            ? `SELECT
-                ? AS \`id\`,
-                ? AS \`expectedRevision\`,
-                ? AS \`nextSchemaVersion\`,
-                ? AS \`nextRevision\`,
-                ? AS \`nextContractId\`,
-                ? AS \`nextContractDigest\`,
-                CAST(? AS JSON) AS \`nextContentEnvelope\``
-            : `SELECT
-                ?,
-                ?,
-                ?,
-                ?,
-                ?,
-                ?,
-                CAST(? AS JSON)`
-    )).join(" UNION ALL ");
-    return {
-        query: `
-            UPDATE \`PluginCollectionRow\` AS \`row\`
-            INNER JOIN (${selects}) AS \`candidate\`
-                ON \`candidate\`.\`id\` = \`row\`.\`id\`
-            SET
-                \`row\`.\`schemaVersion\` = \`candidate\`.\`nextSchemaVersion\`,
-                \`row\`.\`revision\` = \`candidate\`.\`nextRevision\`,
-                \`row\`.\`contractId\` = \`candidate\`.\`nextContractId\`,
-                \`row\`.\`contractDigest\` = \`candidate\`.\`nextContractDigest\`,
-                \`row\`.\`contentEnvelope\` = \`candidate\`.\`nextContentEnvelope\`,
-                \`row\`.\`updatedAt\` = CURRENT_TIMESTAMP
-            WHERE
-                \`row\`.\`accountId\` = ?
-                AND \`row\`.\`deletedAt\` IS NULL
-                AND \`row\`.\`contractId\` = ?
-                AND \`row\`.\`schemaVersion\` = ?
-                AND \`row\`.\`contractDigest\` = ?
-                AND \`row\`.\`revision\` = \`candidate\`.\`expectedRevision\`
-        `,
-        parameters: [
-            ...rowParameters(input),
-            input.accountId,
-            input.source.contractId,
-            input.source.schemaVersion,
-            input.source.contractDigest,
-        ],
-    };
-}
-
 /**
- * Prisma cannot express one heterogeneous revision-fenced update. This is the
- * sole provider-specific adapter inside candidate promotion; each arm applies
- * the same exact source-contract/revision predicate and returns false unless
- * the complete supplied set was affected.
+ * The Account fence holds the stage set admitted by preflight. Join its unique
+ * binding directly to each exact source revision instead of sending the
+ * admitted envelope bytes back to the database in separate updates.
  */
 export async function applyCandidatePromotionRowUpdatesSetwiseInTx(
     input: CandidatePromotionRowUpdateInput,
 ): Promise<boolean> {
-    if (input.rows.length === 0) return true;
-    if (new Set(input.rows.map((row) => row.id)).size !== input.rows.length) {
-        throw new Error("Candidate promotion row ids must be unique.");
-    }
-    const statement = input.provider === "sqlite"
-        ? sqlitePromotionRowUpdateQuery(input)
-        : input.provider === "mysql"
-            ? mysqlPromotionRowUpdateQuery(input)
-            : postgresPromotionRowUpdateQuery(input);
-    const affectedRows = await input.tx.$executeRawUnsafe(
-        statement.query,
-        ...statement.parameters,
-    );
-    return affectedRows === input.rows.length;
+    const mysql = input.provider === "mysql";
+    const quote = (name: string) => mysql ? `\`${name}\`` : `"${name}"`;
+    const row = (name: string) => `r.${quote(name)}`;
+    const stage = (name: string) => `s.${quote(name)}`;
+    const destination = (name: string) => mysql ? row(name) : quote(name);
+    const positional = input.provider === "postgres" || input.provider === "pglite";
+    let position = 0;
+    const parameter = () => positional ? `$${++position}` : "?";
+    const rows = `${quote("PluginCollectionRow")} AS r`;
+    const stages = `${quote("PluginCollectionCandidatePreparationStage")} AS s`;
+    const sourceRow = `${row("id")} = ${stage("sourceRowDbId")}`;
+    const assignments = `
+        ${destination("schemaVersion")} = ${stage("targetSchemaVersion")},
+        ${destination("revision")} = ${row("revision")} + 1,
+        ${destination("contractId")} = ${stage("targetContractId")},
+        ${destination("contractDigest")} = ${stage("targetContractDigest")},
+        ${destination("contentEnvelope")} = ${stage("targetContentEnvelope")},
+        ${destination("updatedAt")} = CURRENT_TIMESTAMP
+    `;
+    const update = mysql
+        ? `UPDATE ${rows} INNER JOIN ${stages} ON ${sourceRow} SET ${assignments}`
+        : `UPDATE ${rows} SET ${assignments} FROM ${stages}`;
+    const affectedRows = await input.tx.$executeRawUnsafe(`
+        ${update}
+        WHERE ${stage("accountId")} = ${parameter()}
+            AND ${stage("candidateIdentity")} = ${parameter()}
+            AND ${stage("targetContractId")} = ${parameter()}
+            AND ${stage("targetSchemaVersion")} = ${parameter()}
+            AND ${stage("targetContractDigest")} = ${parameter()}
+            AND ${row("contractId")} = ${parameter()}
+            AND ${row("schemaVersion")} = ${parameter()}
+            AND ${row("contractDigest")} = ${parameter()}
+            AND ${row("deletedAt")} IS NULL
+            AND ${row("accountId")} = ${stage("accountId")}
+            AND ${row("rowId")} = ${stage("rowId")}
+            AND ${row("revision")} = ${stage("sourceRevision")}
+            ${mysql ? "" : `AND ${sourceRow}`}
+    `, input.accountId, input.candidateIdentity, input.target.contractId, input.target.schemaVersion, input.target.contractDigest,
+    input.source.contractId, input.source.schemaVersion, input.source.contractDigest);
+    return affectedRows === input.rowCount;
 }
 
 /**
@@ -314,17 +140,6 @@ async function insertPromotedRowsInTx(input: Readonly<{
             ...chunk.flatMap(row => [`c${randomBytes(12).toString("hex")}`, ...row]),
         );
     }
-}
-
-function boundedChunks<T>(items: readonly T[], maximumSize: number): T[][] {
-    if (!Number.isSafeInteger(maximumSize) || maximumSize < 1) {
-        throw new Error("Candidate promotion batch size must be a positive safe integer.");
-    }
-    const chunks: T[][] = [];
-    for (let start = 0; start < items.length; start += maximumSize) {
-        chunks.push(items.slice(start, start + maximumSize));
-    }
-    return chunks;
 }
 
 function encodeProjectionValue(value: unknown): string {
@@ -360,7 +175,6 @@ export function prepareCandidatePromotionMaterializedRows(input: Readonly<{
         rowId: row.rowId,
         expectedRevision: row.expectedRevision,
         contentEnvelope: row.contentEnvelope,
-        contentEnvelopeJson: jsonParameter(row.contentEnvelope),
         projections: input.contract.serverReadable.map((fieldId) => ({
             fieldId,
             typedEncodedValue: encodeProjectionValue(row.projection[fieldId]),
@@ -381,18 +195,6 @@ export function prepareCandidatePromotionMaterializedRows(input: Readonly<{
 export async function materializeCandidatePromotionSetwiseInTx(
     input: CandidatePromotionMaterializationInput,
 ): Promise<boolean> {
-    const usageInput = {
-        tx: input.tx,
-        accountId: input.accountId,
-        collections: [{
-            pluginId: input.resolved.contract.pluginId,
-            collectionId: input.resolved.contract.collectionId,
-            rowIds: input.rows.map(row => row.rowId),
-            // The target index is built from empty here; its summaries are written once, at finalization.
-            indexStateIds: [],
-        }],
-    };
-    const beforeUsage = await capturePluginCollectionUsageInTx(usageInput);
     const sourceRowIds = input.rows.map((row) => row.id);
     // One allocation per promoted row, through the canonical Collection
     // allocator, so the row and every derived witness carry the same next
@@ -439,28 +241,20 @@ export async function materializeCandidatePromotionSetwiseInTx(
         prepared: input.relations,
         maximumBatchRows: input.maximumBatchRows,
     });
-    for (const rows of boundedChunks(input.rows, input.maximumBatchRows)) {
-        const applied = await applyCandidatePromotionRowUpdatesSetwiseInTx({
-            tx: input.tx,
-            provider,
-            accountId: input.accountId,
-            source: input.source,
-            target: input.target,
-            rows: rows.map((row) => ({
-                id: row.id,
-                expectedRevision: row.expectedRevision,
-                nextRevision: nextRevisionFor(row.id),
-                contentEnvelopeJson: row.contentEnvelopeJson,
-            })),
+    const applied = await applyCandidatePromotionRowUpdatesSetwiseInTx({
+        tx: input.tx,
+        provider,
+        accountId: input.accountId,
+        source: input.source,
+        target: input.target,
+        candidateIdentity: input.candidateIdentity,
+        rowCount: input.rows.length,
+    });
+    if (!applied) return false;
+    for (const chunk of portableQueryChunks({ values: sourceRowIds, bindingsPerValue: 1 })) {
+        await input.tx.pluginCollectionProjection.deleteMany({
+            where: { rowDbId: { in: [...chunk] } },
         });
-        if (!applied) return false;
-    }
-    for (const rowDbIds of boundedChunks(sourceRowIds, input.maximumBatchRows)) {
-        for (const chunk of portableQueryChunks({ values: rowDbIds, bindingsPerValue: 1 })) {
-            await input.tx.pluginCollectionProjection.deleteMany({
-                where: { rowDbId: { in: [...chunk] } },
-            });
-        }
     }
     await insertPromotedRowsInTx({
         tx: input.tx, provider, table: "PluginCollectionProjection", currentTimestampColumn: "updatedAt",
@@ -473,18 +267,11 @@ export async function materializeCandidatePromotionSetwiseInTx(
         columns: ["indexStateId", "encodedSortKey", "rowId", "rowRevision"],
         rows: indexEntries.map(row => [row.indexStateId, Buffer.from(row.encodedSortKey), row.rowId, row.rowRevision]),
     });
-    if (input.finalizeDerivedState !== false) {
-        await finalizePluginCollectionDerivedStateForPromotionInTx({
-            tx: input.tx,
-            accountId: input.accountId,
-            resolved: input.resolved,
-        });
-    }
     await applyPluginCollectionUsageDeltaInTx({
         tx: input.tx,
         accountId: input.accountId,
         delta: createPluginCollectionUsageDelta({
-            before: beforeUsage,
+            before: input.beforeUsage,
             after: buildPluginCollectionUsageSnapshot({
                 rows: input.rows.map(row => ({
                     pluginId: input.resolved.contract.pluginId,
