@@ -147,7 +147,9 @@ function prepareEnrolledPresetFixture() {
 describe('managed continuation through the ordinary public Action transport', () => {
     beforeEach(async () => {
         // Each case keeps one profile for this Home: a second one makes a pinned Home ambiguous.
-        await updateSettings(({ servers: { [configuration.activeServerId]: _active, ...servers }, ...settings }) => ({ ...settings, servers: { ...servers,
+        const activeServerId: string = configuration.activeServerId;
+        await updateSettings(settings => ({ ...settings, servers: {
+            ...Object.fromEntries(Object.entries(settings.servers ?? {}).filter(([id]) => id !== activeServerId)),
             'home-profile': { id: 'home-profile', name: 'Home', serverUrl: 'https://home.example', webappUrl: 'https://home.example',
                 createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
                 homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example',

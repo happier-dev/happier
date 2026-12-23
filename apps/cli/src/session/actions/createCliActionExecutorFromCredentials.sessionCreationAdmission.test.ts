@@ -554,7 +554,7 @@ describe('paired terminal Action admission', () => {
                 expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
                 expect(body).toMatchObject({ localId: input.localId, targetMachineId: machineId, messageRole: 'user' });
                 expect(body).not.toHaveProperty('content');
-                expect(decryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, ciphertextBase64: body.ciphertext }))
+                expect(decryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, ciphertextBase64: (body as { ciphertext: string }).ciphertext }))
                     .toMatchObject({ content: { text: input.message } });
                 requests.push(body);
                 return { status: 200, data: { didWrite: true, terminal: false } };
