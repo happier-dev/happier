@@ -696,7 +696,8 @@ export function resolveTriageListShellState(
   }
   if (window !== undefined) {
     if (!snapshot.configuredSources.some(source => options.tasks === true
-      || TRIAGE_PR_VIEW_INVENTORY_V1.includesSource(source.source) && (window.rows.length > 0 || personConfigured(source)))) {
+      || TRIAGE_PR_VIEW_INVENTORY_V1.includesSource(source.source) && (personConfigured(source)
+        || window.rows.some(row => TRIAGE_PR_VIEW_INVENTORY_V1.includesSource(row.entryRef.source))))) {
       return Object.freeze({ kind: 'configureSources' });
     }
     const stale = snapshot.freshness !== 'fresh' || sourceMachineUnavailable;

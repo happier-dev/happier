@@ -242,6 +242,12 @@ describe('resolveTriageListShellState', () => {
       observations: [testkitObservation({ sourceInstanceId: OTHER_INSTANCE })] };
     expect(resolveTriageListShellState({ ...automaticOnly, window: window({ rows: [row] }) }, { readSourceDescriptor }).kind)
       .toBe('window');
+    // A task of the person's own is on Tasks, never on this page, so it is not a row of it.
+    const task = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance;
+    expect(resolveTriageListShellState({ ...automaticOnly,
+      configuredSources: [automatic, { ...task, configurationRowId: INTERNAL_TASK_SOURCE_RECORD_V1.rowId, available: true }],
+      window: window({ rows: [{ ...row, entryRef: testkitEntryRef({ source: task.source }) }] }) }, { readSourceDescriptor }).kind)
+      .toBe('configureSources');
     expect(resolveTriageListShellState({ ...automaticOnly, configuredSources: [automatic,
       { sourceInstanceId: INSTANCE, configurationRowId: INSTANCE, source: SOURCE, available: true }] }, { readSourceDescriptor }).kind)
       .toBe('window');
