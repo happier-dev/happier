@@ -14,6 +14,7 @@ import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValu
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -85,7 +86,6 @@ import {
     useNewSessionHostFocused,
 } from '@/components/sessions/new/navigation/newSessionHost';
 import { useUnistyles } from 'react-native-unistyles';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useHeaderHeight } from '@/utils/platform/responsive';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -4613,7 +4613,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
      *
      * "Create new package" is a fresh submission, not a controller restart: the
      * closed activation already released this draft's creator settlement
-     * custody, and only the Send owner allocates another one.
+     * custody, and only the Send owner allocates another one. A Home cloud
+     * Start held for its account permission sends again the same way.
      */
     const temporaryComputerReplacementLaunchRef = React.useRef<(() => void) | null>(null);
     const registerTemporaryComputerReplacementLaunch = React.useCallback((send: () => void) => {
@@ -4624,12 +4625,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             }
         };
     }, []);
-    const requestTemporaryComputerReplacementLaunch = React.useCallback(() => {
+    const requestComposerSend = React.useCallback(() => {
         temporaryComputerReplacementLaunchRef.current?.();
     }, []);
     const temporaryComputerLaunchInput: NewSessionTemporaryComputerLaunch['input'] = {
         client: temporaryComputerActivationTransport,
-        requestReplacementLaunch: requestTemporaryComputerReplacementLaunch,
+        requestReplacementLaunch: requestComposerSend,
         // The activation is owned by the *target* Home, not the Home the draft
         // is synchronized in. Waking on the draft Home would leave a cross-Home
         // launch permanently stale.
@@ -4837,6 +4838,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         scope: ServerAccountScope;
         account: QualifiedConnectedAccountRef;
         reason: string;
+        isHeldDraft: () => boolean;
     } | null>(null);
     const chosenCloudAccountId = cloudAccountChoice?.source === 'connected' && cloudAccountChoice.selection === 'profile'
         ? cloudAccountChoice.profileId : null;
@@ -4847,9 +4849,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         && buildQualifiedPluginContributionKey(cloudConsentRefusal.account.service) === buildQualifiedPluginContributionKey(cloudService)
         ? cloudConsentRefusal : null;
     const homeCloudConsent = useHomeCloudConsent(activeCloudConsentRefusal?.scope, activeCloudConsentRefusal?.account ?? null, 'start');
-    const showHomeCloudConsent = (scope: ServerAccountScope, reason: string) => {
+    const showHomeCloudConsent = (scope: ServerAccountScope, reason: string, isHeldDraft: () => boolean) => {
         if (!cloudService || !chosenCloudAccountId || !areServerAccountScopesEqual(cloudScope, scope)) return false;
-        setCloudConsentRefusal({ scope, account: { service: cloudService, accountId: chosenCloudAccountId }, reason });
+        setCloudConsentRefusal({ scope, account: { service: cloudService, accountId: chosenCloudAccountId }, reason, isHeldDraft });
         return true;
     };
 
@@ -5296,29 +5298,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
         homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
     const homeCloudConsentNotice = (() => {
         if (connectionStatus || !activeCloudConsentRefusal) return null;
-        const showDisclosure = homeCloudConsent.canGrant || (homeCloudConsent.encrypted && !homeCloudConsent.snapshot);
-        const account = connectedServicesNativeSourceLabel ?? activeCloudConsentRefusal.account.accountId;
-        const disclosure = homeCloudConsent.encrypted
-            ? t('connectedServicesSettings.homeCloudConsentEncryptedDisclosure', {
-                home: homeCloudConsent.home, account, vendor: agentLabel,
-            })
-            : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: homeCloudConsent.home });
-        const message = showDisclosure ? disclosure : activeCloudConsentRefusal.reason;
         return (
-            <SurfaceStateCard
-                testID="home-cloud-consent"
-                kind="warning"
-                size="line"
-                lineLayout="cause"
-                title={t('settingsAccount.notEndToEndEncrypted')}
-                reason={message}
-                action={homeCloudConsent.canGrant ? {
-                    label: t('connectedServicesSettings.homeCloudConsentAllow'),
-                    disabled: homeCloudConsent.pending,
-                    onPress: () => { void homeCloudConsent.change('grant').then(granted => {
-                        if (granted) setCloudConsentRefusal(current => current === activeCloudConsentRefusal ? null : current);
-                    }); },
-                } : undefined}
+            <HomeCloudConsentNotice
+                consent={homeCloudConsent}
+                account={connectedServicesNativeSourceLabel ?? activeCloudConsentRefusal.account.accountId}
+                vendor={agentLabel}
+                refusalReason={activeCloudConsentRefusal.reason}
+                promptStore={promptStore}
+                isHeldDraft={activeCloudConsentRefusal.isHeldDraft}
+                onAllowed={() => {
+                    setCloudConsentRefusal(current => current === activeCloudConsentRefusal ? null : current);
+                    if (activeCloudConsentRefusal.isHeldDraft()) requestComposerSend();
+                }}
+                onUseComputer={() => changeManagedMachine()}
+                onDismiss={() => setCloudConsentRefusal(null)}
             />
         );
     })();

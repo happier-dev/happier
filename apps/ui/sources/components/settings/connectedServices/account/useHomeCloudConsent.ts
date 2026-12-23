@@ -168,7 +168,8 @@ export function useHomeCloudConsent(
         }
     }
 
-    const readHomeLabel = encrypted && surface === 'start' ? readHomeName : readHomeSentenceName;
+    // The encrypted sentences open with the Home's name; the plain ones name it mid-sentence.
+    const readHomeLabel = encrypted ? readHomeName : readHomeSentenceName;
     return {
         execution, mode, encrypted, snapshot, retry, change, canGrant, canWithdraw,
         pending: busy !== null && busy === signalRef.current,

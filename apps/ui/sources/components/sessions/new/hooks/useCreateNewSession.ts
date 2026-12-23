@@ -530,7 +530,8 @@ export function useCreateNewSession(params: Readonly<{
     resumeSessionId: string;
     agentNewSessionOptions?: Record<string, unknown> | null;
     onHomeCloudAccountRequired?: () => void;
-    onHomeCloudConsentRequired?: (scope: ServerAccountScope, reason: string) => boolean;
+    /** `isHeldDraft` says whether the draft shown is still the one this Start submitted. */
+    onHomeCloudConsentRequired?: (scope: ServerAccountScope, reason: string, isHeldDraft: () => boolean) => boolean;
     authoringDraft?: SessionAuthoringDraft | null;
     /** Public source names already read by the mounted recipient catalog. Never executable input. */
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
@@ -1689,9 +1690,10 @@ export function useCreateNewSession(params: Readonly<{
                             submittedLaunch.attemptId(null);
                         }
                         const reason = resolveSessionSpawnNewActionFailureMessage(result);
-                        if (result.errorCode === 'cloud_credential_missing' && submittedLaunch.isSubmittedDraftShown()
-                            && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature
-                            && current.onHomeCloudConsentRequired?.(executionAccountScope, reason)) return;
+                        const isHeldDraft = () => submittedLaunch.isSubmittedDraftShown()
+                            && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature;
+                        if (result.errorCode === 'cloud_credential_missing' && isHeldDraft()
+                            && current.onHomeCloudConsentRequired?.(executionAccountScope, reason, isHeldDraft)) return;
                         launchDialogs.alert(t('common.error'), reason);
                         return;
                     }

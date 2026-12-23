@@ -549,39 +549,56 @@ describe('New Session selected credential launch gate', () => {
             } finally { await hook.unmount(); }
         });
 
-        it('offers the existing Home permission for the chosen account after Start is refused', async () => {
+        it('asks before Home runs the chosen account, lets the person decline or use a computer, and starts once allowed', async () => {
             const { hook, composer, starts, cloudService, consentReads, consentWrites } = await mountHomeCloudComposer(
                 CLOUD_AGENTS[0], ['work', 'personal'], { picked: 'work', savedDefault: 'personal', consentRequired: true });
             const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
             const panel = await renderScreen(<NewSessionSimplePanel {...composer()} />);
-            try {
+            const startUntilAsked = async (count: number) => {
                 await vi.waitFor(() => expect(composer().canCreate).toBe(true));
-                expect(consentReads).toEqual([]);
                 await act(async () => { composer().handleCreateSession(); });
                 await vi.waitFor(async () => {
                     await flushHookEffects();
-                    expect(starts).toHaveLength(1);
-                    expect(consentReads).toHaveLength(1);
+                    expect(starts).toHaveLength(count);
+                    expect(consentReads).toHaveLength(count);
                     await panel.update(<NewSessionSimplePanel {...composer()} />);
-                    expect(panel.findByTestId('home-cloud-consent-action')).not.toBeNull();
+                    expect(panel.findByTestId('home-cloud-consent-action')?.props.disabled).not.toBe(true);
                 });
-                expect(starts).toHaveLength(1);
+            };
+            try {
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                expect(composer().machineName).toBe(['Cursor Cloud', 'Test Home'].join(' · '));
+                expect(consentReads).toEqual([]);
+                await startUntilAsked(1);
                 expect(consentReads).toEqual([{ purpose: 'cloud_session', ref: { service: cloudService, accountId: 'work' } }]);
+                expect(panel.getTextContent()).toContain(t('connectedServicesSettings.homeCloudConsentTitle'));
+                expect(panel.getTextContent()).not.toContain(t('settingsAccount.notEndToEndEncrypted'));
+
+                await panel.pressByTestIdAsync('home-cloud-consent-not-now');
+                await panel.update(<NewSessionSimplePanel {...composer()} />);
+                expect(panel.findByTestId('home-cloud-consent')).toBeNull();
+                expect(composer().promptStore.getPrompt()).toBe('hello');
+                expect(starts).toHaveLength(1);
+
+                await startUntilAsked(2);
+                await panel.pressByTestIdAsync('home-cloud-consent-use-computer');
+                expect(composer().composerPickerRequest).toMatchObject({ kind: 'machine' });
                 expect(consentWrites).toEqual([]);
+
+                await panel.update(<NewSessionSimplePanel {...composer()} />);
                 await panel.pressByTestIdAsync('home-cloud-consent-action');
                 await vi.waitFor(async () => {
                     await flushHookEffects();
-                    expect(consentWrites).toHaveLength(1);
-                    expect(composer().canCreate).toBe(true);
+                    expect(starts).toHaveLength(3);
                 });
-                expect(starts).toHaveLength(1);
-                await act(async () => { composer().handleCreateSession(); });
-                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                await flushHookEffects({ cycles: 4, turns: 4 });
+                expect(starts).toHaveLength(3);
                 expect(consentWrites).toHaveLength(1);
             } finally { await panel.unmount(); await hook.unmount(); }
         });
 
-        it('copies the exact encrypted Connected Account key only after Home refuses Start and the person allows it', async () => {
+        it.each([{ draft: 'the same draft', starts: 1 }, { draft: 'a draft edited meanwhile', starts: 0 }])(
+            'copies the exact encrypted Connected Account key once the person allows it and starts only $draft', async ({ starts: expectedStarts }) => {
             const { hook, composer, starts, cloudService, consentReads, consentWrites, credentialReads } = await mountHomeCloudComposer(
                 CLOUD_AGENTS[0], ['studio-sign-in', 'other-sign-in'], {
                     picked: 'studio-sign-in', consentRequired: true, encrypted: true,
@@ -608,8 +625,11 @@ describe('New Session selected credential launch gate', () => {
                 expect(panel.getTextContent()).toEqual(expect.stringContaining('Studio sign-in'));
                 expect(panel.getTextContent()).toEqual(expect.stringContaining('Test Home'));
                 expect(panel.getTextContent()).toEqual(expect.stringContaining('Cursor'));
-                expect(panel.getTextContent()).toContain(t('settingsAccount.notEndToEndEncrypted'));
-                expect(composer().connectionStatus?.action?.label).not.toBe(t('connectedServicesSettings.homeCloudConsentAllow'));
+                expect(panel.getTextContent()).toContain(t('connectedServicesSettings.homeCloudConsentEncryptedTitle', { vendor: 'Cursor' }));
+                const startsHeldDraft = expectedStarts === 1;
+                if (!startsHeldDraft) await act(async () => { composer().promptStore.setPrompt('something else'); });
+                expect(panel.findByTestId('home-cloud-consent-action')?.props.accessibilityLabel).toBe(t(startsHeldDraft
+                    ? 'connectedServicesSettings.homeCloudConsentAllowAndStart' : 'connectedServicesSettings.homeCloudConsentAllow'));
                 expect(credentialReads).toEqual([]);
                 expect(consentWrites).toEqual([]);
                 await panel.pressByTestIdAsync('home-cloud-consent-action');
@@ -625,9 +645,11 @@ describe('New Session selected credential launch gate', () => {
                     expect(composer().canCreate).toBe(true);
                 });
                 expect(credentialReads).toEqual([ref]);
-                expect(starts).toHaveLength(0);
-                await act(async () => { await composer().handleCreateSession(); });
-                await vi.waitFor(() => expect(starts).toHaveLength(1));
+                await vi.waitFor(async () => {
+                    await flushHookEffects({ cycles: 4, turns: 4 });
+                    expect(starts).toHaveLength(expectedStarts);
+                });
+                expect(consentWrites).toHaveLength(1);
             } finally { await panel.unmount(); await hook.unmount(); }
         });
 

@@ -54,6 +54,15 @@ describe('useNewSessionScreenSimplePanelProps destination naming', () => {
         await rendered.unmount();
     });
 
+    it('names the chosen cloud when the Account has no Machine', async () => {
+        const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({
+            hasMachine: false,
+            remoteWorkspaceChipLabel: 'Cursor Cloud · this Home',
+        })));
+        expect(rendered.getCurrent().machineName).toBe('Cursor Cloud · this Home');
+        await rendered.unmount();
+    });
+
     it('leaves the machine chip unselected when no Machine is selected', async () => {
         const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({})));
 

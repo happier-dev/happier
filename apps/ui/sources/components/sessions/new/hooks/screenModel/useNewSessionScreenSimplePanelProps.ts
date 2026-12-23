@@ -208,8 +208,8 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         modelOptionsProbe: modelOptionsProbeState,
         acpSessionModeProbe: acpSessionModeProbeState,
         acpConfigOptionsProbe: acpConfigOptionsProbeState,
-        // `null` is the chip's "no machine yet" state: it reads "Run on…" and opens the one picker.
-        machineName: noMachineYet ? null : destinationParts.length > 0 ? destinationParts.join(' · ') : undefined,
+        // `null` is the chip's "no machine yet" state: it reads "Run on…" and opens the one picker. A chosen cloud needs none.
+        machineName: noMachineYet && !resolvedRemoteWorkspaceChipLabel ? null : destinationParts.length > 0 ? destinationParts.join(' · ') : undefined,
         // A folder belongs to a machine: with none yet there is nothing to choose, so its chip waits.
         pathPopover: noMachineYet ? undefined : pathPopover,
     });
