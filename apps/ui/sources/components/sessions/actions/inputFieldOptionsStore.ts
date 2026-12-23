@@ -115,7 +115,8 @@ function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionEx
     void resultPromise.then((result) => {
         if (controller.signal.aborted) return;
         entry.pending = false;
-        const projected = result.optionsSourceId ? buildSessionActionFieldOptionsResolver({ [result.optionsSourceId]: result.options })({ optionsSourceId: result.optionsSourceId }) : result.options;
+        const projected = result.optionsSourceId ? buildSessionActionFieldOptionsResolver({ [result.optionsSourceId]: result.options },
+            { executionRunDetails: result.executionRunDetails })({ optionsSourceId: result.optionsSourceId }) : result.options;
         const key = (option: ActionFieldOption) => actionInputOptionValueKey(option.value);
         const choices = cursor === undefined ? projected : [
             ...new Map([...entry.state.options, ...projected].map(option => [key(option), option])).values(),

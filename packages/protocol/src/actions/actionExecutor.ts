@@ -8330,6 +8330,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ...(dynamic.modelCatalog ? { modelCatalog: dynamic.modelCatalog } : {}),
               ...(dynamic.teamCatalogFailureCause ? { teamCatalogFailureCause: dynamic.teamCatalogFailureCause } : {}),
               ...(dynamic.machineRecipeDetails === undefined ? {} : { machineRecipeDetails: dynamic.machineRecipeDetails }),
+              ...(dynamic.executionRunDetails === undefined ? {} : { executionRunDetails: dynamic.executionRunDetails }),
             },
           };
         }

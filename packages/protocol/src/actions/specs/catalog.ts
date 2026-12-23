@@ -6,6 +6,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../../rpc/providers.js';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '../../daemon/machineSetupProjection.js';
+import { ExecutionRunOptionDetailV1Schema } from '../../inputs/executionRunOptionDetailsV1.js';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
 import { ActionFailureCauseV1Schema } from '../actionFailureCauseV1.js';
 import { ActionInputOptionSchema } from '../actionInputHints.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema } from '../actionDefinitionV1.js';
@@ -80,6 +82,7 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   nextCursor: z.ZodMiniOptional<z.ZodMiniString<string>>;
   emptyAction: z.ZodMiniOptional<typeof InputOptionsEmptyActionSchema>;
   machineRecipeDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof PluginProjectedMachineRecipeEntryV1Schema>>>;
+  executionRunDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof ExecutionRunOptionDetailV1Schema>>>;
   modelCatalog: z.ZodMiniOptional<z.ZodMiniObject<{
     nativeModels: z.ZodMiniReadonly<z.ZodMiniArray<z.ZodMiniObject<{
       value: z.ZodMiniString<string>;
@@ -98,6 +101,7 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   nextCursor: z.optional(z.string()),
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
   machineRecipeDetails: z.optional(z.readonly(z.array(PluginProjectedMachineRecipeEntryV1Schema))),
+  executionRunDetails: z.optional(z.readonly(z.array(ExecutionRunOptionDetailV1Schema))),
   modelCatalog: z.optional(z.strictObject({
     nativeModels: z.readonly(z.array(z.strictObject({
       value: z.string().check(z.minLength(1)),
@@ -113,6 +117,9 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
     && (value.optionsSourceId !== 'machines.setup.software.available'
       || value.machineRecipeDetails.some(entry => entry.definition.software !== true))) {
     ctx.addIssue({ code: 'custom', path: ['machineRecipeDetails'], message: 'Recipe details belong to an exact Machine recipe or software selection' });
+  }
+  if (value.executionRunDetails !== undefined && value.optionsSourceId !== EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
+    ctx.addIssue({ code: 'custom', path: ['executionRunDetails'], message: 'Run details belong to the execution Run choices' });
   }
   if (value.modelCatalog !== undefined
     && (value.actionId !== 'session.spawn_new' || value.fieldPath !== 'modelSelection')) {

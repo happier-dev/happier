@@ -55,8 +55,7 @@ import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServi
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionChoicesSchema } from '../sessions/control/sessionConfigOptionV1.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from '../actions/executor/sessionScope.js';
 import type { DaemonExecutionRunEntry } from '../daemon/executionRuns.js';
-import type { ExecutionRunIntent } from '../execution/runs/runPrimitives.js';
-import type { ExecutionRunStatus } from '../execution/runs/listRequest.js';
+import type { ExecutionRunOptionDetailV1 } from './executionRunOptionDetailsV1.js';
 import { buildUsageScopeInventoryQuery, readUsageGroupByOptions, readUsagePeriodOptions } from './usageQuery.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1,
   resolveDeploymentTelemetryEnvironmentOptionsV1, resolveDeploymentTelemetryRouteOptionsV1 } from './deploymentTelemetryEnvironmentOptions.js';
@@ -302,33 +301,12 @@ function readDynamicOptionDirectory(
   return readNonEmptyString(input.directory) ?? readNonEmptyString(input.path);
 }
 
-const EXECUTION_RUN_INTENT_LABELS: Readonly<Record<ExecutionRunIntent, string>> = {
-  review: 'Review', plan: 'Plan', delegate: 'Delegated work', agent: 'Agent run', task: 'Task',
-  voice_agent: 'Voice agent', side_question: 'Side question', memory_hints: 'Memory hints',
-  scm_commit_message: 'Commit message', scm_diff_summary: 'Change summary',
-};
-const EXECUTION_RUN_STATUS_LABELS: Readonly<Record<ExecutionRunStatus, string>> = {
-  running: 'Running', succeeded: 'Finished', failed: 'Failed', cancelled: 'Stopped', timeout: 'Timed out',
-};
-
-function formatRunStartedAgo(startedAtMs: number, nowMs: number): string {
-  const minutes = Math.max(0, Math.floor((nowMs - startedAtMs) / 60_000));
-  if (minutes < 1) return 'started just now';
-  if (minutes < 60) return `started ${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `started ${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return `started ${days} ${days === 1 ? 'day' : 'days'} ago`;
-}
-
-/** A Run named by its work (its given title, else its kind of work) with its state and start: never its id. */
-function readExecutionRunOption(run: DaemonExecutionRunEntry, nowMs: number, machineLabel: string | undefined): InputOption {
+/** One Run's facts for its choice; its option label is only a plain fallback for hosts that do not word them. */
+function readExecutionRunOptionDetail(run: DaemonExecutionRunEntry, machineLabel: string | undefined): ExecutionRunOptionDetailV1 {
   const display = readRecord((run as Record<string, unknown>).display);
-  const label = readNonEmptyString(display.title)?.trim() || readNonEmptyString(display.participantLabel)?.trim()
-    || EXECUTION_RUN_INTENT_LABELS[run.intent] || 'Run';
-  const description = [EXECUTION_RUN_STATUS_LABELS[run.status], formatRunStartedAgo(run.startedAtMs, nowMs),
-    ...(machineLabel ? [`on ${machineLabel}`] : [])].join(' · ');
-  return { value: run.runId, label, description };
+  const title = readNonEmptyString(display.title)?.trim() || readNonEmptyString(display.participantLabel)?.trim();
+  return { runId: run.runId, intent: run.intent, status: run.status, startedAtMs: run.startedAtMs,
+    ...(title ? { title } : {}), ...(machineLabel ? { machineLabel } : {}) };
 }
 
 const SESSION_GROUP_LABELS = { needsYou: 'Needs you', working: 'Working', recent: 'Recent' } as const;
@@ -449,6 +427,7 @@ export async function resolveInputOptions(params: Readonly<{
   modelCatalog?: NonNullable<PublicActionResultById['action.options.resolve']['modelCatalog']>;
   teamCatalogFailureCause?: NonNullable<PublicActionResultById['action.options.resolve']['teamCatalogFailureCause']>;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
+  executionRunDetails?: readonly ExecutionRunOptionDetailV1[];
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
   const sameHome = params.sameHome ?? areServerProfileIdentifiersEquivalent;
@@ -750,29 +729,41 @@ export async function resolveInputOptions(params: Readonly<{
       const id = readNonEmptyString(machine.machineId) ?? readNonEmptyString(machine.id);
       return id ? [{ id, label: readNonEmptyString(machine.label) ?? id, answers: isMachineAnswering(machine) }] : [];
     });
-    const answering = machines.filter(machine => machine.answers);
-    if (answering.length === 0 && machines.length > 0) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
-    // A form with a Session (named, or the Session it opened from) offers that Session's Runs; an explicit null
-    // offers detached Runs. The Run Actions' own scope rule decides which.
+    // A form without a Session field answers a detached Run (permission.respond). A form with one offers the
+    // Session it names or opened from, or detached Runs for an explicit null, by the Run Actions' own scope rule.
+    const formHasSession = actionId === null
+      || (findActionSpec(actionId)?.inputHints?.fields ?? []).some(field => field.path === 'sessionId');
     const requestedSession = input.sessionId;
-    const scoped = requestedSession === null || readNonEmptyString(requestedSession) !== undefined
-      || readNonEmptyString(ctx.defaultSessionId) !== undefined;
-    const sessionScope = scoped ? resolveExecutionRunScope(input, ctx) : undefined;
+    const sessionScope = !formHasSession ? null
+      : requestedSession === null || readNonEmptyString(requestedSession) !== undefined || readNonEmptyString(ctx.defaultSessionId) !== undefined
+        ? resolveExecutionRunScope(input, ctx) : undefined;
+    let readFrom = machines.filter(machine => machine.answers);
+    if (typeof sessionScope === 'string') {
+      // A named Session's Runs live on its own Machine: read that one and let its own cause speak.
+      const target = await resolveSessionControlTarget(deps, sessionScope === ctx.defaultSessionId && ctx.defaultSessionMachineId
+        ? { ...ctx, expectedSessionMachineId: ctx.defaultSessionMachineId } : ctx, sessionScope);
+      if (!target.ok) return target;
+      const machine = machines.find(candidate => candidate.id === target.machineId);
+      if (machine && !machine.answers) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
+      readFrom = [machine ?? { id: target.machineId, label: target.machineId, answers: true }];
+    } else if (readFrom.length === 0 && machines.length > 0) {
+      return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
+    }
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
     const executor = createActionExecutor(deps);
-    const reads = await Promise.all(answering.map(async machine => ({ machine,
+    const reads = await Promise.all(readFrom.map(async machine => ({ machine,
       read: await executor.execute('machines.runs.list', { machineId: machine.id }, ctx) })));
     ctx.signal?.throwIfAborted();
     const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
     if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;
-    const nowMs = Date.now();
     const nameMachines = answered.length > 1;
-    return { ok: true, result: answered
+    const details = answered
       .flatMap(({ machine, runs }) => runs
         .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
-        .map(run => ({ run, machineLabel: nameMachines ? machine.label : undefined })))
-      .sort((left, right) => right.run.startedAtMs - left.run.startedAtMs)
-      .map(({ run, machineLabel }) => readExecutionRunOption(run, nowMs, machineLabel)) };
+        .map(run => readExecutionRunOptionDetail(run, nameMachines ? machine.label : undefined)))
+      .sort((left, right) => right.startedAtMs - left.startedAtMs);
+    return { ok: true, executionRunDetails: details,
+      result: details.map(detail => ({ value: detail.runId, label: detail.title ?? detail.intent, description: detail.status })) };
   }
 
   const inputTypeIdentity = parseInputTypeOptionsSourceId(optionsSourceId);
