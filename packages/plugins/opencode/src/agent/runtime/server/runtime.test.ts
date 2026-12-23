@@ -739,6 +739,36 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { await runtime.dispose(); }
   });
 
+  it.each([2, 20])('keeps only Run identity for a later watch after %i live commits', async count => {
+    const executionRunId = 'watch-run';
+    const operations = await createStartedRuntime({ executionRunId });
+    const conversation = createOpenCodeExecutionRunConversation({
+      operations, executionRunId, disposeOperations: () => operations.resetOrDisposeRuntime(),
+    });
+    try {
+      const first: AgentExecutionRunConversationEventV1[] = [];
+      conversation.watch(event => first.push(event));
+      await expect(conversation.send({ inputIds: ['watch-input'], input: { text: 'hello' },
+        delivery: { kind: 'newTurn', turnId: 'watch-turn' } })).resolves.toEqual({ status: 'admitted' });
+      await operations.handleProviderEvent(normalizeOpenCodeV2Event('session.created', {
+        sessionID: 'watch-child', parentID: 'ses-1',
+      }));
+      const childOutput = (index: number) => operations.handleProviderEvent(normalizeOpenCodeV2Event('session.text.ended', {
+        sessionID: 'watch-child', assistantMessageID: `watch-message-${index}`, ordinal: 0, text: `watch-output-${index}`,
+      }));
+      for (let index = 0; index < count; index++) await childOutput(index);
+      expect(first.filter(event => event.kind === 'transcript-message-committed')).toHaveLength(count);
+
+      const later: AgentExecutionRunConversationEventV1[] = [];
+      conversation.watch(event => later.push(event));
+      expect(later).toEqual([expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'ses-1' })]);
+      await childOutput(count);
+      expect(later.slice(1)).toEqual([
+        expect.objectContaining({ kind: 'transcript-message-committed', text: `watch-output-${count}` }),
+      ]);
+    } finally { await conversation.dispose(); }
+  });
+
   it('preserves proven foreground commits and child scope through the detached Run adapter', async () => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();

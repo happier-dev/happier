@@ -31,21 +31,20 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
   disposeOperations(): Promise<void>;
 }>): AgentExecutionRunConversationRuntimeV1 {
   const listeners = new Set<(event: AgentExecutionRunConversationEventV1) => void>();
-  const history: AgentExecutionRunConversationEventV1[] = [];
   let activeTurnId: string | null = null;
-  let providerSessionId: string | null = null;
+  let providerIdentity: Extract<AgentExecutionRunConversationEventV1, { kind: 'provider-session-id' }> | null = null;
   let disposed = false;
 
   const publish = (event: AgentExecutionRunConversationEventV1): void => {
     if (disposed) return;
-    history.push(Object.freeze(event));
-    for (const listener of Array.from(listeners)) listener(event);
+    const published = Object.freeze(event);
+    for (const listener of Array.from(listeners)) listener(published);
   };
   const publishProviderIdentity = (emittedAtMs = Date.now()): void => {
     const next = params.operations.readSessionIdentity().sessionId;
-    if (!next || next === providerSessionId) return;
-    providerSessionId = next;
-    publish({ kind: 'provider-session-id', providerSessionId: next, emittedAtMs });
+    if (!next || next === providerIdentity?.providerSessionId) return;
+    providerIdentity = { kind: 'provider-session-id', providerSessionId: next, emittedAtMs };
+    publish(providerIdentity);
   };
 
   const unsubscribe = params.operations.subscribeRuntimeEvents((event) => {
@@ -180,8 +179,10 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
       }
     },
     watch(listener) {
-      for (const event of history) listener(event);
-      if (!disposed) listeners.add(listener);
+      if (!disposed) {
+        if (providerIdentity) listener(providerIdentity);
+        listeners.add(listener);
+      }
       return { dispose: () => { listeners.delete(listener); } };
     },
     async dispose() {

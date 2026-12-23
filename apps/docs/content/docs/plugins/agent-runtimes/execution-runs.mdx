@@ -22,80 +22,25 @@ types and owns no process-global state:
 
 ```ts
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import type {
-  AgentExecutionRunEvent,
-  AgentRuntimeFactory,
+import {
+  createFiniteExecutionRunHostRuntime,
+  type AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-/** The events this leaf publishes, before the host stamps identity and ordering. */
-type RunEventInput = AgentExecutionRunEvent extends infer Event
-  ? Event extends AgentExecutionRunEvent
-    ? Omit<Event, 'sequence' | 'runId' | 'emittedAtMs'>
-    : never
-  : never;
-
-// Keep the declaration snippet executable. Replace the emit calls with the
-// Agent's real bounded work; the lifecycle rules below stay the same.
 const createExampleExecutionRunRuntime: AgentRuntimeFactory = () => ({
   executionRuns: {
-    open(request) {
-      const listeners = new Set<(event: AgentExecutionRunEvent) => void>();
-      const history: AgentExecutionRunEvent[] = [];
-      let sequence = 0;
-      let terminal = false;
-      const emit = (event: RunEventInput): void => {
-        if (terminal) return;
-        if (
-          event.kind === 'run-complete'
-          || event.kind === 'run-failed'
-          || event.kind === 'run-cancelled'
-        ) {
-          terminal = true;
-        }
-        const published = Object.freeze({
-          ...event,
-          sequence: ++sequence,
-          runId: request.runId,
-          emittedAtMs: Date.now(),
-        }) as AgentExecutionRunEvent;
-        history.push(published);
-        for (const listener of [...listeners]) listener(published);
-      };
-
-      emit({ kind: 'run-start' });
-      emit({ kind: 'output-delta', channel: 'assistant', text: 'Working…' });
-      emit({ kind: 'run-complete' });
-
-      return {
-        async send() {
-          return {
-            status: 'unsupported',
-            diagnostic: {
-              code: 'example_execution_run_input_unsupported',
-              severity: 'error' as const,
-              message: 'This bounded run accepts no further input.',
-            },
-          };
+    open(request, context) {
+      if (request.kind !== 'create') throw new Error('This example only opens new Runs.');
+      return createFiniteExecutionRunHostRuntime({
+        request,
+        signal: context.signal,
+        async execute({ emit }) {
+          emit({ kind: 'output-delta', channel: 'assistant', text: 'Working…' });
+          return { status: 'complete' };
         },
-        async stop() {
-          return { status: 'notRunning' };
-        },
-        watch(listener) {
-          // Subscribers receive every event already published before they
-          // attach, so a Run that terminalizes before open() settles still
-          // delivers its terminal fact.
-          for (const event of history) listener(event);
-          if (!terminal) listeners.add(listener);
-          return {
-            dispose: () => {
-              listeners.delete(listener);
-            },
-          };
-        },
-        async dispose() {
-          listeners.clear();
-        },
-      };
+        mapFailure: () => ({ code: 'example_execution_run_failed', severity: 'error' }),
+        unsupportedSendDiagnostic: { code: 'example_execution_run_input_unsupported', severity: 'error' },
+      });
     },
   },
 });
@@ -136,9 +81,10 @@ export const { manifest, activate } = definePlugin({
 Events carry a monotonically increasing `sequence`, the `runId`, and one of the
 public shapes: `run-start`, `run-progress`, `output-delta` (assistant or
 reasoning text), `checkpoint`, and exactly one terminal `run-complete`,
-`run-failed`, or `run-cancelled`. `watch` synchronously replays every event
-already published before returning, and a terminal event is published exactly
-once. Keep raw Agent protocol messages inside the adapter.
+`run-failed`, or `run-cancelled`. The first `watch` synchronously receives
+events published before it attached. Later watchers receive live events, or
+just the terminal event once the Run settles. Keep raw Agent protocol messages
+inside the adapter.
 
 The host owns public run state, cancellation admission, status projection, and persistence. When sessions and execution-runs use the same Agent protocol, share the native adapter and parsing logic rather than maintaining competing protocol implementations.
 
@@ -195,7 +141,10 @@ using `createAcpAgentRuntime` can prepare launch options from the context and
 request in one resolver. If a provider stop has a different finite outcome,
 its terminal conversation event can carry the finite failure diagnostic. The
 host projects that diagnostic for the finite Run and preserves the native
-retained turn outcome.
+retained turn outcome. The host watches the conversation before submitting its
+first input. OpenCode sends its current provider session identity when a watcher
+attaches and streams subsequent events to that watcher. The finite Run adapter
+owns replay at the Run boundary.
 
 One-off helper Runs (retention `ephemeral`, such as a commit message) can be
 isolated by the Agent through the optional `sessions.ephemeralRunIsolation`
