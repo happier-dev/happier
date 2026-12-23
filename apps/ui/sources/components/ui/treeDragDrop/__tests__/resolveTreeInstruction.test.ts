@@ -692,5 +692,8 @@ describe('resolveTreeInstruction', () => {
         // A row whose quarter is already narrower keeps its quarter.
         expect(at(19, { containerEdgeBandMaxPx: 30 })).toBe('reorder-before');
         expect(at(21, { containerEdgeBandMaxPx: 30 })).toBe('nest-into');
+        // A row the source can only order around has no inside to keep free: each half is an edge.
+        expect([9, 39, 41, 71].map(y => at(y, { containerEdgeBandMaxPx: 10, canNestInto: () => false })))
+            .toEqual(['reorder-before', 'reorder-before', 'reorder-after', 'reorder-after']);
     });
 });

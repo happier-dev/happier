@@ -3,8 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
 import { applyGroupOrderUpdate } from '@/components/sessions/shell/commit/applyGroupOrderUpdate';
+import { applyWorkspaceOrderUpdate } from '@/components/sessions/shell/commit/applyWorkspaceOrderUpdate';
 import { buildSessionListTreeRows } from '@/components/sessions/shell/drop-resolution/buildSessionListTreeRows';
 import { computeVisibleSessionListIndex } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
+import { applySessionWorkspaceOrderV1ToIndex } from '@/sync/domains/session/listing/sessionWorkspaceOrderStateV1';
+import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { sessionAddressKey } from '../sessionAddress';
@@ -54,5 +57,28 @@ describe('Session order inside a Project drawn by the folder list', () => {
             sessionListAttentionPlacementV1: 'inPlace', presentation: { enabled: false, presentation: 'grouped' } });
 
         expect(listed?.flatMap(item => item.type === 'session' ? [item.sessionId] : [])).toEqual(['second', 'first']);
+    });
+});
+
+describe('Project order below a group that spans every Home', () => {
+    it('keeps a Project moved above another one while Pinned opens the list', async () => {
+        const project = (key: string): SessionListIndexItem[] => {
+            const group = { serverId, groupKey: projectGroupIdentityKey({ serverId, projectKey: key }), projectKey: { serverId, projectKey: key } };
+            return [{ type: 'header', headerKind: 'project', title: key, workspaceKey: group.groupKey, ...group },
+                { type: 'session', sessionId: `${key}-session`, groupKind: 'project', ...group }];
+        };
+        const items: SessionListIndexItem[] = [
+            { type: 'header', headerKind: 'pinned', title: 'Pinned', groupKey: PINNED_GROUP_KEY_V1 },
+            { type: 'session', serverId, sessionId: 'pinned', groupKind: 'pinned', groupKey: PINNED_GROUP_KEY_V1, pinned: true },
+            ...project('garden'), ...project('kitchen'),
+        ];
+        const tree = buildSessionListTreeRows({ items });
+        const [garden, kitchen] = [...tree.rowMetadataById.values()].filter(row => row.kind === 'workspace-root');
+        let written: Record<string, string[]> = {};
+        await applyWorkspaceOrderUpdate({ tree, currentMap: {}, movedRowId: kitchen!.rowId, containerId: garden!.containerId,
+            beforeRowId: garden!.rowId, afterRowId: null, setSessionWorkspaceOrderV1: async next => { written = next; } });
+
+        expect(applySessionWorkspaceOrderV1ToIndex(items, written)
+            .flatMap(item => item.type === 'header' && item.headerKind === 'project' ? [item.title] : [])).toEqual(['kitchen', 'garden']);
     });
 });

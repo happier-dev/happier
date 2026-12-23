@@ -1488,6 +1488,7 @@ export function useSessionListViewStateFromPaneState(
                 ...(space.membership ? { memberTags: space.membership.tags } : {}) })) : undefined,
         sessionTagIdsBySessionKey: organizationListViewState.sessionTagIdsBySessionKey,
         listItems: renderModels.listItems,
+        readProjectTitle: header => renderModels.projectHeaderViewModelState.projectHeaderViewModelByGroupKey.get(header.groupKey ?? '')?.displayTitle,
         currentGroupOrderMap: orderingPersistenceState.currentGroupOrderMap,
         currentWorkspaceOrderMap,
         sessionListLayoutV1: sessionListLayoutChoice,

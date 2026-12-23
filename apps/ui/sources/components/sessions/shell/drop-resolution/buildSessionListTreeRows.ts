@@ -248,14 +248,16 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
             }
             const groupKey = readHeaderWorkspaceKey(item);
             const rowId = resolveWorkspaceRootTreeRowId(item);
-            if (!activeWorkspaceOrderContainer) {
+            // Each Home keeps its own Project order, while a group above (Pinned, Needs you) can span every Home.
+            const workspaceOrderScope = buildSessionWorkspaceOrderScopeKey(item.serverId);
+            if (activeWorkspaceOrderContainer?.groupKey !== workspaceOrderScope) {
                 const serverId = String(item.serverId ?? '').trim() || null;
                 const containerId = JSON.stringify(['workspace-order-container', serverId, 'default']);
                 activeWorkspaceOrderContainer = {
                     containerId,
                     kind: 'workspace-order',
                     rootId: containerId,
-                    groupKey: buildSessionWorkspaceOrderScopeKey(item.serverId),
+                    groupKey: workspaceOrderScope,
                     parentRowId: null,
                     folderId: null,
                     depth: 0,

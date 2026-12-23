@@ -1092,6 +1092,29 @@ describe('useSessionListRowInteractions', () => {
         }
     });
 
+    it('names a Project by its heading when the list row still waits for the name', async () => {
+        const project = (groupKey: string): SessionListIndexItem[] => {
+            const place = { ...workspace, rootPath: `/repo/${groupKey}` };
+            return [
+                { type: 'header', title: 'Loading…', headerKind: 'project', groupKey, workspaceKey: groupKey, workspace: place, serverId: ACTIVE_SCOPE.serverId },
+                { type: 'session', sessionId: `${groupKey}-session`, serverId: ACTIVE_SCOPE.serverId, storageKind: 'persisted', groupKey,
+                    groupKind: 'project', folderId: null, folderDepth: 0, workspace: place },
+            ];
+        };
+        const items = [...project('garden'), ...project('kitchen')];
+        const hook = await renderMutableInteractions(buildInteractionsInput({ listItems: items,
+            readProjectTitle: header => header.groupKey === 'garden' ? 'Garden' : 'Kitchen' }));
+        const { runtime } = hook.getCurrent().entityDragDrop;
+        const { resolveWorkspaceRootTreeRowId } = await import('./drop-resolution/treeRowId');
+        const source = hook.getCurrent().prepareTreeRowSource(resolveWorkspaceRootTreeRowId(items[2] as Extract<SessionListIndexItem, { type: 'header' }>)!)!;
+        try {
+            expect(runtime.getDestinations(source.sourceId).flatMap(entry => entry.admission.status === 'allowed'
+                ? [entry.admission.effect.preview.target] : [])).toEqual(['Garden', 'Garden']);
+        } finally {
+            source.dispose();
+            await hook.unmount();
+        }
+    });
     it('offers current semantic destinations through the mounted list, retaining denied relation targets', async () => {
         const initialInput = buildInteractionsInput({ listItems: twoSessionListItems });
         const hook = await renderMutableInteractions(initialInput);

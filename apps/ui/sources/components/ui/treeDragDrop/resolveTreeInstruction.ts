@@ -88,14 +88,17 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
     const isContainer = canTreeRowHaveChildren(target);
     const adoptsLeaf = !isContainer && params.rules.canAdoptLeaf?.(params.source, target) === true;
     const canHaveChildren = isContainer || adoptsLeaf;
+    // A container the source cannot order around is one target, edge to edge: nesting decides it, with its own refusal.
+    // One the source can only order around has no inside to keep free, so each half is an edge.
+    const canReorder = params.rules.canReorderAround(params.source, target, target.parentId);
+    const onlyReorders = isContainer && canReorder && !params.rules.canNestInto(params.source, target.id);
     const verticalThird = classifyVerticalThird(
         target.bounds,
         params.pointer!,
-        isContainer ? resolveContainerNestRatio(target.bounds.height, params.rules.containerEdgeBandMaxPx)
+        onlyReorders ? 0
+            : isContainer ? resolveContainerNestRatio(target.bounds.height, params.rules.containerEdgeBandMaxPx)
             : adoptsLeaf ? CONTAINER_NEST_BAND_RATIO : undefined,
     );
-    // A container the source cannot order around is one target, edge to edge: nesting decides it, with its own refusal.
-    const canReorder = params.rules.canReorderAround(params.source, target, target.parentId);
     if ((verticalThird === 'top' || verticalThird === 'bottom') && (canReorder || !isContainer)) {
         const depth = computeReorderInstructionDepth(target);
         if (exceedsMaxDepth(params, depth)) {

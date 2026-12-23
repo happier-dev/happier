@@ -52,7 +52,7 @@ import {
 import { setTagsForSession } from './sessionTagUtils';
 import { useSessionListStagedMove, type SessionListStagedDrop } from './keyboardMove/useSessionListStagedMove';
 import type { SessionListSessionItem } from './drag/resolveSessionListEntityDrop';
-import { useSessionListEntityDragDrop, type SessionListBaseCommitContext, type SessionListCarry } from './useSessionListEntityDragDrop';
+import { useSessionListEntityDragDrop, type SessionListBaseCommitContext, type SessionListCarry, type UseSessionListEntityDragDropInput } from './useSessionListEntityDragDrop';
 import type {
     UseSessionInlineDragCancelEvent,
     UseSessionInlineDragDropResultEvent,
@@ -98,6 +98,7 @@ export type UseSessionListRowInteractionsInput = Readonly<{
     spaceMembershipSourceSpaceId?: SessionListBaseCommitContext['spaceMembershipSourceSpaceId'];
     sessionTagIdsBySessionKey?: SessionListBaseCommitContext['sessionTagIdsBySessionKey'];
     listItems: ReadonlyArray<SessionListIndexItem> | null;
+    readProjectTitle?: UseSessionListEntityDragDropInput['readProjectTitle'];
     currentGroupOrderMap: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
     currentWorkspaceOrderMap: Readonly<Record<string, ReadonlyArray<string> | undefined>>;
     sessionListLayoutV1: 'projects' | 'recent_activity';
@@ -470,6 +471,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         resolvePointerGeometry,
         getCommitContext: buildBaseCommitContext,
         getSelectedSessions: () => selectedSessionsRef.current ?? [],
+        readProjectTitle: input.readProjectTitle,
         getListBounds: () => viewportBoundsRef.current,
         getSourceBounds: rowId => {
             const row = dropGeometryRegistry.getContentGeometry().rows.find(candidate => candidate.id === rowId);

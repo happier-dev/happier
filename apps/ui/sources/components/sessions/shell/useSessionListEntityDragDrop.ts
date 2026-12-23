@@ -75,6 +75,9 @@ import type { SessionSpaceDrop } from './search/SessionSpaceTabDropZone';
 
 export type SessionListBaseCommitContext = Omit<CommitSessionListDragIntentContext, 'scope' | 'resolvePutSessionUnder'>;
 
+type SessionListHeader = Extract<SessionListIndexItem, { type: 'header' }>;
+type ReadProjectTitle = UseSessionListEntityDragDropInput['readProjectTitle'];
+
 export type UseSessionListEntityDragDropInput = Readonly<{
     /** Existing view/filter scope, excluding live row arrivals and status. */
     presentationScopeKey?: string;
@@ -83,6 +86,8 @@ export type UseSessionListEntityDragDropInput = Readonly<{
     getCommitContext: (mutationScope?: SessionOrganizationMutationScope) => SessionListBaseCommitContext;
     /** The rows selected now; a carry that starts on one of them takes the whole selection. */
     getSelectedSessions?: () => readonly SessionListSessionItem[];
+    /** The name a Project's heading shows; its list row can still wait for it. */
+    readProjectTitle?: (header: SessionListHeader) => string | undefined;
     getListBounds: () => WindowBounds | null;
     getSourceBounds?: (rowId: string) => WindowBounds | null;
     resolveKeyboardGeometry?: (visual: TreeInstructionVisual) => TreeDropVisualGeometry;
@@ -111,14 +116,15 @@ function sessionsRecord(serverId: string | null): Readonly<Record<string, Sessio
     return selectSessionRelationRecords(state.sessions, serverId, state.sessionListRowsByServerId);
 }
 
-function rowName(metadata: SessionListTreeRowMetadata | undefined): string {
+function rowName(metadata: SessionListTreeRowMetadata | undefined, readProjectTitle: ReadProjectTitle): string {
     if (!metadata) return '';
     if (metadata.kind === 'session' && metadata.sessionId) {
         const session = sessionsRecord(metadata.serverId)[metadata.sessionId];
         return session ? getSessionName(readSessionPresentationInputDisplay(session), metadata.serverId) : metadata.sessionId;
     }
     const item = metadata.item;
-    return item.type === 'header' ? item.title : '';
+    if (item.type !== 'header') return '';
+    return (item.headerKind === 'project' ? readProjectTitle?.(item) : undefined) ?? item.title;
 }
 
 function itemForSnapshot(snapshot: SessionListDragSnapshot, scope: EntityDragScopeV1): EntityDragItemV1 | null {
@@ -171,8 +177,8 @@ function previewForSpaceMembership(spaceName: string, operation: SessionListSpac
     return describeSessionListDropPreview({ kind: 'space-membership', spaceName, operation });
 }
 
-function previewForPlacement(placement: SessionListDropPlacement) {
-    return describeSessionListPlacementPreview(placement, rowName);
+function previewForPlacement(placement: SessionListDropPlacement, readProjectTitle: ReadProjectTitle) {
+    return describeSessionListPlacementPreview(placement, row => rowName(row, readProjectTitle));
 }
 
 export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDropInput): Readonly<{
@@ -312,10 +318,10 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                         ? { kind: 'outline', targetId: admitted.lead.rowId } : admitted.result.visual;
                     inputRef.current.onKeyboardGeometry?.(inputRef.current.resolveKeyboardGeometry?.(visual) ?? NO_GEOMETRY);
                 }
-                return previewForPlacement(placement);
+                return previewForPlacement(placement, inputRef.current.readProjectTitle);
             },
             refusedPreview: ({ intent, target }) => intent.instructionKind === 'nest-into' && target?.kind === 'session'
-                ? describeSessionListRefusedPutUnder(rowName(target)) : undefined,
+                ? describeSessionListRefusedPutUnder(rowName(target, undefined)) : undefined,
             reason: describeSessionListDropReason,
         });
         if (admission.status === 'allowed') destinationKeysRef.current.set(admission.effect, destinationKey);
@@ -340,7 +346,8 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             getBounds: () => carriedSnapshotRef.current ? inputRef.current.getListBounds() : null,
             listDestinations: (item, query) => {
                 const context = buildContext(item.scope);
-                return context ? listSessionListEntityDropDestinations({ item, context, preview: previewForPlacement,
+                return context ? listSessionListEntityDropDestinations({ item, context,
+                    preview: placement => previewForPlacement(placement, inputRef.current.readProjectTitle),
                     folderPreview: previewForFolderAssignment, spacePreview: previewForSpaceMembership,
                     folderPlacementOnly: query?.purpose === 'folder-placement' }) : [];
             },
@@ -393,7 +400,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
                 const display = session ? readSessionPresentationInputDisplay(session) : undefined;
                 const record = session ? readSessionPresentationRecord(session) : undefined;
                 const source = session ? readSessionPresentationInputSource(session) : undefined;
-                const title = sourceMetadata ? rowName(sourceMetadata)
+                const title = sourceMetadata ? rowName(sourceMetadata, inputRef.current.readProjectTitle)
                     : display ? getSessionName(display, current.serverId) : semanticRow?.sessionId ?? '';
                 if (!title) return null;
                 // A Session carries its mark and its state line, as the lab's carried card does.
