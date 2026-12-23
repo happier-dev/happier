@@ -260,6 +260,7 @@ export function useAgentInputPopoverLayout(input: Readonly<{
         gap: caretAnchored ? DEFAULT_POPOVER_GAP : 0,
         edgePadding,
         portal,
-        ...(caretAnchored ? { clearanceRef } : pickerWidth === 'window' ? {} : { horizontalBoundaryRef: columnRef }),
+        // Outside a composer the window alone bounds a chip's picker, never the dialog or panel its chip stands in.
+        ...(caretAnchored ? { clearanceRef } : { horizontalBoundaryRef: pickerWidth === 'window' ? null : columnRef ?? null }),
     };
 }

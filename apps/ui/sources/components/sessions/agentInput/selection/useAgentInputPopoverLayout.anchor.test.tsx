@@ -18,7 +18,8 @@ describe('useAgentInputPopoverLayout anchor', () => {
       placement: 'bottom',
       flip: true,
     });
-    expect(chip.getCurrent()).toMatchObject({ placement: 'top', flip: true });
+    // Outside a composer (a Custom agent in a dialog) the window alone bounds a chip's picker, so its Agents keep their names.
+    expect(chip.getCurrent()).toMatchObject({ placement: 'top', flip: true, horizontalBoundaryRef: null });
     await field.unmount();
     await chip.unmount();
   });

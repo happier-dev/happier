@@ -223,7 +223,7 @@ describe('AgentInputSelectionPopover', () => {
             </AgentInputPopoverWidthContext.Provider>,
         );
         // The card is narrower than the pickers it opens: they extend past it, bounded by the window only.
-        expect(capturedPopoverProps.current?.horizontalBoundaryRef).toBeUndefined();
+        expect(capturedPopoverProps.current?.horizontalBoundaryRef).toBeNull();
         windowWidthState.value = 480;
     });
 

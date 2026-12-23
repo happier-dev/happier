@@ -201,10 +201,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginHorizontal: theme.space.s4,
         backgroundColor: theme.colors.border.default,
     },
+    // On the mark's corner: the mark itself stays whole.
     statusBadge: {
         position: 'absolute',
-        right: 3,
-        bottom: 3,
+        right: -9,
+        bottom: -9,
         minWidth: 14,
         height: 14,
         borderRadius: 7,
