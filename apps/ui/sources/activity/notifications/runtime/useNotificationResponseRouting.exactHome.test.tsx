@@ -196,7 +196,8 @@ async function saveNotificationAccount(home: Readonly<{ id: string; serverUrl: s
 }
 
 async function waitFor(condition: () => boolean): Promise<void> {
-    for (let attempt = 0; attempt < 200 && !condition(); attempt += 1) {
+    // A cold process also loads the modules its first response needs.
+    for (let attempt = 0; attempt < 2_000 && !condition(); attempt += 1) {
         await act(async () => {
             await new Promise((resolve) => setTimeout(resolve, 5));
         });
@@ -273,9 +274,16 @@ function disableConfiguredHomeSeeds(): void {
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', [denied, 'setup.relay.allowHappierCloud'].filter(Boolean).join(','));
 }
 
+declare module 'vitest' {
+    interface TaskMeta { freshProcess?: true }
+}
+/** The test starts from a cold App process: nothing registered, claimed or read yet. */
+const FRESH_PROCESS = { meta: { freshProcess: true } } as const;
+
 describe('useNotificationResponseRouting exact-Home permission dispatch', () => {
-    beforeEach(async () => {
-        vi.resetModules();
+    beforeEach(async ({ task }) => {
+        // A fresh module graph per test exhausts the worker's memory, so only the tests that start a new App process take one.
+        if (task.meta.freshProcess) vi.resetModules();
         desktop.enabled = false; desktop.failListener = false; desktop.pending = []; desktop.wake = null; desktop.registrationWait = null; desktop.removals = 0;
         notifications.listener = null;
         notifications.lastResponse = null;
@@ -593,7 +601,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls).toEqual([]);
     });
 
-    it('offers recovery review only after foregrounding a legacy unknown notice', async () => {
+    it('offers recovery review only after foregrounding a legacy unknown notice', FRESH_PROCESS, async () => {
         const { homeA, setActiveServerId } = await setupHomes();
         await saveNotificationAccount(homeA);
         await setActiveServerId(homeA.id);
@@ -856,7 +864,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         await waitFor(() => nativeBackground.completed.length === 1);
     });
 
-    it('does not send or finish a native iOS delivery whose prior runtime already claimed it', async () => {
+    it('does not send or finish a native iOS delivery whose prior runtime already claimed it', FRESH_PROCESS, async () => {
         const { homeA } = await setupHomes();
         await saveNotificationAccount(homeA);
         nativeBackground.admitted = false;
@@ -870,7 +878,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(nativeBackground.completed).toEqual([]);
     });
 
-    it('cancels native iOS preparation when the OS expires its held response before admission settles', async () => {
+    it('cancels native iOS preparation when the OS expires its held response before admission settles', FRESH_PROCESS, async () => {
         const { homeA, setActiveServerId } = await setupHomes();
         await setActiveServerId(homeA.id);
         await saveNotificationAccount(homeA);
@@ -988,7 +996,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
     });
 
     it.each([PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1, PUSH_NOTIFICATION_ACTION_IDS.permissionDenyV1])(
-        'answers a live iOS button %s on its saved Home without switching or navigating', async actionIdentifier => {
+        'answers a live iOS button %s on its saved Home without switching or navigating', FRESH_PROCESS, async actionIdentifier => {
             const { homeA, homeB, setActiveServerId } = await setupHomes();
             await setActiveServerId(homeB.id);
             await saveNotificationAccount(homeA);
@@ -1215,7 +1223,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
     it.each([
         ['HAPPIER_QUESTION_CHOICE_1_V1', { kind: 'choices', questionKey: 'Branch?', values: ['main-value', 'dev-value'] }, undefined, 'main-value'],
         ['HAPPIER_QUESTION_TEXT_V1', { kind: 'text', questionKey: 'Branch?', allowEmpty: false }, 'my branch', 'my branch'],
-    ] as const)('answers a live simple question on its exact Home and turn: %s', async (actionIdentifier, descriptor, userText, answer) => {
+    ] as const)('answers a live simple question on its exact Home and turn: %s', FRESH_PROCESS, async (actionIdentifier, descriptor, userText, answer) => {
         const { homeA, homeB, setActiveServerId } = await setupHomes();
         await saveNotificationAccount(homeA);
         await setActiveServerId(homeB.id);
@@ -1339,7 +1347,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(pushSpy).toHaveBeenCalledWith(`/session/${SESSION_ID}?serverId=${encodeURIComponent(homeA.id)}`);
     });
 
-    it('does not route or act on an unsaved Home when its notification address is unreachable', async () => {
+    it('does not route or act on an unsaved Home when its notification address is unreachable', FRESH_PROCESS, async () => {
         const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `notification_connect_${Date.now()}`;
         try {
@@ -1371,7 +1379,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         }
     });
 
-    it('opens the welcome Home step with an unknown notification address when other Homes are saved but signed out', async () => {
+    it('opens the welcome Home step with an unknown notification address when other Homes are saved but signed out', FRESH_PROCESS, async () => {
         const { homeA, setActiveServerId } = await setupHomes();
         await setActiveServerId(homeA.id);
         await mountRouting();
@@ -1414,7 +1422,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(pendingStorage.getString(pendingKey)).toBe(pending);
     });
 
-    it('adopts a Directory-capable notification Home without selecting a service or replaying Allow', async () => {
+    it('adopts a Directory-capable notification Home without selecting a service or replaying Allow', FRESH_PROCESS, async () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `notification_service_${Date.now()}`);
         disableConfiguredHomeSeeds();
         vi.resetModules();
@@ -1438,7 +1446,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(pendingStorage.getString(key)).toBeUndefined();
     });
 
-    it('preserves a later explicit Home confirmation as a new navigation intent', async () => {
+    it('preserves a later explicit Home confirmation as a new navigation intent', FRESH_PROCESS, async () => {
         const previousScope = process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `notification_connected_${Date.now()}`;
         try {
@@ -1447,7 +1455,8 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
             network.healthy = true;
             const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
             expect(listServerProfiles()).toHaveLength(0);
-            await mountRouting();
+            const { ModalProvider } = await import('@/modal');
+            await mountRouting(undefined, content => React.createElement(ModalProvider, null, content));
             await waitFor(() => notifications.listener !== null);
 
             notifications.listener!(permissionResponse({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
@@ -1455,15 +1464,14 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
                 serverUrl: 'https://entered-home.example.test',
                 identifier: 'n-connected',
             }));
-            await waitFor(() => nativeUI.alerts.mock.calls.length === 1);
+            await waitFor(() => routingScreen?.findByTestId('home-address-decision:suggested') != null);
             await act(async () => { notifications.listener!(permissionResponse({
                 actionIdentifier: 'open-settings:notifications', identifier: 'n-newer-settings',
             })); });
             await waitFor(() => pushSpy.mock.calls.length === 1);
             expect(pushSpy).toHaveBeenCalledWith('/settings/notifications');
-            const useCanonical = nativeUI.alerts.mock.calls[0]?.[2]?.find(button => button.style === 'default');
-            if (!useCanonical?.onPress) throw new Error('Expected the native Home address choice');
-            await act(async () => { useCanonical.onPress!(); });
+            await routingScreen!.pressByTestIdAsync('home-address-decision:suggested');
+            await routingScreen!.pressByTestIdAsync('home-address-decision.continue');
             await waitFor(() => pushSpy.mock.calls.length === 2);
 
             const [connected] = listServerProfiles();
