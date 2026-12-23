@@ -136,7 +136,9 @@ export function registerWorkspaceFileListHandler(
                         return;
                     }
                     rpcDeadlineTimer = setTimeout(armRpcDeadline, Math.min(2_147_483_647, remainingMs));
-                    rpcDeadlineTimer.unref?.();
+                    if (typeof rpcDeadlineTimer === 'object' && rpcDeadlineTimer !== null && 'unref' in rpcDeadlineTimer) {
+                        (rpcDeadlineTimer as NodeJS.Timeout).unref();
+                    }
                 };
                 armRpcDeadline();
             }

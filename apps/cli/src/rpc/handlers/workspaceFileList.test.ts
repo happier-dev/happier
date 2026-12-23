@@ -293,7 +293,7 @@ describe('registerWorkspaceFileListHandler', () => {
                 const { run } = await vi.importActual<typeof import('@/integrations/ripgrep/index')>('@/integrations/ripgrep/index');
                 runRipgrepMock.mockImplementation(run);
                 const startedAt = Date.now();
-                await expect(createHandler()({ rootPath: fakeHome }, { deadlineAtMs: Date.now() + 150 }))
+                await expect(createHandler()({ rootPath: fakeHome }, { signal: new AbortController().signal, deadlineAtMs: Date.now() + 150 }))
                     .rejects.toMatchObject({ name: 'AbortError' });
                 expect(Date.now() - startedAt).toBeLessThan(3000);
             }

@@ -4901,7 +4901,7 @@ export async function startDaemon(
         readKnownProjectRoots: (requesterAccountId?: string | null) => {
           const roots: string[] = [];
           for (const tracked of trackedSessionsByKey.values()) {
-            const scopedOwner = tracked.scopedSessionRequester?.accountId ?? tracked.requesterWorkAttributionV1?.requesterAccountId ?? null;
+            const scopedOwner = tracked.scopedSessionRequester?.attribution.accountId ?? tracked.requesterWorkAttributionV1?.accountId ?? null;
             if (scopedOwner && requesterAccountId && scopedOwner !== requesterAccountId) continue;
             if (scopedOwner && !requesterAccountId) continue;
             if (!scopedOwner && requesterAccountId && externalActionAccountId && requesterAccountId !== externalActionAccountId) continue;
