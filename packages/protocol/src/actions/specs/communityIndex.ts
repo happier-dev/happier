@@ -1,4 +1,6 @@
-import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids } from '../actionIds.js';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 as ids, STORE_ADOPT_ACTION_ID_V1 } from '../actionIds.js';
+import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { StoreAdoptInputV1Schema, StoreAdoptResultV1Schema } from '../../registries/registryStoreCopyV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -76,7 +78,26 @@ function publisherActionRow<T extends PreNormalizedActionSpec>(row: T, inputSche
   };
 }
 
+const adoptStoreItem = {
+  id: STORE_ADOPT_ACTION_ID_V1,
+  title: 'Copy Store item',
+  executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1],
+  description: 'Copy one pinned Store item into the requesting Account.',
+  safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', returnsContent: 'none',
+  approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
+  requesterAccountContentDemandForInput: () => true,
+  placements: [], surfaces: { ui: true, voice: false, cli: true, rpc: true, mcp: true, agent: true },
+  bindings: { rpcMethod: STORE_ADOPT_ACTION_ID_V1, mcpToolName: 'store_adopt' },
+  inputSchema: StoreAdoptInputV1Schema, outputSchema: StoreAdoptResultV1Schema,
+  cli: { acceptsServerId: true, commands: [{ path: ['store', 'adopt'], visibility: 'canonical' }] },
+  inputHints: { description: 'Copy the selected version into your Account.', fields: [
+    { path: 'kind', title: 'Item kind', widget: 'text', required: true },
+    { path: 'source', title: 'Store source, item ID and version', widget: 'json', required: true },
+  ] },
+} as const satisfies PreNormalizedActionSpec;
+
 export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
+  adoptStoreItem,
   { ...publisherActionRow(homeDomainActionRow({ ...publication, id: ids.publish, title: 'Publish to Store',
     description: 'Publish the reviewed plaintext payload and public byline to the selected Community Index.',
     inputHints: { description: 'Publish the reviewed content and public byline to the selected Community Index. The public copy is not encrypted.', fields: [], },

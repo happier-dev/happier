@@ -28,3 +28,4 @@ export * from './communityStoreListingLinkV1.js';
 export * from './registryAssetPackV1.js';
 export * from './registryWorkflowPublicationV1.js';
 export * from './registryCopyLineageV1.js';
+export { StoreAdoptResultV1Schema } from './registryStoreCopyV1.js';

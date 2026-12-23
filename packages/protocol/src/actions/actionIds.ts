@@ -83,6 +83,8 @@ export const MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1 = 'machines.repair.reboot
 export const MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1 = 'machines.repair.withdraw' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
 export const SERVERS_LIST_ACTION_ID_V1 = 'servers.list' as const;
+export const STORE_ADOPT_ACTION_ID_V1 = 'store.adopt' as const;
+
 export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
   publish: 'store.publish',
   publishVersion: 'store.listing.publish_version',
@@ -1499,7 +1501,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
    * becomes the other's registry.
    */
   home_governance: HOME_GOVERNANCE_ACTION_IDS_V1,
-  community_index: Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
+  community_index: [...Object.values(COMMUNITY_INDEX_ACTION_IDS_V1), STORE_ADOPT_ACTION_ID_V1],
   home_identity: HOME_IDENTITY_ACTION_IDS_V1,
   teams: TEAM_ACTION_IDS_V1,
   saved_secret_sharing: SHARED_SAVED_SECRET_ACTION_IDS_V1,

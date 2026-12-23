@@ -1,6 +1,9 @@
 import { WorkflowDefinitionGetResultV1Schema, WorkflowActionOutputSchemasV1 } from '../workflows/actionsV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
-import { WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { materializeStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
+import { STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -6765,6 +6768,35 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               && item.access === 'owner' && item.ownerAccountId === noticeAccountId) } };
         }
         return { ok: true, result: ArtifactActionOutputSchemasV1[artifactActionId].parse(result) };
+      }
+
+      if (actionId === STORE_ADOPT_ACTION_ID_V1) {
+        if (!deps.registryActionExecute || !deps.artifactAction || !deps.randomUUID) {
+          return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        }
+        const requester = ctx.externalActionExecutionAuthorization?.binding;
+        const accountId = requester?.accountId ?? ctx.expectedAccountId ?? ctx.runtimeAccountId;
+        const serverId = ctx.serverId ?? requester?.serverIdentityId;
+        if (!serverId || !accountId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const input = parsed.data as z.infer<typeof StoreAdoptInputV1Schema>;
+        const read = completeActionResult(await deps.registryActionExecute({
+          actionId: REGISTRY_ITEMS_READ_ACTION_ID_V1, input: { kind: input.kind, ...input.source }, context: ctx,
+        }));
+        if (!read.ok) return read;
+        const listing = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].safeParse(read.result);
+        if (!listing.success) return invalidActionOutputFailure(listing.error);
+        const copy = materializeStoreItemCopyV1(input, listing.data.item, deps.randomUUID(), { serverId, accountId });
+        if (!copy) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
+        ctx.signal?.throwIfAborted();
+        const created = await deps.artifactAction({ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: copy, context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}) });
+        const refusal = readActionFailureEnvelope(created);
+        if (refusal) return refusal;
+        const receipt = ArtifactActionOutputSchemasV1[ARTIFACT_CREATE_ACTION_ID_V1].safeParse(created);
+        if (!receipt.success || receipt.data.artifactId !== copy.artifactId) {
+          return invalidActionOutputFailure(receipt.success ? undefined : receipt.error);
+        }
+        return { ok: true, result: { artifactId: receipt.data.artifactId } };
       }
 
       const workflowActionId = isActionFamilyId(actionId, WorkflowActionIdV1Schema) ? actionId : null;

@@ -12,6 +12,11 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { readRegistryConnectedAccountTokenV1, readRegistryHostingTokenV1 } from './connectedAccountToken';
 import { createRegistryHttpV1 } from './registryHttp';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { STORE_ADOPT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { freezeWorkBoardForStoreV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, StoreAdoptResultV1Schema } from '@happier-dev/protocol/registries';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionServerPrincipalV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -32,6 +37,8 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { encodeStoredCredentials } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { registerExternalActionRoutes } from '../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { artifactsRoutes } from '../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
+import { registerCommunityIndexRoutes } from '../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createCliRegistryHostV1 } from './createCliRegistryHost';
@@ -138,7 +145,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
   let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'happier-registry-native-admission-', initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: serverIdentityId,
-      AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+      AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' } });
     homeApp.setValidatorCompiler(validatorCompiler);
     homeApp.setSerializerCompiler(serializerCompiler);
     enableAuthentication(homeApp);
@@ -154,6 +161,8 @@ describe('registry native GitHub credentials after Machine admission', () => {
       }
     });
     registerExternalActionRoutes(homeApp);
+    registerCommunityIndexRoutes(homeApp);
+    artifactsRoutes(homeApp);
     registerQualifiedConnectedAccountCredentialRoutesV4(homeApp);
     home = await homeApp.listen({ host: '127.0.0.1', port: 0 });
     plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [PLUGIN_MANIFEST.id] } });
@@ -161,7 +170,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
   afterAll(async () => { await plugins?.dispose(); await homeApp.close(); await database?.close(); });
   afterEach(() => { sessionPublishers.clear(); sessionActionMintStatuses.length = 0; resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it.each(['custodian', 'custodian-missing-role', 'manage', 'manage-connected', 'manage-files', 'manage-agent', 'manage-public', 'manage-raw-private', 'use',
+  it.each(['custodian', 'custodian-missing-role', 'manage', 'manage-connected', 'manage-files', 'manage-store-board', 'manage-agent', 'manage-public', 'manage-raw-private', 'use',
     'missing-role', 'missing-admission', 'foreign-token', 'no-login', 'invalid-selection'] as const)(
     'uses the admitted %s identity through the real requester purpose runtime', async scenario => {
       const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -169,6 +178,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
         ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
       const installation = nacl.sign.keyPair();
       const readsFiles = scenario === 'manage-files';
+      const copiesBoard = scenario === 'manage-store-board';
       const hasConnectedAccount = scenario === 'manage-connected' || readsFiles;
       const machine = await db.machine.create({ data: { id: `registry-${owner.id}`, accountId: owner.id, installationId: 'registry-installation', installationPublicKey: new Uint8Array(installation.publicKey), active: true,
         metadata: encodePlainMachineStoredContent({ host: 'registry-host', platform: 'linux', happyCliVersion: 'test',
@@ -239,6 +249,9 @@ describe('registry native GitHub credentials after Machine admission', () => {
       const treeSha = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes: fileBytes }]);
       const forgeAuthorization: (string | null)[] = [];
       const homeFetch = globalThis.fetch;
+      const catalogOrigin = 'https://store-copy.example.test';
+      const catalogSource = { id: 'public-store', title: 'Public Store', format: 'happier-catalog' as const,
+        kinds: ['board' as const], url: `${catalogOrigin}${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`, enabled: true, addedAt: 0 };
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, options) => {
         const target = new URL(String(url));
         const authorization = new Headers(options?.headers).get('authorization');
@@ -247,6 +260,9 @@ describe('registry native GitHub credentials after Machine admission', () => {
           return Response.json({ features: {}, capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
         }
         if (target.origin === home) return homeFetch(url, options);
+        if (copiesBoard && target.origin === catalogOrigin) {
+          return homeFetch(new URL(`${target.pathname}${target.search}`, home), options);
+        }
         expect(target.origin).toBe('https://api.github.com');
         expect(target.pathname).toMatch(`/repos/acme/${repository}/`);
         forgeAuthorization.push(authorization);
@@ -263,9 +279,9 @@ describe('registry native GitHub credentials after Machine admission', () => {
           ],
         });
       }));
-      const sourceRecord = { key: 'registry-sources' as const, value: { v: 2 as const, sources: [source], disabledSourceIds: [] } };
+      const sourceRecord = { key: 'registry-sources' as const, value: { v: 2 as const, sources: copiesBoard ? [catalogSource] : [source], disabledSourceIds: [] } };
       setActiveAccountSettingsSnapshot({ ...snapshotFor(custodianCredentials),
-        promptLibraryCatalog: { status: 'ready', rows: readsFiles || agent ? [] : [{ revision: 1, record: sourceRecord }], tombstones: [], diagnostics: [] },
+        promptLibraryCatalog: { status: 'ready', rows: readsFiles || copiesBoard || agent ? [] : [{ revision: 1, record: sourceRecord }], tombstones: [], diagnostics: [] },
         connectedPurposeCatalog: { ...purposeCatalog, record: { ...purposeCatalog.record, value: { v: 1, bindings: [] } } },
       });
       const http = axios.get.bind(axios);
@@ -280,8 +296,8 @@ describe('registry native GitHub credentials after Machine admission', () => {
         } };
         if (agent && path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: Number(opts?.params?.after ?? 0) } };
         if (path === '/v2/account/settings') {
-          const approvalWaivedSurfaces = requestToken !== `Bearer ${credentials.token}` ? {} : readsFiles
-            ? { 'skills.install': ['ui'] } : agent ? { 'registries.items.list': ['agent'] } : {};
+          const approvalWaivedSurfaces = requestToken !== `Bearer ${credentials.token}` ? {} : copiesBoard
+            ? { [STORE_ADOPT_ACTION_ID_V1]: ['ui'] } : readsFiles ? { 'skills.install': ['ui'] } : agent ? { 'registries.items.list': ['agent'] } : {};
           return { status: 200, data: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces },
           } }, version: 1 } };
@@ -296,7 +312,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
         }
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-        if ((readsFiles || agent) && path.startsWith('/v1/account/entity-rows/prompt-library')) {
+        if ((readsFiles || copiesBoard || agent) && path.startsWith('/v1/account/entity-rows/prompt-library')) {
           expect(requestToken).toBe(`Bearer ${credentials.token}`);
         }
         if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed', rows: [
@@ -331,7 +347,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
       const readRaw = () => runWithServerHttpBaseUrl(home, () => rpc.handleRequest({
         method: `${machine.id}:${method}`, params: request, machineAdmission,
       }));
-      if (readsFiles || agent) {
+      if (readsFiles || copiesBoard || agent) {
         const socket = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => socket.close());
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
@@ -419,12 +435,26 @@ describe('registry native GitHub credentials after Machine admission', () => {
         expect(sessionActionMintStatuses).toContain(200);
         expect(forgeAuthorization).toEqual([null]);
         expect(native).not.toHaveBeenCalled();
-      } else if (readsFiles) {
-        const actionId = 'skills.install';
+      } else if (readsFiles || copiesBoard) {
+        const actionId = copiesBoard ? STORE_ADOPT_ACTION_ID_V1 : 'skills.install';
+        const board = WorkBoardV1Schema.parse({ id: 'published-board', name: 'Requester Store Board', source: { picked: [] } });
+        const pin = { sourceId: catalogSource.id, itemId: board.id, version: '1.0.0' };
+        if (copiesBoard) {
+          const frozen = freezeWorkBoardForStoreV1(board);
+          if (!frozen) throw new Error('Expected the Board to be portable');
+          const published = await homeApp.inject({ method: 'POST', url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`,
+            headers: { authorization: `Bearer ${custodianCredentials.token}` }, payload: {
+              slug: pin.itemId, kind: 'board', version: pin.version, title: board.name, summary: '', markdownDescription: '',
+              galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Board publisher',
+              payload: { kind: 'board', version: pin.version, artifactKind: frozen.header.kind, header: frozen.header, body: frozen.body },
+            } });
+          expect(published.statusCode).toBe(201);
+        }
         const target = { kind: 'machine', machineId: machine.id } as const;
         const envelope = ExternalActionRequestEnvelopeSchema.parse({
           v: 1, requestId: 'requester-registry-action', target,
-          input: { dryRun: true, source: { kind: 'registry', sourceId: source.id, itemId: 'example', version: '1'.repeat(40) } },
+          input: copiesBoard ? { kind: 'board', source: pin }
+            : { dryRun: true, source: { kind: 'registry', sourceId: source.id, itemId: 'example', version: '1'.repeat(40) } },
         });
         const issued = await homeApp.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
           headers: { authorization: `Bearer ${credentials.token}` }, payload: { v: 1, machineId: machine.id, envelope } });
@@ -437,6 +467,8 @@ describe('registry native GitHub credentials after Machine admission', () => {
         const execute = (own: typeof credentials, savedSecretOperationContext?: Parameters<typeof createCliActionDeps>[0]['savedSecretOperationContext']) =>
           createCliActionExecutorFromCredentials({ credentials: own, serverId: 'registry-home', serverApiUrl: home,
             serverIdentityId, savedSecretOperationContext, machineId: machine.id,
+            externalActionMachineInstallationId: 'registry-installation',
+            externalActionMachineRequestPrivateKey: installation.secretKey,
             pluginActionExecutionOwner: 'current_process',
             ...(savedSecretOperationContext ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
               const snapshot = savedSecretOperationContext.readSnapshot();
@@ -464,6 +496,20 @@ describe('registry native GitHub credentials after Machine admission', () => {
         expect(result).toMatchObject({ kind: 'response' });
         if (result.kind === 'response' && !result.response.execution.ok) {
           expect(result.response.execution.ok, JSON.stringify(result.response.execution)).toBe(true);
+        }
+        if (copiesBoard) {
+          if (result.kind !== 'response' || !result.response.execution.ok) throw new Error('Store copy did not complete');
+          const receipt = StoreAdoptResultV1Schema.parse(result.response.execution.result);
+          expect(receipt.artifactId).not.toBe(board.id);
+          const url = `/v1/artifacts/${encodeURIComponent(receipt.artifactId)}`;
+          const reader = await homeApp.inject({ method: 'GET', url, headers: { authorization: `Bearer ${credentials.token}` } });
+          expect(reader.statusCode).toBe(200);
+          expect(ArtifactHttpReadV1Schema.parse(reader.json())).toMatchObject({ id: receipt.artifactId, ownerAccountId: requester.id });
+          const custodian = await homeApp.inject({ method: 'GET', url, headers: { authorization: `Bearer ${custodianCredentials.token}` } });
+          expect(custodian.statusCode).toBe(404);
+          expect(forgeAuthorization).toEqual([]);
+          expect(native).not.toHaveBeenCalled();
+          return;
         }
         expect(result).toMatchObject({ kind: 'response', response: { execution: {
           ok: true, result: { items: [{ name: 'example', description: 'Requester-only skill' }] },

@@ -237,7 +237,7 @@ export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discri
   z.strictObject({ kind: z.literal('plugin'), git: PluginGitCatalogSourceV1Schema, catalog: PluginGitCatalogPointerV1Schema }),
 ]));
 export type RegistryItemPayloadV1 = z.infer<typeof RegistryItemPayloadV1Schema>;
-const isWave2CommunityPayloadV1 = (payload: RegistryItemPayloadV1): payload is Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 }> =>
+export const isWave2CommunityPayloadV1 = (payload: RegistryItemPayloadV1): payload is Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 }> =>
   isWave2CommunityArtifactKindV1(payload.kind);
 export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
   summary: RegistryItemSummaryV1Schema, payload: RegistryItemPayloadV1Schema,

@@ -12,7 +12,7 @@ import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -5292,6 +5292,14 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             || proof.path !== '/v4/connect/qualified/quotas/refresh') return false;
         const request = QualifiedConnectedAccountQuotaQueryV4Schema.safeParse(proof.body);
         return request.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, request.data));
+    }
+    if (root === STORE_ADOPT_ACTION_ID_V1) {
+        // The bound executor opens the pinned listing. The Artifact route owns the scoped write.
+        // Its optional search hint is not part of the signed create purpose.
+        if (verified.effectActionId !== ARTIFACT_CREATE_ACTION_ID_V1
+            || !verified.signedChildPurpose.sibling.declaredEffect || !verified.boundMachineSigned) return false;
+        if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+        return isOrdinaryArtifactCreateHttpPurpose(proof);
     }
     if (root === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
         // The keyholding host follows the admitted Board operand and captures its Widgets.

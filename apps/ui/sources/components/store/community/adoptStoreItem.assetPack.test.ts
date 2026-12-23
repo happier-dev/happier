@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { STORE_ADOPT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { StoreAdoptResultV1Schema, type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { projectRegistryAssetPackListingV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
@@ -16,15 +20,34 @@ vi.mock('@/sync/ops/actions/actionAccountContext', () => ({
     request: mockHomeAssetRequest,
     dispose: () => {},
   }),
-  captureLazyActionAccountContext: vi.fn(async () => ({
-    createArtifactDocument: mockCreateArtifactDocument,
-    dispose: () => {},
-  })),
 }));
 
 vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: mockPublishedAssetFetch }));
 
-const { adoptStoreAssetPack } = await import('./adoptStoreItem');
+type TestRecipient = Readonly<{ scope: Readonly<{ serverId: string; accountId: string }>; isCurrent: () => boolean }>;
+
+const executor = createActionExecutor({
+  randomUUID,
+  registryActionExecute: async ({ actionId, input }) => (await mockExecute(actionId, input)).result,
+  artifactAction: async ({ input }) => {
+    const { artifactId } = await mockCreateArtifactDocument(input);
+    return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+  },
+});
+
+async function copy(kind: 'asset' | Wave2CommunityArtifactKindV1, source: RegistryItemPointerV1,
+  recipient: TestRecipient): Promise<string> {
+  const result = await executor.execute(STORE_ADOPT_ACTION_ID_V1, { kind, source }, {
+    surface: 'ui', authority: 'present_user', bypassApprovals: true,
+    serverId: recipient.scope.serverId, runtimeAccountId: recipient.scope.accountId,
+  });
+  if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+  return StoreAdoptResultV1Schema.parse(result.result).artifactId;
+}
+
+async function adoptStoreAssetPack(source: RegistryItemPointerV1, recipient: TestRecipient): Promise<string> {
+  return copy('asset', source, recipient);
+}
 const { parseInstalledAssetPackArtifact } =
   await import('../catalog/resolveAssetPackPickerData');
 
@@ -44,7 +67,7 @@ const pack: RegistryAssetPackPayloadV1 = {
 const recipient = {
   scope: { serverId: 'home-1', accountId: 'acct-1' },
   isCurrent: () => true,
-} as unknown as Parameters<typeof adoptStoreAssetPack>[1];
+} satisfies TestRecipient;
 
 beforeEach(() => {
   mockExecute.mockReset();
