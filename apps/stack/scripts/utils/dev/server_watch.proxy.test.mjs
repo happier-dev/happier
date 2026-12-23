@@ -688,6 +688,108 @@ test('proxy exclusiveDb restart enters maintenance, swaps backend, flips upstrea
   });
 });
 
+test('replacement whose port is taken before it binds starts again on the next free port', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const spawns = [];
+    const picks = [];
+    const flips = [];
+    const proxy = {
+      pid: process.pid,
+      async enterMaintenance() {
+        return { targetHost: '127.0.0.1', targetPort: 6101 };
+      },
+      async flipUpstream({ targetPort }) {
+        flips.push(targetPort);
+      },
+      drainConnections() {},
+    };
+    const executor = createDevServerReloadExecutor(
+      executorOptions(serverDir, {
+        proxyController: proxy,
+        serverProcRef: { current: { pid: 101, exitCode: null } },
+      }),
+      {
+        ensureSourceServerWorkspacePackagesBuiltImpl: async () => {},
+        preflightDevServerRestartImpl: async () => {},
+        killProcessGroupOwnedByStackImpl: async () => ({ killed: true }),
+        waitForTcpPortFreeImpl: async () => ({ status: 'free' }),
+        pickNextFreeTcpPortImpl: async (start, { reservedPorts }) => {
+          picks.push([start, [...reservedPorts].includes(5101)]);
+          return Math.max(start, 5102);
+        },
+        pmSpawnScriptImpl: async ({ env, options }) => {
+          const port = Number(env.PORT);
+          spawns.push(port);
+          if (spawns.length === 1) {
+            // Another process bound the probed-free port before this child listened.
+            options.onLine({ stream: 'stderr', line: `Error: listen EADDRINUSE: address already in use 0.0.0.0:${port}` });
+            return { pid: 202, exitCode: 1, signalCode: null };
+          }
+          return { pid: 203, exitCode: null };
+        },
+        waitForServerReadyImpl: async (url, { childProcess }) => {
+          if (childProcess.exitCode != null) throw new Error(`server exited before ready (${url})`);
+        },
+        listListenPidsImpl: async (port) => (Number(port) === 5101 ? [101] : [303]),
+        isPidAliveImpl: () => true,
+        getProcessGroupIdImpl: async (pid) => (Number(pid) === 303 ? 203 : Number(pid)),
+        recordStackRuntimeServerActivationImpl: async () => {},
+        recordStackRuntimeServerLifecycleImpl: async () => {},
+        logger: { log() {}, warn() {}, error() {} },
+      },
+    );
+
+    await executor.build({ generation: 8, changedDescriptors: ['server:app'] });
+    await executor.restart({ generation: 8, changedDescriptors: ['server:app'] });
+
+    assert.deepEqual(spawns, [5102, 5103]);
+    assert.deepEqual(picks, [[5102, true], [5103, true]]);
+    assert.deepEqual(flips, [5103]);
+  });
+});
+
+test('replacement that exits for another reason does not try another port', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const spawns = [];
+    const executor = createDevServerReloadExecutor(
+      executorOptions(serverDir, {
+        proxyController: {
+          pid: process.pid,
+          async enterMaintenance() { return { targetHost: '127.0.0.1', targetPort: 6101 }; },
+          async flipUpstream() {},
+          drainConnections() {},
+        },
+        serverProcRef: { current: { pid: 101, exitCode: null } },
+      }),
+      {
+        ensureSourceServerWorkspacePackagesBuiltImpl: async () => {},
+        preflightDevServerRestartImpl: async () => {},
+        killProcessGroupOwnedByStackImpl: async () => ({ killed: true }),
+        waitForTcpPortFreeImpl: async () => ({ status: 'free' }),
+        pickNextFreeTcpPortImpl: async (start) => Math.max(start, 5102),
+        pmSpawnScriptImpl: async ({ env, options }) => {
+          spawns.push(Number(env.PORT));
+          // A conflict on a different port is not this child's bind failure.
+          options.onLine({ stream: 'stderr', line: 'Error: listen EADDRINUSE: address already in use 0.0.0.0:51020' });
+          return { pid: 202, exitCode: 1, signalCode: null };
+        },
+        waitForServerReadyImpl: async () => { throw new Error('server exited before ready'); },
+        listListenPidsImpl: async () => [101],
+        isPidAliveImpl: () => true,
+        getProcessGroupIdImpl: async (pid) => Number(pid),
+        recordStackRuntimeServerActivationImpl: async () => {},
+        recordStackRuntimeServerLifecycleImpl: async () => {},
+        restoreProxyUpstreamImpl: async () => {},
+        logger: { log() {}, warn() {}, error() {} },
+      },
+    );
+
+    await executor.build({ generation: 9, changedDescriptors: ['server:app'] });
+    await assert.rejects(executor.restart({ generation: 9, changedDescriptors: ['server:app'] }));
+    assert.deepEqual(spawns, [5102]);
+  });
+});
+
 test('maintenance lifecycle publication failure restores the incumbent before any destructive stop', async (t) => {
   await withTempServerDir(t, async (serverDir) => {
     const options = executorOptions(serverDir);

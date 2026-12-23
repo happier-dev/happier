@@ -1441,8 +1441,12 @@ export function createDevServerReloadExecutor({
       migrationTimeoutMs: resolveServerMigrationTimeoutMs({ env: nextEnv }),
     });
     if (reloadPlan?.migrationMode === 'skip') emitTransitionEvent('migration_skipped', transition);
+    // The port is probed free before the spawn; another process can bind it first.
+    const bindConflict = new RegExp(`listen EADDRINUSE: address already in use \\S*:${port}(?!\\d)`);
+    let portTaken = false;
     const onLine = (lineEvent) => {
       recentLineBuffer.onLine(lineEvent);
+      if (lineEvent?.stream === 'stderr' && bindConflict.test(String(lineEvent.line ?? ''))) portTaken = true;
       const signal = startupDeadline.observeLine(lineEvent);
       if (reloadPlan?.migrationMode === 'skip') return;
       if (signal === 'migration_started' && !migrationStarted) {
@@ -1509,6 +1513,11 @@ export function createDevServerReloadExecutor({
         cleanupError.code = 'ESERVERPROVISIONALCLEANUPINCOMPLETE';
         cleanupError.provisionalChild = next;
         throw cleanupError;
+      }
+      if (portTaken) {
+        const takenError = new Error(`[local] server port ${port} was taken before the server bound it`, { cause: error });
+        takenError.code = 'ESERVERBACKENDPORTTAKEN';
+        throw takenError;
       }
       throw error;
     }
@@ -1866,17 +1875,30 @@ export function createDevServerReloadExecutor({
         reloadPlan,
       });
       const replacementSearch = planDevServerBackendPortSearch({ env: serverEnv, publicPort: serverPort, previousPort: oldBackendPort });
-      const nextBackendPort = hasCurrentServer
+      let nextBackendPort = hasCurrentServer
         ? await pickNextFreeTcpPortImpl(replacementSearch.startPort, { host: '127.0.0.1', reservedPorts: replacementSearch.reservedPorts })
         : oldBackendPort;
-      attemptedReplacementTarget = backendDrainTarget(nextBackendPort);
-      replacement = await spawnServerBackend({
-        port: nextBackendPort,
-        recentLineBuffer,
-        envOverrides: serverReloadMigrationEnv(reloadPlan),
-        reloadPlan,
-        purpose: 'replacement',
-      });
+      for (;;) {
+        attemptedReplacementTarget = backendDrainTarget(nextBackendPort);
+        try {
+          replacement = await spawnServerBackend({
+            port: nextBackendPort,
+            recentLineBuffer,
+            envOverrides: serverReloadMigrationEnv(reloadPlan),
+            reloadPlan,
+            purpose: 'replacement',
+          });
+          break;
+        } catch (error) {
+          // Same as the trial start: a port taken between probe and bind moves to the next free one.
+          if (!hasCurrentServer || error?.code !== 'ESERVERBACKENDPORTTAKEN') throw error;
+          logger.warn?.(`[local] watch: ${error.message}; starting the replacement on the next free port.`);
+          nextBackendPort = await pickNextFreeTcpPortImpl(nextBackendPort + 1, {
+            host: '127.0.0.1',
+            reservedPorts: replacementSearch.reservedPorts,
+          });
+        }
+      }
       emitTransitionEvent('backend_activation_requested', {
         generation: reloadPlan.generation,
         pid: replacement.child.pid,
