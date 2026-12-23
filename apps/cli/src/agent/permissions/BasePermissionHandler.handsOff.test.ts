@@ -21,6 +21,8 @@ function fixture() {
   return { session, rpcHandlerManager, setMetadata: (value: unknown) => { metadata = value; }, readState: () => agentState };
 }
 
+const workspaceWriteDenied = { decision: 'denied', reasonCode: 'workspace_write_denied', rationale: 'workspace_write_denied' };
+
 describe('BasePermissionHandler hands-off policy', () => {
   beforeEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
@@ -36,9 +38,9 @@ describe('BasePermissionHandler hands-off policy', () => {
     handler.setPermissionMode('yolo');
     setActiveAccountSettingsSnapshot({ scopeKey: 'permission-test', source: 'network', settingsVersion: 2, settings: accountSettingsParse({}),
       rawSettings: { rolesV1: { overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } } }, settingsSecretsReadKeys: [], loadedAtMs: 2 });
-    expect(handler.getImmediateDecision('write', 'Write', { path: '/workspace/a' })).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('write', 'Write', { path: '/workspace/a' })).toEqual(workspaceWriteDenied);
     clearActiveAccountSettingsSnapshot();
-    expect(handler.getImmediateDecision('unavailable', 'Write', { path: '/workspace/a' })).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('unavailable', 'Write', { path: '/workspace/a' })).toEqual(workspaceWriteDenied);
     expect(handler.getImmediateDecision('read', 'Bash', { command: 'git status' })?.decision).not.toBe('denied');
     await handler.reset();
   });
@@ -49,7 +51,7 @@ describe('BasePermissionHandler hands-off policy', () => {
     const getWorkspaceWrites = () => workspaceWrites;
     const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[HandsOff]', getWorkspaceWrites });
     handler.setPermissionMode('yolo');
-    expect(handler.getImmediateDecision('write', 'Write', { path: '/workspace/a' })).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('write', 'Write', { path: '/workspace/a' })).toEqual(workspaceWriteDenied);
     expect(handler.getImmediateDecision('spawn', 'mcp__happier__session_spawn_new', {})).toEqual({ decision: 'approved' });
     workspaceWrites = 'allow';
     expect(['approved', 'approved_for_session']).toContain(
@@ -62,13 +64,13 @@ describe('BasePermissionHandler hands-off policy', () => {
     const { session, readState } = fixture();
     const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[HandsOff]' });
     handler.setPermissionMode('yolo');
-    expect(handler.getImmediateDecision('write', 'Write', { path: '/workspace/a', content: 'changed' })).toEqual({ decision: 'denied' });
-    await expect(handler.handleToolCall('write', 'Write', { path: '/workspace/a', content: 'changed' })).resolves.toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('write', 'Write', { path: '/workspace/a', content: 'changed' })).toEqual(workspaceWriteDenied);
+    await expect(handler.handleToolCall('write', 'Write', { path: '/workspace/a', content: 'changed' })).resolves.toEqual(workspaceWriteDenied);
     expect(readState().requests?.write).toBeUndefined();
     expect(handler.getImmediateDecision('spawn', 'mcp__happier__session_spawn_new', {})).toEqual({ decision: 'approved' });
     expect(handler.getImmediateDecision('read', 'Bash', { command: 'git status' })?.decision).not.toBe('denied');
-    expect(handler.getImmediateDecision('shell-write', 'Bash', { command: 'git status > changed.txt' })).toEqual({ decision: 'denied' });
-    expect(handler.getImmediateDecision('mixed', 'Bash', { command: 'git status && git reset --hard' })).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('shell-write', 'Bash', { command: 'git status > changed.txt' })).toEqual(workspaceWriteDenied);
+    expect(handler.getImmediateDecision('mixed', 'Bash', { command: 'git status && git reset --hard' })).toEqual(workspaceWriteDenied);
     await handler.reset();
   });
 
