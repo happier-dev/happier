@@ -141,7 +141,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     method: 'GET', path: `${listing}/engagement`, inputSchema: CommunityIndexSlugParamsV1Schema,
     outputSchema: CommunityIndexEngagementV1Schema }),
   publisherActionRow(homeDomainActionRow({ id: ids.mine, title: 'List my Store listings',
-    description: 'Read your published listings and their current status, optionally for one exact slug.',
+    description: 'Read your published listings, each with its current status and version. Name one slug to read its full version history.',
     cliPath: ['store', 'listing', 'mine'],
     approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read', mcp: true,
     method: 'GET', path: `${root}/mine`, inputSchema: CommunityIndexPublisherPreviewQueryV1Schema,

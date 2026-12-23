@@ -20170,7 +20170,8 @@ person refreshes that source.
 The signed `GET /v1/community-index/mine?slug=…` request uses the existing
 publisher inventory response. A current Home selects that slug within the
 signed publisher's listings and returns an empty inventory if the publisher
-does not own it. The unfiltered inventory retains its existing behavior.
+does not own it. The unfiltered inventory lists each listing with only its current
+version; the selected listing carries its full version history.
 An earlier 0.3 Home may ignore the selector and return the full owned
 inventory. The App still selects the addressed listing from that response.
 

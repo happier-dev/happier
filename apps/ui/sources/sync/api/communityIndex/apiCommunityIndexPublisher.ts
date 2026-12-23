@@ -140,6 +140,7 @@ async function readFromPublisherIndex<T>(...request: Parameters<typeof executePu
   try { return await executePublisherAction(...request); } catch { return { ok: false, code: 'failed' }; }
 }
 
+/** Without a slug each listing carries only its current version; one listing by slug carries its history. */
 export function readMyCommunityListings(
   destination: StorePublishDestination,
   { slug, signal }: Readonly<{ slug?: string | null; signal?: AbortSignal }> = {},

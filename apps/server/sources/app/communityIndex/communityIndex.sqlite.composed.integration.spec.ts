@@ -753,6 +753,11 @@ describe('Community Index through the server API', () => {
             expect(edited.json()).toMatchObject({ summary: { title: 'Weekly review system' },
                 versions: [{ version: '2.0.0' }, { version: '1.0.0' }],
             });
+            // The overview names each listing's current version; one listing by slug carries its history.
+            const ownVersions = async (query: string) => (await app.inject({ url: `${publisherListingsPath}${query}`, headers: bearer(creatorToken) }))
+                .json().listings.map((row: { versions: { version: string }[] }) => row.versions.map(({ version }) => version));
+            expect(await ownVersions('')).toEqual([['2.0.0']]);
+            expect(await ownVersions('?slug=weekly-review')).toEqual([['2.0.0', '1.0.0']]);
             const catalogBeforeAdoption = await app.inject(catalogPath);
             expect(catalogBeforeAdoption.statusCode).toBe(200);
             const beforeAdoption = { 'if-none-match': catalogBeforeAdoption.headers.etag! };

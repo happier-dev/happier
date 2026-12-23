@@ -336,7 +336,9 @@ export async function readOwnedCommunityIndexListings(accountId: string, slug?: 
             select: {
                 id: true, slug: true, kind: true, status: true, restrictionReason: true, title: true, summary: true,
                 markdownDescription: true, tags: true, category: true, license: true, publisherByline: true, ...listingGallerySelectionFields,
-                versions: { where: publishedVersionWhere, select: { version: true, changelog: true, createdAt: true }, orderBy: versionOrder },
+                versions: { where: publishedVersionWhere, select: { version: true, changelog: true, createdAt: true }, orderBy: versionOrder,
+                    // The overview shows each listing's current version; its history loads with the one listing.
+                    ...(slug === undefined ? { take: 1 } : {}) },
                 _count: { select: { reports: true } },
             },
         });
