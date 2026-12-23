@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "耐久性のあるプッシュ",
   "plugins.channels.surface.pollBlocked": "接続の確認が必要です",
   "plugins.channels.surface.pollRetryDue": "接続を再試行します",
+  "plugins.channels.surface.waitingMessagesKept": "メッセージは最大 7 日間保存されます。",
+  "plugins.channels.surface.waitingMessagesNotRead": "このマシンがオフの間は、新しいメッセージを読み取りません。",
   "plugins.channels.surface.pollRetryDueTitle": "接続を再試行します",
   "plugins.channels.surface.pollRetryDueDescription": "Happyer はこの接続を自動的に再試行します。",
   "plugins.channels.surface.pollBlockedTitle": "接続の確認が必要です",

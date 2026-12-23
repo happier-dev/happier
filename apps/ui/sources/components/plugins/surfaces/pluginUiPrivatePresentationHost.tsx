@@ -34,6 +34,7 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
+import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
@@ -806,6 +807,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
         renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
+        useWaitingMachine: NonNullable<PluginUiPresentationHost['useWaitingMachine']>;
         useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
@@ -999,6 +1001,9 @@ export function createPluginUiPrivatePresentationHost(
         useProjectFolderAudienceGroupNames(grants) {
             const scope = React.useSyncExternalStore(subscribeProjectAudienceScope, readProjectAudienceScope, readProjectAudienceScope);
             return useResourceGrantGroupDisplayNames({ scope, grants });
+        },
+        useWaitingMachine(machineId) {
+            return useWaitingMachine(lifetime?.scope.serverId ?? null, machineId);
         },
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
         ...(options?.renderActionFailureRecovery ? { renderActionFailureRecovery: options.renderActionFailureRecovery } : {}),

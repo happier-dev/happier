@@ -9507,6 +9507,22 @@ describe('Channels offline Account-local binding policy', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('lists the saved connections while the Machine is unavailable without a second unavailable line below them', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'channels-offline-listed', mountNonce: 'channels-offline-listed' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: { ...createChannelsSurfaceContext(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(createOfflineChannelStateFixture().dataClient, offlineMachinePresentation),
+      handlers: { readResource: readOfflineMachineResource },
+    });
+    try {
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-connection-1"]')).not.toBeNull());
+      // An unavailable state speaks for the whole page ("nothing cached yet"), which this list disproves.
+      expect(document.querySelector('[data-testid="channels-provider-setup-unavailable"]')).toBeNull();
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([
     { enabled: false, narrowing: false },
     { enabled: true, narrowing: false },

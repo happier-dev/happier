@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Empenta duradora",
   "plugins.channels.surface.pollBlocked": "La connexió necessita atenció",
   "plugins.channels.surface.pollRetryDue": "Es tornarà a provar la connexió",
+  "plugins.channels.surface.waitingMessagesKept": "Els missatges es guarden fins a 7 dies.",
+  "plugins.channels.surface.waitingMessagesNotRead": "No llegeix missatges nous mentre aquesta màquina està apagada.",
   "plugins.channels.surface.pollRetryDueTitle": "Es tornarà a provar la connexió",
   "plugins.channels.surface.pollRetryDueDescription": "Happier tornarà a provar aquesta connexió automàticament.",
   "plugins.channels.surface.pollBlockedTitle": "La connexió necessita atenció",

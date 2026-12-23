@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Trwałe pchnięcie",
   "plugins.channels.surface.pollBlocked": "Połączenie wymaga uwagi",
   "plugins.channels.surface.pollRetryDue": "Połączenie zostanie ponowione",
+  "plugins.channels.surface.waitingMessagesKept": "Wiadomości są przechowywane do 7 dni.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Nie odczytuje nowych wiadomości, dopóki ta maszyna jest wyłączona.",
   "plugins.channels.surface.pollRetryDueTitle": "Połączenie zostanie ponowione",
   "plugins.channels.surface.pollRetryDueDescription": "Happier automatycznie spróbuje ponownie nawiązać połączenie.",
   "plugins.channels.surface.pollBlockedTitle": "Połączenie wymaga uwagi",

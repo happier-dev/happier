@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "持久推力",
   "plugins.channels.surface.pollBlocked": "連線需要處理",
   "plugins.channels.surface.pollRetryDue": "將重試連線",
+  "plugins.channels.surface.waitingMessagesKept": "訊息最多保留 7 天。",
+  "plugins.channels.surface.waitingMessagesNotRead": "該機器關機期間不會讀取新訊息。",
   "plugins.channels.surface.pollRetryDueTitle": "將重試連線",
   "plugins.channels.surface.pollRetryDueDescription": "Happy將自動重試此連線。",
   "plugins.channels.surface.pollBlockedTitle": "連線需要處理",

@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Impulso durável",
   "plugins.channels.surface.pollBlocked": "A conexão precisa de atenção",
   "plugins.channels.surface.pollRetryDue": "A conexão será tentada novamente",
+  "plugins.channels.surface.waitingMessagesKept": "As mensagens são guardadas por até 7 dias.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Não lê novas mensagens enquanto essa máquina estiver desligada.",
   "plugins.channels.surface.pollRetryDueTitle": "A conexão será tentada novamente",
   "plugins.channels.surface.pollRetryDueDescription": "Happier tentará novamente esta conexão automaticamente.",
   "plugins.channels.surface.pollBlockedTitle": "A conexão precisa de atenção",

@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Dauerhafter Push",
   "plugins.channels.surface.pollBlocked": "Verbindung benötigt Aufmerksamkeit",
   "plugins.channels.surface.pollRetryDue": "Verbindung wird erneut versucht",
+  "plugins.channels.surface.waitingMessagesKept": "Nachrichten werden bis zu 7 Tage aufbewahrt.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Solange dieser Computer aus ist, werden keine neuen Nachrichten gelesen.",
   "plugins.channels.surface.pollRetryDueTitle": "Verbindung wird erneut versucht",
   "plugins.channels.surface.pollRetryDueDescription": "Happier versucht diese Verbindung automatisch erneut.",
   "plugins.channels.surface.pollBlockedTitle": "Verbindung benötigt Aufmerksamkeit",

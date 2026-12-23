@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Poussée durable",
   "plugins.channels.surface.pollBlocked": "La connexion nécessite votre attention",
   "plugins.channels.surface.pollRetryDue": "La connexion sera réessayée",
+  "plugins.channels.surface.waitingMessagesKept": "Les messages sont conservés jusqu’à 7 jours.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Les nouveaux messages ne sont pas lus tant que cette machine est éteinte.",
   "plugins.channels.surface.pollRetryDueTitle": "La connexion sera réessayée",
   "plugins.channels.surface.pollRetryDueDescription": "Happier réessayera automatiquement cette connexion.",
   "plugins.channels.surface.pollBlockedTitle": "La connexion nécessite votre attention",

@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Durable push",
   "plugins.channels.surface.pollBlocked": "Connection needs attention",
   "plugins.channels.surface.pollRetryDue": "Connection will retry",
+  "plugins.channels.surface.waitingMessagesKept": "Messages are kept for up to 7 days.",
+  "plugins.channels.surface.waitingMessagesNotRead": "It doesn’t read new messages while that machine is off.",
   "plugins.channels.surface.pollRetryDueTitle": "Connection will retry",
   "plugins.channels.surface.pollRetryDueDescription": "Happier will retry this connection automatically.",
   "plugins.channels.surface.pollBlockedTitle": "Connection needs attention",

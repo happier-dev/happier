@@ -247,6 +247,16 @@ export type PluginUiPaneHeaderHost = Readonly<{
   renderPaneHeader(input: PluginUiPaneHeaderPresentation): ReactNode;
 }>;
 
+/** A Machine that is off while something waits for it, with the app's own way to start it. */
+export type PluginUiWaitingMachine = Readonly<{
+  /** "Waiting for MacBook Pro", or "Starting MacBook Pro" once a start was asked for. */
+  title: string;
+  /** Why it is still off, when that is known: a refused start, or one waiting for approval. */
+  reason?: string;
+  tone: 'neutral' | 'warning';
+  action?: Readonly<{ label: string; onPress(): void }>;
+}>;
+
 /**
  * Host-owned product renderers that a bundled plugin surface may delegate to.
  *
@@ -293,6 +303,8 @@ export type PluginUiPresentationHost = Readonly<{
   runPress?(event: unknown, invoke: () => unknown): unknown;
   /** Same-realm presentation capability; task reads and grants remain with the incumbent ShareSheet. */
   taskShareSheet?: HostTaskShareSheet;
+  /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
+  useWaitingMachine?(machineId: string | null): PluginUiWaitingMachine | null;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
   useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
   /** Existing Account preference, read through the host's Setting owner. */
@@ -790,6 +802,11 @@ export function useProjectFolderAudienceGroupNames(
 ): ReadonlyMap<string, string | null> {
   const host = useOptionalPluginUiPresentationHost();
   return host?.useProjectFolderAudienceGroupNames?.(grants) ?? EMPTY_PROJECT_FOLDER_GROUP_NAMES;
+}
+
+/** The Machine this content waits for, while it is off. `null` asks nothing; a host without the reader says nothing. */
+export function useWaitingMachine(machineId: string | null): PluginUiWaitingMachine | null {
+  return useOptionalPluginUiPresentationHost()?.useWaitingMachine?.(machineId) ?? null;
 }
 
 export function useOptionalPluginUiPopoverScrollSource(): RefObject<unknown> | null {

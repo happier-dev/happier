@@ -2,6 +2,7 @@ import { buildConversationConnectionWebhookEndpointEnsureInput } from '../connec
 import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
+import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import {
   useConversationProviderDescriptionResolver,
@@ -99,6 +100,7 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
+import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
@@ -10053,9 +10055,18 @@ function AccountLocalBindingsSurface(props: Readonly<{
             connections={channels.sortedConnections}
             t={t}
           />
-          {/* Nothing connected and no Machine to connect one: the one state below says so; an empty Connections
-              line above it would say the same cause twice (PROVIDERS-DESIGN-ACCEPT F7). */}
-          {channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? null : (
+          {/* Nothing connected and no Machine to connect one: one state says why an app can't be added here ("Connect a
+              bot" lands here). With connections listed, each row says what it waits for; an unavailable state below them
+              would speak for the whole page and claim nothing is cached. */}
+          {channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? (
+            <ErrorState
+              testID="channels-provider-setup-unavailable"
+              kind="unavailable"
+              title={t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
+              description={t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')}
+              resourceError={props.resourceError}
+            />
+          ) : (
             <ConnectionsContent
               ingressAttention={ingressAttention}
               connections={channels.sortedConnections}
@@ -10073,15 +10084,6 @@ function AccountLocalBindingsSurface(props: Readonly<{
               t={t}
             />
           )}
-          {/* Adding a bot runs on the Machine ("Connect a bot" lands here): say why it can't happen now, in the
-              provider picker's place, as the Channels page says it for linking. */}
-          <ErrorState
-            testID="channels-provider-setup-unavailable"
-            kind="unavailable"
-            title={t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
-            description={t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')}
-            resourceError={props.resourceError}
-          />
         </Stack>
       </ScrollArea>
     </Screen>
@@ -10167,6 +10169,8 @@ function ConnectionListRow(props: Readonly<{
     onExpand: () => void;
     /** Whether the opened row draws its recommended repair (`ConnectionRow`'s recovery controls decide). */
     repairable: boolean;
+    /** The machine this connection waits for while it is off. */
+    waiting: PluginUiWaitingMachine | null;
     selection?: undefined;
   }>
   | Readonly<{ selection: Readonly<{ selected: boolean; disabled: boolean; onSelect: () => void }> }>
@@ -10188,8 +10192,12 @@ function ConnectionListRow(props: Readonly<{
   // receiving, or the connection's own status. The page's chip already says where connections run (lab r4 ch-list).
   const pollBlockedCause = props.connection.attention.pollFailure?.phase === 'blocked'
     && props.connection.attention.providerReadiness === null && props.connection.deletionState === 'none';
+  // A machine that is off explains why nothing was received or answered better than what that caused.
+  const waiting = props.selection === undefined && (!statusSpeaks || pollBlockedCause) ? props.waiting : null;
   const cause = githubPermissionRefusal !== undefined
     ? { tone: 'warning' as const, label: githubPermissionRefusal }
+    : waiting !== null
+      ? { tone: waiting.tone === 'warning' ? 'warning' as const : 'secondary' as const, label: waiting.title }
     : statusSpeaks
       ? (pollBlockedCause ? { tone: status.tone, label: connectionMachinePlacementLabel(props.connection, props.t) } : status)
       : undefined;
@@ -10237,7 +10245,19 @@ function ConnectionListRow(props: Readonly<{
               </Text>
             ),
           }),
-          ...(cause === undefined || !props.repairable || props.expanded ? {} : {
+          ...(waiting !== null && githubPermissionRefusal === undefined ? (waiting.action === undefined || props.expanded ? {} : {
+            accessory: (
+              <Button
+                testID={`${testIDBase}-waiting-action-${props.connection.connectionId}`}
+                variant="secondary"
+                size="small"
+                title={waiting.action.label}
+                accessibilityLabel={`${waiting.action.label}: ${waiting.title}`}
+                onPress={waiting.action.onPress}
+              />
+            ),
+            accessoryOutsidePressable: true,
+          }) : cause === undefined || !props.repairable || props.expanded ? {} : {
             accessory: (
               <Button
                 testID={`${testIDBase}-fix-${props.connection.connectionId}`}
@@ -10280,6 +10300,7 @@ function ConnectionListRow(props: Readonly<{
         `${connectionMachinePlacementLabel(props.connection, props.t)}.`,
         `${transportLabel(props.connection.selectedTransport, props.t)}.`,
         `${status.label}.`,
+        ...(waiting === null ? [] : [`${waiting.title}.`]),
         ...continuityDescriptions,
         ...(githubPermissionRefusal === undefined ? [] : [githubPermissionRefusal]),
       ].join(' ')}
@@ -10297,6 +10318,7 @@ function ConnectionRow(props: Readonly<{
   showDivider?: boolean;
   /** The page's binding reads, which name the conversation each undecided delivery belongs to. */
   bindings: readonly ChannelsBinding[];
+  untakenMessages: UntakenWebhookMessages;
   signal: AbortSignal;
   resource: ResourcePresentation;
   targetPluginId?: string;
@@ -10322,6 +10344,7 @@ function ConnectionRow(props: Readonly<{
   const mutationOutcomeUnknown = policyExecution.status === 'outcomeUnknown';
   const provider = useConversationProviderDisplayName(props.connection.providerPluginId)
     ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
+  const waiting = useConnectionWaiting(props.connection, props.untakenMessages);
 
   const policyConflict = policyExecution.status === 'error' && policyExecution.code === 'channels_connection_update_conflict';
   const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection) || policyConflict;
@@ -10483,6 +10506,7 @@ function ConnectionRow(props: Readonly<{
         expanded={props.expanded}
         repairable={recoveryControls.recommended !== null && recommendedControl !== undefined
           && connectionRecoveryControlDraws(recommendedControl, props.connection)}
+        waiting={waiting}
         {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
         onExpand={props.onExpand}
         t={props.t}
@@ -10500,10 +10524,12 @@ function ConnectionRow(props: Readonly<{
           existing control that owns that Action; the other repairs stay quiet below.
         */}
         {/* What needs the reader comes first, then its one recommended repair. */}
+        {waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />}
         <ConnectionContinuityDisclosures connection={props.connection} t={props.t} />
         {recoveryControls.recommended}
         <ConnectionPolicyEditor
           connection={props.connection}
+          waitingSaid={waiting !== null}
           provider={provider}
           draft={currentDraft}
           execution={policyConflict ? { status: 'idle' } : policyExecution}
@@ -10633,6 +10659,7 @@ function AccountLocalConnectionRow(props: Readonly<{
   showGithubPermissionRefusal?: boolean | undefined;
   twinIdentity?: string;
   bindings: readonly ChannelsBinding[];
+  untakenMessages: UntakenWebhookMessages;
   expanded: boolean;
   onExpand: () => void;
   signal: AbortSignal;
@@ -10661,6 +10688,7 @@ function AccountLocalConnectionRow(props: Readonly<{
       onExpand={props.onExpand}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       bindings={props.bindings}
+      untakenMessages={props.untakenMessages}
       signal={props.signal}
       resource={props.resource}
       policyOperation={policyOperation}
@@ -10677,6 +10705,8 @@ function ConnectionPolicyEditor(props: Readonly<{
   provider: string;
   draft: ConnectionPolicyDraft;
   execution: PluginActionExecution;
+  /** The waiting banner above already says this machine is off, so this does not say it again. */
+  waitingSaid: boolean;
   providerDependentOperationsAvailable: boolean;
   resource: ResourcePresentation;
   /** The saved policy advanced past the revision this draft was read from. */
@@ -10748,7 +10778,7 @@ function ConnectionPolicyEditor(props: Readonly<{
         />
       ) : null}
 
-      {!props.providerDependentOperationsAvailable ? (
+      {!props.providerDependentOperationsAvailable && !props.waitingSaid ? (
         <Banner
           testID="channels-connection-provider-actions-unavailable"
           tone="secondary"
@@ -14235,6 +14265,7 @@ function ConnectionsContent(props: Readonly<{
     setPendingDeletedConnectionId(connectionId);
     setAnnounceDeletedConnection(false);
   }, []);
+  const untakenMessages = useUntakenWebhookMessages(props.signal);
   const twinIdentities = React.useMemo(() => connectionTwinIdentities(props.connections), [props.connections]);
   const unverifiedGithubConnections = React.useMemo(() => new Set(props.ingressAttention.rows?.flatMap((row) =>
     row.kind === 'terminal' && row.reason === 'repositoryWriteAccessUnknown' ? [row.connectionId] : [],
@@ -14253,6 +14284,7 @@ function ConnectionsContent(props: Readonly<{
         showGithubPermissionRefusal={showGithubPermissionRefusal}
         {...(twinIdentity === undefined ? {} : { twinIdentity })}
         bindings={bindings}
+        untakenMessages={untakenMessages}
         expanded={connection.connectionId === props.expandedConnectionId}
         signal={props.signal}
         resource={props.resource}
@@ -14271,6 +14303,7 @@ function ConnectionsContent(props: Readonly<{
         showGithubPermissionRefusal={showGithubPermissionRefusal}
         {...(twinIdentity === undefined ? {} : { twinIdentity })}
         bindings={bindings}
+        untakenMessages={untakenMessages}
         expanded={connection.connectionId === props.expandedConnectionId}
         signal={props.signal}
         resource={props.resource}

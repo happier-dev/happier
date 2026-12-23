@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Spinta durevole",
   "plugins.channels.surface.pollBlocked": "La connessione richiede attenzione",
   "plugins.channels.surface.pollRetryDue": "La connessione verrà ritentata",
+  "plugins.channels.surface.waitingMessagesKept": "I messaggi vengono conservati fino a 7 giorni.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Non legge nuovi messaggi finché quella macchina è spenta.",
   "plugins.channels.surface.pollRetryDueTitle": "La connessione verrà ritentata",
   "plugins.channels.surface.pollRetryDueDescription": "Happier ritenterà automaticamente questa connessione.",
   "plugins.channels.surface.pollBlockedTitle": "La connessione richiede attenzione",

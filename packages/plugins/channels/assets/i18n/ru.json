@@ -454,6 +454,8 @@
   "plugins.channels.surface.transportDurablePush": "Прочный толчок",
   "plugins.channels.surface.pollBlocked": "Подключение требует внимания",
   "plugins.channels.surface.pollRetryDue": "Подключение будет повторено",
+  "plugins.channels.surface.waitingMessagesKept": "Сообщения хранятся до 7 дней.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Новые сообщения не читаются, пока эта машина выключена.",
   "plugins.channels.surface.pollRetryDueTitle": "Подключение будет повторено",
   "plugins.channels.surface.pollRetryDueDescription": "Happier автоматически повторит попытку подключения.",
   "plugins.channels.surface.pollBlockedTitle": "Подключение требует внимания",
