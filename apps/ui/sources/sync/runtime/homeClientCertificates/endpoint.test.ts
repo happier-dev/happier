@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createHomeCertificateEndpointSupervisor } from './endpoint';
+import { readHomeClientCertificateFailure } from './types';
 
 function createNativeListenerBoundary() {
     const active = new Map<string, { origin: string; bindingId: string }>();
@@ -62,6 +63,36 @@ describe('protected Home endpoint supervision', () => {
         expect(native.active.has('listener-2')).toBe(true);
         await recovered.release();
         expect(native.active.size).toBe(0);
+    });
+
+    it.each([true, false])('defers a request while the resumed endpoint is rechecked (still listening: %s)', async (listening) => {
+        const native = createNativeListenerBoundary();
+        let settle!: (value: boolean) => void;
+        let resumed = false;
+        const endpoints = createHomeCertificateEndpointSupervisor({
+            ...native,
+            isEndpointListening: async (origin, bindingId) => resumed
+                ? await new Promise<boolean>(resolve => { settle = resolve; })
+                : await native.isEndpointListening(origin, bindingId),
+        });
+        const endpoint = await endpoints.acquire({ origin: 'https://home.example.test', bindingId: 'original' });
+        const request = () => {
+            try { return endpoint.requestUrl('https://home.example.test/v1/features'); } catch (error) { return error; }
+        };
+        endpoints.markSuspended();
+        resumed = true;
+        const recheck = endpoints.markForeground();
+        await vi.waitFor(() => expect(settle).toBeDefined());
+
+        const early = request();
+        expect(early).toMatchObject({ name: 'AbortError' });
+        expect(readHomeClientCertificateFailure(early)).toBeUndefined();
+
+        settle(listening);
+        await recheck;
+        if (listening) expect(request()).toBe('http://127.0.0.1:49151/v1/features');
+        else expect(readHomeClientCertificateFailure(request())).toEqual({ code: 'client_certificate_unavailable' });
+        await endpoint.release();
     });
 
     it('retains a healthy local endpoint and retires its upstream pool before rechecking on resume', async () => {

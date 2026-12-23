@@ -82,6 +82,10 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
             const lease = await supervisor.ensureTunnel({ ...scope, remoteHostId: scope.origin, purpose: 'home-client-certificate' });
             const requestUrl = (upstream: string) => {
                 if (!supervisor.canUseTunnel(lease.key, lease.leaseId)) {
+                    // Resuming rechecks the endpoint. Until that settles a request defers, as it does while suspended.
+                    const rechecking = supervisor.listTunnels().leases
+                        .some(candidate => candidate.leaseId === lease.leaseId && candidate.status === 'degraded');
+                    if (rechecking) throwIfAborted(createAbortedSignal());
                     throw new HomeClientCertificateTransportError('client_certificate_unavailable');
                 }
                 return scopedDialUrl(upstream, scope.origin, lease.dial);
