@@ -2677,6 +2677,68 @@ describe('createActionExecutor (inventory/discovery)', () => {
     }
   });
 
+  it('returns complete actionSpec without redundant schemaSections when workflowActionContractRead is true on agent surface', async () => {
+    const bigDefs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [
+      `Section${i}`,
+      {
+        type: 'object',
+        description: `Detailed schema section ${i} ${'x'.repeat(400)}`,
+        properties: { value: { type: 'string', description: `Value ${i} ${'y'.repeat(200)}` } },
+        additionalProperties: false,
+      },
+    ]));
+    const largeInputSchema = {
+      type: 'object',
+      properties: { items: { type: 'array', items: { $ref: '#/definitions/Section0' } } },
+      definitions: bigDefs,
+      additionalProperties: false,
+    };
+    const contributedSummary = {
+      id: 'acme.design/actions/panel/large',
+      title: 'Large panel',
+      description: 'Large panel action.',
+      safety: 'safe' as const,
+      approval: { result: 'none' as const },
+      placements: [],
+      slash: null,
+      bindings: null,
+      examples: null,
+      surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: true, plugin: false },
+      inputHints: null,
+    };
+    const readContributedActionSchemas = vi.fn(async (id: string) => id === contributedSummary.id
+      ? {
+        inputSchema: largeInputSchema,
+        outputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      }
+      : null);
+    const executor = createActionExecutor({
+      ...createDeps(),
+      listContributedActionDefinitions: vi.fn(() => [contributedSummary]),
+      readContributedActionSchemas,
+    });
+
+    // Ordinary agent surface still splits large schemas into schemaSections.
+    const agentPaged = await executor.execute('action.spec.get', { id: contributedSummary.id }, { surface: 'agent' });
+    expect(agentPaged.ok).toBe(true);
+    if (!agentPaged.ok) throw new Error('expected ok');
+    expect((agentPaged.result as { schemaSections?: unknown[] }).schemaSections?.length).toBeGreaterThan(0);
+
+    // Workflow contract reader gets the complete unsectioned actionSpec in one call (no schemaSections).
+    readContributedActionSchemas.mockClear();
+    const contractRead = await executor.execute(
+      'action.spec.get',
+      { id: contributedSummary.id },
+      { surface: 'agent', workflowActionContractRead: true },
+    );
+    expect(contractRead.ok).toBe(true);
+    if (!contractRead.ok) throw new Error('expected ok');
+    const contractResult = contractRead.result as { actionSpec: { inputSchema: { definitions?: Record<string, unknown> } }; schemaSections?: unknown[] };
+    expect(contractResult.schemaSections).toBeUndefined();
+    expect(Object.keys(contractResult.actionSpec.inputSchema.definitions ?? {})).toHaveLength(40);
+    expect(readContributedActionSchemas).toHaveBeenCalledTimes(1);
+  });
+
   it('applies built-in settings consistently to search, detail and execution', async () => {
     const executor = createActionExecutor(createDeps());
     const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'machines.list': { enabled: false } } });
