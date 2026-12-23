@@ -290,6 +290,8 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
             ? <Icon name={lineIconName} size={HAPPIER_STATE_LINE_METRICS.glyphPx} color={lineTint} />
             : reservesLeadingColumn ? EMPTY_LINE_GLYPH : undefined);
         const cause = props.lineLayout === 'cause';
+        // A title that is already a whole sentence ends itself; the reason follows as the next one.
+        const reasonSeparator = /[。！？]$/.test(props.title) ? '' : /[.!?]$/.test(props.title) ? ' ' : ' · ';
         const line = (
             <HappierSurfaceState
                 {...shared}
@@ -300,7 +302,7 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
                 lineAppearance={cause ? 'cause' : undefined}
                 lineText={props.lineLayout === 'notice' || cause
                     ? props.titleContent ?? props.title
-                    : <>{props.titleContent ?? props.title}{props.reason ? (props.reasonContent != null ? <>{' · '}{props.reasonContent}</> : ` · ${props.reason}`) : null}</>}
+                    : <>{props.titleContent ?? props.title}{props.reason ? (props.reasonContent != null ? <>{reasonSeparator}{props.reasonContent}</> : `${reasonSeparator}${props.reason}`) : null}</>}
                 lineSubtitle={props.lineLayout === 'notice' || cause ? props.reasonContent ?? props.reason : undefined}
                 lineActionGlyph={props.lineLayout === 'notice' ? props.actionGlyph : undefined}
                 lineActionPlacement={props.lineLayout === 'after' ? 'after' : undefined}

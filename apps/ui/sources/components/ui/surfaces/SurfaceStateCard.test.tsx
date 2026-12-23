@@ -145,6 +145,16 @@ describe('SurfaceStateCard', () => {
         const bare = await renderScreen(lines(false));
         expect(bare.tree.root.findAllByType(HappierStateLine).map(line => line.props.icon != null)).toEqual([true, false]);
     });
+    it.each([
+        ['3 machines can’t be reached.', false],
+        ['已离线。', false],
+        ['Mac Studio is offline', true],
+    ])('separates the reason only from a title that does not end its own sentence: %s', async (title, separated) => {
+        const screen = await renderScreen(<SurfaceStateCard size="line" kind="unavailable" title={title} reason="Showing the last content." />);
+        expect(screen.getTextContent()).toContain('Showing the last content.');
+        expect(screen.getTextContent().includes('·')).toBe(separated);
+    });
+
     it('tints a failed line rose and a warning line amber', async () => {
         const glyphColor = async (kind: 'error' | 'warning') => {
             const screen = await renderScreen(<SurfaceStateCard size="line" kind={kind} title="Couldn't update this comment" />);
