@@ -8,6 +8,7 @@ import {
 
 import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
+import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
@@ -40,12 +41,18 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     if (!issued.ok) throw createAuthenticationFailure(issued.status, await issued.json().catch(() => null));
     const challenge = KeyChallengeV2IssueResponseSchema.parse(await issued.json());
     input.signal?.throwIfAborted();
+    const { audience } = input.home;
+    const acceptAlternateOrigin = challenge.audience.serverIdentityId === audience.serverIdentityId
+        && challenge.audience.origin !== audience.origin
+        && await confirmAlternateIssuedHomeAddress({ issued: challenge.audience, expected: audience });
+    input.signal?.throwIfAborted();
 
     const secret = await getRandomBytesAsync(32);
     try {
         const assertion = await authChallengeProofV3(secret, {
-            challenge, expectedAudience: input.home.audience, proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account',
+            challenge, expectedAudience: audience, proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account',
             continuation: { operation, credentialKind: 'account' },
+            ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });
         const contentBinding = await buildContentKeyBinding(secret);
         input.signal?.throwIfAborted();
