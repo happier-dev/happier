@@ -33,7 +33,9 @@ async function createFixture(): Promise<string> {
 
 describe('per-Plugin TypeScript inspection worker', () => {
   it('starts workers only for scopes that inspect authored modules and retires unused scopes', async () => {
-    const root = await createFixture();
+    // A folder name that only survives as a file URL, as every path on Windows does.
+    const root = join(await createFixture(), 'work#space');
+    await mkdir(join(root, 'plug#in'), { recursive: true });
     const runtime = join(root, 'packages/cli-common');
     const starts = join(root, 'starts');
     const authored = join(root, 'plug#in', 'identity.mjs');

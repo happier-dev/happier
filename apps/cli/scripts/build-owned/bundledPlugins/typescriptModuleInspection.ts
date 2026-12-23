@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const OUTPUT_MARKER = '__HAPPIER_GENERATOR_MODULE_JSON__';
 // Retain recent stderr only for failure diagnostics; this does not bound responses.
@@ -88,7 +88,7 @@ export function createTypescriptModuleInspectionSession({
 }: Readonly<{ onSpawn?: (pid: number | undefined) => void; workspaceRoot?: string }> = {}): TypescriptModuleInspectionSession {
   const workerPath = fileURLToPath(new URL('./typescriptModuleInspectionWorker.mjs', import.meta.url));
   const sourceRuntimePath = resolve(workspaceRoot, 'packages/cli-common/registerSourceRuntime.mjs');
-  const child = spawn(process.execPath, ['--conditions=happier-source', '--import', sourceRuntimePath,
+  const child = spawn(process.execPath, ['--conditions=happier-source', '--import', pathToFileURL(sourceRuntimePath).href,
     '--max-old-space-size=2048', workerPath], {
     // Global tsx hooks also consult cwd. Inspect against this source tree, not
     // a caller's declaration-emission tsconfig (which may resolve stale SDKs).
