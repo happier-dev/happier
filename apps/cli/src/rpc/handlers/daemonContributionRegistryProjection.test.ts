@@ -6999,4 +6999,139 @@ describe('daemon contribution registry projection rpc handler', () => {
 
         expect(runtimeRegistryResolutions).toBe(2);
     });
+
+    it('reuses cached full and workflowMaterialization projections when a non-composerReferences plugin activates cleanly, while rebuilding on failure, recovery, and composerReferences activation', async () => {
+        const projectionModule = await import('./daemonContributionRegistryProjection');
+        projectionModule.invalidateDaemonContributionRegistryProjectionCache();
+
+        const workflowPluginId = 'acme.workflow-lazy';
+        const composerPluginId = 'acme.composer-lazy';
+        const workflowAction = {
+            ...createStructuredActionFixture({ id: 'run-panel', placementBindings: ['composer.primary'] }),
+            pluginId: workflowPluginId,
+        };
+        const workflowManifest = normalizePluginManifestV2(createPluginManifestV2Fixture({ id: workflowPluginId, version: '1.0.0' }));
+        const composerManifest = normalizePluginManifestV2(createPluginManifestV2Fixture({ id: composerPluginId, version: '1.0.0' }));
+        const registry = createResolvedContributionRegistry({
+            agents: [],
+            actions: [workflowAction],
+            resources: [],
+            occurrenceIdsByPluginId: { [workflowPluginId]: 'occ-wf-1', [composerPluginId]: 'occ-comp-1' },
+            activationTargets: [
+                { pluginId: workflowPluginId, manifest: workflowManifest, sourceSpec: { kind: 'localPath', path: '/tmp/acme-wf' } as never },
+                { pluginId: composerPluginId, manifest: composerManifest, sourceSpec: { kind: 'localPath', path: '/tmp/acme-comp' } as never },
+            ],
+            introspectionContributions: [
+                {
+                    pluginId: workflowPluginId,
+                    pluginVersion: '1.0.0',
+                    source: 'localPath',
+                    family: 'actions',
+                    identity: { kind: 'localId', localId: 'run-panel' },
+                    registration: 'required',
+                    consumer: 'action-dispatch',
+                    platforms: ['cli'],
+                },
+                {
+                    pluginId: composerPluginId,
+                    pluginVersion: '1.0.0',
+                    source: 'localPath',
+                    family: 'composerReferences',
+                    identity: { kind: 'localId', localId: 'issues' },
+                    registration: 'required',
+                    consumer: 'composer-reference-host',
+                    platforms: ['cli'],
+                },
+            ],
+        });
+
+        const targetActivationFacts: NonNullable<ResolvedExecutablePluginRuntimeRegistry['targetActivationFacts']> = [];
+        const runtimeRegistry = createRuntimeRegistry(registry, { generation: 21, targetActivationFacts });
+        const resolveInstalledPackages = vi.fn(async () => []);
+        const { handlers, registrar } = createRegistrar();
+        projectionModule.registerDaemonContributionRegistryProjectionHandler(registrar as never, {
+            resolveRuntimeRegistry: async () => runtimeRegistry,
+            resolveGeneration: async () => 21,
+            resolveInstalledPackages,
+        });
+        const describe = handlers.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!;
+
+        // 1. Cold full + workflowMaterialization reads.
+        const fullInitial = await describe({ machineId: 'machine-lazy-act' }) as {
+            projection: {
+                actionsById: Record<string, { available: boolean }>;
+                diagnostics: unknown[];
+                contributionIntrospection?: {
+                    contributions: Array<{
+                        contribution: { qualifiedId: string };
+                        registration: { state: string };
+                        activation: { state: string };
+                    }>;
+                };
+            };
+        };
+        const wfInitial = await describe({ machineId: 'machine-lazy-act', selection: 'workflowMaterialization' });
+        expect(resolveInstalledPackages).toHaveBeenCalledTimes(1);
+        expect(fullInitial.projection.actionsById[`${workflowPluginId}/run-panel`]?.available).toBe(true);
+
+        // 2. Clean lazy activation of workflow plugin (no composerReferences): must hit cache for both full and workflowMaterialization.
+        (targetActivationFacts as unknown[]).push({
+            pluginId: workflowPluginId, pluginVersion: '1.0.0', source: 'localPath',
+            occurrenceId: 'occ-wf-1', host: 'daemon', platform: 'linux', occurredAtMs: 100,
+            status: 'active', required: [{ family: 'actions', localId: 'run-panel' }],
+            bound: [{ family: 'actions', localId: 'run-panel' }], diagnostics: [],
+        });
+        const fullAfterCleanWorkflowActivation = await describe({ machineId: 'machine-lazy-act' });
+        const wfAfterCleanWorkflowActivation = await describe({ machineId: 'machine-lazy-act', selection: 'workflowMaterialization' });
+        expect(resolveInstalledPackages).toHaveBeenCalledTimes(1);
+        expect(fullAfterCleanWorkflowActivation).toBe(fullInitial);
+        expect(wfAfterCleanWorkflowActivation).toBe(wfInitial);
+
+        // 3. Failure transition (unavailable): must invalidate cache and mark action unavailable + emit diagnostic.
+        (targetActivationFacts as unknown[])[0] = {
+            pluginId: workflowPluginId, pluginVersion: '1.0.0', source: 'localPath',
+            occurrenceId: 'occ-wf-1', host: 'daemon', platform: 'linux', occurredAtMs: 200,
+            status: 'unavailable', required: [{ family: 'actions', localId: 'run-panel' }],
+            bound: [], diagnostics: [{ code: 'plugin_load_failed', message: 'boom' }],
+        };
+        const fullAfterFailure = await describe({ machineId: 'machine-lazy-act' }) as typeof fullInitial;
+        const wfAfterFailure = await describe({ machineId: 'machine-lazy-act', selection: 'workflowMaterialization' }) as typeof fullInitial;
+        expect(resolveInstalledPackages).toHaveBeenCalledTimes(2);
+        expect(fullAfterFailure.projection.actionsById[`${workflowPluginId}/run-panel`]?.available).toBe(false);
+        expect(wfAfterFailure.projection.actionsById[`${workflowPluginId}/run-panel`]?.available).toBe(false);
+        expect(fullAfterFailure.projection.diagnostics.length).toBeGreaterThan(0);
+
+        // 4. Recovery transition back to clean active: must invalidate cache and restore available: true.
+        (targetActivationFacts as unknown[])[0] = {
+            pluginId: workflowPluginId, pluginVersion: '1.0.0', source: 'localPath',
+            occurrenceId: 'occ-wf-1', host: 'daemon', platform: 'linux', occurredAtMs: 300,
+            status: 'active', required: [{ family: 'actions', localId: 'run-panel' }],
+            bound: [{ family: 'actions', localId: 'run-panel' }], diagnostics: [],
+        };
+        const fullAfterRecovery = await describe({ machineId: 'machine-lazy-act' }) as typeof fullInitial;
+        const wfAfterRecovery = await describe({ machineId: 'machine-lazy-act', selection: 'workflowMaterialization' }) as typeof fullInitial;
+        expect(resolveInstalledPackages).toHaveBeenCalledTimes(3);
+        expect(fullAfterRecovery.projection.actionsById[`${workflowPluginId}/run-panel`]?.available).toBe(true);
+        expect(wfAfterRecovery.projection.actionsById[`${workflowPluginId}/run-panel`]?.available).toBe(true);
+        expect(fullAfterRecovery.projection.diagnostics).toEqual([]);
+
+        // 5. Clean activation of a composerReferences plugin: must invalidate full projection (updates contributionIntrospection), while workflowMaterialization still hits cache.
+        (targetActivationFacts as unknown[]).push({
+            pluginId: composerPluginId, pluginVersion: '1.0.0', source: 'localPath',
+            occurrenceId: 'occ-comp-1', host: 'daemon', platform: 'linux', occurredAtMs: 400,
+            status: 'active', required: [{ family: 'composerReferences', localId: 'issues' }],
+            bound: [{ family: 'composerReferences', localId: 'issues' }], diagnostics: [],
+        });
+        const fullAfterComposerActivation = await describe({ machineId: 'machine-lazy-act' }) as typeof fullInitial;
+        const wfAfterComposerActivation = await describe({ machineId: 'machine-lazy-act', selection: 'workflowMaterialization' });
+        expect(resolveInstalledPackages).toHaveBeenCalledTimes(4);
+        expect(fullAfterComposerActivation.projection.contributionIntrospection?.contributions).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+                contribution: expect.objectContaining({ qualifiedId: `${composerPluginId}/composerReferences/issues` }),
+                registration: expect.objectContaining({ state: 'bound' }),
+                activation: expect.objectContaining({ state: 'active' }),
+            }),
+        ]));
+        expect(wfAfterComposerActivation).toBe(wfAfterRecovery);
+    });
 });

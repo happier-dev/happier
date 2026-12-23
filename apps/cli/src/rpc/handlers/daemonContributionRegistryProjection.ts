@@ -98,6 +98,8 @@ import {
 } from '@/plugins/projection/registry/composer';
 import {
     adaptTargetActivationFacts,
+    CLIENT_READ_INTROSPECTION_FAMILIES,
+    mapActivationHostToRegistrationHost,
     type PluginTargetActivationIntrospectionSnapshot,
 } from '@/plugins/projection/introspection/targetActivationFacts';
 import { mapPluginSourceToDiagnosticSource } from '@/plugins/projection/introspection/source';
@@ -511,26 +513,65 @@ export async function projectResourceRequesterContext(
     });
 }
 
-function projectTargetActivationFactsForCacheKey(
-    facts: ProjectionLease['targetActivationFacts'],
-): unknown {
+function projectTargetActivationFactsForCacheKey(params: Readonly<{
+    facts: ProjectionLease['targetActivationFacts'];
+    registry: ResolvedContributionRegistry;
+    selection: ProjectionClientContext['selection'];
+}>): unknown {
+    const { facts, registry, selection } = params;
     if (!facts) return null;
-    // Project only the fields adaptTargetActivationFacts actually consumes; omit
-    // occurredAtMs when a healthy target has no diagnostics so clock ticks never
-    // trigger spurious full-projection rebuilds.
-    return facts.map((fact) => ({
-        pluginId: fact.pluginId,
-        pluginVersion: fact.pluginVersion,
-        source: fact.source,
-        occurrenceId: fact.occurrenceId,
-        host: fact.host,
-        platform: fact.platform,
-        status: fact.status,
-        diagnostics: fact.diagnostics,
-        ...(fact.diagnostics.length > 0 || fact.status === 'unavailable'
-            ? { occurredAtMs: fact.occurredAtMs }
-            : {}),
-    }));
+    // Only activation facts that can affect this projection selection belong in
+    // the cache key: unavailable targets, diagnostics, or stale catalog metadata
+    // affect Action availability and diagnostics across execution selections,
+    // whereas clean healthy activations only affect contributionIntrospection on
+    // the full projection when the plugin declares a required client-read
+    // candidate (CLIENT_READ_INTROSPECTION_FAMILIES). Omitting no-op healthy
+    // activations prevents lazy plugin starts from triggering full rebuilds.
+    const targetsByPluginId = new Map(registry.activationTargets.map((target) => [target.pluginId, target]));
+    let clientReadCandidateHostsByPluginId: Map<string, Set<'daemon' | 'client'>> | undefined;
+    if (selection === undefined) {
+        clientReadCandidateHostsByPluginId = new Map();
+        for (const candidate of registry.introspectionContributions ?? []) {
+            if (candidate.registration !== 'required') continue;
+            if (!CLIENT_READ_INTROSPECTION_FAMILIES.has(candidate.family)) continue;
+            const hosts = clientReadCandidateHostsByPluginId.get(candidate.pluginId) ?? new Set();
+            hosts.add(candidate.runtimeRegistrationHost ?? 'daemon');
+            clientReadCandidateHostsByPluginId.set(candidate.pluginId, hosts);
+        }
+    }
+    const relevant: Array<Record<string, unknown>> = [];
+    for (const fact of facts) {
+        const currentTarget = targetsByPluginId.get(fact.pluginId);
+        if (!currentTarget) continue;
+        const currentMetadata = (
+            fact.pluginVersion === currentTarget.manifest.version
+            && fact.source === mapPluginSourceToDiagnosticSource(currentTarget.sourceSpec)
+        );
+        const hasFailureOrDiagnostic = (
+            !currentMetadata
+            || fact.status === 'unavailable'
+            || fact.diagnostics.length > 0
+        );
+        const affectsClientIntrospection = (
+            selection === undefined
+            && clientReadCandidateHostsByPluginId?.get(fact.pluginId)?.has(
+                mapActivationHostToRegistrationHost(fact.host),
+            ) === true
+        );
+        if (!hasFailureOrDiagnostic && !affectsClientIntrospection) continue;
+        relevant.push({
+            pluginId: fact.pluginId,
+            pluginVersion: fact.pluginVersion,
+            source: fact.source,
+            occurrenceId: fact.occurrenceId,
+            host: fact.host,
+            platform: fact.platform,
+            status: fact.status,
+            diagnostics: fact.diagnostics,
+            ...(hasFailureOrDiagnostic ? { occurredAtMs: fact.occurredAtMs } : {}),
+        });
+    }
+    return relevant;
 }
 
 function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly<{
@@ -539,6 +580,7 @@ function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly
     brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
     brandAssetsSerialized?: string;
     pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>>;
+    registry: ResolvedContributionRegistry;
     pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
     targetActivationFacts?: ProjectionLease['targetActivationFacts'];
     pluginDiagnosticsByPluginId?: ProjectionLease['pluginDiagnosticsByPluginId'];
@@ -555,7 +597,11 @@ function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly
         pluginFinalPolicyCurrentRuntimes: execution && input.pluginFinalPolicyCurrentRuntimesById
             ? [...input.pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right))
             : [],
-        targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey(input.targetActivationFacts) : null,
+        targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey({
+            facts: input.targetActivationFacts,
+            registry: input.registry,
+            selection: input.selection,
+        }) : null,
         pluginDiagnosticsByPluginId: execution ? input.pluginDiagnosticsByPluginId ?? null : null,
     };
     return Object.fromEntries(Object.entries(parts).map(([name, value]) => [
@@ -1583,6 +1629,7 @@ async function withProjectionBuild<T>(
                 pluginFinalPolicyCurrentRuntimesById: lease.runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById,
             };
             const parts = createProjectionCacheKeyParts({ generation, registryCacheToken: lease.cacheToken,
+                registry: lease.registry,
                 eventObservationBindings: currentInputs.eventObservationBindings,
                 externalSessionNativeImport: currentInputs.externalSessionNativeImport,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,

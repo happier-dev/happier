@@ -84,7 +84,10 @@ import {
     projectPluginContributionIntrospection,
 } from '@/plugins/projection/introspection/project';
 import { mapPluginSourceToDiagnosticSource } from '@/plugins/projection/introspection/source';
-import type { PluginTargetActivationIntrospectionSnapshot } from '@/plugins/projection/introspection/targetActivationFacts';
+import {
+    CLIENT_READ_INTROSPECTION_FAMILIES,
+    type PluginTargetActivationIntrospectionSnapshot,
+} from '@/plugins/projection/introspection/targetActivationFacts';
 import {
     PluginLocalSettingsDeclarationError,
     admitLocalSettingsDeclarations,
@@ -1035,16 +1038,6 @@ export function buildPluginWorkflowMaterializationProjectionV2(params: Pick<
         ),
     };
 }
-
-/**
- * The lifecycle families a client reads from the describe: composer reference
- * discovery needs per-contribution binding and activation evidence that no
- * catalog in the projection carries. Every other row is diagnostic evidence
- * with no client reader (the Agent and Action catalogs already record what is
- * projected), and it was 40% of each describe. The complete table is the CLI
- * inspector's, read from its own catalog snapshot.
- */
-const CLIENT_READ_INTROSPECTION_FAMILIES: ReadonlySet<string> = new Set(['composerReferences']);
 
 function narrowIntrospectionToClientReadFamilies(
     introspection: PluginContributionIntrospectionProjectionV1,
