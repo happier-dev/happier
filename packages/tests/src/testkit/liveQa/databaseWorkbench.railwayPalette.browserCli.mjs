@@ -229,58 +229,57 @@ async function provisionLink(resources, { fixture, token, readerUris }, exercise
         failed = true;
         throw error;
     } finally {
-        async function retirePlacement() {
-            if (owned.environmentId) {
-                const address = { serverId: homeId, environmentId: owned.environmentId };
-                const read = async () => unwrap(await resources.action('deployments.environments.get', address));
-                let current = await read();
-                assert.equal(current.environment.owner.accountId, accountId);
-                const link = current.targetLinks.map(row => row.targetLink ?? row)
-                    .find(row => row.id === owned.linkId && !row.deletedAtMs);
-                if (link) {
-                    const unlinked = await mutate('deployments.targets.unlink', { ...address, expectedRevision: current.environment.revision,
-                        targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(), detachKeepRunning: true });
-                    assert.equal(unlinked.ok, true);
-                    assert.equal(unlinked.targetLinkId, owned.linkId);
-                    current = await read();
-                }
-                const deleted = await mutate('deployments.environments.delete', { ...address, expectedRevision: current.environment.revision,
-                    requestKey: randomUUID(), detachKeepRunning: true }, false);
-                assert.equal(deleted.ok, true);
-                assert.equal(deleted.environmentId, owned.environmentId);
-                report('railway-environment-retired');
+        // Every step runs, whatever failed before it. A resource left behind keeps the Account and its signer.
+        const incomplete = [];
+        const retire = async (resource, effect) => {
+            try { await effect(); }
+            catch (error) {
+                incomplete.push(`${resource} (${error?.code ?? error?.name ?? 'unknown'})`);
+                resources.recordSignedRetirementFailure(resource);
             }
-            if (owned.sourceId) {
-                const scope = { serverId: homeId, sourceId: owned.sourceId };
-                const current = unwrap(await resources.action('projects.sources.read', scope, { onMachine: false })).source;
-                assert.equal(current.owner.accountId, accountId);
-                const deleted = await mutate('projects.sources.delete', { ...scope, expectedRevision: current.revision }, false);
-                assert.equal(deleted.sourceId, owned.sourceId);
-                report('railway-source-retired');
+        };
+        if (owned.connection) await retire('Saved Connection', async () => {
+            assert.equal(owned.connection.ownerAccountId, accountId);
+            assert.equal((await mutate(DATABASE_TARGETS_FORGET_ACTION_ID_V1, { target: owned.connection })).ok, true);
+            report('saved-connection-retired');
+        });
+        if (owned.environmentId) await retire(`Environment ${owned.environmentId}`, async () => {
+            const address = { serverId: homeId, environmentId: owned.environmentId };
+            const read = async () => unwrap(await resources.action('deployments.environments.get', address));
+            let current = await read();
+            assert.equal(current.environment.owner.accountId, accountId);
+            const link = current.targetLinks.map(row => row.targetLink ?? row)
+                .find(row => row.id === owned.linkId && !row.deletedAtMs);
+            if (link) {
+                const unlinked = await mutate('deployments.targets.unlink', { ...address, expectedRevision: current.environment.revision,
+                    targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(), detachKeepRunning: true });
+                assert.equal(unlinked.ok, true);
+                assert.equal(unlinked.targetLinkId, owned.linkId);
+                current = await read();
             }
-        }
-        let retirementFailed = false;
-        try {
-            if (owned.connection) {
-                assert.equal(owned.connection.ownerAccountId, accountId);
-                assert.equal((await mutate(DATABASE_TARGETS_FORGET_ACTION_ID_V1, { target: owned.connection })).ok, true);
-                report('saved-connection-retired');
-            }
-        } catch { retirementFailed = true; }
-        try { await retirePlacement(); }
-        catch {
-            retirementFailed = true;
-            if (owned.environmentId) resources.recordEnvironmentRetirementFailure(owned.environmentId);
-        }
-        try {
-            if (credentialRef) {
-                await databaseWorkbenchConnectedAccount(resources, service, { operation: 'revoke', connection: credentialRef });
-                report('provider-reference-retired');
-            }
-        } catch { retirementFailed = true; }
-        if (retirementFailed) {
-            console.error('Disposable Railway Connection, Link, Environment, Project or provider reference retirement incomplete');
-            if (!failed) throw new Error('Disposable Railway fixture retirement failed');
+            const deleted = await mutate('deployments.environments.delete', { ...address, expectedRevision: current.environment.revision,
+                requestKey: randomUUID(), detachKeepRunning: true }, false);
+            assert.equal(deleted.ok, true);
+            assert.equal(deleted.environmentId, owned.environmentId);
+            report('railway-environment-retired');
+        });
+        if (owned.sourceId) await retire(`Project Source ${owned.sourceId}`, async () => {
+            const scope = { serverId: homeId, sourceId: owned.sourceId };
+            const current = unwrap(await resources.action('projects.sources.read', scope, { onMachine: false })).source;
+            assert.equal(current.owner.accountId, accountId);
+            const deleted = await mutate('projects.sources.delete', { ...scope, expectedRevision: current.revision }, false);
+            assert.equal(deleted.sourceId, owned.sourceId);
+            report('railway-source-retired');
+        });
+        if (credentialRef) await retire('Railway provider connection', async () => {
+            await databaseWorkbenchConnectedAccount(resources, service, { operation: 'revoke', connection: credentialRef });
+            report('provider-reference-retired');
+        });
+        if (incomplete.length) {
+            const message = `Disposable Railway fixture retirement incomplete: ${incomplete.join(', ')}`;
+            // The journey's own failure stays the result; cleanup is reported beside it.
+            if (!failed) throw new Error(message);
+            console.error(message);
         }
     }
 }
