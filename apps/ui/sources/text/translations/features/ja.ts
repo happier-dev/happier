@@ -3701,7 +3701,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'ja': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `${agent} をインストール`, approvalTitleUpdate: ({ agent }: { agent: string }) => `${agent} を更新`, approvalSummaryInstall: ({ agent }: { agent: string }) => `このマシンに ${agent} をインストールします。必要に応じて提供元のインストーラーを実行します。`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `このマシンの ${agent} を更新します。必要に応じて提供元のインストーラーを実行します。`, archiveExpandedByteLimitBody: "ダウンロードしたランタイムは展開サイズの上限を超えています。Happierを更新してから再試行してください。" } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const ja: typeof en = {
+    consentRequired: '許可が必要です',
+    consentBody: '提供元のインストーラーを許可してから、もう一度お試しください。',
+    unsupportedPlatform: 'このマシンでは利用できません',
+    unsupportedBody: 'このオペレーティングシステムとプロセッサに対応するエージェントを選んでください。',
+    manualInstall: 'このエージェントを手動でインストールしてください',
+    manualBody: 'エージェントのインストールガイドに従ってから、もう一度確認してください。',
+    downloadFailed: 'ダウンロードに失敗しました',
+    downloadBody: 'マシンの接続を確認してから、もう一度お試しください。',
+    rateLimited: 'ダウンロードが一時的に制限されています',
+    rateLimitedBody: ({ time }) => `ダウンロード元が現在リクエストを制限しています。${time} 以降にもう一度お試しください。`,
+    rateLimitedBodyNoTime: 'ダウンロード元が現在リクエストを制限しています。しばらくしてからもう一度お試しください。',
+    verificationFailed: 'エージェントを検証できませんでした',
+    verificationBody: 'インストールしたエージェントは確認に合格しませんでした。もう一度インストールしてください。',
+    timeout: 'インストーラーに時間がかかりすぎました',
+    timeoutBody: 'マシンがこのインストール手順を停止しました。もう一度お試しください。',
+    cancelled: 'インストールをキャンセルしました',
+    cancelledBody: 'いつでも別のインストールを開始できます。',
+    updateUnavailable: 'このエージェントを手動で更新してください',
+    updateBody: 'このマシンで、インストールしたときと同じ方法でエージェントを更新してください。',
+    machineUnreachable: 'マシンが応答していません',
+    unreachableBody: 'インストールの進行状況を確認するには、このマシンに再接続してください。',
+    jobUnavailable: 'エージェントのインストールは利用できません',
+    jobUnavailableBody: 'このマシンの Happier CLI を更新してから、もう一度お試しください。',
+    jobMissing: 'このインストールは利用できなくなりました',
+    jobMissingBody: 'マシン上のエージェントの現在の状態を確認してから、もう一度お試しください。',
+    inUse: 'このエージェントは使用中です',
+    inUseBody: 'このエージェントを使用しているセッションを停止してから、もう一度お試しください。',
+    notManagedBody: 'このインストールは Happier の管理対象ではありません。変更するにはエージェントのインストールガイドに従い、その後もう一度状態を確認してください。',
+    definitionChangedBody: '設定されたエージェントのバージョンが変わりました。現在のエージェント設定を確認してから、インストールをもう一度見直してください。',
+    failed: 'インストールに失敗しました',
+    failedBody: 'もう一度試すか、エージェントのインストールガイドに従ってください。',
+    retry: '再試行',
+    openGuide: 'インストールガイドを開く',
+    chooseAgent: '別のエージェントを選ぶ',
+    reconnect: '再接続',
+    approvalTitleInstall: ({ agent }) => `${agent} をインストール`,
+    approvalTitleUpdate: ({ agent }) => `${agent} を更新`,
+    approvalSummaryInstall: ({ agent }) => `このマシンに ${agent} をインストールします。必要に応じて提供元のインストーラーを実行します。`,
+    approvalSummaryUpdate: ({ agent }) => `このマシンの ${agent} を更新します。必要に応じて提供元のインストーラーを実行します。`,
+    archiveExpandedByteLimitBody: "ダウンロードしたランタイムは展開サイズの上限を超えています。Happierを更新してから再試行してください。",
+};
+
+const agentInstallJobTranslations = { 'ja': ja };
 
 return { agentInstallJobTranslations };
 })();

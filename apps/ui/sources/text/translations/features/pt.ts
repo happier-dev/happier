@@ -3737,7 +3737,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'pt': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `Instalar ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `Atualizar ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Instala ${agent} nesta máquina, executando o instalador do fornecedor quando necessário.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Atualiza ${agent} nesta máquina, executando o instalador do fornecedor quando necessário.`, archiveExpandedByteLimitBody: "O runtime transferido excede o limite de tamanho de extração. Atualize o Happier antes de tentar novamente." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const pt: typeof en = {
+    consentRequired: 'Permissão necessária',
+    consentBody: 'Permita o instalador do fornecedor e tente novamente.',
+    unsupportedPlatform: 'Não disponível nesta máquina',
+    unsupportedBody: 'Escolha um agente compatível com este sistema operacional e processador.',
+    manualInstall: 'Instale este agente manualmente',
+    manualBody: 'Siga o guia de instalação do agente e verifique novamente.',
+    downloadFailed: 'Falha no download',
+    downloadBody: 'Verifique a conexão da máquina e tente novamente.',
+    rateLimited: 'Os downloads estão temporariamente limitados',
+    rateLimitedBody: ({ time }) => `A fonte do download está limitando as solicitações no momento. Tente novamente após ${time}.`,
+    rateLimitedBodyNoTime: 'A fonte do download está limitando as solicitações no momento. Tente novamente em instantes.',
+    verificationFailed: 'Não foi possível verificar o agente',
+    verificationBody: 'O agente instalado não passou na verificação. Tente instalá-lo novamente.',
+    timeout: 'O instalador demorou demais',
+    timeoutBody: 'A máquina interrompeu esta etapa da instalação. Tente novamente.',
+    cancelled: 'Instalação cancelada',
+    cancelledBody: 'Você pode iniciar outra instalação quando quiser.',
+    updateUnavailable: 'Atualize este agente manualmente',
+    updateBody: 'Atualize este agente na máquina da mesma forma que você o instalou.',
+    machineUnreachable: 'A máquina não está respondendo',
+    unreachableBody: 'Reconecte-se a esta máquina para ver o progresso da instalação.',
+    jobUnavailable: 'A instalação de agentes não está disponível',
+    jobUnavailableBody: 'Atualize o Happier CLI nesta máquina e tente novamente.',
+    jobMissing: 'Esta instalação não está mais disponível',
+    jobMissingBody: 'Verifique o status atual do agente na máquina e tente novamente.',
+    inUse: 'Este agente está em uso',
+    inUseBody: 'Pare as sessões que usam este agente e tente novamente.',
+    notManagedBody: 'O Happier não gerencia esta instalação. Siga o guia de instalação do agente para alterá-la e verifique o status novamente.',
+    definitionChangedBody: 'A versão configurada do agente mudou. Verifique as configurações atuais do agente e revise a instalação novamente.',
+    failed: 'Falha na instalação',
+    failedBody: 'Tente novamente ou siga o guia de instalação do agente.',
+    retry: 'Tentar novamente',
+    openGuide: 'Abrir guia de instalação',
+    chooseAgent: 'Escolher outro agente',
+    reconnect: 'Reconectar',
+    approvalTitleInstall: ({ agent }) => `Instalar ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `Atualizar ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `Instala ${agent} nesta máquina, executando o instalador do fornecedor quando necessário.`,
+    approvalSummaryUpdate: ({ agent }) => `Atualiza ${agent} nesta máquina, executando o instalador do fornecedor quando necessário.`,
+    archiveExpandedByteLimitBody: "O runtime transferido excede o limite de tamanho de extração. Atualize o Happier antes de tentar novamente.",
+};
+
+const agentInstallJobTranslations = { 'pt': pt };
 
 return { agentInstallJobTranslations };
 })();

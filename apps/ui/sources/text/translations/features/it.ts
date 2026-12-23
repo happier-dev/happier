@@ -3750,7 +3750,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'it': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `Installa ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `Aggiorna ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Installa ${agent} su questa macchina, eseguendo il programma di installazione del fornitore quando serve.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Aggiorna ${agent} su questa macchina, eseguendo il programma di installazione del fornitore quando serve.`, archiveExpandedByteLimitBody: "Il runtime scaricato supera il limite di dimensione per l’estrazione. Aggiorna Happier prima di riprovare." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const it: typeof en = {
+    consentRequired: 'Autorizzazione necessaria',
+    consentBody: 'Consenti il programma di installazione del fornitore, poi riprova.',
+    unsupportedPlatform: 'Non disponibile su questa macchina',
+    unsupportedBody: 'Scegli un agente che supporti questo sistema operativo e questo processore.',
+    manualInstall: 'Installa questo agente manualmente',
+    manualBody: 'Segui la guida di installazione dell’agente, poi controlla di nuovo.',
+    downloadFailed: 'Download non riuscito',
+    downloadBody: 'Controlla la connessione della macchina, poi riprova.',
+    rateLimited: 'I download sono temporaneamente limitati',
+    rateLimitedBody: ({ time }) => `La fonte del download sta limitando le richieste. Riprova dopo le ${time}.`,
+    rateLimitedBodyNoTime: 'La fonte del download sta limitando le richieste. Riprova tra poco.',
+    verificationFailed: 'Impossibile verificare l’agente',
+    verificationBody: 'L’agente installato non ha superato il controllo. Prova a installarlo di nuovo.',
+    timeout: 'L’installazione ha richiesto troppo tempo',
+    timeoutBody: 'La macchina ha interrotto questo passaggio dell’installazione. Riprova.',
+    cancelled: 'Installazione annullata',
+    cancelledBody: 'Puoi avviare un’altra installazione quando vuoi.',
+    updateUnavailable: 'Aggiorna questo agente manualmente',
+    updateBody: 'Aggiorna questo agente sulla macchina nello stesso modo in cui lo hai installato.',
+    machineUnreachable: 'La macchina non risponde',
+    unreachableBody: 'Riconnettiti a questa macchina per controllare l’avanzamento dell’installazione.',
+    jobUnavailable: 'L’installazione degli agenti non è disponibile',
+    jobUnavailableBody: 'Aggiorna Happier CLI su questa macchina, poi riprova.',
+    jobMissing: 'Questa installazione non è più disponibile',
+    jobMissingBody: 'Controlla lo stato attuale dell’agente sulla macchina, poi riprova.',
+    inUse: 'Questo agente è in uso',
+    inUseBody: 'Interrompi le sessioni che usano questo agente, poi riprova.',
+    notManagedBody: 'Happier non gestisce questa installazione. Segui la guida di installazione dell’agente per modificarla, poi controlla di nuovo il suo stato.',
+    definitionChangedBody: 'La versione configurata dell’agente è cambiata. Controlla le impostazioni attuali dell’agente, poi rivedi l’installazione.',
+    failed: 'Installazione non riuscita',
+    failedBody: 'Riprova oppure segui la guida di installazione dell’agente.',
+    retry: 'Riprova',
+    openGuide: 'Apri la guida di installazione',
+    chooseAgent: 'Scegli un altro agente',
+    reconnect: 'Riconnetti',
+    approvalTitleInstall: ({ agent }) => `Installa ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `Aggiorna ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `Installa ${agent} su questa macchina, eseguendo il programma di installazione del fornitore quando serve.`,
+    approvalSummaryUpdate: ({ agent }) => `Aggiorna ${agent} su questa macchina, eseguendo il programma di installazione del fornitore quando serve.`,
+    archiveExpandedByteLimitBody: "Il runtime scaricato supera il limite di dimensione per l’estrazione. Aggiorna Happier prima di riprovare.",
+};
+
+const agentInstallJobTranslations = { 'it': it };
 
 return { agentInstallJobTranslations };
 })();

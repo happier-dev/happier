@@ -1864,6 +1864,20 @@ describe('i18n integrity', () => {
         expect(problems).toEqual([]);
     });
 
+    it('says why an Agent install or update failed in every supported locale', () => {
+        const locales = [
+            { code: 'ru', root: ru }, { code: 'pl', root: pl }, { code: 'es', root: es },
+            { code: 'fr', root: fr }, { code: 'it', root: itLocale }, { code: 'pt', root: pt },
+            { code: 'ca', root: ca }, { code: 'de', root: de }, { code: 'zh-Hans', root: zhHans },
+            { code: 'zh-Hant', root: zhHant }, { code: 'ja', root: ja },
+        ];
+        const text = (value: unknown) => typeof value === 'function' ? String(value({ time: '12:30', agent: 'Codex' })) : String(value);
+        const untranslated = locales.flatMap(({ code, root }) => Object.entries(en.agentInstallJob)
+            .filter(([key, value]) => text((root.agentInstallJob as Record<string, unknown>)[key]) === text(value))
+            .map(([key]) => `${code}: ${key}`));
+        expect(untranslated).toEqual([]);
+    });
+
     it('keeps the Saved Secret namespace complete in every supported locale', () => {
         const locales = [
             { code: 'ru', root: ru }, { code: 'pl', root: pl }, { code: 'es', root: es },

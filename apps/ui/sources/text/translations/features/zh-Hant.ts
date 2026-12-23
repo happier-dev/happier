@@ -3667,7 +3667,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { zhHant: { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `安裝 ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `更新 ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `在這台機器上安裝 ${agent}，需要時執行其提供者的安裝程式。`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `在這台機器上更新 ${agent}，需要時執行其提供者的安裝程式。`, archiveExpandedByteLimitBody: "下載的執行環境超過了解壓縮大小限制。請更新 Happier 後重試。" } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const zhHant: typeof en = {
+    consentRequired: '需要許可',
+    consentBody: '請允許提供者的安裝程式，然後重試。',
+    unsupportedPlatform: '在這台機器上無法使用',
+    unsupportedBody: '請選擇支援此作業系統和處理器的代理。',
+    manualInstall: '請手動安裝此代理',
+    manualBody: '請依照代理的安裝指南操作，然後再次檢查。',
+    downloadFailed: '下載失敗',
+    downloadBody: '請檢查機器的網路連線，然後重試。',
+    rateLimited: '下載暫時受限',
+    rateLimitedBody: ({ time }) => `下載來源目前正在限制要求。請在 ${time} 之後重試。`,
+    rateLimitedBodyNoTime: '下載來源目前正在限制要求。請稍後重試。',
+    verificationFailed: '無法驗證此代理',
+    verificationBody: '已安裝的代理未通過檢查。請嘗試重新安裝。',
+    timeout: '安裝程式耗時過長',
+    timeoutBody: '機器已停止此安裝步驟。請重試。',
+    cancelled: '安裝已取消',
+    cancelledBody: '你可以隨時開始新的安裝。',
+    updateUnavailable: '請手動更新此代理',
+    updateBody: '請在這台機器上用當初安裝的方式更新此代理。',
+    machineUnreachable: '機器沒有回應',
+    unreachableBody: '請重新連線至這台機器以查看安裝進度。',
+    jobUnavailable: '無法安裝代理',
+    jobUnavailableBody: '請更新這台機器上的 Happier CLI，然後重試。',
+    jobMissing: '此安裝已無法使用',
+    jobMissingBody: '請檢查機器上該代理的目前狀態，然後重試。',
+    inUse: '此代理正在使用中',
+    inUseBody: '請停止正在使用此代理的工作階段，然後重試。',
+    notManagedBody: 'Happier 不管理此安裝。請依照代理的安裝指南進行變更，然後再次檢查其狀態。',
+    definitionChangedBody: '設定的代理版本已變更。請檢查目前的代理設定，然後重新檢視安裝。',
+    failed: '安裝失敗',
+    failedBody: '請重試，或依照代理的安裝指南操作。',
+    retry: '重試',
+    openGuide: '開啟安裝指南',
+    chooseAgent: '選擇其他代理',
+    reconnect: '重新連線',
+    approvalTitleInstall: ({ agent }) => `安裝 ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `更新 ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `在這台機器上安裝 ${agent}，需要時執行其提供者的安裝程式。`,
+    approvalSummaryUpdate: ({ agent }) => `在這台機器上更新 ${agent}，需要時執行其提供者的安裝程式。`,
+    archiveExpandedByteLimitBody: "下載的執行環境超過了解壓縮大小限制。請更新 Happier 後重試。",
+};
+
+const agentInstallJobTranslations = { zhHant: zhHant };
 
 return { agentInstallJobTranslations };
 })();

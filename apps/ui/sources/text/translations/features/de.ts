@@ -3756,7 +3756,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'de': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `${agent} installieren`, approvalTitleUpdate: ({ agent }: { agent: string }) => `${agent} aktualisieren`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Installiert ${agent} auf dieser Maschine und führt bei Bedarf das Installationsprogramm des Anbieters aus.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Aktualisiert ${agent} auf dieser Maschine und führt bei Bedarf das Installationsprogramm des Anbieters aus.`, archiveExpandedByteLimitBody: "Die heruntergeladene Laufzeit überschreitet die Größenbegrenzung beim Entpacken. Aktualisiere Happier, bevor du es erneut versuchst." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const de: typeof en = {
+    consentRequired: 'Erlaubnis erforderlich',
+    consentBody: 'Erlaube das Installationsprogramm des Anbieters und versuche es dann erneut.',
+    unsupportedPlatform: 'Auf diesem Rechner nicht verfügbar',
+    unsupportedBody: 'Wähle einen Agent, der dieses Betriebssystem und diesen Prozessor unterstützt.',
+    manualInstall: 'Installiere diesen Agent manuell',
+    manualBody: 'Folge der Installationsanleitung des Agents und prüfe dann erneut.',
+    downloadFailed: 'Download fehlgeschlagen',
+    downloadBody: 'Prüfe die Verbindung des Rechners und versuche es dann erneut.',
+    rateLimited: 'Downloads sind vorübergehend begrenzt',
+    rateLimitedBody: ({ time }) => `Die Downloadquelle begrenzt gerade die Anfragen. Versuche es nach ${time} erneut.`,
+    rateLimitedBodyNoTime: 'Die Downloadquelle begrenzt gerade die Anfragen. Versuche es in Kürze erneut.',
+    verificationFailed: 'Der Agent konnte nicht überprüft werden',
+    verificationBody: 'Der installierte Agent hat seine Prüfung nicht bestanden. Installiere ihn noch einmal.',
+    timeout: 'Das Installationsprogramm hat zu lange gebraucht',
+    timeoutBody: 'Der Rechner hat diesen Installationsschritt abgebrochen. Versuche es erneut.',
+    cancelled: 'Installation abgebrochen',
+    cancelledBody: 'Du kannst jederzeit eine neue Installation starten.',
+    updateUnavailable: 'Aktualisiere diesen Agent manuell',
+    updateBody: 'Aktualisiere diesen Agent auf dem Rechner so, wie du ihn installiert hast.',
+    machineUnreachable: 'Der Rechner antwortet nicht',
+    unreachableBody: 'Verbinde dich wieder mit diesem Rechner, um den Fortschritt der Installation zu sehen.',
+    jobUnavailable: 'Agent-Installation nicht verfügbar',
+    jobUnavailableBody: 'Aktualisiere die Happier CLI auf diesem Rechner und versuche es dann erneut.',
+    jobMissing: 'Diese Installation ist nicht mehr verfügbar',
+    jobMissingBody: 'Prüfe den aktuellen Status des Agents auf dem Rechner und versuche es dann erneut.',
+    inUse: 'Dieser Agent wird gerade verwendet',
+    inUseBody: 'Beende die Sessions, die diesen Agent verwenden, und versuche es dann erneut.',
+    notManagedBody: 'Happier verwaltet diese Installation nicht. Folge der Installationsanleitung des Agents, um sie zu ändern, und prüfe dann erneut ihren Status.',
+    definitionChangedBody: 'Die konfigurierte Agent-Version hat sich geändert. Prüfe die aktuellen Agent-Einstellungen und dann noch einmal die Installation.',
+    failed: 'Installation fehlgeschlagen',
+    failedBody: 'Versuche es erneut oder folge der Installationsanleitung des Agents.',
+    retry: 'Erneut versuchen',
+    openGuide: 'Installationsanleitung öffnen',
+    chooseAgent: 'Anderen Agent wählen',
+    reconnect: 'Erneut verbinden',
+    approvalTitleInstall: ({ agent }) => `${agent} installieren`,
+    approvalTitleUpdate: ({ agent }) => `${agent} aktualisieren`,
+    approvalSummaryInstall: ({ agent }) => `Installiert ${agent} auf diesem Rechner und führt bei Bedarf das Installationsprogramm des Anbieters aus.`,
+    approvalSummaryUpdate: ({ agent }) => `Aktualisiert ${agent} auf diesem Rechner und führt bei Bedarf das Installationsprogramm des Anbieters aus.`,
+    archiveExpandedByteLimitBody: "Die heruntergeladene Laufzeit überschreitet die Größenbegrenzung beim Entpacken. Aktualisiere Happier, bevor du es erneut versuchst.",
+};
+
+const agentInstallJobTranslations = { 'de': de };
 
 return { agentInstallJobTranslations };
 })();

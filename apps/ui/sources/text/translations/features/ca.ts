@@ -3743,7 +3743,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'ca': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `Instal·la ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `Actualitza ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Instal·la ${agent} en aquesta màquina i executa l’instal·lador del proveïdor quan cal.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Actualitza ${agent} en aquesta màquina i executa l’instal·lador del proveïdor quan cal.`, archiveExpandedByteLimitBody: "El runtime baixat supera el límit de mida d’extracció. Actualitza Happier abans de tornar-ho a provar." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const ca: typeof en = {
+    consentRequired: 'Cal permís',
+    consentBody: 'Permet l’instal·lador del proveïdor i torna-ho a provar.',
+    unsupportedPlatform: 'No disponible en aquesta màquina',
+    unsupportedBody: 'Tria un agent compatible amb aquest sistema operatiu i processador.',
+    manualInstall: 'Instal·la aquest agent manualment',
+    manualBody: 'Segueix la guia d’instal·lació de l’agent i torna a comprovar-ho.',
+    downloadFailed: 'La baixada ha fallat',
+    downloadBody: 'Comprova la connexió de la màquina i torna-ho a provar.',
+    rateLimited: 'Les baixades estan limitades temporalment',
+    rateLimitedBody: ({ time }) => `La font de baixada està limitant les peticions. Torna-ho a provar després de les ${time}.`,
+    rateLimitedBodyNoTime: 'La font de baixada està limitant les peticions. Torna-ho a provar d’aquí a una estona.',
+    verificationFailed: 'No s’ha pogut verificar l’agent',
+    verificationBody: 'L’agent instal·lat no ha superat la comprovació. Prova d’instal·lar-lo de nou.',
+    timeout: 'L’instal·lador ha trigat massa',
+    timeoutBody: 'La màquina ha aturat aquest pas de la instal·lació. Torna-ho a provar.',
+    cancelled: 'Instal·lació cancel·lada',
+    cancelledBody: 'Pots començar una altra instal·lació quan vulguis.',
+    updateUnavailable: 'Actualitza aquest agent manualment',
+    updateBody: 'Actualitza aquest agent a la màquina de la mateixa manera que el vas instal·lar.',
+    machineUnreachable: 'La màquina no respon',
+    unreachableBody: 'Torna a connectar-te a aquesta màquina per veure el progrés de la instal·lació.',
+    jobUnavailable: 'La instal·lació d’agents no està disponible',
+    jobUnavailableBody: 'Actualitza Happier CLI en aquesta màquina i torna-ho a provar.',
+    jobMissing: 'Aquesta instal·lació ja no està disponible',
+    jobMissingBody: 'Comprova l’estat actual de l’agent a la màquina i torna-ho a provar.',
+    inUse: 'Aquest agent està en ús',
+    inUseBody: 'Atura les sessions que fan servir aquest agent i torna-ho a provar.',
+    notManagedBody: 'Happier no gestiona aquesta instal·lació. Segueix la guia d’instal·lació de l’agent per canviar-la i torna a comprovar-ne l’estat.',
+    definitionChangedBody: 'La versió configurada de l’agent ha canviat. Comprova la configuració actual de l’agent i torna a revisar la instal·lació.',
+    failed: 'La instal·lació ha fallat',
+    failedBody: 'Torna-ho a provar o segueix la guia d’instal·lació de l’agent.',
+    retry: 'Torna-ho a provar',
+    openGuide: 'Obre la guia d’instal·lació',
+    chooseAgent: 'Tria un altre agent',
+    reconnect: 'Torna a connectar',
+    approvalTitleInstall: ({ agent }) => `Instal·la ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `Actualitza ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `Instal·la ${agent} en aquesta màquina i executa l’instal·lador del proveïdor quan cal.`,
+    approvalSummaryUpdate: ({ agent }) => `Actualitza ${agent} en aquesta màquina i executa l’instal·lador del proveïdor quan cal.`,
+    archiveExpandedByteLimitBody: "El runtime baixat supera el límit de mida d’extracció. Actualitza Happier abans de tornar-ho a provar.",
+};
+
+const agentInstallJobTranslations = { 'ca': ca };
 
 return { agentInstallJobTranslations };
 })();

@@ -3755,7 +3755,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'pl': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `Zainstaluj ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `Zaktualizuj ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Instaluje ${agent} na tej maszynie, w razie potrzeby uruchamiając instalator dostawcy.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Aktualizuje ${agent} na tej maszynie, w razie potrzeby uruchamiając instalator dostawcy.`, archiveExpandedByteLimitBody: "Pobrane środowisko przekracza limit rozmiaru po rozpakowaniu. Zaktualizuj Happier przed ponowną próbą." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const pl: typeof en = {
+    consentRequired: 'Wymagana zgoda',
+    consentBody: 'Zezwól na instalator dostawcy, a potem spróbuj ponownie.',
+    unsupportedPlatform: 'Niedostępne na tej maszynie',
+    unsupportedBody: 'Wybierz agenta, który obsługuje ten system operacyjny i procesor.',
+    manualInstall: 'Zainstaluj tego agenta ręcznie',
+    manualBody: 'Postępuj zgodnie z instrukcją instalacji agenta, a potem sprawdź ponownie.',
+    downloadFailed: 'Pobieranie nie powiodło się',
+    downloadBody: 'Sprawdź połączenie maszyny, a potem spróbuj ponownie.',
+    rateLimited: 'Pobieranie jest tymczasowo ograniczone',
+    rateLimitedBody: ({ time }) => `Źródło pobierania ogranicza teraz liczbę żądań. Spróbuj ponownie po ${time}.`,
+    rateLimitedBodyNoTime: 'Źródło pobierania ogranicza teraz liczbę żądań. Spróbuj ponownie za chwilę.',
+    verificationFailed: 'Nie udało się zweryfikować agenta',
+    verificationBody: 'Zainstalowany agent nie przeszedł kontroli. Spróbuj zainstalować go ponownie.',
+    timeout: 'Instalator działał zbyt długo',
+    timeoutBody: 'Maszyna zatrzymała ten krok instalacji. Spróbuj ponownie.',
+    cancelled: 'Instalacja anulowana',
+    cancelledBody: 'W każdej chwili możesz rozpocząć kolejną instalację.',
+    updateUnavailable: 'Zaktualizuj tego agenta ręcznie',
+    updateBody: 'Zaktualizuj tego agenta na maszynie w taki sam sposób, w jaki go zainstalowano.',
+    machineUnreachable: 'Maszyna nie odpowiada',
+    unreachableBody: 'Połącz się ponownie z tą maszyną, aby sprawdzić postęp instalacji.',
+    jobUnavailable: 'Instalacja agentów jest niedostępna',
+    jobUnavailableBody: 'Zaktualizuj Happier CLI na tej maszynie, a potem spróbuj ponownie.',
+    jobMissing: 'Ta instalacja nie jest już dostępna',
+    jobMissingBody: 'Sprawdź obecny stan agenta na maszynie, a potem spróbuj ponownie.',
+    inUse: 'Ten agent jest używany',
+    inUseBody: 'Zatrzymaj sesje używające tego agenta, a potem spróbuj ponownie.',
+    notManagedBody: 'Happier nie zarządza tą instalacją. Aby ją zmienić, postępuj zgodnie z instrukcją instalacji agenta, a potem ponownie sprawdź jej stan.',
+    definitionChangedBody: 'Skonfigurowana wersja agenta się zmieniła. Sprawdź obecne ustawienia agenta, a potem przejrzyj instalację jeszcze raz.',
+    failed: 'Instalacja nie powiodła się',
+    failedBody: 'Spróbuj ponownie lub skorzystaj z instrukcji instalacji agenta.',
+    retry: 'Spróbuj ponownie',
+    openGuide: 'Otwórz instrukcję instalacji',
+    chooseAgent: 'Wybierz innego agenta',
+    reconnect: 'Połącz ponownie',
+    approvalTitleInstall: ({ agent }) => `Zainstaluj ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `Zaktualizuj ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `Instaluje ${agent} na tej maszynie, w razie potrzeby uruchamiając instalator dostawcy.`,
+    approvalSummaryUpdate: ({ agent }) => `Aktualizuje ${agent} na tej maszynie, w razie potrzeby uruchamiając instalator dostawcy.`,
+    archiveExpandedByteLimitBody: "Pobrane środowisko przekracza limit rozmiaru po rozpakowaniu. Zaktualizuj Happier przed ponowną próbą.",
+};
+
+const agentInstallJobTranslations = { 'pl': pl };
 
 return { agentInstallJobTranslations };
 })();

@@ -3754,7 +3754,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'ru': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `Установить ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `Обновить ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Устанавливает ${agent} на эту машину и при необходимости запускает установщик поставщика.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Обновляет ${agent} на этой машине и при необходимости запускает установщик поставщика.`, archiveExpandedByteLimitBody: "Загруженная среда превышает ограничение размера распаковки. Обновите Happier перед повторной попыткой." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const ru: typeof en = {
+    consentRequired: 'Требуется разрешение',
+    consentBody: 'Разрешите установщик поставщика и повторите попытку.',
+    unsupportedPlatform: 'Недоступно на этой машине',
+    unsupportedBody: 'Выберите агента, который поддерживает эту операционную систему и процессор.',
+    manualInstall: 'Установите этого агента вручную',
+    manualBody: 'Следуйте руководству по установке агента, затем проверьте снова.',
+    downloadFailed: 'Не удалось скачать',
+    downloadBody: 'Проверьте подключение машины и повторите попытку.',
+    rateLimited: 'Загрузки временно ограничены',
+    rateLimitedBody: ({ time }) => `Источник загрузки сейчас ограничивает запросы. Повторите попытку после ${time}.`,
+    rateLimitedBodyNoTime: 'Источник загрузки сейчас ограничивает запросы. Повторите попытку чуть позже.',
+    verificationFailed: 'Не удалось проверить агента',
+    verificationBody: 'Установленный агент не прошёл проверку. Попробуйте установить его снова.',
+    timeout: 'Установка заняла слишком много времени',
+    timeoutBody: 'Машина остановила этот шаг установки. Повторите попытку.',
+    cancelled: 'Установка отменена',
+    cancelledBody: 'Вы можете начать новую установку в любое время.',
+    updateUnavailable: 'Обновите этого агента вручную',
+    updateBody: 'Обновите этого агента на машине тем же способом, которым вы его установили.',
+    machineUnreachable: 'Машина не отвечает',
+    unreachableBody: 'Подключитесь к этой машине снова, чтобы увидеть ход установки.',
+    jobUnavailable: 'Установка агентов недоступна',
+    jobUnavailableBody: 'Обновите Happier CLI на этой машине и повторите попытку.',
+    jobMissing: 'Эта установка больше недоступна',
+    jobMissingBody: 'Проверьте текущее состояние агента на машине и повторите попытку.',
+    inUse: 'Этот агент используется',
+    inUseBody: 'Остановите сессии, которые используют этого агента, и повторите попытку.',
+    notManagedBody: 'Happier не управляет этой установкой. Чтобы изменить её, следуйте руководству по установке агента, затем снова проверьте её состояние.',
+    definitionChangedBody: 'Настроенная версия агента изменилась. Проверьте текущие настройки агента, затем ещё раз просмотрите установку.',
+    failed: 'Не удалось установить',
+    failedBody: 'Повторите попытку или следуйте руководству по установке агента.',
+    retry: 'Повторить',
+    openGuide: 'Открыть руководство по установке',
+    chooseAgent: 'Выбрать другого агента',
+    reconnect: 'Подключиться снова',
+    approvalTitleInstall: ({ agent }) => `Установить ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `Обновить ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `Устанавливает ${agent} на эту машину и при необходимости запускает установщик поставщика.`,
+    approvalSummaryUpdate: ({ agent }) => `Обновляет ${agent} на этой машине и при необходимости запускает установщик поставщика.`,
+    archiveExpandedByteLimitBody: "Загруженная среда превышает ограничение размера распаковки. Обновите Happier перед повторной попыткой.",
+};
+
+const agentInstallJobTranslations = { 'ru': ru };
 
 return { agentInstallJobTranslations };
 })();

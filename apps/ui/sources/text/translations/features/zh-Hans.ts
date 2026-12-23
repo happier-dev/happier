@@ -3646,7 +3646,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { zhHans: { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `安装 ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `更新 ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `在这台机器上安装 ${agent}，需要时运行其提供方的安装程序。`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `在这台机器上更新 ${agent}，需要时运行其提供方的安装程序。`, archiveExpandedByteLimitBody: "下载的运行时超过了解压大小限制。请更新 Happier 后重试。" } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const zhHans: typeof en = {
+    consentRequired: '需要许可',
+    consentBody: '请允许提供方的安装程序，然后重试。',
+    unsupportedPlatform: '在这台机器上不可用',
+    unsupportedBody: '请选择支持此操作系统和处理器的智能体。',
+    manualInstall: '请手动安装此智能体',
+    manualBody: '请按照智能体的安装指南操作，然后再次检查。',
+    downloadFailed: '下载失败',
+    downloadBody: '请检查机器的网络连接，然后重试。',
+    rateLimited: '下载暂时受限',
+    rateLimitedBody: ({ time }) => `下载源目前正在限制请求。请在 ${time} 之后重试。`,
+    rateLimitedBodyNoTime: '下载源目前正在限制请求。请稍后重试。',
+    verificationFailed: '无法验证该智能体',
+    verificationBody: '已安装的智能体未通过检查。请尝试重新安装。',
+    timeout: '安装程序耗时过长',
+    timeoutBody: '机器已停止此安装步骤。请重试。',
+    cancelled: '安装已取消',
+    cancelledBody: '你可以随时开始新的安装。',
+    updateUnavailable: '请手动更新此智能体',
+    updateBody: '请在这台机器上用当初安装的方式更新此智能体。',
+    machineUnreachable: '机器没有响应',
+    unreachableBody: '请重新连接这台机器以查看安装进度。',
+    jobUnavailable: '智能体安装不可用',
+    jobUnavailableBody: '请更新这台机器上的 Happier CLI，然后重试。',
+    jobMissing: '此安装已不可用',
+    jobMissingBody: '请检查机器上该智能体的当前状态，然后重试。',
+    inUse: '此智能体正在使用中',
+    inUseBody: '请停止正在使用此智能体的会话，然后重试。',
+    notManagedBody: 'Happier 不管理此安装。请按照智能体的安装指南进行更改，然后再次检查其状态。',
+    definitionChangedBody: '配置的智能体版本已更改。请检查当前的智能体设置，然后重新查看安装。',
+    failed: '安装失败',
+    failedBody: '请重试，或按照智能体的安装指南操作。',
+    retry: '重试',
+    openGuide: '打开安装指南',
+    chooseAgent: '选择其他智能体',
+    reconnect: '重新连接',
+    approvalTitleInstall: ({ agent }) => `安装 ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `更新 ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `在这台机器上安装 ${agent}，需要时运行其提供方的安装程序。`,
+    approvalSummaryUpdate: ({ agent }) => `在这台机器上更新 ${agent}，需要时运行其提供方的安装程序。`,
+    archiveExpandedByteLimitBody: "下载的运行时超过了解压大小限制。请更新 Happier 后重试。",
+};
+
+const agentInstallJobTranslations = { zhHans: zhHans };
 
 return { agentInstallJobTranslations };
 })();

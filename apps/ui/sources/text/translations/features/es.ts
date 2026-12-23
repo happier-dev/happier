@@ -3638,7 +3638,51 @@ return { addFlowsTranslations };
 const Domain_agentInstallJobTranslations = (() => {
 const en = Shared_agentInstallJobTranslations.en;
 
-const agentInstallJobTranslations = { 'es': { ...en, approvalTitleInstall: ({ agent }: { agent: string }) => `Instalar ${agent}`, approvalTitleUpdate: ({ agent }: { agent: string }) => `Actualizar ${agent}`, approvalSummaryInstall: ({ agent }: { agent: string }) => `Instala ${agent} en esta máquina y ejecuta el instalador del proveedor cuando hace falta.`, approvalSummaryUpdate: ({ agent }: { agent: string }) => `Actualiza ${agent} en esta máquina y ejecuta el instalador del proveedor cuando hace falta.`, archiveExpandedByteLimitBody: "El entorno descargado supera el límite de tamaño de extracción. Actualiza Happier antes de volver a intentarlo." } };
+// Typed whole, so a sentence added in English can't reach this language untranslated.
+const es: typeof en = {
+    consentRequired: 'Se necesita permiso',
+    consentBody: 'Permite el instalador del proveedor y vuelve a intentarlo.',
+    unsupportedPlatform: 'No disponible en esta máquina',
+    unsupportedBody: 'Elige un agente compatible con este sistema operativo y procesador.',
+    manualInstall: 'Instala este agente manualmente',
+    manualBody: 'Sigue la guía de instalación del agente y vuelve a comprobarlo.',
+    downloadFailed: 'La descarga ha fallado',
+    downloadBody: 'Comprueba la conexión de la máquina y vuelve a intentarlo.',
+    rateLimited: 'Las descargas están limitadas temporalmente',
+    rateLimitedBody: ({ time }) => `La fuente de descarga está limitando las solicitudes. Vuelve a intentarlo después de las ${time}.`,
+    rateLimitedBodyNoTime: 'La fuente de descarga está limitando las solicitudes. Vuelve a intentarlo dentro de un rato.',
+    verificationFailed: 'No se pudo verificar el agente',
+    verificationBody: 'El agente instalado no superó su comprobación. Intenta instalarlo de nuevo.',
+    timeout: 'El instalador tardó demasiado',
+    timeoutBody: 'La máquina detuvo este paso de la instalación. Vuelve a intentarlo.',
+    cancelled: 'Instalación cancelada',
+    cancelledBody: 'Puedes iniciar otra instalación cuando quieras.',
+    updateUnavailable: 'Actualiza este agente manualmente',
+    updateBody: 'Actualiza este agente en la máquina de la misma forma en que lo instalaste.',
+    machineUnreachable: 'La máquina no responde',
+    unreachableBody: 'Vuelve a conectarte a esta máquina para ver el progreso de la instalación.',
+    jobUnavailable: 'La instalación de agentes no está disponible',
+    jobUnavailableBody: 'Actualiza Happier CLI en esta máquina y vuelve a intentarlo.',
+    jobMissing: 'Esta instalación ya no está disponible',
+    jobMissingBody: 'Comprueba el estado actual del agente en la máquina y vuelve a intentarlo.',
+    inUse: 'Este agente está en uso',
+    inUseBody: 'Detén las sesiones que usan este agente y vuelve a intentarlo.',
+    notManagedBody: 'Happier no gestiona esta instalación. Sigue la guía de instalación del agente para cambiarla y vuelve a comprobar su estado.',
+    definitionChangedBody: 'La versión configurada del agente ha cambiado. Comprueba los ajustes actuales del agente y revisa de nuevo la instalación.',
+    failed: 'La instalación ha fallado',
+    failedBody: 'Vuelve a intentarlo o sigue la guía de instalación del agente.',
+    retry: 'Reintentar',
+    openGuide: 'Abrir la guía de instalación',
+    chooseAgent: 'Elegir otro agente',
+    reconnect: 'Volver a conectar',
+    approvalTitleInstall: ({ agent }) => `Instalar ${agent}`,
+    approvalTitleUpdate: ({ agent }) => `Actualizar ${agent}`,
+    approvalSummaryInstall: ({ agent }) => `Instala ${agent} en esta máquina y ejecuta el instalador del proveedor cuando hace falta.`,
+    approvalSummaryUpdate: ({ agent }) => `Actualiza ${agent} en esta máquina y ejecuta el instalador del proveedor cuando hace falta.`,
+    archiveExpandedByteLimitBody: "El entorno descargado supera el límite de tamaño de extracción. Actualiza Happier antes de volver a intentarlo.",
+};
+
+const agentInstallJobTranslations = { 'es': es };
 
 return { agentInstallJobTranslations };
 })();
