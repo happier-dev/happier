@@ -60,7 +60,7 @@ import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/co
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/domains/authoringMemory';
 import { buildRememberedEngineSelectionScopeKeyForTargetKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
-import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -409,9 +409,12 @@ describe('New Session selected credential launch gate', () => {
                         })));
                     }
                     if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
-                        const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
+                        return Promise.resolve(Response.json({ error: 'forbidden' }, { status: 403 }));
+                    }
+                    if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
+                        const input = SharedSavedSecretCreateInputV1Schema.parse(JSON.parse(String(init?.body)));
                         consentWrites.push(input);
-                        return Promise.resolve(Response.json({ resourceId: input.resourceId, settingsVersion: 1 }));
+                        return Promise.resolve(Response.json({ resourceId: input.resourceId, revision: 1 }));
                     }
                     return http.request(input, init);
                 } });

@@ -1154,12 +1154,13 @@ export async function createSavedSecretResource(params: Readonly<{
     name: string;
     kind: SavedSecret['kind'];
     value?: string;
-    source?: SavedSecretResourceSourceV1;
+    source?: SavedSecretResourceSourceV1 | ConnectedAccountSavedSecret['source'];
     accountGrants: readonly string[];
     teamGrants: readonly string[];
     groupGrants: readonly string[];
     /** The person's explicit consent for their Home to read and use this value (see the preparation owner). */
     hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
+    cloudSessionCredential?: HomeCloudSessionCredentialCopy;
     termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     signal?: AbortSignal;
@@ -1176,6 +1177,7 @@ export async function createSavedSecretResource(params: Readonly<{
             const prepared = await prepareSavedSecretResourceCreateInContext(context, mode, {
                 resourceId, displayName: params.name, kind: params.kind, value: params.value, source: params.source,
                 accountGrants: params.accountGrants, teamGrants: params.teamGrants, groupGrants: params.groupGrants,
+                cloudSessionCredential: params.cloudSessionCredential,
                 ...(params.hostedWorkerConsents ? { hostedWorkerConsents: params.hostedWorkerConsents } : {}),
             });
             const resourceDataKey = prepared.resourceDataKey;

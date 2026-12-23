@@ -9,10 +9,9 @@ import { requestHostedTermsAcceptance } from '@/components/account/auth/requestH
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readHomeName, readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
-import { randomUUID } from '@/platform/randomUUID';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
-import { createSavedSecretResourcesWithCatalogMutation, updateSavedSecretResource, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { createSavedSecretResource, updateSavedSecretResource, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t, tLoose } from '@/text';
@@ -128,21 +127,19 @@ export function useHomeCloudConsent(
                 return;
             }
             const existing = snapshot.pins[0];
-            const resourceId = existing?.resourceId ?? randomUUID();
             const save = (acceptedTerms = false) => {
-                const terms = acceptedTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {};
+                const mutation = { scope: binding.scope, executeAdmittedMutation, signal,
+                    ...(acceptedTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}) };
                 if (existing && copy?.ok) return updateSavedSecretResource({
-                    scope: binding.scope, resourceId, expectedRevision: existing.revision,
-                    cloudSessionCredential: copy.credentialCopy, executeAdmittedMutation, ...terms,
+                    ...mutation, resourceId: existing.resourceId, expectedRevision: existing.revision,
+                    cloudSessionCredential: copy.credentialCopy,
                 });
-                return createSavedSecretResourcesWithCatalogMutation({
-                    scope: binding.scope, referenceScope: 'resources', executeAdmittedMutation, ...terms,
-                    resources: [{
-                        id: resourceId, name: t('connectedServicesSettings.homeCloudConsentTitle'), kind: 'token',
-                        source: { kind: 'qualified-connected-account', ref: account },
-                        hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT],
-                        ...(copy?.ok ? { cloudSessionCredential: copy.credentialCopy } : {}),
-                    }],
+                return createSavedSecretResource({
+                    ...mutation, name: t('connectedServicesSettings.homeCloudConsentTitle'), kind: 'token',
+                    source: { kind: 'qualified-connected-account', ref: account },
+                    accountGrants: [], teamGrants: [], groupGrants: [],
+                    hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT],
+                    cloudSessionCredential: copy?.ok ? copy.credentialCopy : undefined,
                 });
             };
             let result = await save();
@@ -153,13 +150,8 @@ export function useHomeCloudConsent(
                 result = await save(true);
             }
             if (!current()) return;
-            if (!result.ok && result.reason === 'outcome_unknown' && 'verifyOutcome' in result && result.verifyOutcome) {
-                result = await result.verifyOutcome();
-                if (!current()) return;
-            }
             if (result.ok) {
-                if (existing) retry();
-                else setLoaded({ binding, account, attempt, pins: [{ resourceId, revision: 1 }] });
+                retry();
                 return true;
             }
             if (result.reason === 'changed') {
