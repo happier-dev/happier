@@ -1,4 +1,5 @@
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
@@ -58,6 +59,11 @@ const agentStartContext = {
   baseline: { machineId: 'parent-machine', directory: canonicalInput.directory.path, configuration: { agentTarget: canonicalInput.agentTarget } },
   roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo',
 } as const;
+
+/** The host's Agent catalog, needed to turn a Role's Agent into a start target. */
+const readSessionStartAgentRouting: NonNullable<ActionExecutorDeps['readSessionStartAgentRouting']> = key =>
+  key === 'agent:codex' || key === buildBackendTargetKeyV2(canonicalInput.agentTarget)
+    ? { target: canonicalInput.agentTarget, key: buildBackendTargetKeyV2(canonicalInput.agentTarget) } : undefined;
 
 function createExternalSpawnApprovalContext(requestId: string) {
   const target = { kind: 'machine' as const, machineId: 'machine-host' };
@@ -228,20 +234,31 @@ describe('session.spawn_new canonical execution', () => {
     expect(requests).toHaveLength(0);
   });
 
-  it.each([true, false])('checks the create grant against the Role-stamped Agent (matching=%s)', async matching => {
+  // An Agent the call names wins over its Role's (Presets and Crews plan, start order). The grant follows the Agent that starts.
+  it.each([
+    { named: false, granted: 'role', starts: true }, { named: false, granted: 'other', starts: false },
+    { named: true, granted: 'other', starts: true }, { named: true, granted: 'role', starts: false },
+  ] as const)('checks the create grant against the Agent a Role start runs (Agent named=$named, grant=$granted)', async ({ named, granted, starts }) => {
     const roleAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
       type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
     }));
     const context = createExternalSpawnApprovalContext('role-grant');
     const roleTargetKey = buildBackendTargetKeyV2(roleAgentTarget);
+    const { agentTarget, ...withoutAgent } = apiSpawnInput;
     const grant = { ...API_TOKEN_FULL_GRANT_V1, create: {
       machineId: 'machine-host', directory: 'managed' as const,
-      agentTargetKey: buildBackendTargetKeyV2(matching ? roleAgentTarget : apiSpawnInput.agentTarget),
+      agentTargetKey: buildBackendTargetKeyV2(granted === 'role' ? roleAgentTarget : apiSpawnInput.agentTarget),
       placement: { folderId: null, tagIds: [] },
     } };
-    const result = await createActionExecutor({ sessionSpawnNew }).execute('session.spawn_new', {
-      ...apiSpawnInput, directory: { kind: 'managed' }, roleId: 'builder',
+    // An API caller's Role is opened from the saved catalog; the host then routes its Agent.
+    const role = { ...BUILT_IN_ROLES_V1.builder, engine: { agentTargetKey: roleTargetKey } };
+    const result = await createActionExecutor({ sessionSpawnNew,
+      roleActionExecute: async () => ({ roleId: 'builder', role, shared: false, viewOnly: false, migratedFromV0_2: false }),
+      readSessionStartAgentRouting: key => key === roleTargetKey ? { target: roleAgentTarget, key: roleTargetKey }
+        : readSessionStartAgentRouting(key),
+    }).execute('session.spawn_new', {
+      ...withoutAgent, ...(named ? { agentTarget } : {}), directory: { kind: 'managed' }, roleId: 'builder',
     }, { ...context, bypassApprovals: true,
       externalActionCredential: { ...context.externalActionCredential, grant },
       externalActionExecutionAuthorization: { ...context.externalActionExecutionAuthorization,
@@ -252,10 +269,10 @@ describe('session.spawn_new canonical execution', () => {
             runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true },
         } },
     });
-    if (matching) {
+    if (starts) {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
       expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
-        admittedInput: expect.objectContaining({ agentTarget: roleAgentTarget }),
+        admittedInput: expect.objectContaining({ agentTarget: named ? agentTarget : roleAgentTarget }),
       }));
     } else {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
@@ -319,9 +336,9 @@ describe('session.spawn_new canonical execution', () => {
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }; },
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'workflow-startup-review' }; },
       approvalsGet: async () => stored,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing startup approval');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         coordinator.notifyApprovalUpdated({ artifactId: 'workflow-startup-review', request: stored });
@@ -423,9 +440,9 @@ describe('session.spawn_new canonical execution', () => {
       approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'nested-agent-review' }; },
       approvalsGet: async () => stored,
       isApprovalExecutionOriginCurrent: async () => true,
-      approvalsUpdate: async ({ request }) => {
+      approvalsUpdate: async ({ request, expectedStatus }) => {
         if (!stored) throw new Error('Missing Agent approval');
-        const transition = decideApprovalRequestTransition(stored, request);
+        const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
         if (!transition.ok) return transition;
         stored = ApprovalRequestV2Schema.parse(request);
         coordinator.notifyApprovalUpdated({ artifactId: 'nested-agent-review', request: stored });
@@ -761,7 +778,7 @@ describe('session.spawn_new canonical execution', () => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
       type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
     }));
-    const executor = createActionExecutor({ sessionSpawnNew } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({ sessionSpawnNew, readSessionStartAgentRouting } as unknown as ActionExecutorDeps);
     const initialTriggers = [{
       target: { kind: 'workflow', ref },
       trigger: { kind: 'sessionLifecycle', enabled: true, events, policy: { kind: 'firstMatch' } },
@@ -818,7 +835,11 @@ describe('session.spawn_new canonical execution', () => {
     };
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({ type: 'pending' as const,
       retryWithSameCreationKey: true as const, outcome: 'accepted' as const }));
-    const executor = createActionExecutor({ sessionSpawnNew } as unknown as ActionExecutorDeps);
+    // A plugin's Role start opens the saved Role first, as a person's does.
+    const { roleId: _roleId, ...savedBuilder } = roles.builder!;
+    const executor = createActionExecutor({ sessionSpawnNew, readSessionStartAgentRouting,
+      roleActionExecute: async () => ({ roleId: 'builder', role: savedBuilder, shared: false, viewOnly: false, migratedFromV0_2: false }),
+    } as unknown as ActionExecutorDeps);
     const context = {
       surface: 'plugin' as const,
       actionCaller: { kind: 'plugin' as const, pluginId: 'plugin.example', contributionLocalId: 'feature-a' },
@@ -827,15 +848,16 @@ describe('session.spawn_new canonical execution', () => {
       sessionRoleConfiguration: { sessionRoles: {}, overrides: {}, notes: 'Finish the bounded worker task' },
     };
 
-    expect((await executor.execute('session.spawn_new', { ...canonicalInput, roleId: 'builder' }, context)).ok).toBe(true);
+    const started = await executor.execute('session.spawn_new', { ...canonicalInput, roleId: 'builder' }, context);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
     expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: {
       roleId: 'builder', inheritedFrom: 'parent-session', overrides: {}, sessionRoles: roles,
       notes: 'Finish the bounded worker task',
     } });
     expect(sessionSpawnNew.mock.calls[0]?.[0].initialSessionRolesV1).not.toHaveProperty('memoryDocRef');
-    roles.builder!.instructions = 'A later edit';
+    roles.builder!.instructions = roleInstructionsFromTextV1('A later edit');
     expect(sessionSpawnNew.mock.calls[0]?.[0].initialSessionRolesV1?.sessionRoles.builder?.instructions)
-      .toBe('Resolved project and Account instructions');
+      .toEqual(roleInstructionsFromTextV1('Resolved project and Account instructions'));
 
     expect((await executor.execute('session.spawn_new', canonicalInput, context)).ok).toBe(true);
     expect(sessionSpawnNew.mock.calls[1]?.[0].initialSessionRolesV1).not.toHaveProperty('roleId');
