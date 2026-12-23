@@ -3620,6 +3620,11 @@ export class ConnectedServiceQuotasCoordinator {
               cancellationSignal: input.signal,
             });
             signal.throwIfAborted();
+            // A null result says the service has no usage reader: nothing to probe, as with reads off.
+            if (invocation?.result === null && invocation.basis.isCurrent()) {
+              completedProfileIds.add(profileId);
+              continue;
+            }
             if (!invocation?.result || !invocation.basis.isCurrent()) {
               retainRetryBoundary(profile);
               continue;
