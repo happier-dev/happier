@@ -9139,6 +9139,7 @@ const enErrors = {
   sessionHeldByManager: "The Session that manages this one stopped it. The message waits until that Session resumes it.",
   custodianOnly: "Only this machine’s owner can do this here.",
   actionTargetUnavailable: 'The selected target is unavailable.',
+  sessionNotSelected: 'Choose a Session first.',
   sessionRunnerUnavailable: 'This Session isn’t ready right now, so nothing was changed. Try again in a moment.',
   unreadableReply: 'Happier couldn’t read the reply it got back. Try again.',
   workspaceUnavailableOnMachine: 'The project’s folder isn’t available on that Machine. Check that the folder is still there, then try again.',

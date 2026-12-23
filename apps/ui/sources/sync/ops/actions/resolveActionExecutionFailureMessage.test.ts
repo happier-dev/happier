@@ -115,6 +115,12 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true })).toBe(expected);
         });
 
+    it('names the missing Session behind choices that come from a Session (walkthrough Narrator)', () => {
+        const reason = resolveActionExecutionErrorMessage({ errorCode: 'session_not_selected' }, '', { closedCodesOnly: true });
+        expect(reason).not.toBe('');
+        expect(reason).toBe(t('errors.sessionNotSelected'));
+    });
+
     it('explains why a reset credit was left unused when Codex has no reset time', () => {
         const code = 'codex_reset_credit_window_unavailable';
         const expected = t('session.usageLimitRecovery.resetCreditWindowUnavailable');
