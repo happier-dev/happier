@@ -78,6 +78,35 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
+    it('publishes the Claude organization refusal on a native SDK Session turn', async () => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const sessionId = 'organization-policy-session';
+        const turnId = 'organization-policy-turn';
+        const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+        }), { kind: 'create', sessionId, cwd: '/tmp/claude-diagnostics' }, {
+            services: { exec: exec.service, logger: ctx.logger }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() }, models: { bind: () => ({ dispose() {} }) },
+            } },
+        } as unknown as AgentSessionRuntimeContext);
+        const events: AgentSessionRuntimeEvent[] = [];
+        native.watch(event => events.push(event));
+        try {
+            await native.send({ inputIds: ['input'], input: { text: 'prompt' }, delivery: { kind: 'newTurn', turnId } });
+            await exec.emit({ type: 'assistant', error: 'oauth_org_not_allowed',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth is disabled for this organization' }] } });
+            const failedTurn = () => events.find(event => event.kind === 'turn-failed');
+            await vi.waitFor(() => expect(failedTurn()).toBeDefined());
+            expect(failedTurn()).toMatchObject({
+                turnId, diagnostic: {
+                    code: 'claude_oauth_org_not_allowed',
+                    details: { runtimeAuthClassification: { kind: 'plan', limitCategory: 'plan_invalid' } },
+                },
+            });
+        } finally { await native.dispose(); }
+    });
+
     it.each([
         { ending: 'assistant', providerErrorCode: 'no_providers_available', httpStatus: 403 },
         { ending: 'result', providerErrorCode: 'no_providers_available', httpStatus: 403 },
@@ -399,7 +428,23 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await conversation.dispose(); }
     });
 
-    it('retains the admitted Anthropic service through a real native Execution Run failure', async () => {
+    it.each([
+        {
+            failure: { type: 'result', subtype: 'error_during_execution', is_error: true,
+                apiErrorStatus: 429, error: 'rate_limit_error', retry_after_ms: 1500, errors: ['Provider failed'] },
+            expected: { kind: 'rate_limit', retryAfterMs: 1500 },
+        },
+        {
+            failure: { type: 'assistant', error: 'oauth_org_not_allowed',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth is disabled for this organization' }] } },
+            expected: { kind: 'plan', limitCategory: 'plan_invalid' },
+        },
+        {
+            failure: { type: 'assistant', error: 'authentication_failed',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth token has expired' }] } },
+            expected: { kind: 'auth_expired', limitCategory: 'auth_invalid' },
+        },
+    ])('retains the admitted Anthropic service through a native Execution Run $expected.kind failure', async ({ failure, expected }) => {
         const sdk = createSdkExecFixture();
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
         const exec = createDetachedClaudeExec(sdk);
@@ -422,13 +467,14 @@ describe('Claude SDK turn failure diagnostics', () => {
         execution.watch(event => events.push(event));
         try {
             await vi.waitFor(() => expect(sdk.spawnClient).toHaveBeenCalledOnce());
-            await sdk.emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
-                session_id: 'native-run', apiErrorStatus: 429, error: 'rate_limit_error', retry_after_ms: 1500, errors: ['Provider failed'] });
-            await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'run-failed',
-                diagnostic: expect.objectContaining({ details: expect.objectContaining({ runtimeAuthClassification: expect.objectContaining({
-                    serviceId: 'happier.agent.claude/anthropic', profileId: null, groupId: null, kind: 'rate_limit', retryAfterMs: 1500,
-                }) }) }),
-            })));
+            await sdk.emit({ ...failure, session_id: 'native-run' });
+            const failedRun = () => events.find(event => event.kind === 'run-failed');
+            await vi.waitFor(() => expect(failedRun()).toBeDefined());
+            expect(failedRun()).toMatchObject({
+                diagnostic: { details: { runtimeAuthClassification: {
+                    serviceId: 'happier.agent.claude/anthropic', profileId: null, groupId: null, ...expected,
+                } } },
+            });
             expect(events.every(event => event.runId === 'source-qualified-run' && !('sessionId' in event))).toBe(true);
         } finally { await execution.dispose(); }
     });

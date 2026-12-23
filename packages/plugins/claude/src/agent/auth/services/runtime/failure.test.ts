@@ -193,6 +193,17 @@ describe('Claude runtime auth service classification', () => {
     expect(result).toMatchObject({ kind: 'rate_limit', limitCategory: 'rate_limit', quotaScope: 'unknown', resetsAtMs: null, retryAfterMs: 1500 });
     expect(result?.providerLimitId).toBeNull();
   });
+  it('does not read an organization OAuth policy refusal as an expired sign-in', async () => {
+    // SDKAssistantMessageError, @anthropic-ai/claude-agent-sdk@0.3.332 sdk.d.ts:4094.
+    const { createClaudeConnectedServiceRuntimeAuthAdapter } = await import('./index.js');
+    const classify = (error: string) => createClaudeConnectedServiceRuntimeAuthAdapter().classifyRuntimeAuthFailure({
+      target: { agentId: 'claude' },
+      selection: { serviceId: 'claude-subscription', activeProfileId: 'team', groupId: 'coders' },
+      error: { type: 'assistant', error, message: { content: [{ type: 'text', text: 'Request not allowed' }] } },
+    });
+    expect(classify('oauth_org_not_allowed')).toMatchObject({ kind: 'plan', limitCategory: 'plan_invalid' });
+    expect(classify('authentication_failed')).toMatchObject({ kind: 'auth_expired' });
+  });
   it('attaches source provider account identity and group generation to runtime usage-limit classifications', async () => {
     const { createClaudeConnectedServiceRuntimeAuthAdapter } = await import('./index.js');
     const adapter = createClaudeConnectedServiceRuntimeAuthAdapter();

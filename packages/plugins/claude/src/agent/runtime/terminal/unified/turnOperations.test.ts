@@ -24,6 +24,7 @@ import {
   type ClaudeUnifiedTerminalNativeRuntime,
 } from './turnOperations.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
+import { createClaudeConnectedServiceRuntimeAuthAdapter } from '../../../auth/services/runtime/index.js';
 import { createFakeControlPort } from './tuiControls/fakeControlPort.js';
 import {
   CLAUDE_HANDBACK_REPORT,
@@ -3407,6 +3408,38 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
+  });
+
+  it('publishes the Claude organization refusal on a terminal turn without refreshing the sign-in', async () => {
+    const refreshRuntimeAuth = vi.fn(async () => ({ status: 'unavailable' as const, reason: 'runtime_auth_selection_unavailable' as const }));
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      sessionAuth: { services: { refreshRuntimeAuth } },
+    });
+    const selection = { kind: 'profile', serviceId: 'claude-subscription', profileId: 'profile-1',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' };
+    const { operations: runtime, nativeRuntime } = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'organization-policy-terminal', hostPreference: 'zellij',
+      launchEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([selection]) }, permissionMode: 'default',
+    }));
+    const failures: unknown[] = [];
+    runtime.subscribeRuntimeEvents(event => {
+      if (event.kind === 'turn-failed') failures.push(createClaudeConnectedServiceRuntimeAuthAdapter().classifyRuntimeAuthFailure({
+        target: { agentId: 'claude' }, selection: { serviceId: selection.serviceId, activeProfileId: selection.profileId }, error: event.issue,
+      }));
+    });
+    try {
+      await runtime.sendTurnPrompt('first prompt');
+      const completion = expect(runtime.waitForTurnCompletion()).rejects.toThrow();
+      await (nativeRuntime as ClaudeUnifiedTerminalNativeRuntime).observeTerminalLifecycle({
+        agentId: 'claude', type: 'turn_failed', turnId: null, reason: 'stop_failure_hook', source: 'hook',
+        detail: 'OAuth is disabled for this organization',
+        evidence: { hook_event_name: 'StopFailure', error: 'oauth_org_not_allowed',
+          last_assistant_message: 'OAuth is disabled for this organization' },
+      });
+      await completion;
+      expect(failures).toEqual([expect.objectContaining({ kind: 'plan', limitCategory: 'plan_invalid' })]);
+      expect(refreshRuntimeAuth).not.toHaveBeenCalled();
+    } finally { await runtime.resetOrDisposeRuntime(); }
   });
 
   it('routes only definitive sidechain OAuth revocation, not generic or usage-limit evidence, into runtime-auth recovery', async () => {

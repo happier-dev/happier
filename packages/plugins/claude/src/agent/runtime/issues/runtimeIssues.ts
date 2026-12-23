@@ -1,6 +1,11 @@
 import { enum as zEnum, int as zInt, literal as zLiteral, maxLength as zMaxLength, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, optional as zOptional, readonly as zReadonly, refine as zRefine, strictObject as zStrictObject, string as zString, trim as zTrim, type infer as ZodInfer } from 'zod/mini';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { ClaudeSessionRuntimeUsageLimitDetailsSchema, ClaudeSessionRuntimeTemporaryThrottleDetailsSchema } from './providerFailureDetails.js';
+import {
+  CLAUDE_OAUTH_ORGANIZATION_REFUSAL_CODE,
+  ClaudeSessionRuntimeUsageLimitDetailsSchema,
+  ClaudeSessionRuntimeTemporaryThrottleDetailsSchema,
+  isClaudeOAuthOrganizationRefusal,
+} from './providerFailureDetails.js';
 import { runtimeMeterToQuotaMeter } from '../../auth/services/usage/snapshot.js';
 import { resolveClaudeRuntimeQuotaWindows, type NormalizedClaudeRuntimeRateLimitMeter } from '../../auth/services/runtime/usage.js';
 import { mapClaudeProviderFailureToUsageDetails as mapProviderFailure } from '../../auth/services/runtime/usage.js';
@@ -209,7 +214,9 @@ export function buildClaudeRuntimeIssue(params: Readonly<{
     }, params.evidence, params.fallbackMessage), []);
   }
   return buildClaudeIssue({
-    code: 'claude.provider.failure',
+    code: isClaudeOAuthOrganizationRefusal(params.evidence)
+      ? CLAUDE_OAUTH_ORGANIZATION_REFUSAL_CODE
+      : 'claude.provider.failure',
     source: 'agent_session_error',
     occurredAt: params.occurredAt,
     agentId: 'claude',

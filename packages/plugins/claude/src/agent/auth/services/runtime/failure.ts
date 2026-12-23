@@ -26,7 +26,11 @@ import {
 } from '../native/provenance.js';
 import { mapClaudeProviderFailureToUsageDetails } from './usage.js';
 import type { ClaudeSessionRuntimeIssue } from '../../../runtime/issues/runtimeIssues.js';
-import { ClaudeSessionRuntimeUsageLimitDetailsSchema, ClaudeSessionRuntimeTemporaryThrottleDetailsSchema } from '../../../runtime/issues/providerFailureDetails.js';
+import {
+  ClaudeSessionRuntimeUsageLimitDetailsSchema,
+  ClaudeSessionRuntimeTemporaryThrottleDetailsSchema,
+  isClaudeOAuthOrganizationRefusal,
+} from '../../../runtime/issues/providerFailureDetails.js';
 
 export type ClaudeConnectedServiceRuntimeFailureKind =
   | 'usage_limit'
@@ -272,10 +276,14 @@ export function classifyClaudeConnectedServiceRuntimeAuthFailure(
   const details = input.normalizedDetails?.usageLimit
     ?? mapClaudeProviderFailureToUsageDetails(input.error);
   if (!details) {
-    if (!hasClaudeAuthFailureEvidence(input.error)) return classifyGenericRuntimeAuthFailure(input);
+    // The SDK reports an organization policy refusal separately from failed authentication.
+    const organizationRejectsOAuth = isClaudeOAuthOrganizationRefusal(input.error);
+    if (!organizationRejectsOAuth && !hasClaudeAuthFailureEvidence(input.error)) {
+      return classifyGenericRuntimeAuthFailure(input);
+    }
     return {
-      kind: 'auth_expired',
-      limitCategory: 'auth_invalid',
+      kind: organizationRejectsOAuth ? 'plan' : 'auth_expired',
+      limitCategory: organizationRejectsOAuth ? 'plan_invalid' : 'auth_invalid',
       serviceId: input.serviceId,
       profileId: input.profileId,
       groupId: input.groupId,

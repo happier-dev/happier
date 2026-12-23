@@ -1,4 +1,13 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import { array as zArray, boolean as zBoolean, discriminatedUnion as zDiscriminatedUnion, enum as zEnum, int as zInt, literal as zLiteral, maximum as zMaximum, minLength as zMinLength, minimum as zMinimum, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, strictObject as zStrictObject, string as zString, trim as zTrim, url as zUrl } from 'zod/mini';
+
+const CLAUDE_NATIVE_OAUTH_ORGANIZATION_REFUSAL = 'oauth_org_not_allowed';
+export const CLAUDE_OAUTH_ORGANIZATION_REFUSAL_CODE = `claude_${CLAUDE_NATIVE_OAUTH_ORGANIZATION_REFUSAL}`;
+
+export function isClaudeOAuthOrganizationRefusal(evidence: unknown): boolean {
+  return isRecord(evidence) && (evidence.error === CLAUDE_NATIVE_OAUTH_ORGANIZATION_REFUSAL
+    || evidence.code === CLAUDE_OAUTH_ORGANIZATION_REFUSAL_CODE);
+}
 
 export const ClaudeSessionRuntimeUsageLimitDetailsSchema = zStrictObject({
   v: zLiteral(1),
