@@ -607,8 +607,8 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                     <SectionButtonRow
                         footnote={accessActions.map(unavailableReason)
                             .find((reason): reason is string => reason !== undefined)
-                            // The Home finishes a retired Account's deletion by itself, so Retry is offered, not asked for.
-                            ?? (detail.status === 'disabled' ? t('homeGovernance.deleteIncompleteBody')
+                            // The Home doesn't say why an Account is retired: by a deletion, which it finishes itself, or by a replacement.
+                            ?? (detail.status === 'disabled' ? t('homeGovernance.person.retiredFootnote')
                                 : billing ? t('homeGovernance.billing.person.dangerFootnote') : t('homeGovernance.person.dangerFootnote'))}
                         trailing={actions.delete.state === 'available' ? (
                             <RoundButton

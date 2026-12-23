@@ -8536,6 +8536,7 @@ const ja: typeof en = {
         noRecentActivity: 'この人に関する管理上の変更はまだありません。',
         showAllActivity: 'すべて表示',
         disableOrDelete: '無効化または削除',
+        retiredFootnote: 'アクセスは完全に取り消されています。始まった削除は自動で完了します。アカウントがここに残る場合は、もう一度削除してください。',
         dangerFootnote: '無効化するとサインアウトされ、API トークンも止まります。元に戻せます。削除するとアカウントとデータがこの Home から完全に消えます。',
         publicProfile: '公開プロフィール',
         publicProfileDescription: 'この Home の公開アドレスにある本人のページです。制限するとページはすべての人に対して非公開になり、あなたの理由が本人に表示されます。復元すると元に戻ります。ただし本人が非公開にしていた場合は戻りません。',

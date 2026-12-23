@@ -8591,6 +8591,7 @@ const de: typeof en = {
         noRecentActivity: 'Noch keine Verwaltungsänderungen zu dieser Person.',
         showAllActivity: 'Alle anzeigen',
         disableOrDelete: 'Deaktivieren oder löschen',
+        retiredFootnote: 'Der Zugriff ist dauerhaft entzogen. Eine begonnene Löschung läuft von selbst zu Ende. Bleibt das Konto hier stehen, lösche es erneut.',
         dangerFootnote: 'Deaktivieren meldet die Person ab und stoppt ihre API-Tokens; das lässt sich rückgängig machen. Löschen entfernt ihr Konto und ihre Daten endgültig von diesem Home.',
         publicProfile: 'Öffentliches Profil',
         publicProfileDescription: 'Die Seite der Person unter der öffentlichen Adresse dieses Home. Eine Einschränkung nimmt sie für alle vom Netz und zeigt der Person deinen Grund. Wiederherstellen bringt sie zurück, außer die Person hat sie zurückgezogen.',

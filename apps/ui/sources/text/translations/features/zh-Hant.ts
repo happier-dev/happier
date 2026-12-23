@@ -8496,6 +8496,7 @@ const zhHant: typeof en = {
         noRecentActivity: '尚無與此人相關的管理變更。',
         showAllActivity: '查看全部',
         disableOrDelete: '停用或刪除',
+        retiredFootnote: '存取權已永久撤銷。已開始的刪除會自行完成。如果帳戶仍留在這裡，請再次刪除。',
         dangerFootnote: '停用會讓其登出並停止其 API 權杖,可以復原。刪除會從此 Home 永久移除其帳戶與資料。',
         publicProfile: '公開資料',
         publicProfileDescription: '此人在這個 Home 公開位址上的頁面。限制會讓所有人無法存取該頁面，並向對方顯示你給的原因。還原會讓頁面重新上線，除非對方已取消發布。',

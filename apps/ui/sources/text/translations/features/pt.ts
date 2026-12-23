@@ -8574,6 +8574,7 @@ const pt: typeof en = {
         noRecentActivity: 'Ainda não há alterações de administração sobre esta pessoa.',
         showAllActivity: 'Mostrar tudo',
         disableOrDelete: 'Desativar ou eliminar',
+        retiredFootnote: 'O acesso foi revogado de forma permanente. Uma eliminação iniciada termina sozinha. Se a conta continuar aqui, elimina-a novamente.',
         dangerFootnote: 'Desativar termina a sessão e para os tokens de API; pode ser revertido. Eliminar remove a conta e os dados deste Home para sempre.',
         publicProfile: 'Perfil público',
         publicProfileDescription: 'A página da pessoa no endereço público deste Home. Restringir tira a página do ar para todos e mostra à pessoa o seu motivo. Restaurar a traz de volta, a menos que a pessoa a tenha despublicado.',

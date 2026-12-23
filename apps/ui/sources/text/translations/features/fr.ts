@@ -8615,6 +8615,7 @@ const fr: typeof en = {
         noRecentActivity: 'Aucune modification d’administration la concernant pour l’instant.',
         showAllActivity: 'Tout afficher',
         disableOrDelete: 'Désactiver ou supprimer',
+        retiredFootnote: 'L’accès est révoqué définitivement. Une suppression commencée se termine d’elle-même. Si le compte reste ici, supprime-le à nouveau.',
         dangerFootnote: 'Désactiver la déconnecte et arrête ses jetons d’API ; c’est réversible. Supprimer retire définitivement son compte et ses données de ce Home.',
         publicProfile: 'Profil public',
         publicProfileDescription: 'Sa page à l’adresse publique de ce Home. La restreindre la retire pour tout le monde et lui montre votre motif. La restaurer la remet en ligne, sauf si la personne l’a dépubliée.',
