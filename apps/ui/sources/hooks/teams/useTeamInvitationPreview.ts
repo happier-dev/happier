@@ -4,6 +4,7 @@ import type { TeamInvitationPreviewV1, TeamInvitationPreviewResultV1 } from '@ha
 import { TEAM_INVITATION_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { decodeBoundedJsonResponse } from '@/sync/api/capabilities/decodeBoundedJsonResponse';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
@@ -87,9 +88,19 @@ export function useTeamInvitationPreview(params: Readonly<{
             }));
         };
         void (async () => {
+            let close: (() => Promise<void>) | undefined;
             try {
+                const acquired = await acquireHomeAuthenticationTransport({
+                    serverIdentityId: resolvedTarget.serverIdentityId,
+                    canonicalServerUrl: resolvedTarget.canonicalServerUrl,
+                    certificateScope: 'home',
+                    signal: controller.signal,
+                });
+                close = acquired.close;
                 const request = createServerFetchAtEndpoint({
                     endpointUrl: resolvedTarget.endpointUrl,
+                    ...acquired.transport,
+                    runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                     serverId: resolvedTarget.serverId,
                     credentials: null,
                 });
@@ -152,7 +163,8 @@ export function useTeamInvitationPreview(params: Readonly<{
                 // An approval-pending or transport throw is not a description of
                 // the invitation; the surface keeps its own retry.
                 if (!controller.signal.aborted) fail(true);
-                return;
+            } finally {
+                await close?.().catch(() => {});
             }
         })();
         return () => controller.abort();

@@ -22,6 +22,7 @@ import type {
 } from '@happier-dev/protocol/teams/invitation';
 
 import { fetchAuthEntry } from '@/auth/entry/authEntryClient';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import {
     useAccountServiceEntryOptions,
@@ -403,9 +404,18 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             ? { ...current, refreshing: true }
             : { kind: 'loading', requestKey });
 
-        void (async () => {
+        const readEntry = async () => {
+            // A signed-in read uses its Account's own connection to this Home.
+            const acquired = accountScope ? null : await acquireHomeAuthenticationTransport({
+                serverIdentityId: resolvedTarget.serverIdentityId,
+                canonicalServerUrl: resolvedTarget.canonicalServerUrl,
+                certificateScope: 'home',
+                signal: controller.signal,
+            }).catch(() => undefined);
+            if (acquired === undefined) return { kind: 'unavailable' } as const;
             const transport = {
                 endpointUrl: resolvedTarget.endpointUrl,
+                ...acquired?.transport,
                 serverId: resolvedTarget.serverId,
                 signal: controller.signal,
             };
@@ -413,25 +423,32 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             // exactly one discriminated shape. The invitation bearer remains the
             // admission authority; an authenticated Account scope adds only the
             // bounded mailbox-relationship fact needed before confirmation.
-            const result = invitationToken !== undefined
-                ? await fetchAuthEntry({
-                    ...transport,
-                    scope: { kind: 'invitation', token: invitationToken },
-                    ...(accountScope ? { accountScope } : {}),
-                })
-                : invitationContinuation !== undefined
+            try {
+                return invitationToken !== undefined
                     ? await fetchAuthEntry({
                         ...transport,
-                        scope: { kind: 'invitation', continuation: invitationContinuation },
+                        scope: { kind: 'invitation', token: invitationToken },
                         ...(accountScope ? { accountScope } : {}),
                     })
-                    : teamId !== undefined
+                    : invitationContinuation !== undefined
                         ? await fetchAuthEntry({
                             ...transport,
-                            scope: { kind: 'team', teamId },
+                            scope: { kind: 'invitation', continuation: invitationContinuation },
                             ...(accountScope ? { accountScope } : {}),
                         })
-                        : null;
+                        : teamId !== undefined
+                            ? await fetchAuthEntry({
+                                ...transport,
+                                scope: { kind: 'team', teamId },
+                                ...(accountScope ? { accountScope } : {}),
+                            })
+                            : null;
+            } finally {
+                await acquired?.close().catch(() => {});
+            }
+        };
+        void (async () => {
+            const result = await readEntry();
             if (result === null) return;
             if (controller.signal.aborted) return;
 

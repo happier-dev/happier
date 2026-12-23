@@ -29,6 +29,19 @@ vi.mock('expo-router', async () => {
     }).module;
 });
 
+const PROTECTED_HOME = 'https://certificate-home.example';
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
+    homeClientCertificateNative: {
+        async prepareBinding(address: string) {
+            return address === 'https://certificate-home.example' ? { status: 'ready', bindingId: 'join-certificate' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'join-listener', port: 49181, capability: 'join-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
+
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
@@ -205,6 +218,37 @@ afterEach(async () => {
     restoreWebLockManager = null;
     resetServerFeaturesClientForTests();
     vi.clearAllMocks();
+});
+
+it('describes the invitation and its sign-in ways through the certificate its Home requires', async () => {
+    await addCapableHome('Protected', PROTECTED_HOME);
+    await setServerProfileIdentityForUrl(PROTECTED_HOME, 'srv_certificate_home');
+    await clearHomeCredentials();
+    const requests: Array<Readonly<{ origin: string; path: string; certificate: string | null }>> = [];
+    runtimeFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+        const { origin, pathname } = new URL(input);
+        const certificate = new Headers(init?.headers).get('x-happier-home-client-certificate-admission');
+        requests.push({ origin, path: pathname, certificate });
+        if (certificate !== 'join-admission') return new Response(null, { status: 400 });
+        if (pathname.endsWith('/preview')) return Response.json(TeamInvitationPreviewResultV1Schema.parse({
+            outcome: 'ok', preview: teamInvitationPreviewFixture(),
+        }));
+        return Response.json(AuthEntryProjectionV1Schema.parse({
+            v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+            home: { serverId: 'srv_certificate_home', displayName: 'Protected', storageMode: null },
+            team: { teamId: 'team-1', name: 'Protected Team', logo: null },
+            invitationEmailVerificationRequired: false,
+            actions: [{ kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home',
+                presentation: { displayName: 'Email' } }],
+            autoRedirect: null,
+        }));
+    });
+    const screen = await renderScreen(<TeamJoinScreen token={TOKEN} homeTarget="srv_certificate_home" />);
+    await waitForTestId(screen, 'team-auth-entry-action:email_password');
+    const read = (path: string) => requests.filter((request) => request.path === path);
+    const admitted = { origin: 'http://127.0.0.1:49181', certificate: 'join-admission' };
+    expect(read('/v1/auth/entry')).toEqual([{ ...admitted, path: '/v1/auth/entry' }]);
+    expect(read('/v1/team-invitations/preview')).toEqual([{ ...admitted, path: '/v1/team-invitations/preview' }]);
 });
 
 describe('the exact Home contextual entry refusal', () => {
