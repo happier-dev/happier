@@ -43,6 +43,7 @@ describe('built-in approval decisions through the canonical owner', () => {
     it.each([
         ['runtime_action_disabled', 'runtime_action_disabled:browser:browser_automation_runtime_provisioning', 'approvals.decisionError'],
         ['target_unavailable', 'target_unavailable', 'errors.actionTargetUnavailable'],
+        ['computer_target_not_available', 'computer_target_not_available', 'computerUse.picker.closed'],
     ] as const)('keeps %s diagnostics out of the human-facing failure fallback', (errorCode, error, reason) => {
         expect(presentApprovalFailure({ errorCode, error }, error))
             .toEqual({ reason: t(reason), code: errorCode });

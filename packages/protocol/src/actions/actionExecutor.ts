@@ -9833,6 +9833,33 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && resolveHostStampedAuthority(ctx) !== 'present_user') {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
+        if (narrowsInput && existing.actionId === 'computer.target.select') {
+          // Checked before the shared checks record the decision, so a window that closed leaves the request open to choose again.
+          const choice = ComputerTargetSelectRequestV1Schema.safeParse(narrowedActionArgs);
+          if (!choice.success || !choice.data.target) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+          }
+          if (!deps.runtimeActionExecute) {
+            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:computer' };
+          }
+          // The deciding person's list validates identity without executing a
+          // selection or transferring human authority to the agent replay.
+          const listed = await deps.runtimeActionExecute({
+            actionId: 'computer.targets.list',
+            input: { machineId: choice.data.machineId, displayId: choice.data.target.displayId },
+            context: { ...ctx, authority: 'present_user',
+              defaultSessionId: existing.v === 2 ? existing.executionOriginV1.sessionId : ctx.defaultSessionId },
+          });
+          const listFailure = readActionFailureEnvelope(listed);
+          if (listFailure) return listFailure;
+          const targets = ComputerTargetsListResponseV1Schema.safeParse(listed);
+          if (!targets.success) return invalidActionOutputFailure(targets.error);
+          const targetKey = computerTargetKeyV1(choice.data.target);
+          if (!targets.data.targets.some(entry => computerTargetKeyV1(entry.target) === targetKey)) {
+            return { ok: false, errorCode: 'computer_target_not_available', error: 'computer_target_not_available' };
+          }
+          narrowedActionArgs = choice.data;
+        }
         if (!directAccountClaim && decision === 'approve' && existing.v === 2 && existing.status === 'open' && existing.automaticChecks) {
           const settled = await approveApprovalAutomaticChecks(artifactId, existing, ctx, {
             ...(triggerConsent ? { triggerConsent } : {}),
@@ -10002,39 +10029,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         let approvedRequest = existing;
         if (existing.status === 'open') {
-          let approvedActionArgs = narrowedActionArgs;
-          if (narrowsInput && existing.actionId === 'computer.target.select') {
-            const choice = ComputerTargetSelectRequestV1Schema.safeParse(narrowedActionArgs);
-            if (!choice.success || !choice.data.target) {
-              return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-            }
-            if (!deps.runtimeActionExecute) {
-              return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:computer' };
-            }
-            // The deciding person's list validates identity without executing a
-            // selection or transferring human authority to the agent replay.
-            const listed = await deps.runtimeActionExecute({
-              actionId: 'computer.targets.list',
-              input: { machineId: choice.data.machineId, displayId: choice.data.target.displayId },
-              context: { ...ctx, authority: 'present_user',
-                defaultSessionId: existing.v === 2 ? existing.executionOriginV1.sessionId : ctx.defaultSessionId },
-            });
-            const listFailure = readActionFailureEnvelope(listed);
-            if (listFailure) return listFailure;
-            const targets = ComputerTargetsListResponseV1Schema.safeParse(listed);
-            if (!targets.success) return invalidActionOutputFailure(targets.error);
-            const targetKey = computerTargetKeyV1(choice.data.target);
-            if (!targets.data.targets.some(entry => computerTargetKeyV1(entry.target) === targetKey)) {
-              return { ok: false, errorCode: 'computer_target_not_available', error: 'computer_target_not_available' };
-            }
-            approvedActionArgs = choice.data;
-          }
           const updatedAtMs = Math.max(now, existing.updatedAtMs);
           const approvalDecision = { kind: 'approve' as const, decidedAtMs: now,
             ...(existing.v === 2 ? projectPresentUserApprovalDecision(ctx, existing.requesterConfirmation
               ? undefined : ctx.expectedAccountId ?? ctx.runtimeAccountId ?? existing.executionOriginV1.accountId) : undefined),
             ...(existing.v === 2 ? projectRequesterApprovalDecision(existing, ctx) : undefined),
-            ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(approvedActionArgs) } : {}) };
+            ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(narrowedActionArgs) } : {}) };
           if (directAccountClaim && existing.v === 2 && existing.automaticChecks) {
             const admitted = await automaticApproval.admit(artifactId, { ...existing, updatedAtMs,
               automaticChecks: { ...existing.automaticChecks, humanDecision: approvalDecision } }, ctx);
