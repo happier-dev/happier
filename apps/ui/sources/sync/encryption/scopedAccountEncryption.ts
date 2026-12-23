@@ -60,6 +60,16 @@ type AccountEncryptionOwner = {
 // Every Machine/Session read still admits its own fresh row and access identity.
 const owners = new Map<string, AccountEncryptionOwner>();
 
+/**
+ * The Account finished its encryption setup and nothing else changed: same mode, keys and write policy.
+ * This device keeps the keys it already opened, so the App keeps its open screens and what is being typed.
+ */
+function onlyFinishedEnrollment(previous: AccountEncryptionIdentity, next: AccountEncryptionIdentity): boolean {
+    return previous.pqEnrollmentAvailable !== true && next.pqEnrollmentAvailable === true
+        && next.mode === 'e2ee' && !next.rotatedContentKeyFingerprint
+        && sameAccountEncryptionIdentity({ ...previous, pqEnrollmentAvailable: true }, next);
+}
+
 function isOwnerCurrent(owner: AccountEncryptionOwner): boolean {
     return owners.get(owner.serverId) === owner
         && areCredentialsEqual(owner.material, owner.credentials);
@@ -176,6 +186,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 if (!isOwnerCurrent(previous)) {
                     throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
                 }
+                if (previous.identity && onlyFinishedEnrollment(previous.identity, identity)) previous.identity = identity;
                 if (!previous.identity || !sameAccountEncryptionIdentity(identity, previous.identity)) {
                     retireOwner(previous);
                     return await resolveScopedAccountEncryption({ ...params, observedIdentity: identity });
@@ -218,6 +229,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     if (!matchesAccountEncryptionObservationCredentials(event.observation, owner.requestCredentials)) return;
                     const identity = event.observation.peek();
                     if (identity && owner.identity) {
+                        if (onlyFinishedEnrollment(owner.identity, identity)) owner.identity = identity;
                         if (!sameAccountEncryptionIdentity(identity, owner.identity)) retireOwner(owner);
                         else owner.identityInvalidated = false;
                     } else {

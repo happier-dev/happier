@@ -227,20 +227,27 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
                     ? { ...witness, settingsVersion: version }
                     : witness;
             }
-            if (signal?.aborted) throw abortReason(signal);
-            if (disposed || !connected) throw options.unavailable();
-            // Every admission owns its one full response and Settings floor.
-            // Identity borrowers can share that read without another HTTP request.
-            const captured = lifetime;
-            const operation = readFresh(captured).catch(error => {
-                if (lifetime === captured) readError = error;
-                throw error;
-            });
-            if (!pending) {
-                pending = operation.then(() => undefined, () => undefined)
-                    .finally(() => { if (lifetime === captured) pending = null; });
+            for (;;) {
+                if (signal?.aborted) throw abortReason(signal);
+                if (disposed || !connected) throw options.unavailable();
+                // Every admission owns its one full response and Settings floor.
+                // Identity borrowers can share that read without another HTTP request.
+                const captured = lifetime;
+                const operation = readFresh(captured).catch(error => {
+                    if (lifetime === captured) readError = error;
+                    throw error;
+                });
+                if (!pending) {
+                    pending = operation.then(() => undefined, () => undefined)
+                        .finally(() => { if (lifetime === captured) pending = null; });
+                }
+                try {
+                    return await (signal ? waitForAccountEncryptionObservation(operation, signal) : operation);
+                } catch (error) {
+                    // A pushed fact or reconnect replaced this read, not the caller's admission: read the new state.
+                    if (lifetime === captured) throw error;
+                }
             }
-            return await (signal ? waitForAccountEncryptionObservation(operation, signal) : operation);
         },
         dispose() { disposed = true; connected = false; retirement.abort(); invalidate(); listeners.clear(); },
     };

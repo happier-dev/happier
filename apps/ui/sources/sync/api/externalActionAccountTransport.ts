@@ -70,6 +70,8 @@ import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCat
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
+import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
+import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
@@ -1632,7 +1634,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         if (!requesterInvocation.success) return failure('admission_unavailable');
         params = { ...params, invocation: requesterInvocation.data };
     }
-    const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
+    let authentication = readOriginalAccountActionAuthentication(account.credentials.token);
     let workflowPlacement: Extract<Awaited<ReturnType<typeof prepareUiManagedWorkflowPlacement>>, { kind: 'bound' }> | undefined;
     let workflowMode: 'plain' | 'e2ee' | undefined;
     const project = params.machineTarget?.project;
@@ -1767,6 +1769,17 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     // Ordinary own targets retain their incumbent transport. Managed runtime
     // demand and finite placement need Home custody even for an own guest.
     if (params.foreignTargetOnly && !needsCustody) return null;
+    if (!authentication && isLegacyHomeAccountToken(account.credentials.token)) {
+        // Right after an upgrade the App is still exchanging the 0.2 sign-in: this Action goes out with the new one.
+        const { exchangeOpenHomeLegacyCredentialOnce } = await import('@/auth/flows/legacyHomeCredentialExchange');
+        // Cancel and sign-out end this wait; the shared exchange keeps running.
+        const exchange = exchangeOpenHomeLegacyCredentialOnce(account.credentials);
+        await withActionAccountRequestSignal(account, params.signal, signal =>
+            signal ? waitForAccountEncryptionObservation(exchange, signal) : exchange);
+        account.assertCurrent();
+        params.signal?.throwIfAborted();
+        authentication = readOriginalAccountActionAuthentication(account.credentials.token);
+    }
     if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
     const accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');

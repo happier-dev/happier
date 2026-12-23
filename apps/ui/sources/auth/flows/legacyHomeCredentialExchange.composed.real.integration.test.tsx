@@ -51,7 +51,8 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { disconnectActiveServerConnection, isAppliedActiveServerCredentialAdmitted, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
-const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
+const { executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
+const { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
 const { ensureRecoveryAccountPqRecipientAtHome } = await import('./enrollCreatedAccountPq');
 const { exchangeLegacyHomeCredentialOnce } =
@@ -192,6 +193,8 @@ async function seedReleasedAccount(homeId: string) {
     requireKeyChallengeV2: true,
   });
   const accountId = parseToken(current.token);
+  // The Account is from before the upgrade: this Home still accepts its unrecorded sign-ins.
+  await homeDb.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: false } });
   const legacyToken = await releasedTokenGenerator.new({
     user: accountId,
     extras: { tokenEpoch: 0 },
@@ -558,7 +561,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     ['a 500 answer', { status: 500 }],
     ['an unreachable Home', { offline: true }],
   ] as const)(
-    'keeps the 0.2 credential, signs nobody out and does not retry on %s',
+    'keeps the 0.2 credential and signs nobody out, on every attempt, on %s',
     async (_label, failure) => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
@@ -585,14 +588,13 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
           serverId: home.id,
         }),
       ).toEqual(released.credentials);
-      const attempted = requests.length;
       expect(
         await exchangeLegacyHomeCredentialOnce(
           { serverUrl: homeUrl, serverId: home.id },
           released.credentials,
         ),
       ).toBe(false);
-      expect(requests.length).toBe(attempted);
+      expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id })).toEqual(released.credentials);
 
       // The retained 0.2 credential still serves ordinary Home routes.
       database.resetEnv();
@@ -923,6 +925,92 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     },
     integrationTimeout,
   );
+
+  describe('a message sent while the App still holds the 0.2 sign-in', () => {
+    /** The Home with one ready computer. `held` keeps the exchange open; `sent` names the sign-in each send went out with. */
+    async function prepareFirstMessage(answerChallenge: () => Promise<Response | null>) {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      await admitStoredCredential();
+      const machine = {
+        ...createPlainMachineRowFixture({ id: 'machine-1', accountId: released.accountId }),
+        installationId: 'installation-1',
+        installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+        access: { custodian: { accountId: released.accountId, displayName: 'Owner' }, role: 'manage' as const,
+          resourceMode: 'e2ee' as const, accessState: 'ready' as const },
+      };
+      const sent: Array<string | null> = [];
+      intercept = async (path, _url, init) => {
+        if (path === '/v1/auth/challenge') return await answerChallenge();
+        if (path === '/v1/machines/read-batch') {
+          return await createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === machine.id ? machine : null);
+        }
+        if (path === '/v1/actions/session.message.send/execution-authorization') {
+          sent.push(new Headers(init?.headers).get('authorization'));
+          return Response.json({ error: 'machine_offline' }, { status: 409 });
+        }
+        return null;
+      };
+      const send = async (signal?: AbortSignal) => {
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+          return await executeOriginalAccountMachineAction({
+            account, actionId: 'session.message.send', requestId: 'first-message', machineId: machine.id,
+            sessionTarget: { kind: 'session', sessionId: 'session-1' },
+            input: { sessionId: 'session-1', message: 'hello' }, authority: 'present_user', ...(signal ? { signal } : {}),
+          });
+        } finally { account.dispose(); }
+      };
+      const readBearer = async () => {
+        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+        return stored && { bearer: `Bearer ${stored.token}`, renewed: stored.token !== released.credentials.token };
+      };
+      return { home, released, sent, send, readBearer };
+    }
+    const waitForSend = () => vi.waitFor(() => expect(requests.map(row => row.path)).toContain('/v1/machines/read-batch'));
+
+    it('goes out with the new sign-in once the running exchange finishes', async () => {
+      const held = Promise.withResolvers<null>();
+      const { home, released, sent, send, readBearer } = await prepareFirstMessage(() => held.promise);
+      const exchange = exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials);
+      const sending = send();
+      await waitForSend();
+      held.resolve(null);
+      const result = await sending;
+      expect(await exchange).toBe(true);
+      const stored = await readBearer();
+      expect(stored?.renewed).toBe(true);
+      expect(sent, JSON.stringify(result)).toEqual([stored!.bearer]);
+    }, integrationTimeout);
+
+    it('is refused when the exchange fails, and the next one tries the exchange again', async () => {
+      let answer: Response | null = Response.json({ error: 'unavailable' }, { status: 503 });
+      const { sent, send, readBearer } = await prepareFirstMessage(async () => answer);
+      // Nothing is sent with the 0.2 sign-in.
+      await expect(send()).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+      expect(sent).toEqual([]);
+      answer = null;
+      await send();
+      const stored = await readBearer();
+      expect(stored?.renewed).toBe(true);
+      expect(sent).toEqual([stored!.bearer]);
+    }, integrationTimeout);
+
+    it.each(['Cancel', 'signing out'] as const)('stops waiting on %s, whatever the exchange does', async (end) => {
+      const held = Promise.withResolvers<null>();
+      const { home, sent, send } = await prepareFirstMessage(() => held.promise);
+      const cancel = new AbortController();
+      const outcome = send(cancel.signal).then(() => 'answered', () => 'ended');
+      try {
+        await waitForSend();
+        await new Promise<void>(resolve => setTimeout(resolve, 50));
+        if (end === 'Cancel') cancel.abort();
+        else await TokenStorage.removeCredentialsForServerUrl(homeUrl, { serverId: home.id });
+        await expect(Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve('still waiting'), 2_000))])).resolves.toBe('ended');
+        expect(sent).toEqual([]);
+      } finally { held.resolve(null); await outcome; }
+    }, integrationTimeout);
+  });
 
   it(
     'upgrades the live runtime once and restores a current credential without minting or creating rows or feed items',

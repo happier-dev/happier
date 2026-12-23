@@ -7,7 +7,7 @@ import { forgetLastSignInMethod, lastSignInMethodState, onboardingAuthHistorySta
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
-import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, readActiveServerTransportFields, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     listServerProfiles,
@@ -185,13 +185,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         const nextCredentials = await switchConnectionToActiveServer();
         if (nextCredentials) {
             // Upgrade a released 0.2 bearer once. The stored successor arrives through the Home credential event.
-            const active = getActiveServerSnapshot();
-            const transport = readActiveServerTransportFields();
             fireAndForget(
-                import('@/auth/flows/legacyHomeCredentialExchange').then(({ exchangeLegacyHomeCredentialOnce }) =>
-                    exchangeLegacyHomeCredentialOnce({
-                        serverUrl: active.serverUrl, serverId: active.serverId, ...transport,
-                    }, nextCredentials)),
+                import('@/auth/flows/legacyHomeCredentialExchange').then(({ exchangeOpenHomeLegacyCredentialOnce }) =>
+                    exchangeOpenHomeLegacyCredentialOnce(nextCredentials)),
                 { tag: 'AuthContext.refreshFromActiveServer.legacyCredentialExchange' },
             );
         }

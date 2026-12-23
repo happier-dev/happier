@@ -170,6 +170,33 @@ describe('portable Account encryption observation', () => {
         } finally { observation.dispose(); await witnesses; await identities; }
     });
 
+    it('admits with a fresh read when the first pushed fact replaces the read an admission waits on', async () => {
+        const replies: Array<(fact: AccountEncryptionCurrentnessResponse) => void> = [];
+        const readFresh = vi.fn((signal: AbortSignal) => new Promise<AccountEncryptionCurrentnessResponse>((resolve, reject) => {
+            replies.push(resolve);
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }));
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account', accountE2eeCustody: () => 'active', readFresh, unavailable });
+        try {
+            observation.connected({ refresh: false });
+            const admission = observation.readWitness(undefined, { refresh: true });
+            const outcome = admission.then(witness => ({ witness }), (error: unknown) => ({ error }));
+            // A new Account socket delivers its first fact while the admission's own HTTP read is on its way.
+            observation.update(update(encrypted));
+            await vi.waitFor(() => expect(readFresh).toHaveBeenCalledTimes(2));
+            // The pushed fact alone never admits: its own full, fresh response does.
+            const current = { ...encrypted, version: 3, settingsVersion: 7 };
+            replies[1]!(current);
+            await expect(outcome).resolves.toEqual({ witness: current });
+
+            const refused = observation.readWitness(undefined, { refresh: true });
+            const refusal = expect(refused).rejects.toMatchObject({ code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
+            observation.update(update({ ...plain, version: 4 }));
+            await refusal;
+            expect(readFresh, 'a refused fact is not read again').toHaveBeenCalledTimes(3);
+        } finally { observation.dispose(); }
+    });
+
     it('refuses a failed admission witness instead of reusing an older Settings floor', async () => {
         const failure = Object.assign(new Error('Home unavailable for admission'), { canTryAgain: true });
         const readFresh = vi.fn().mockResolvedValueOnce(plain).mockRejectedValueOnce(failure);

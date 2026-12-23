@@ -9,6 +9,7 @@ import {
   type LegacyAuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
+import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { isAppliedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -19,8 +20,8 @@ export type LegacyHomeCredentialExchangeTarget = HomeTransportFields & Readonly<
   serverId: string;
 }>;
 
-// One attempt per Home and stored credential for this app process: a refusal or an
-// unreachable Home is not retried until the next launch, and a success is never repeated.
+// One shared attempt per Home and stored credential. An answered outcome is kept for this app
+// process; an attempt that failed is tried again by the next Action that needs the new sign-in.
 const attempts = new Map<string, Promise<boolean>>();
 
 /**
@@ -44,10 +45,19 @@ export function exchangeLegacyHomeCredentialOnce(
   const key = `${target.serverId}\u0000${resolveAuthCredentialsScopeKey(credentials)}`;
   let attempt = attempts.get(key);
   if (!attempt) {
-    attempt = exchange(target, credentials).catch(() => false);
+    attempt = exchange(target, credentials).catch(() => {
+      attempts.delete(key);
+      return false;
+    });
     attempts.set(key, attempt);
   }
   return attempt;
+}
+
+/** The same shared attempt for the open Home: started when the App opens it, joined by an Action that needs its result. */
+export function exchangeOpenHomeLegacyCredentialOnce(credentials: AuthCredentials): Promise<boolean> {
+  const { serverUrl, serverId } = getActiveServerSnapshot();
+  return exchangeLegacyHomeCredentialOnce({ serverUrl, serverId, ...readActiveServerTransportFields() }, credentials);
 }
 
 async function exchange(
