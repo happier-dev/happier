@@ -107,7 +107,27 @@ async function renderPetOverComposer(input: Readonly<{ width: number; height: nu
     };
     await layOut(band);
     const pet = () => readRect(screen)!;
-    return { screen, layOut, pet, scene,
+    class TestPointerEvent extends Event {
+        clientX: number; clientY: number; screenX: number; screenY: number;
+        constructor(type: string, init: { clientX: number; clientY: number }) {
+            super(type);
+            this.clientX = this.screenX = init.clientX;
+            this.clientY = this.screenY = init.clientY;
+        }
+    }
+    vi.stubGlobal('PointerEvent', TestPointerEvent);
+    const dragBy = async (deltaX: number, deltaY: number) => {
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('pet-app-shell-companion-hitbox'), 'onPointerDown', {
+                button: 0, clientX: 300, clientY: 600, screenX: 300, screenY: 600,
+                target: { closest: (selector: string) => selector.includes('data-pet-mascot') ? {} : null },
+                preventDefault: () => {}, stopPropagation: () => {},
+            });
+            window.dispatchEvent(new TestPointerEvent('pointermove', { clientX: 300 + deltaX, clientY: 600 + deltaY }));
+            window.dispatchEvent(new TestPointerEvent('pointerup', { clientX: 300 + deltaX, clientY: 600 + deltaY }));
+        });
+    };
+    return { screen, layOut, pet, scene, dragBy,
         room: () => screen.findByTestId('measured-transcript-room')!.props.accessibilityValue.now as number };
 }
 
@@ -294,8 +314,28 @@ describe('PetAppShellCompanionMount', () => {
 
             await screen.update(scene(false));
             expect(pet().y + pet().height).toBeCloseTo(844 - 24, 3);
-            expect(room()).toBe(0);
         } finally { await screen.unmount(); }
+    });
+
+    it("keeps one room on a phone: known before a Session's composer is measured, and unchanged by moving the pet", async () => {
+        host.os = 'web';
+        host.width = 390;
+        host.height = 844;
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 390, innerHeight: 844 }));
+        const screen = await renderScreen(<SessionCockpitChromeRegistryProvider>
+            <WebPetMount /><PetRectProbe /><TranscriptRoomProbe />
+        </SessionCockpitChromeRegistryProvider>);
+        try {
+            expectEnabledBuiltIn(screen);
+            expect(screen.findByTestId('measured-transcript-room')!.props.accessibilityValue.now).toBe(Math.round(readRect(screen)!.height));
+        } finally { await screen.unmount(); }
+        const { screen: open, room, pet, dragBy } = await renderPetOverComposer({ width: 390, height: 844, band: { x: 0, y: 664, width: 390, height: 118 } });
+        try {
+            const kept = room();
+            expect(kept).toBe(Math.round(pet().height));
+            await dragBy(-100, -200);
+            expect(room()).toBe(kept);
+        } finally { await open.unmount(); }
     });
 
     it('keeps its corner beside a centred composer and lifts where the composer reaches it', async () => {
@@ -322,33 +362,13 @@ describe('PetAppShellCompanionMount', () => {
 
     it('puts a pet dropped on the composer beside it, and drags on from where it is seen', async () => {
         const band = { x: 0, y: 664, width: 390, height: 118 };
-        const { screen, pet } = await renderPetOverComposer({ width: 390, height: 844, band });
-        class TestPointerEvent extends Event {
-            clientX: number; clientY: number; screenX: number; screenY: number;
-            constructor(type: string, init: { clientX: number; clientY: number }) {
-                super(type);
-                this.clientX = this.screenX = init.clientX;
-                this.clientY = this.screenY = init.clientY;
-            }
-        }
-        vi.stubGlobal('PointerEvent', TestPointerEvent);
-        const drag = async (deltaX: number, deltaY: number) => {
-            await act(async () => {
-                invokeTestInstanceHandler(screen.findByTestId('pet-app-shell-companion-hitbox'), 'onPointerDown', {
-                    button: 0, clientX: 300, clientY: 600, screenX: 300, screenY: 600,
-                    target: { closest: (selector: string) => selector.includes('data-pet-mascot') ? {} : null },
-                    preventDefault: () => {}, stopPropagation: () => {},
-                });
-                window.dispatchEvent(new TestPointerEvent('pointermove', { clientX: 300 + deltaX, clientY: 600 + deltaY }));
-                window.dispatchEvent(new TestPointerEvent('pointerup', { clientX: 300 + deltaX, clientY: 600 + deltaY }));
-            });
-        };
+        const { screen, pet, dragBy } = await renderPetOverComposer({ width: 390, height: 844, band });
         try {
             const start = pet();
-            await drag(-100, -200);
+            await dragBy(-100, -200);
             expect(pet().x).toBeCloseTo(start.x - 100, 3);
             expect(pet().y).toBeCloseTo(start.y - 200, 3);
-            await drag(0, 230);
+            await dragBy(0, 230);
             expect(pet().y + pet().height).toBeCloseTo(band.y, 3);
         } finally { await screen.unmount(); }
     });

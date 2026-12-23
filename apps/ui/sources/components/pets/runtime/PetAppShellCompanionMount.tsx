@@ -173,16 +173,19 @@ function PetAppShellCompanionRuntime({
     }, [rest, measuredHeight, measuredWidth, reportPetRect, viewport.height, viewport.width]);
     // On a phone-width page the pet resting in its corner covers the end of the page beneath it, so the page keeps room
     // up to the pet's top, as it does for the docked New session card; a pet the person moved reserves nothing.
-    const reportPageCover = useReportSessionCockpitPageFloatingCover(isMobileLayoutWidth(viewport.width));
+    const phone = isMobileLayoutWidth(viewport.width);
+    const reportPageCover = useReportSessionCockpitPageFloatingCover(phone);
     React.useEffect(() => {
         reportPageCover(drag.inCorner ? APP_SHELL_PET_MARGIN + drag.metrics.spriteHeight - rest.offset.y : 0);
     }, [drag.inCorner, drag.metrics.spriteHeight, reportPageCover, rest]);
     // Standing on a composer instead, it covers the transcript's last row: the transcript keeps that much room after
-    // it, which moves no row.
+    // it, which moves no row. A phone's composer always reaches the pet, so there the room is the pet's own height from
+    // the start and stays: a Session that opens rests its last row clear of the pet, before the composer is measured,
+    // and moving the pet away shifts nothing under the reader.
     const reportTranscriptClearance = useReportSessionCockpitTranscriptBottomClearance(true);
     React.useEffect(() => {
-        reportTranscriptClearance(drag.inCorner ? rest.aboveComposerPx : 0);
-    }, [drag.inCorner, reportTranscriptClearance, rest]);
+        reportTranscriptClearance(phone ? drag.metrics.spriteHeight : drag.inCorner ? rest.aboveComposerPx : 0);
+    }, [drag.inCorner, drag.metrics.spriteHeight, phone, reportTranscriptClearance, rest]);
     const handleOpenTrayItem = React.useCallback(async (item: PetCompanionTrayItem) => {
         await actionExecutor.execute(
             'session.open',
