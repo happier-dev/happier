@@ -2244,6 +2244,86 @@ test('linux1 keeps growth room across six focused CLI starts in four seconds', l
   for (const holder of holders) await holder.release();
 });
 
+// nl3 2026-12-23: idle browsers held about 0.3 GiB each and reserved their 8 GiB
+// class peak, so a 21.5 GiB compile waited beside 79 GB of free memory.
+async function browserHost(t, { roomGiB, browsers }) {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const cpuUsec = new Map();
+  const busy = new Set();
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: Math.ceil(emergencyKiB) + roomGiB * gib, totalMemoryKiB: 256 * gib,
+      hostAvailableMemoryKiB: Math.ceil(emergencyKiB) + roomGiB * gib, hostTotalMemoryKiB: 256 * gib }),
+    readSlotCpuUsageUsec: pid => cpuUsec.get(pid) ?? null,
+    readSlotWorkingSetKiB: pid => cpuUsec.has(pid) ? gib : null,
+  });
+  const start = async (pid, floorGiB, extra) => {
+    cpuUsec.set(pid, 0);
+    return (await acquire(root, floorGiB * gib, t, { pid, cpuCost: 1, ...extra })).start();
+  };
+  const running = [];
+  for (let i = 0; i < browsers; i++) running.push(await start(52000 + i, 8, { resourceClass: 'qa-browser' }));
+  return { root, gib, busy, running, start,
+    minutes: async count => {
+      for (let i = 0; i < count; i++) {
+        now += 60_000;
+        for (const pid of busy) cpuUsec.set(pid, cpuUsec.get(pid) + 30_000_000);
+        t.mock.timers.tick(60_000);
+      }
+      await requestAdmissionSample(root);
+    },
+    offer: (floorGiB, extra) => acquire(root, floorGiB * gib, t, { cpuCost: 1, noWait: true, ...extra }) };
+}
+
+test('idle QA browsers leave their unused memory to a job that fits', linux, async t => {
+  const host = await browserHost(t, { roomGiB: 25, browsers: 3 });
+  assert.equal((await (await host.offer(21)).next()).reason, 'HSTACK_MEMORY_BUSY', 'a browser that just started may still grow');
+  await host.minutes(2);
+  assert.equal((await (await host.offer(26)).next()).reason, 'HSTACK_MEMORY_BUSY', 'the 10 GB emergency level stays free');
+  const [first, second] = await Promise.all([host.offer(21), host.offer(21)]);
+  const compile = await first.admit();
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY', 'two starting jobs cannot take the same free memory');
+  await compile.release();
+  host.busy.add(52000);
+  await host.minutes(1);
+  assert.equal((await (await host.offer(21)).next()).reason, 'HSTACK_MEMORY_BUSY', 'a browser in use may grow to its peak again');
+});
+
+test('an idle compiler keeps room for its peak', linux, async t => {
+  const host = await browserHost(t, { roomGiB: 25, browsers: 0 });
+  await host.start(52100, 20, { className: 'compilation' });
+  await host.minutes(3);
+  assert.equal((await (await host.offer(7)).next()).reason, 'HSTACK_MEMORY_BUSY');
+});
+
+for (const queueFirst of [true, false]) test(`jobs that end before a ${queueFirst ? 'protected' : 'younger'} memory head starts may pass it, and never delay it`, linux, async t => {
+  const host = await browserHost(t, { roomGiB: 30, browsers: 0 });
+  const timed = p99DurationMs => ({ durationClass: 'validation', p99DurationMs });
+  const holder = await host.start(52200, 20, timed(10 * 60_000));
+  const head = await acquire(host.root, 25 * host.gib, t, { cpuCost: 1, queueFirst });
+  const short = await (await host.offer(5, timed(5 * 60_000))).admit();
+  assert.equal((await (await host.offer(5, timed(11 * 60_000))).next()).reason, 'HSTACK_MEMORY_BUSY', 'it would delay the head');
+  assert.equal((await (await host.offer(5)).next()).reason, 'HSTACK_MEMORY_BUSY', 'an unknown duration would risk delaying the head');
+  await short.release();
+  await host.minutes(6);
+  assert.equal((await (await host.offer(5, timed(5 * 60_000))).next()).reason, 'HSTACK_MEMORY_BUSY',
+    'a stream of short jobs stops as the head approaches its start');
+  await holder.release();
+  await (await head.admit()).release();
+});
+
+test('a browser in use does not make a protected head hold memory it cannot use yet', linux, async t => {
+  const host = await browserHost(t, { roomGiB: 30, browsers: 1 });
+  host.busy.add(52000);
+  await host.minutes(2);
+  const head = await acquire(host.root, 25 * host.gib, t, { cpuCost: 1, queueFirst: true });
+  await (await (await host.offer(8, { durationClass: 'validation', p99DurationMs: 60_000 })).admit()).release();
+  await host.running[0].release();
+  await (await head.admit()).release();
+});
+
 test('live emergency credits only resident pages after payload start', linux, async t => {
   const gib = 1024 * 1024;
   let resident = 0;
@@ -5060,16 +5140,14 @@ test('the head floor survives a stream of small jobs, holding spare memory with 
   await admittedSmall.release();
 });
 
-for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lends a timed window only when its memory fits`, linux, async t => {
+for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lends its window only to jobs that end before it starts`, linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0 });
   const identity = { resourceClass: 'focused-validation', component: '.', entry: 'node short.test.mjs',
     projects: ['.'], floorKiB: 10, autoHostMemoryFloorKiB: 0 };
-  if (resource === 'CPU') {
-    const durationKey = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
-    await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [durationKey]: [500] }));
-  }
+  const durationKey = JSON.stringify([identity.resourceClass, identity.component, identity.entry, identity.projects]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [durationKey]: [500] }));
   const timed = p99DurationMs => ({ durationClass: 'targeted-validation', p99DurationMs });
   const cpuBlocked = resource === 'CPU';
   await (await acquire(root, 40, t, { ...timed(100_000), cpuCost: 2 })).admit();
@@ -5081,16 +5159,12 @@ for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head lend
   const reason = cpuBlocked ? 'HSTACK_CPU_BUSY' : 'HSTACK_MEMORY_BUSY';
   const long = await acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true });
   assert.equal((await long.next()).reason, reason, 'a job outliving the head window must wait');
-  const placement = cpuBlocked ? await requestAdmissionSample(root, { kind: 'sample', identity }) : undefined;
+  const placement = await requestAdmissionSample(root, { kind: 'sample', identity });
   const short = await acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true,
-    ...(cpuBlocked ? { ...identity, className: identity.resourceClass } : {}) });
-  if (cpuBlocked) {
-    const shortSlot = await short.admit();
-    assert.equal(shortSlot.reserved.backfill.headStartInMs, 1_000);
-    assert.equal(placement.expectedStartMs, 0, 'a named sample should recognize the same timed fit as the real grant');
-  } else {
-    assert.equal((await short.next()).reason, reason, 'duration cannot release pledged memory');
-  }
+    ...identity, className: identity.resourceClass });
+  const shortSlot = await short.admit();
+  assert.equal(shortSlot.reserved.backfill.headStartInMs, 1_000);
+  assert.equal(placement.expectedStartMs, 0, 'a named sample should recognize the same timed fit as the real grant');
 
   now += 1_000;
   const late = await acquire(root, 1, t, { ...timed(1), cpuCost: 1, noWait: true });
@@ -5128,8 +5202,8 @@ for (const [mode, title, timed = false] of [
   ['priority', 'a nominated capacity watch protects an achievable head of 7 GiB on queue-first refusal'],
   ['aged', 'a nominated capacity watch protects an achievable head of 7 GiB when its waiting age elapses'],
   ['ordinary', 'an ordinary package-dist head of 7 GiB starts before younger 1 GiB refills'],
-  ['priority', 'a nominated 7 GiB memory head keeps released capacity despite a projected short refill', true],
-  ['ordinary', 'an overdue 7 GiB memory head keeps released capacity despite a projected short refill', true],
+  ['priority', 'a nominated 7 GiB memory head keeps released capacity from a refill that would outlast its projected start', true],
+  ['ordinary', 'an overdue 7 GiB memory head keeps released capacity from a refill that would outlast its projected start', true],
 ]) {
   test(title, linux, async t => {
     const gib = 1024 * 1024;
@@ -5138,7 +5212,7 @@ for (const [mode, title, timed = false] of [
       readMemory: () => ({ availableMemoryKiB: headMemoryKiB, totalMemoryKiB: headMemoryKiB }),
       admitDisk: () => ({ admitted: true }), checkDisk: () => ({ admitted: true }) });
     const timing = p99DurationMs => timed ? { durationClass: 'validation', p99DurationMs } : {};
-    const acquireRefill = () => acquire(root, gib, t, { noWait: true, cpuCost: 1, ...timing(1_000) });
+    const acquireRefill = () => acquire(root, gib, t, { noWait: true, cpuCost: 1, ...timing(90_000) });
     const holders = [];
     for (let index = 0; index < 7; index += 1) {
       holders.push(await (await acquire(root, gib, t, { cpuCost: 1, ...timing(60_000) })).admit());
@@ -5260,7 +5334,7 @@ test('named watch retains an actual no-wait refusal behind a protected ordinary 
   const { capacityWatchId } = await watch.next();
   let earlyEdge = false;
   const edge = watch.next().then(value => { earlyEdge = true; return value; });
-  const attempt = () => acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true, capacityWatchId,
+  const attempt = () => acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true, capacityWatchId,
     className: 'validation', resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'vitest' });
   const initial = await requestAdmissionSample(root);
   assert.equal(initial.availableMemoryKiB, 100);
@@ -5281,7 +5355,7 @@ test('named watch retains an actual no-wait refusal behind a protected ordinary 
   await long.release();
 });
 
-test('windows2-linux: a known long holder cannot lend an overdue head’s memory pledge', linux, async t => {
+test('windows2-linux: an overdue head behind a known long holder lends memory only to jobs that end first', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 40 }) });
@@ -5304,8 +5378,7 @@ test('windows2-linux: a known long holder cannot lend an overdue head’s memory
   const outliving = await acquire(root, 2, t, { ...timed(3 * hours), noWait: true });
   assert.equal((await outliving.next()).reason, 'HSTACK_MEMORY_BUSY');
   for (const floorKiB of [2, 6, 10]) {
-    const backfill = await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true });
-    assert.equal((await backfill.next()).reason, 'HSTACK_MEMORY_BUSY');
+    await (await (await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true })).admit()).release();
   }
   now += 1_200_000;
   await holder.report({ kind: 'slot-completed', status: 0 });
@@ -5338,20 +5411,13 @@ for (const [resource, learnedMs] of [
   await sibling.report({ kind: 'slot-completed', status: 0 });
   await sibling.release();
   const after = await requestAdmissionSample(root);
-  if (cpuOnly) {
-    assert.equal(after.backfillCount, 1, 'only the 500 ms job can finish within the remaining second');
-    assert.equal(after.reservedMemoryKiB, 60 + (outlivesHead ? 20 : 10));
-    const short = await (outlivesHead ? explicit : retained).admit();
-    assert.equal(short.reserved.backfill.headStartInMs, 1_000);
-    await short.release();
-  } else {
-    assert.equal(after.backfillCount, 0, 'neither learned nor explicit estimates spend the protected slice');
-    assert.equal(after.waitingCount, 3);
-    assert.equal(after.reservedMemoryKiB, 60);
-  }
+  assert.equal(after.backfillCount, 1, 'only the 500 ms job can finish within the remaining second');
+  assert.equal(after.reservedMemoryKiB, 60 + (outlivesHead ? 20 : 10));
+  const short = await (outlivesHead ? explicit : retained).admit();
+  assert.equal(short.reserved.backfill.headStartInMs, 1_000);
+  await short.release();
   await holder.release();
   await (await head.admit()).release();
-  if (!cpuOnly) await (await (outlivesHead ? explicit : retained).admit()).release();
   await (await (outlivesHead ? retained : explicit).admit()).release();
 });
 
@@ -9251,7 +9317,7 @@ test('a running validation leaves usable memory behind a protected head that req
   await light.release();
 });
 
-test('a recovered exact duration informs placement without granting protected memory', { ...linux, timeout: 6000 }, async t => {
+test('a recovered exact duration lets only jobs that end before the protected head pass', { ...linux, timeout: 6000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root, broker, memoryReaders } = await fixture(t);
@@ -9285,8 +9351,7 @@ test('a recovered exact duration informs placement without granting protected me
     const follower = p99DurationMs => acquire(root, 21, t,
       { durationClass: 'validation', p99DurationMs, cpuCost: 1, noWait: true });
     assert.equal((await (await follower(901)).next()).reason, 'HSTACK_MEMORY_BUSY');
-    assert.equal((await (await follower(500)).next()).reason, 'HSTACK_MEMORY_BUSY',
-      'even a job shorter than the recovered estimate must wait');
+    await (await (await follower(500)).admit()).release();
     now += 901;
     assert.equal((await (await follower(100)).next()).reason, 'HSTACK_MEMORY_BUSY',
       'an elapsed holder duration does not invent a fresh backfill window');

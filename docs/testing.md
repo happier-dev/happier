@@ -887,6 +887,9 @@ In current 0.3 development, Linux worker admission uses live host
 after its own peak and the outstanding growth of every active grant.
 Live available memory already accounts for resident pages. The broker holds
 only the positive difference between each grant and its current working set.
+An open QA browser whose CPU stays below 1% of a core for a one-minute sample
+counts only with its current working set. It holds room for its class peak
+again at the first busy sample.
 `MemTotal` bounds physical capacity. The jobs slice's `memory.high` and
 `memory.max` are kernel crash guards. They do not reduce the admission budget.
 Existing broker processes load this change only on replacement through the
@@ -1025,10 +1028,12 @@ In current 0.3 development, the Linux broker protects a waiter's turn once it
 has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful
 targeted-validation wrapper durations measured on 2026-11-13, including both
 preparation and admission. Overdue waiters are served in arrival order across
-classes, after named queue-first submissions. While an achievable protected
-head lacks its minimum memory, a younger job cannot borrow
-that memory based on a supplied or learned duration. The broker can still use
-surplus that fits both now and alongside the head after a required release.
+classes, after named queue-first submissions. While an achievable head
+lacks its minimum memory, a later job may use the free memory only if its
+recorded duration ends before the head's projected start. Shared runtime
+producers keep their full hold. Open QA browsers have no projected end, so
+memory that only a browser can free doesn't hold back such jobs. The broker can also use
+surplus that fits both now and alongside a protected head after a required release.
 This applies to started payloads as well as compiler reservations. The running
 slot's admitted floor must preclude coexistence with the head.
 When the slice fits and the head waits for physical host memory or a protected

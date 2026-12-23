@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname, loadavg } from 'node:os';
 import { promisify } from 'node:util';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, requiresAdmissionDiskWrite, HEAD_RESERVATION_DELAY_MS, isAdmissionOverdue as overdue, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, QA_BROWSER_ADMISSION_CLASS, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, requiresAdmissionDiskWrite, HEAD_RESERVATION_DELAY_MS, isAdmissionOverdue as overdue, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, diagnosticRequester, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -148,7 +148,11 @@ function slotResidentKiB(slot, residentByRoot) {
 
 // MemAvailable already accounts for resident pages. A started payload can
 // still grow to its admitted peak, even after a temporary working-set dip.
-const growthKiB = (slot, residentKiB) => Math.max(0, slot.floorKiB - residentKiB);
+// An interactive browser stays open for hours between uses. While its CPU
+// counter is idle it counts with what it uses (nl3 2026-12-23: idle browsers
+// held 0.3 GiB each and reserved 8 GiB). It regains its peak once it works.
+const growthKiB = (slot, residentKiB) => slot.idleBrowser ? 0 : Math.max(0, slot.floorKiB - residentKiB);
+const isQaBrowser = item => (item.resourceClass ?? item.className) === QA_BROWSER_ADMISSION_CLASS;
 
 const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
 const EPHEMERAL_TMP_PATH = /^(?:(?:\/private)?\/tmp|\/var\/tmp|\/dev\/shm|(?:\.\.\/)*(?:var\/)?tmp)\/(.+)$/;
@@ -894,7 +898,10 @@ export function createAdmissionBroker({ root,
   // alone cannot spend a grant still waiting to launch.
   const hasSlotPayload = slot => slot.payloadStarted === true;
   const residentOf = slot => hasSlotPayload(slot) ? slotResidentKiB(slot, sampledResidentByRoot) : 0;
-  const slotMemoryChargeKiB = slot => Math.max(slot.floorKiB, residentOf(slot));
+  const slotMemoryChargeKiB = slot => {
+    const residentKiB = residentOf(slot);
+    return residentKiB + growthKiB(slot, residentKiB);
+  };
   function hasCommitEntry() {
     return [...slots.values()].some(isCommitEntry);
   }
@@ -1098,7 +1105,9 @@ export function createAdmissionBroker({ root,
         observations.length = 0;
       }
       // A short burst can advance a slow test without making the whole window busy.
-      if (!observations.length || cpuUsec - previous.cpuUsec >= (now - previous.at) * STALL_CPU_USEC_PER_MS) {
+      const progressed = !observations.length || cpuUsec - previous.cpuUsec >= (now - previous.at) * STALL_CPU_USEC_PER_MS;
+      slot.idleBrowser = !progressed && isQaBrowser(slot) && hasSlotPayload(slot);
+      if (progressed) {
         slot.lastCpuProgressAt = now;
         // Pre-signal clients can already be running. A baseline alone
         // (which includes launcher setup) isn't evidence of progress.
@@ -1468,7 +1477,7 @@ export function createAdmissionBroker({ root,
         slot.peakWorkingSetKiB = Math.max(slot.peakWorkingSetKiB ?? 0, workingSetKiB);
       }
       slot.workingSetKiB = workingSetKiB;
-      return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
+      return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, idleBrowser: slot.idleBrowser, workingSetKiB: slot.workingSetKiB,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, peakWorkingSetKiB: slot.peakWorkingSetKiB };
     });
   }
@@ -1936,11 +1945,11 @@ export function createAdmissionBroker({ root,
    * above capacity runs alone. The returned `startAt(floorKiB, runMs)` gives the
    * earliest start (ms from now) of a job after those already started, and
    * starts it when `runMs` is given. */
-  function simulateServiceOrder(now, unrecordedMs, capacityCores = Math.max(1, totalCpuCores - cpu.pressure)) {
+  function simulateServiceOrder(now, unrecordedMs, capacityCores = Math.max(1, totalCpuCores - cpu.pressure), browsersStayOpen = false) {
     const capacityKiB = sample.achievableMemoryKiB;
     // Admitted slots hold their current CPU charges.
     const running = [...slots.values()].map(slot => [
-      Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
+      browsersStayOpen && isQaBrowser(slot) ? Infinity : Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
       Math.min(cpu.slotCharges.get(slot) ?? slot.cpuCores ?? 0, capacityCores),
     ]);
     let at = 0;
@@ -2011,9 +2020,10 @@ export function createAdmissionBroker({ root,
   /** Use the head's earliest projected CPU and memory grant. Outside CPU
    * pressure can lift or be bypassed by the head. Slots with unknown or
    * elapsed durations release immediately in the simulation. Either can
-   * shorten the window available to later work. */
+   * shorten the window available to later work. An open browser has no end
+   * to wait for, so memory only it can free doesn't hold back other jobs. */
   function projectedHeadStartAt(head, now) {
-    const startAt = simulateServiceOrder(now, 0, totalCpuCores);
+    const startAt = simulateServiceOrder(now, 0, totalCpuCores, true);
     return now + startAt(minimumFloor(head), undefined, minimumCpuCores(head), head);
   }
   function surplusAfterHead(head, now) {
@@ -2028,7 +2038,7 @@ export function createAdmissionBroker({ root,
       heldCores += slot.cpuCores;
       // Every started payload retains its floor. Only spend surplus if the
       // head cannot coexist with that floor, even if its resident set shrinks.
-      if (!requiredRelease && (hasSlotPayload(slot) || retainsCompilerMemoryFloor(slot))
+      if (!requiredRelease && !isQaBrowser(slot) && (hasSlotPayload(slot) || retainsCompilerMemoryFloor(slot))
         && (remainingSlotTimeMs(slot, now) ?? 0) <= 0
         && headFloorKiB + slot.floorKiB > sample.achievableMemoryKiB) {
         requiredRelease = { residentKiB, launchKiB, cpuCores: slot.cpuCores };
@@ -2131,14 +2141,12 @@ export function createAdmissionBroker({ root,
       head = item;
       if (!placement) reserveHead(head);
       const reservation = headReservation(head, availableMemoryKiB);
-      const protectedOrder = protectedTurn(head, now);
-      const protectedHead = protectedOrder && head.headPriority < PRODUCER_RANK;
-      // Duration estimates cannot free slice memory pledged to a protected turn.
-      const missingSlice = protectedOrder && minimumFloor(head) > availableMemoryKiB;
-      if (!missingSlice && protectedHead) {
+      const protectedHead = protectedTurn(head, now) && head.headPriority < PRODUCER_RANK;
+      const waitingForMemory = minimumFloor(head) > availableMemoryKiB;
+      if (protectedHead || (waitingForMemory && head.headPriority < PRODUCER_RANK)) {
         headStartAt = projectedHeadStartAt(head, now);
-        // Leave the physical budget available to jobs that can finish before
-        // the head. It is still tried first whenever a grant can fit.
+        // Leave the budget available to jobs that can finish before the head
+        // starts. It is still tried first whenever a grant can fit.
         if (headStartAt > now) return;
       }
       if (protectedHead) {
