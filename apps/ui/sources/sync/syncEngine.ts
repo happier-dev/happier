@@ -7402,7 +7402,9 @@ class Sync {
             && this.isAppliedTransportAccountScopeCurrent(outboxScope);
         // Stable callbacks describe one applied authority. Snapshot freshness stays in pendingQueueV2.
         const owner: PendingQueueOwner = {
-            outboxScope, encryption, isCurrent, release: async () => undefined,
+            outboxScope, isCurrent, release: async () => undefined,
+            encryption: { getSessionEncryption: sessionId =>
+                this.readSessionContentReader(encryption, outboxScope.serverId)?.getSessionEncryption(sessionId) ?? null },
             request: async (path, init) => {
                 if (!isCurrent()) throw new Error('Pending owner server-account scope changed');
                 return await this.requestViaConfiguredSocket(path, init);

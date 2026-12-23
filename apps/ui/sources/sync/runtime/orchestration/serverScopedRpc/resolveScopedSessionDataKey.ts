@@ -21,6 +21,7 @@ import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
+import { resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
 
@@ -230,7 +231,9 @@ export async function resolveScopedSessionEncryption(params: Readonly<{
 }
 
 async function resolveScopedSessionContentReader(
-  params: Parameters<typeof resolveScopedSessionEncryption>[0],
+  params: Omit<Parameters<typeof resolveScopedSessionEncryption>[0], 'context'> & Readonly<{
+    context: Omit<ScopedSessionEncryptionContext, 'encryption'> & Readonly<{ encryption: SessionContentReader | null }>;
+  }>,
 ): Promise<SessionEncryption | null> {
   const { context, sessionId, admittedSession } = params;
   const assertCurrent = () => {
@@ -303,13 +306,15 @@ async function readRecipientEnvelopeReadiness(read: () => Promise<AccountEncrypt
 
 /**
  * A Session-reader source for consumers that seal or open one Session's content under a
- * captured Account authority. `null` for a token-only Account, which has no E2EE material.
+ * captured Account authority. A plain Account's kept keys only open: sealing with them is refused.
+ * `null` when this device holds no Account keys.
  */
 export function createScopedSessionEncryptionSource(context: ScopedSessionEncryptionContext): Readonly<{
   getSessionEncryption: (sessionId: string) => Promise<SessionEncryption | null>;
 }> | null {
-  if (!context.encryption) return null;
+  const encryption = resolveSessionContentReader<SessionContentReader>(context.encryption, context.targetServerId);
+  if (!encryption) return null;
   return {
-    getSessionEncryption: (sessionId) => resolveScopedSessionContentReader({ context, sessionId }),
+    getSessionEncryption: (sessionId) => resolveScopedSessionContentReader({ context: { ...context, encryption }, sessionId }),
   };
 }

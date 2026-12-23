@@ -12,6 +12,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { readScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { markSessionSurfaceHidden, markSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 const sessionId = 'shared-before-plain';
 
@@ -33,6 +34,8 @@ it.each([
     const metadata = await writer.encryptMetadata({ path: '/friend', host: 'friend-devbox', name: 'Shared before plain' });
     const message = await writer.encryptRawRecord({ role: 'user', content: { type: 'text', text: 'shared encrypted text' } });
     const liveMessage = await writer.encryptRawRecord({ role: 'user', content: { type: 'text', text: 'pushed encrypted text' } });
+    // The recipient's own message, still waiting on the older Home and kept by its upgrade.
+    const waiting = await writer.encryptRawRecord({ role: 'user', content: { type: 'text', text: 'waiting encrypted text' } });
     const { displayProjectionV1: _display, ...row } = createPlainSessionByIdResponseFixture(createSessionFixture({
         id: sessionId, active: false, access: createSessionAccessFixture('view'), metadataVersion: 1, agentState: null,
     })).session;
@@ -50,6 +53,10 @@ it.each([
         route: createSessionReadBatchHttpBoundary(request => {
             if (request.home === 'recipient') {
                 if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session });
+                if (request.path === `/v2/sessions/${sessionId}/pending`) return Response.json({ pending: [{
+                    localId: 'waiting-1', content: { t: 'encrypted', c: waiting }, messageRole: 'user', status: 'queued',
+                    deliveryState: 'blocked', deliveryBlockedReason: 'author_must_resend', position: 0, createdAt: 1, updatedAt: 1,
+                }] });
                 if (request.path === `/v1/sessions/${sessionId}/messages`) return Response.json({
                     messages: [{ id: 'message-1', seq: 1, localId: null, content: { t: 'encrypted', c: message }, createdAt: 1, updatedAt: 1 }],
                     hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
@@ -69,6 +76,11 @@ it.each([
         const opened = storage.getState().sessions[sessionId];
         // Kept keys are history, not Account authority: the Account itself stays plain in every case.
         expect(readScopedAccountEncryption(serverId)).toBeNull();
+        await sync.fetchPendingMessages(sessionId);
+        const waitingMessage = storage.getState().sessionPending[sessionId]?.messages[0];
+        expect(waitingMessage).toMatchObject({ localId: 'waiting-1', pendingDeliveryBlockedReason: 'author_must_resend',
+            ...(keys === 'kept' ? { text: 'waiting encrypted text' } : { displayText: t('session.pendingMessages.decryptFailed') }) });
+        expect(waitingMessage).not.toHaveProperty('pendingDecryption');
         if (keys === 'absent') {
             expect(opened).toMatchObject({ encryptedContentAvailability: 'encrypted_access_needs_repair', metadata: null });
             expect(readReader()).toBeNull();

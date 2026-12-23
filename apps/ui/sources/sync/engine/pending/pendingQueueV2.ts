@@ -18,6 +18,7 @@ import {
     type PersistedPendingOutboxMessage,
 } from '@/sync/domains/state/pendingOutboxPersistence';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
@@ -2064,6 +2065,8 @@ async function reconcileServerPendingSnapshotWithLocalOutbound(params: Readonly<
 async function readPendingRowDecryptedContent(params: {
     row: Pick<PendingRow, 'content' | 'localId' | 'createdAt' | 'updatedAt'>;
     sessionEncryption: ReturnType<Encryption['getSessionEncryption']>;
+    /** The Session's decryption owner has settled that this viewer cannot open its content. */
+    sessionContentBlocked: boolean;
 }): Promise<
     | { kind: 'ok'; value: unknown }
     | { kind: 'loading' | 'decrypt_failed'; message: ReturnType<typeof buildPendingUndecryptedMessage> }
@@ -2079,10 +2082,8 @@ async function readPendingRowDecryptedContent(params: {
     }
 
     if (!params.sessionEncryption) {
-        return {
-            kind: 'loading',
-            message: buildPendingUndecryptedMessage({ row: params.row, kind: 'loading' }),
-        };
+        const kind = params.sessionContentBlocked ? 'decrypt_failed' : 'loading';
+        return { kind, message: buildPendingUndecryptedMessage({ row: params.row, kind }) };
     }
 
     try {
@@ -2266,11 +2267,18 @@ async function fetchAndApplyPendingMessagesV2Owned(
     const discarded = rows
         .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus))
         .sort((a, b) => (a.discardedAt ?? a.updatedAt) - (b.discardedAt ?? b.updatedAt));
+    const state = storage.getState();
+    const openedSession = state.sessions[sessionId];
+    const scopedSession = openedSession && areServerProfileIdentifiersEquivalent(openedSession.serverId, params.outboxScope.serverId)
+        ? openedSession : readSessionListRowForServerId(state.sessionListRowsByServerId, params.outboxScope.serverId, sessionId);
+    const sessionContentBlocked = Boolean(scopedSession
+        && readBlockedSessionContentAvailability(readSessionContentAvailability(scopedSession)));
     const pendingMessages: PendingMessage[] = [];
     for (const r of queued) {
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
+            sessionContentBlocked,
         });
         if (decrypted.kind !== 'ok') {
             const previous = decrypted.kind === 'loading'
@@ -2311,6 +2319,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         const decrypted = await readPendingRowDecryptedContent({
             row: r,
             sessionEncryption,
+            sessionContentBlocked,
         });
         if (decrypted.kind !== 'ok') {
             discardedMessages.push({
