@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { resolveHomeEnrollmentPresentation } from './pairingPresentation';
 import { resolveReversePairingHome } from './resolveReversePairingHome';
 
 describe('requester QR Home admission', () => {
@@ -23,9 +24,12 @@ describe('requester QR Home admission', () => {
         })).toEqual({ descriptor, requiresAuthenticatedObservation: true });
     });
 
-    it('refuses a different origin for an otherwise consistent observation', () => {
+    it('refuses a Home that names another address, and says so instead of calling pairing disabled', () => {
         const discovery = { serverIdentityId: identity, descriptor };
-        expect(resolveReversePairingHome({ ...profile, serverUrl: 'https://other.example.test' }, discovery)).toBeNull();
+        const refusal = resolveReversePairingHome({ ...profile, serverUrl: 'https://other.example.test' }, discovery);
+        expect(refusal).toEqual({ reason: 'address_mismatch' });
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'target_failure', reason: 'address_mismatch' }))
+            .toMatchObject({ primaryTranslationKey: 'connect.requesterHomeAddressDiffersBody', recoveryAction: 'none' });
     });
 
     it('reports an identity conflict even when the responding Home publishes no descriptor', () => {

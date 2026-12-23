@@ -50,6 +50,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.requesterDeviceRequestInvalidBody'
         | 'connect.requesterDeviceRetryBody'
         | 'connect.requesterDeviceWrongHomeBody'
+        | 'connect.requesterHomeAddressDiffersBody'
         | 'connect.requesterHomeRequired'
         | 'connect.restoreWithSecretKeyInstead'
         | 'connect.scanComputerQrInstructions'
@@ -387,6 +388,12 @@ export function resolveHomeEnrollmentPresentation(
 
     if (source.kind === 'requester_display') {
         if (source.phase === 'target_failure') {
+            if (source.reason === 'address_mismatch') {
+                return {
+                    phase: 'invalid_request', primaryTranslationKey: 'connect.requesterHomeAddressDiffersBody', contextualFacts: 'target',
+                    recoveryAction: 'none', liveRegion: 'assertive', activity: false,
+                };
+            }
             return source.reason === 'identity_conflict'
                 ? {
                     phase: 'invalid_request', primaryTranslationKey: 'errors.homeAddressMismatchTitle', contextualFacts: 'target',

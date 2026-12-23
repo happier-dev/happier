@@ -4470,6 +4470,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         homeAddedPreservedFocusBody: '已加入此 Home。目前選取的 Home 未變更。',
         homeSavedOpenFailedBody: '此 Home 已儲存，但無法開啟。請重試以切換至它。',
         requesterCodeUnavailableBody: "這部裝置無法建立安全的 QR 碼。請使用其他登入方式。",
+        requesterHomeAddressDiffersBody: "此 Home 標明的位址與這部裝置使用的位址不同，因此無法在這裡顯示代碼。請使用下方其他選項，或請管理員統一使用一個位址。",
         requesterHomeRequired: "請選擇或新增一個 Home，再使用代碼登入。",
         requesterDeviceAddedBody: '已將新裝置加入此 Home。',
         requesterDeviceRetryBody: '無法完成加入新裝置。請檢查連線後再試一次。',

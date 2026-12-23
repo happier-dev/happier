@@ -4614,6 +4614,7 @@ export const ja: TranslationStructure = {
     homeAddedPreservedFocusBody: "このHomeを追加しました。現在選択中のHomeは変更されていません。",
     homeSavedOpenFailedBody: "この Home は保存しましたが、開けませんでした。もう一度試して切り替えてください。",
     requesterCodeUnavailableBody: "このデバイスでは安全なQRコードを作成できませんでした。別の方法でサインインしてください。",
+    requesterHomeAddressDiffersBody: "このHomeが示すアドレスは、このデバイスが使っているアドレスと異なるため、ここではコードを表示できません。下の別の方法を使うか、アドレスを1つに統一するよう管理者に依頼してください。",
     requesterHomeRequired: "コードでサインインするには、Home を選択するか追加してください。",
     requesterDeviceAddedBody: "新しいデバイスをこのHomeに追加しました。",
     requesterDeviceRetryBody: "新しいデバイスを追加できませんでした。接続を確認して、もう一度お試しください。",

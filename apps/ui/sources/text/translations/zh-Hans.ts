@@ -4059,6 +4059,7 @@ export const zhHans: TranslationStructure = {
     homeAddedPreservedFocusBody: "已添加此 Home。当前选中的 Home 未发生变化。",
     homeSavedOpenFailedBody: "此 Home 已保存，但无法打开。请重试以切换到它。",
     requesterCodeUnavailableBody: "此设备无法创建安全的二维码。请使用其他登录方式。",
+    requesterHomeAddressDiffersBody: "此 Home 标明的地址与此设备使用的地址不同，因此无法在这里显示代码。请使用下方的其他选项，或请管理员统一使用一个地址。",
     requesterHomeRequired: "请选择或添加一个 Home，再使用代码登录。",
     requesterDeviceAddedBody: "已将新设备添加到此 Home。",
     requesterDeviceRetryBody: "无法完成添加新设备。请检查连接后重试。",

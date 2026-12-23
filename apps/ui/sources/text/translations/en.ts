@@ -3698,6 +3698,7 @@ const enConnect = {
   homeSavedOpenFailedBody:
     'We saved this Home but could not open it. Try again to switch to it.',
   requesterCodeUnavailableBody: "This device could not create a secure QR code. Use another sign-in option.",
+  requesterHomeAddressDiffersBody: "This Home names a different address than the one this device uses, so it can't show a code here. Use another option below, or ask its administrator to use one address.",
   requesterHomeRequired: "Choose or add a Home to sign in with a code.",
   requesterDeviceAddedBody: 'The new device was added to this Home.',
   requesterDeviceRetryBody:
