@@ -244,7 +244,7 @@ function createBaseRuntimeParams(overrides: Partial<Parameters<typeof createDaem
 
 describe('createDaemonMachineBootstrapRuntime', () => {
   describe('trusted first-start Session custody', () => {
-    async function admittedStartup(mode: 'plain' | 'e2ee', slot?: { runId: string; invocationId: string; contentRoot: Uint8Array }) {
+    async function admittedStartup(mode: 'plain' | 'e2ee', sessionId: string, slot?: { runId: string; invocationId: string; contentRoot: Uint8Array }) {
       const installation = await readOrCreateInstallationIdentity();
       const serverId = configuration.activeServerId;
       const homeId = 'srv_cliFixture';
@@ -273,7 +273,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       const key = await createResourceDataKey({ credentials: { encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } }, mode: 'e2ee', suite: 'self', purpose: 'session' });
       if (key.mode !== 'e2ee') throw new Error('Expected Session key');
       const dataKey = key.dataKey;
-      const birth = { sessionId: 'session', sessionDataKey: encodeBase64(dataKey),
+      const birth = { sessionId, sessionDataKey: encodeBase64(dataKey),
         dataEncryptionKey: key.dataEncryptionKey,
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot },
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
@@ -316,7 +316,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     it.each(['plain', 'e2ee'] as const)('observes requester-distinct %s birth through the canonical launch owner', async mode => {
       await withRestrictedMachineStartupClient(async installed => {
         onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-        const f = await admittedStartup(mode);
+        const sessionId = 'requester-session';
+        const f = await admittedStartup(mode, sessionId);
         const recoverySecret = new Uint8Array(randomBytes(32));
         const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
         const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
@@ -325,7 +326,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
         if (!paired) throw new Error('Missing installation pairing');
         await installed.install({ binding: paired, token: f.credentials.token, accountMlDsa65PublicKey });
-        const sessionId = 'requester-session';
         const sealed = mode === 'e2ee' ? await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: f.dataKey,
           binding: paired, expected: recipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes }) : null;
         if (mode === 'e2ee' && !sealed) throw new Error('Missing Session recipient envelope');
@@ -431,7 +431,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
       await withRestrictedMachineStartupClient(async installed => {
         for (const invocationId of ['due-slot-a', 'due-slot-b']) {
-          const f = await admittedStartup(mode, { runId, invocationId, contentRoot });
+          const sessionId = `session-${invocationId}`;
+          const f = await admittedStartup(mode, sessionId, { runId, invocationId, contentRoot });
           keys.push(f.birth.sessionDataKey);
           const posted: string[] = [];
           const postedWraps: string[] = [];
@@ -442,7 +443,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
           if (!paired) throw new Error('Missing installation pairing');
           await installed.install({ binding: paired, token: f.credentials.token, accountMlDsa65PublicKey });
-          const sessionId = `session-${invocationId}`;
           const sealed = mode === 'e2ee' ? await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: f.dataKey,
             binding: paired, expected: recipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes }) : null;
           if (mode === 'e2ee' && !sealed) throw new Error('Missing Session recipient envelope');
@@ -555,7 +555,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     it('returns typed no_trusted_machine_online for E2EE without sealed birth', async () => {
       await withRestrictedMachineStartupClient(async () => {
         onTestFinished(() => { vi.restoreAllMocks(); });
-        const f = await admittedStartup('plain');
+        const f = await admittedStartup('plain', 'session');
         const authorization = f.admitted.context.externalActionExecutionAuthorization;
         if (!authorization) throw new Error('Missing producer authorization');
         // Missing trusted E2EE birth: preserve the produced requester admission,
