@@ -135,7 +135,7 @@ let composerInventoryEnabled = false;
 const composerProjectionRequests: string[] = [];
 const guardKeepRequests: Array<{ targetId: string; input: unknown }> = [];
 const stoppedSessions: string[] = [];
-let abortRefusal: RpcError | null = null;
+let abortRefusal: Error | null = null;
 const sessionStopRequests: string[] = [];
 const pendingComposerProjections = new Map<string, ReturnType<typeof createDeferred<typeof composerProjection>>>();
 // The Home HTTP boundary acknowledges real draft writes; controller/repository logic stays real.
@@ -486,7 +486,7 @@ describe('SessionView composer typing', () => {
     });
 
     it('keeps another Stop failure under its own alert', async () => {
-      abortRefusal = new RpcError('Nope', RPC_ERROR_CODES.INTERNAL_ERROR);
+      abortRefusal = new Error('Could not send Stop');
       const { screen, alert } = await pressStopOnThinkingSession(createSessionAccessFixture('owner'));
       try {
         await vi.waitFor(() => expect(alert).toHaveBeenCalled());

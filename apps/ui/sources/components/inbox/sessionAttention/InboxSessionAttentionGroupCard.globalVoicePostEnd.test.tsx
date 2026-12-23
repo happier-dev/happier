@@ -65,7 +65,7 @@ let retrySessionReadCount = 0;
 let externalQuestionSession: Session | null = null;
 let resumeMachineAvailable = false;
 const connectedSockets = new Map<Socket, string | undefined>();
-const { emitWithAck } = createSocketIoBoundaryStub();
+const { socket: { emitWithAck } } = createSocketIoBoundaryStub();
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
