@@ -257,9 +257,13 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
       .map(row => row.instance.id) : undefined;
   }, [readyItems, omissions]);
   const setOmittedWidgets = React.useCallback((omitted: readonly string[], retained: readonly string[]) => {
-    setPlacementOmissions(previous => previous && previous.items === readyItems && sameStrictJsonValue(previous.omitted, omitted)
-      && previous.retained.size === retained.length && retained.every(id => previous.retained.has(id)) ? previous
-      : { items: readyItems, omitted, retained: new Set(retained) });
+    setPlacementOmissions(previous => {
+      // Before anything is published, nothing is omitted: an empty list then changes nothing.
+      const current = previous?.items === readyItems ? previous : null;
+      return sameStrictJsonValue(current?.omitted ?? [], omitted) && (current?.retained.size ?? 0) === retained.length
+        && retained.every(id => current?.retained.has(id)) ? previous
+        : { items: readyItems, omitted, retained: new Set(retained) };
+    });
   }, [readyItems]);
   const inventoryOnly = queryWidgetIds?.length === 0;
   // The pending context still renders the admitted layout. Its cached batch must
