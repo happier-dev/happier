@@ -19,7 +19,8 @@ import { COLLECTION_LIST_SEARCH_THRESHOLD } from '@/components/ui/lists/collecti
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
@@ -201,6 +202,9 @@ export function SecretsList(props: SecretsListProps) {
 
     // A Home out of reach is one cause for every shared row: it is said once above the rows, not on each.
     const homeUnreachable = !props.sharedCatalogError && sharedChoices.some(({ resolvedStatus, resolution }) => resolvedStatus === 'temporarily_unavailable' && !resolution?.errorCause);
+    const catalogFailure = props.sharedCatalogError ? presentActionExecutionFailure(homeDomainActionFailureFromDomainFailure(
+        'secrets.shared.list', { ...props.sharedCatalogError, code: props.sharedCatalogError.code ?? null }),
+        t('secrets.catalog.operationFailed'), { safeToRetry: true }) : null;
     const renderSharedEntry = ({ entry, resolvedStatus, failureMessage, provenance, subtitle, ready, onPress }: typeof sharedChoices[number], idx: number, total: number) => {
         return (
             <Item
@@ -251,6 +255,7 @@ export function SecretsList(props: SecretsListProps) {
                         size="line"
                         kind="error"
                         title={resolveActionExecutionErrorMessage(props.sharedCatalogError, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
+                        diagnosticDetail={catalogFailure?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n')}
                         accessibilitySemantics="alert"
                         action={{ label: t('common.retry'), onPress: props.onRetrySharedCatalog, testID: 'saved-secret-catalog-retry' }}
                     />
