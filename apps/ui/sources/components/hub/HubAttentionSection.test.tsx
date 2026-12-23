@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createSessionFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import type { InboxSummary } from '@/hooks/inbox/useInboxSummary';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { act } from 'react-test-renderer';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -65,7 +67,7 @@ const SERVICE_DESCRIPTOR = ConnectedAccountUiProjectionEntryV1Schema.parse({
 
 // Collect the real UI closure before a case starts its observable interaction deadline.
 const { HubAttentionSection, HubAttentionList, SettingsAttentionSection } = await import('./HubAttentionSection');
-const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+const { InboxSummaryProvider, useSharedInboxSummary } = await import('@/hooks/inbox/useInboxSummary');
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -334,6 +336,40 @@ describe('HubAttentionSection', () => {
         expect(push).toHaveBeenCalledWith('/inbox');
         await act(async () => { storage.setState({ sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {} }); });
         expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.inbox.action')).toHaveLength(0);
+    });
+    it('counts only what needs the person: a finished Session left to read is not waiting', async () => {
+        state.loginState = 'logged_in';
+        state.profile = {};
+        const { HubStatusLine } = await import('./header/HubStatusLine');
+        const { screen } = await renderSection(() => <>
+            <HubAttentionSection />
+            <HubStatusLine home={() => null} />
+        </>);
+        const now = Date.now();
+        const base = { serverId: state.serverId, viewer: undefined, active: true, presence: 'online' as const, activeAt: now, updatedAt: now };
+        const finished = createSessionFixture({ ...base, id: 'finished-session', seq: 4, lastViewedSessionSeq: 0,
+            latestTurnStatus: 'completed', latestReadyEventSeq: 4, latestReadyEventAt: now,
+            agentState: { requests: {}, completedRequests: {} } });
+        const pending = createSessionFixture({ ...base, id: 'pending-session',
+            agentState: { requests: { approval: { tool: 'Bash', arguments: {}, createdAt: now } }, completedRequests: {} } });
+        let summary: InboxSummary | null = null;
+        function SummaryProbe() { summary = useSharedInboxSummary(); return null; }
+        await renderScreen(<InboxSummaryProvider><SummaryProbe /></InboxSummaryProvider>);
+        const show = async (sessions: readonly Session[]) => {
+            await act(async () => {
+                storage.setState({ sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+                    sessionListRowsByServerId: { [state.serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+                    ordinarySessionListMembershipByServerId: { [state.serverId]: sessions.map(session => session.id) } });
+            });
+            await flushHookEffects({ cycles: 2 });
+        };
+        await show([finished]);
+        await vi.waitFor(() => expect(summary).toMatchObject({ count: 1, needsYouCount: 0 }));
+        expect(screen.getTextContent()).not.toContain('homeIndex.inboxWaiting');
+        await show([finished, pending]);
+        await vi.waitFor(() => expect(summary).toMatchObject({ count: 2, needsYouCount: 1 }));
+        expect(screen.getTextContent().match(/homeIndex\.inboxWaiting\(count=\d+\)/g))
+            .toEqual(['homeIndex.inboxWaiting(count=1)', 'homeIndex.inboxWaiting(count=1)']);
     });
     it('lists a signed-out agent and an expired account, each with the action that fixes it', async () => {
         state.loginState = 'logged_out';

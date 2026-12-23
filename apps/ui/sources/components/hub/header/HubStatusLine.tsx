@@ -17,10 +17,9 @@ const takeTour = () => fireAndForget(openOnboardingTour(), { tag: 'HubStatusLine
 
 /**
  * Home's one line about the present, under the greeting: "◌ 2 sessions working · ● 8 in your Inbox",
- * then which Home this is. What waits for the person is the Inbox's own count (the rail badge's, so
- * approvals and every other Inbox item are in it), never a second classification, and it opens the
- * Inbox. It always holds one line, so the page below never moves as sessions start and stop. It is a
- * leaf: a session or Inbox change re-renders this line only.
+ * then which Home this is. What waits for the person is the Inbox's own Needs you count, never a second
+ * classification, and it opens the Inbox there. It always holds one line, so the page below never moves
+ * as sessions start and stop. It is a leaf: a session or Inbox change re-renders this line only.
  */
 export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     home: (detail: 'full' | 'name') => React.ReactNode;
@@ -33,7 +32,7 @@ export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     const inbox = useSharedInboxSummary(true, { exactArtifactCounts: !props.inboxPresented });
     const router = useRouter();
     const openInbox = React.useCallback(() => router.push('/inbox'), [router]);
-    return <HubStatusLineView working={summary.workingCount} inbox={inbox.count} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} onTakeTour={props.empty && tourUnread ? takeTour : undefined} isDataReady={summary.isDataReady} home={props.home} />;
+    return <HubStatusLineView working={summary.workingCount} inbox={inbox.needsYouCount} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} onTakeTour={props.empty && tourUnread ? takeTour : undefined} isDataReady={summary.isDataReady} home={props.home} />;
 });
 
 /**
@@ -43,7 +42,7 @@ export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
  */
 export function HubStatusLineView(props: Readonly<{
     working: number;
-    /** The Inbox's count; `null` while it is still being read. */
+    /** The Inbox's Needs you count; `null` while it is still being read. */
     inbox: number | null;
     /** The attention section or open brief already presents the Inbox count. */
     inboxPresented?: boolean;

@@ -59,11 +59,11 @@ export type AttentionItem = Readonly<{
 }>;
 
 /**
- * Home displays the Inbox total, including approvals, runs, notices and Sessions. It shares the
- * rail's census and lets it finish while the total is visible. An unfinished count stays hidden.
+ * Home says how many items the Inbox lists under Needs you, the view Review opens; unread Updates wait
+ * for nobody. The shared census finishes while the count is visible; an unfinished count stays hidden.
  */
 function useInboxNeedingAttention(): AttentionItem[] {
-    const { count } = useSharedInboxSummary(true, { exactArtifactCounts: true });
+    const { needsYouCount: count } = useSharedInboxSummary(true, { exactArtifactCounts: true });
     const router = useRouter();
     const { theme } = useUnistyles();
     return React.useMemo(() => count !== null && count > 0 ? [{
