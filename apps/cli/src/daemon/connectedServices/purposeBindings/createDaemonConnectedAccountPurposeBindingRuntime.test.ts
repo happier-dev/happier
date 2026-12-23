@@ -466,7 +466,8 @@ it.each(['account', 'group'] as const)('projects real %s reauthentication throug
   const target = store.current().bindings[0]!.target;
   const providers = [...createBrokerProviderRegistry().providersByContributionKey.values()].map(provider => ({
       ...provider, definition: ProviderContributionV1Schema.parse({ ...provider.definition, connectedAccounts: [{ purpose: 'openai-upstream', service: openAiService,
-          endpointTemplateIds: ['cliproxyapi-openai-responses'], staticModels: [{ id: 'gpt-5.5', name: 'GPT-5.5' }] }] }),
+          endpointTemplateIds: ['cliproxyapi-openai-responses'],
+          catalogObservation: { agent: worker.lease.registry.contributes.agentDefinitionsById.get(worker.agentId)!.identity } }] }),
   }));
   const registry = { ...worker.lease.registry, contributes: { ...worker.lease.registry.contributes,
     providersByContributionKey: createResolvedContributionRegistry({ providers }).providersByContributionKey,
@@ -479,6 +480,9 @@ it.each(['account', 'group'] as const)('projects real %s reauthentication throug
     getAccountSettingsSnapshot: () => { throw new Error('Source projection must not read a personal Provider catalog'); },
     acquireRuntimeLease: async () => ({ ...worker.lease, registry }),
     resolveManagedPurposeBindingIntentSelection: runtime.resolveBindingIntentSelection,
+    // The Agent's own model probe is the boundary; only a model seen on this account can be shared.
+    invokeConnectedAccountNativeModels: async () => ({ ok: true, result: { agentId: worker.agentId, source: 'dynamic', observedAt: 1,
+      supportsFreeform: false, availableModels: [{ id: 'gpt-5.5', name: 'GPT-5.5' }] } }),
     modelSettingsMutation: async () => { throw new Error('No settings mutation during source projection'); },
   });
   const request = { machineId: worker.machineId, agentTargetKey: worker.agentTargetKey, application,
@@ -489,7 +493,8 @@ it.each(['account', 'group'] as const)('projects real %s reauthentication throug
   const selection = { v: 1 as const, resourceId: 'resource', brokerMachineId: worker.machineId,
     revision: 1, application, sourceRevision: 'source-revision-before-reconnect' };
   const resource = TeamCredentialResourceSummaryV1Schema.parse({
-    id: selection.resourceId, teamId: 'team', custodianAccountId: 'custodian', displayName: 'Shared account', enabled: true,
+    id: selection.resourceId, teamId: 'team', custodianAccountId: 'custodian',
+    displayName: { content: { t: 'plain', v: 'Shared account' }, recipientEnvelope: null }, enabled: true,
     revision: 1, deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed', source,
     sourcePresentation: { kind: 'connected_service', service: openAiService }, requestPolicy: null,
     brokerPlacement: { kind: 'machine', machineId: worker.machineId }, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
@@ -2143,7 +2148,6 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       payload: { v: 1, values: { token: 'github-token' } },
       randomBytes: (length) => new Uint8Array(length),
     });
-    let driftAfterFirstCredentialRead = false;
     let credentialReads = 0;
     // HTTP is the boundary: keep the qualified parser, persistence reader and runtime real.
     const credentialHttp = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -2160,9 +2164,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
           ref: account,
           authenticationModeId: 'fine-grained-pat',
           revisionSemantics: 'revisioned',
-          credentialRevision: driftAfterFirstCredentialRead && credentialReads > 1
-            ? 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1'
-            : 'csr_0123456789ABCDEFGHJKMNPQRS',
+          credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
           configurationRevision: null,
           content: credentialContent,
           metadata: { scopes: [] },
@@ -2226,18 +2228,9 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
         kind: 'httpHeaders',
         headers: { Authorization: 'Bearer github-token' },
       });
-      expect(credentialHttp).toHaveBeenCalled();
+      // The admitted credential is the one that's handed out; nothing rereads it on the way.
+      expect(credentialReads).toBe(1);
 
-      credentialReads = 0;
-      driftAfterFirstCredentialRead = true;
-      await expect(runtimeOwner.owner.materialize({
-        purpose,
-        serviceRefs: [githubService],
-        request: materializationRequest,
-        signal: new AbortController().signal,
-      })).rejects.toThrow('no longer current');
-
-      driftAfterFirstCredentialRead = false;
       const profileReadsBeforeRetirement =
         credentialHttp.mock.calls.length;
       generationCurrent = false;
