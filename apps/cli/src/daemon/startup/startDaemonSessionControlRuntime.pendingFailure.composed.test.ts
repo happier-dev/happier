@@ -69,6 +69,16 @@ import { requesterActionContext, type RequesterAccountActionContext } from '@/da
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineProcessesActionResultV1Schema, MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
+vi.mock('node:fs/promises', async importOriginal => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...filesystem,
+    // An ordinary computer's daemon runs outside the test host's jobs slice.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n') : filesystem.readFile(...args),
+  };
+});
+
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 vi.mock('@/utils/spawnHappyCLI', async importOriginal => {
   const actual = await importOriginal<typeof import('@/utils/spawnHappyCLI')>();
@@ -115,6 +125,9 @@ it.each([
   { route: 'public', stop: 'during-preparation' },
   { route: 'public-later-stop', stop: 'guard' },
   { route: 'owner', stop: 'mismatched-context' },
+  { route: 'ordinary-owner', stop: 'guard-background' },
+  { route: 'follow', stop: 'guard' },
+  { route: 'follow', stop: 'persisted' },
 ] as const)('does not promote retained Pending input to person Resume ($route / $stop / delivery $heldDeliveryAt)', async scenario => withTempHappyCliEntrypoint(async runner => {
   const brokered = scenario.route === 'public-broker';
   const heldDeliveryAt = 'heldDeliveryAt' in scenario ? scenario.heldDeliveryAt : undefined;
@@ -129,6 +142,7 @@ it.each([
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, agentId, false, undefined, pluginReloadController,
     { processEnv: { HAPPIER_CLAUDE_PATH: process.execPath, HAPPIER_CODEX_PATH: process.execPath },
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_requester_home', machineId: 'machine' }),
+      ...(scenario.route === 'ordinary-owner' ? { ordinaryAccountSession: true, externalActionAccountId: 'requester' } : {}),
       agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) } });
   const diagnostic = vi.spyOn(logger, 'infoFile');
   // The runner executable is an OS fixture, not a separately built CLI artifact.
@@ -159,7 +173,7 @@ it.each([
   if (scenario.stop.startsWith('agent-')) raw.manager = { sessionId: 'lead-session' };
   // Default enqueue under online_only does not arm unattended activation.
   // Its current, authenticated public request must not borrow a waiting tuple.
-  if (scenario.route.startsWith('public')) delete raw.pendingActivationAuthorization;
+  if (scenario.route.startsWith('public') || scenario.route === 'follow') delete raw.pendingActivationAuthorization;
   if (scenario.stop === 'archived') raw.archivedAt = 1;
   if (scenario.stop === 'authority-unavailable') raw.metadata = JSON.stringify({ ...metadata, sessionExplicitStopV1: {} });
   const updateEnvelopeMetadata = (current: Record<string, unknown>) => {
@@ -180,6 +194,8 @@ it.each([
     raw.acceptedTeamCredentialBinding = brokerBinding;
     if (!applications.length) throw new Error('Missing real Codex broker application');
   }
+  const followedRun = { kind: 'workflow_run' as const, runId: 'followed-run' };
+  const followInputs: unknown[] = [];
   let sessionReads = 0;
   // Public wake reaches the canonical pre-preparation admission after its
   // requester lookup; Pending first performs its own authorization read.
@@ -219,6 +235,9 @@ it.each([
       }
       if (sessionReads === launchAdmissionRead && scenario.stop === 'transient-account-read') throw new Error('Transient Account read failure');
     }
+    if (path === `/v2/sessions/${h.sessionId}/follows/sessions`) return { status: 200, data: { sources: [{ source: followedRun,
+      destinationSessionId: h.sessionId, relation: 'follower', policy: { preset: 'important' }, deliveryState: 'eligible',
+      sourceAvailability: 'available', hasPendingUpdates: true }] } };
     if (path === `/v2/sessions/${h.sessionId}/pending`) return { status: 200, data: { pending: [
       { localId: requestId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' } },
     ] } };
@@ -275,6 +294,13 @@ it.each([
         providerModels: applications.map(application => ({ selection: { kind: 'team_credential_provider_model',
           resourceId: 'pool', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'brokered', agentTargetKey, modelId: 'gpt-5.6-luna' },
           descriptor: { id: 'gpt-5.6-luna', name: 'Luna' }, sourceRevision: 'source-2', availability: 'available', application })) })], nextCursor: null } };
+    if (path.endsWith('/run-occurrence-routes')) return { status: 200, data: { ok: true, v: 1,
+      original: { source: followedRun, revision: 3 }, event: { kind: 'failed_or_stopped' }, routes: [{ destinationSessionId: h.sessionId,
+        relation: 'follower', attachedAt: 1, policy: { preset: 'important' }, expectedRevision: 3 }] } };
+    if (scenario.route === 'follow' && path === `/v2/sessions/${h.sessionId}/pending`) {
+      followInputs.push(args[0]);
+      return { status: 200, data: { didWrite: true } };
+    }
     if (new URL(String(url)).pathname.endsWith('/pending/activation/fail')) {
       failureReports.push(PendingActivationFailureRequestV1Schema.parse(args[0]));
       return { status: 200, data: { ok: true, didFail: true } };
@@ -448,7 +474,8 @@ it.each([
     expect(await h.daemon.spawnSessionForInternalResume({ directory: h.cwd, existingSessionId: h.sessionId,
       resume: 'original-conversation', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
       executionAuthorization: { provenance: 'user_request', requestId, requestedAt: 30 } }))
-      .toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' });
+      .toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE',
+        errorDetail: { kind: 'launch_error', code: 'intent_changed' } });
     expect(launches).toHaveLength(0);
     expect(failureReports).toEqual([]);
     expect(JSON.parse(raw.metadata!).sessionExplicitStopV1).toBeUndefined();
@@ -470,6 +497,11 @@ it.each([
         await h.daemon.stopSession(h.sessionId);
         return true;
       } } : {}) });
+  } else if (scenario.route === 'follow') {
+    // A followed source is new input for an inactive Session: it crosses the
+    // earlier automatic Stop like any Send, and never the person's own hold.
+    await h.daemon.dispatchSessionFollowOccurrence({ destinationSessionId: h.sessionId, observations: [] });
+    expect(followInputs).toHaveLength(1);
   } else if (scenario.route === 'owner') {
     result = await activatePendingInactiveSession({ ...h.daemon, credentials: h.requester.bootstrap.credentials,
       machineId: 'machine', sessionId: h.sessionId, requestId, pendingVersion: 1 });
@@ -529,7 +561,7 @@ it.each([
     if (scenario.route === 'owner') expect(failureReports)
       .toMatchObject([{ requestId, requestedAt: 30, failureCode: 'runtime_start_failed' }]);
   }
-  if (!scenario.route.startsWith('public')) expect(resume).toHaveBeenCalledOnce();
+  if (!scenario.route.startsWith('public') && scenario.route !== 'follow') expect(resume).toHaveBeenCalledOnce();
   expect(result?.status).not.toBe('activated');
   const finalMetadata = tryDecryptSessionOwnerMetadataView({ credentials: h.requester.bootstrap.credentials,
     accountEncryptionMode: 'plain', rawSession: raw });

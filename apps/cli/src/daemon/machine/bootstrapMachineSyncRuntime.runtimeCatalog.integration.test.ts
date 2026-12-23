@@ -449,9 +449,9 @@ describe('bootstrapMachineSyncRuntime', () => {
                 createConnectedApiMachine: () => transport as unknown as ConnectedApiMachineForBootstrap,
                 attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
                 startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
-                spawnSessionForInternalResume: async options => { expect(options.existingSessionId).toBe(sessionId); expect(options.executionAuthorization).toBeUndefined();
+                spawnSession: async options => { expect(options.existingSessionId).toBe(sessionId); expect(options.executionAuthorization).toBeUndefined();
                     effects.push('spawn'); return { type: 'success', sessionId }; },
-                spawnSession: async () => { throw new Error('Automatic Follow must not use person Resume'); },
+                spawnSessionForInternalResume: async () => { throw new Error('A new Follow update is not retained recovery'); },
                 stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => state === 'busy' || state === 'idle_host',
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId }),
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
@@ -754,8 +754,8 @@ describe('bootstrapMachineSyncRuntime', () => {
                         createConnectedApiMachine: () => machineClient,
                         attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
                         startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
-                        spawnSessionForInternalResume: spawn,
-                        spawnSession: async () => { throw new Error('Automatic Follow must not use person Resume'); },
+                        spawnSession: spawn,
+                        spawnSessionForInternalResume: async () => { throw new Error('A new Follow update is not retained recovery'); },
                         stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => running,
                         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId }),
                         dispatchSessionFollowOccurrence: async request => {

@@ -4572,6 +4572,9 @@ export async function startDaemonSessionControlRuntime(
             attribution: options.requesterWorkAttributionV1, isCurrent, signal,
           }));
           if (!ordinary.value) {
+            if (!behavior.isLaunchAdmissionCurrent()) {
+              return projectDaemonSpawnUnavailable('intent_changed', 'Session resume admission unavailable');
+            }
             return requesterRuntimeUnavailable(readRequesterSessionCustodyRefusalCode(recovered?.branch)
               ?? readRequesterSessionCustodyRefusalCode(ordinary.branch));
           }
@@ -13652,7 +13655,7 @@ export async function startDaemonSessionControlRuntime(
           },
           isCurrent: async () => !isRuntimePublicationQuiescing() && await requester.isCurrent(signal),
           subscribeInvalidation: bootstrap.subscribeSessionFollowRules,
-          spawnSession: spawnSessionForInternalResume, isSessionAlreadyRunning, resolveServerFeaturesSnapshot,
+          spawnSession, isSessionAlreadyRunning, resolveServerFeaturesSnapshot,
           resolveSourceKeyContext: async () => {
             const origin = await createCurrentMachineExecutionOriginContextResolver({ serverUrl: bootstrap.serverHttpBaseUrl,
               resolveCurrentMachineId: () => params.machineId })(signal);
@@ -13723,7 +13726,7 @@ export async function startDaemonSessionControlRuntime(
           },
           isCurrent,
           subscribeInvalidation: listener => machine.onSessionFollowRulesChanged(listener),
-          spawnSession: spawnSessionForInternalResume, isSessionAlreadyRunning, resolveServerFeaturesSnapshot,
+          spawnSession, isSessionAlreadyRunning, resolveServerFeaturesSnapshot,
           resolveSourceKeyContext: async () => {
             const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
             return origin?.machineId === params.machineId && await account.isCurrent?.()

@@ -452,11 +452,11 @@ it.each([
         createConnectedApiMachine: () => apiMachine as NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>,
         attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
         startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
-        spawnSessionForInternalResume: async () => {
+        spawnSession: async () => {
           legacyContexts.push(await reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' }));
           return { type: 'success', sessionId: destinationSessionId };
         },
-        spawnSession: async () => { throw new Error('Follow must use internal resume'); },
+        spawnSessionForInternalResume: async () => { throw new Error('A new Follow update is not retained recovery'); },
         stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
         dispatchSessionFollowOccurrence: host.runtime.dispatchSessionFollowOccurrence,

@@ -1928,9 +1928,11 @@ export async function bootstrapMachineSyncRuntime(
         const resolveOrigin = context
           ? createCurrentMachineExecutionOriginContextResolver({ serverUrl: home.serverUrl, resolveCurrentMachineId: () => params.machineId })
           : params.resolveCurrentMachineExecutionOriginContext;
+        // A follow update is new input, so like any Send it may start a Session that was
+        // stopped automatically. The launch owner still refuses a person's Stop hold.
         const spawnSession: typeof params.spawnSession = context
-          ? options => params.spawnSessionForInternalResume({ ...options, requesterSessionBootstrap: context.bootstrap, requesterSessionRuntimeContext: context })
-          : params.spawnSessionForInternalResume;
+          ? options => params.spawnSession({ ...options, requesterSessionBootstrap: context.bootstrap, requesterSessionRuntimeContext: context })
+          : params.spawnSession;
         await runWithServerHttpBaseUrl(home.serverUrl, async () => {
             const readObservations = async () => {
               const origin = await resolveOrigin?.(followLifetime.signal);
