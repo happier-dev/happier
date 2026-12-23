@@ -21371,8 +21371,8 @@ const enMessage = {
 };
 
 const enChatFooter = {
-  permissionsTerminalOnly:
-    'Permissions are shown in the terminal only. Reset or send a message to control from the app.',
+  permissionsTerminalOnly: ({ action }: { action: string }) =>
+      `Permissions are shown in the terminal only. Choose “${action}” or send a message to control the session from the app.`,
   sessionRunningLocally:
     'This session is running locally on this computer. You can switch to remote to control it from the app.',
   sessionRunningLocallyAndRemotely:

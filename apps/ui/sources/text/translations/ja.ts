@@ -18883,8 +18883,8 @@ settingsSession: {
   },
 
   chatFooter: {
-    permissionsTerminalOnly:
-      "権限はターミナルにのみ表示されます。リセットするかメッセージを送信して、アプリから制御してください。",
+    permissionsTerminalOnly: ({ action }: { action: string }) =>
+      `権限はターミナルにのみ表示されます。「${action}」を選ぶかメッセージを送信すると、アプリからセッションを操作できます。`,
     sessionRunningLocally:
       "このセッションはこのコンピュータでローカル実行されています。アプリから制御するにはリモートに切り替えられます。",
     sessionRunningLocallyAndRemotely:

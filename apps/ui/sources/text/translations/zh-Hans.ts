@@ -18254,8 +18254,8 @@ settingsSession: {
   },
 
   chatFooter: {
-    permissionsTerminalOnly:
-      "权限仅在终端中显示。重置或发送消息即可从应用中控制。",
+    permissionsTerminalOnly: ({ action }: { action: string }) =>
+      `权限仅在终端中显示。选择“${action}”或发送消息，即可从应用中控制会话。`,
     sessionRunningLocally:
       "此会话正在本机上以本地模式运行。你可以切换到远程以在应用中控制。",
     sessionRunningLocallyAndRemotely:

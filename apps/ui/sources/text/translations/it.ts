@@ -18981,8 +18981,8 @@ settingsSession: {
   },
 
   chatFooter: {
-    permissionsTerminalOnly:
-      "I permessi vengono mostrati solo nel terminale. Reimposta o invia un messaggio per controllare dall’app.",
+    permissionsTerminalOnly: ({ action }: { action: string }) =>
+      `I permessi vengono mostrati solo nel terminale. Scegli “${action}” o invia un messaggio per controllare la sessione dall’app.`,
     sessionRunningLocally:
       "Questa sessione è in esecuzione localmente su questo computer. Puoi passare a remoto per controllarla dall’app.",
     sessionRunningLocallyAndRemotely:

@@ -145,7 +145,8 @@ export const ChatFooter = React.memo((props: ChatFooterProps) => {
                 <WarningActionBanner
                     testID="session-chatFooter-localControl"
                     iconName="info"
-                    body={t(textKey)}
+                    body={textKey === 'chatFooter.permissionsTerminalOnly'
+                        ? t(textKey, { action: t('chatFooter.switchToRemote') }) : t(textKey)}
                     actionTestID={actionTestID}
                     actionLabel={actionLabelKey ? t(actionLabelKey) : undefined}
                     actionAccessibilityLabel={actionLabelKey ? t(actionLabelKey) : undefined}

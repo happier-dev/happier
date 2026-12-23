@@ -7,6 +7,7 @@ import { getSessionLocalControlState } from '@/sync/domains/session/control/sess
 import { shouldOfferLocalControlRelease } from '@/sync/domains/session/control/localControlSwitch';
 import { installTranscriptCommonModuleMocks, resetTranscriptCommonModuleMockState } from './transcriptTestHelpers';
 import { ChatFooter } from './ChatFooter';
+import { t } from '@/text';
 import { WarningActionBanner } from '@/components/sessions/shell/view/WarningActionBanner';
 import { resolveSessionViewExternalControlFooter } from '@/components/sessions/shell/view/resolveSessionViewExternalControlFooter';
 
@@ -131,7 +132,8 @@ describe('ChatFooter (local control)', () => {
         });
 
         expect(screen.findByTestId('session-chatFooter-switchToRemote')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('chatFooter.permissionsTerminalOnly');
+        // The line names the button by the button's own label.
+        expect(screen.getTextContent()).toContain(t('chatFooter.permissionsTerminalOnly', { action: t('chatFooter.switchToRemote') }));
     });
 
     it('shows a local-running notice (without terminal-only copy) when the local permission bridge is enabled', async () => {

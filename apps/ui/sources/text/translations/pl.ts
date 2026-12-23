@@ -18435,8 +18435,8 @@ settingsSession: {
   },
 
   chatFooter: {
-    permissionsTerminalOnly:
-      "Uprawnienia są widoczne tylko w terminalu. Zresetuj lub wyślij wiadomość, aby sterować z aplikacji.",
+    permissionsTerminalOnly: ({ action }: { action: string }) =>
+      `Uprawnienia są widoczne tylko w terminalu. Wybierz „${action}” lub wyślij wiadomość, aby sterować sesją z aplikacji.`,
     sessionRunningLocally:
       "Ta sesja działa lokalnie na tym komputerze. Możesz przełączyć na zdalny, aby sterować z aplikacji.",
     sessionRunningLocallyAndRemotely:
