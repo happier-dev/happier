@@ -7,7 +7,6 @@ import { MachineProvisionerContributionV1Schema, type MachineProvisionersListRes
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -197,12 +196,10 @@ describe('mounted provisioner repair', () => {
                 };
                 return { kind: 'approval_request_created', actionId: 'action.invoke', artifactId };
         } });
-        harness.answer(serverId, '/v1/actions/machines.provisioners.list', { select: value => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-            return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true, result: {
-                controller: { machineId: 'controller', installationId: 'installation' }, provisioners: [provisioner],
-            } } } };
-        } });
+        await answerExternalActionAccountForHome(harness, serverId, {
+            machineId: machine.id, installationId: 'installation', actionId: 'machines.provisioners.list', tokenEpoch: 0,
+            execute: async () => ({ controller: { machineId: machine.id, installationId: 'installation' }, provisioners: [provisioner] }),
+        });
         await answerExternalActionAccountForHome(harness, serverId, {
             machineId: machine.id, installationId: 'installation', actionId: 'machines.provisioners.check', tokenEpoch: 0,
             requesterInvocation: 'optional',
