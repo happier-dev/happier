@@ -194,13 +194,13 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         harness.resetEnv();
         await harness.resetDbTables([
             () => db.repeatKey.deleteMany(),
-            () => db.artifact.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.accountApiToken.deleteMany(),
             () => db.accountSignIn.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
-            () => db.account.deleteMany(),
+            // Home writes the Inbox notice of a new sign-in after the sign-in itself, so one can still arrive here.
+            () => vi.waitFor(async () => { await db.artifact.deleteMany(); await db.account.deleteMany(); }),
         ]);
     });
 
@@ -1867,7 +1867,8 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             const cost = { accountReads, transactionScopes: summary?.txCount };
             console.log("[mcp oauth] token exchange cost", cost);
             // Taking the code commits on its own, so it stays used up when creating the token fails.
-            expect(cost).toEqual({ accountReads: 3, transactionScopes: 2 });
+            // SQLite locks the Account with a write, PostgreSQL and MySQL with one more read.
+            expect(cost).toEqual({ accountReads: process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID ? 4 : 3, transactionScopes: 2 });
             const tokenBody = tokenRes.json<{ token_id: string; access_token: string }>();
             expect(tokenBody.access_token).toBeTruthy();
 
