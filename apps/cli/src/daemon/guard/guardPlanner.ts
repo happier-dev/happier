@@ -186,7 +186,8 @@ export function planIdleSessions(input: GuardFacts & Readonly<{ policy: MachineG
     const activity = readSessionLiveWorkEligibility(ownerItems);
     if (facts.reason || !activity.eligible) continue;
     const settledAt = Math.max(target.eligibility.settledAt, activity.settledAt);
-    const anchor = Math.max(settledAt, input.keepRunningAnchors.get(target.tracked.happySessionId!) ?? 0);
+    // Idle time starts when this runner began: a resumed Session's old transcript is not idle time.
+    const anchor = Math.max(settledAt, target.root.ownerCreatedAtMs ?? 0, input.keepRunningAnchors.get(target.tracked.happySessionId!) ?? 0);
     if (!Number.isFinite(anchor) || anchor < 0 || anchor > input.now) continue;
     const stopAt = anchor + input.policy.afterMs;
     const signature = `${guardTargetRef(target)}:${anchor}:${policySignature}`;

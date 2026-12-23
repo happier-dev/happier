@@ -94,6 +94,14 @@ describe('memory guard canonical ladder', () => {
       inventory: changed, targets: [targets[2]!], now: 60000, keepRunningAnchors: new Map() }))
       .toMatchObject({ nextAt: 120050, items: [{ anchor: 50, stopAt: 120050, candidate: { settledAt: 50 } }] });
   });
+  it('does not count the time before a Session\'s runner began as idle time', () => {
+    // The transcript settled long ago; this runner was created at 110000 (a resume), so its idle clock starts then.
+    const resumedRoot = { ...roots[2]!, ownerCreatedAtMs: 110000 };
+    const resumed = { ...targets[2]!, root: resumedRoot } as GuardTarget;
+    expect(planIdleSessions({ policy: { enabled: true, afterMs: 120000, warnBeforeMs: 60000 }, ownership,
+      inventory, targets: [resumed], now: 120000, keepRunningAnchors: new Map() }))
+      .toMatchObject({ nextAt: 230000, items: [{ anchor: 110000, stopAt: 230000 }] });
+  });
   it('names every ladder row by the census process identity, the same ref the Processes census and stop Actions use', () => {
     const ladder = projectGuardLadderV1(planGuard({ policy, ownership, inventory, targets, now: 120000 }).ladder);
     const rows = [...ladder.steps.flatMap(step => step.candidates), ...ladder.excluded];
