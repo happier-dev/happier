@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
 import {
+  PROVIDER_PRESET_IDS,
   filterProviderIdsForScenarioSelection,
   parseMaxParallel,
   parseScenarioSelection,
@@ -86,7 +87,7 @@ function usage(exitCode) {
       'Usage:',
       '  pnpm providers:run:parallel <preset> <tier> [--max-parallel N] [--update-baselines] [--strict-keys] [--flake-retry|--no-flake-retry] [--no-retry-serial]',
       '',
-      'Presets: opencode | claude | codex | kilo | gemini | qwen | kimi | auggie | pi | grok | all',
+      `Presets: ${[...PROVIDER_PRESET_IDS, 'all'].join(' | ')}`,
       'Tiers:   smoke | extended',
       '',
       'Notes:',

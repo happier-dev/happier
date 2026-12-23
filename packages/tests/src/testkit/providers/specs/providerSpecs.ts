@@ -1,9 +1,10 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { ProviderUnderTest } from '../types';
 import { repoRootDir } from '../../paths';
+import { listProviderSpecFiles } from '../presets/presets.mjs';
 import {
   E2eCliProviderScenarioRegistryV1Schema,
   E2eCliProviderSpecV1Schema,
@@ -21,11 +22,6 @@ type ProviderSpecRecord = {
   spec: CliProviderSpecV1;
 };
 
-type ProviderSpecSearchRoot = {
-  baseDir: string;
-  e2eDirForEntry: (entryName: string) => string;
-};
-
 function resolveCoverageExpectation(
   scenariosRegistry: CliProviderScenarioRegistryV1,
 ): ProviderUnderTest['coverageExpectation'] {
@@ -38,19 +34,6 @@ function resolveCoverageExpectation(
     defaultRuntimePath: 'provider-lane',
     appServerCoverage: 'not-applicable',
   };
-}
-
-function providerSpecSearchRoots(rootDir = repoRootDir()): ProviderSpecSearchRoot[] {
-  return [
-    {
-      baseDir: join(rootDir, 'packages', 'plugins'),
-      e2eDirForEntry: (entryName) => join(rootDir, 'packages', 'plugins', entryName, 'src', 'agent', 'e2e'),
-    },
-    {
-      baseDir: join(rootDir, 'packages', 'tests', 'fixtures', 'cli-backends'),
-      e2eDirForEntry: (entryName) => join(rootDir, 'packages', 'tests', 'fixtures', 'cli-backends', entryName, 'e2e'),
-    },
-  ];
 }
 
 async function readJsonFile(path: string, parseErrorLabel: string): Promise<unknown> {
@@ -86,39 +69,17 @@ function parseScenarioRegistryJson(params: {
   return parsed.data;
 }
 
-async function loadProviderSpecRecords(root: ProviderSpecSearchRoot): Promise<ProviderSpecRecord[]> {
-  if (!existsSync(root.baseDir)) {
-    return [];
-  }
-
-  const entries = await readdir(root.baseDir, { withFileTypes: true });
-  const records: ProviderSpecRecord[] = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const e2eDir = root.e2eDirForEntry(entry.name);
-    const specPath = join(e2eDir, 'providerSpec.json');
-    if (!existsSync(specPath)) continue;
-
-    const specJson = await readJsonFile(specPath, `Failed to parse providerSpec.json (${entry.name})`);
-    const spec = parseProviderSpecJson({
-      entryName: entry.name,
-      specPath,
-      json: specJson,
-    });
-
-    records.push({ entryName: entry.name, e2eDir, specPath, spec });
-  }
-
-  return records;
-}
-
 async function loadProviderSpecRecordsFromRoot(rootDir: string): Promise<ProviderSpecRecord[]> {
-  const records: ProviderSpecRecord[] = [];
-  for (const root of providerSpecSearchRoots(rootDir)) {
-    records.push(...(await loadProviderSpecRecords(root)));
-  }
-  return records;
+  return Promise.all(listProviderSpecFiles(rootDir).map(async ({ entryName, e2eDir, specPath }) => ({
+    entryName,
+    e2eDir,
+    specPath,
+    spec: parseProviderSpecJson({
+      entryName,
+      specPath,
+      json: await readJsonFile(specPath, `Failed to parse providerSpec.json (${entryName})`),
+    }),
+  })));
 }
 
 export async function loadCliProviderSpecsFromRoot(rootDir: string): Promise<CliProviderSpecV1[]> {

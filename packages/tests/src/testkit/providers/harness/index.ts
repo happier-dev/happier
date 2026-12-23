@@ -65,6 +65,7 @@ import { validateNormalizedToolFixturesV2 } from '../toolSchemas/validateToolSch
 import { checkMaxTraceEvents, filterImportedTraceEvents, scenarioSatisfiedByTrace } from '../satisfaction/traceSatisfaction';
 import { scenarioSatisfiedByMessages } from '../satisfaction/messageSatisfaction';
 import { loadProvidersFromCliSpecs } from '../specs/providerSpecs';
+import { resolveRequestedProviders } from '../presets/presets.mjs';
 import { waitForAcpSidechainMessages } from '../assertions';
 import { resolveProviderAuthOverlay } from './providerAuthOverlay';
 import { applyCliDevTsxTsconfigEnv, applyHomeIsolationEnv } from './harnessEnv';
@@ -1802,36 +1803,30 @@ export async function runProviderContractMatrix(
   await resetProviderFailureReport();
 
   const catalog = await loadProvidersFromCliSpecs();
-  const requestedProviderIds = options.providerIds;
-  if (requestedProviderIds?.length === 0) {
+  const requestedByEnv = resolveRequestedProviders(process.env);
+  const requestedProviderIds = options.providerIds ?? [...requestedByEnv.missing, ...requestedByEnv.providerIds];
+  if (requestedProviderIds.length === 0) {
     return { ok: false, error: 'provider_contract_matrix_requested_providers_empty' };
   }
-  if (requestedProviderIds) {
-    const seen = new Set<string>();
-    for (const providerId of requestedProviderIds) {
-      if (seen.has(providerId)) {
-        return {
-          ok: false,
-          error: `provider_contract_matrix_requested_provider_duplicate:${providerId}`,
-        };
-      }
-      seen.add(providerId);
+  const seen = new Set<string>();
+  for (const providerId of requestedProviderIds) {
+    if (seen.has(providerId)) {
+      return {
+        ok: false,
+        error: `provider_contract_matrix_requested_provider_duplicate:${providerId}`,
+      };
     }
+    seen.add(providerId);
   }
   const providersById = new Map(catalog.map((provider) => [provider.id, provider]));
-  const missingProviderId = requestedProviderIds?.find((providerId) => !providersById.has(providerId));
+  const missingProviderId = requestedProviderIds.find((providerId) => !providersById.has(providerId));
   if (missingProviderId) {
     return {
       ok: false,
       error: `provider_contract_matrix_requested_provider_missing:${missingProviderId}`,
     };
   }
-  const enabledProviders = requestedProviderIds
-    ? requestedProviderIds.map((providerId) => providersById.get(providerId)!)
-    : catalog.filter((provider) => envFlag(provider.enableEnvVar, false));
-  if (enabledProviders.length === 0) {
-    return { ok: true, skipped: { reason: 'no providers enabled (set HAPPIER_E2E_PROVIDER_*=1)' } };
-  }
+  const enabledProviders = requestedProviderIds.map((providerId) => providersById.get(providerId)!);
 
   let server: StartedServer | null = null;
   const skipWarnings: string[] = [];
@@ -1899,10 +1894,7 @@ export async function runProviderContractMatrix(
     }
 
     if (runnableProviders.length === 0) {
-      const reason = skipWarnings.length > 0
-        ? `all enabled providers skipped (${skipWarnings.length})`
-        : 'no runnable providers after preflight';
-      return { ok: true, skipped: { reason } };
+      return { ok: false, error: `provider_contract_matrix_requested_provider_skipped:\n${skipWarnings.join('\n')}` };
     }
 
     const serverDir = run.testDir('server');
@@ -1929,7 +1921,10 @@ export async function runProviderContractMatrix(
         ];
       }
 
-      if (scenarios.length === 0) continue;
+      if (scenarios.length === 0) {
+        skipWarnings.push(formatProviderSkipWarning({ providerId: provider.id, reason: 'no scenarios selected' }));
+        continue;
+      }
 
       let providerSkipped = false;
       if (shouldLogProviderProgress) {
@@ -1991,9 +1986,7 @@ export async function runProviderContractMatrix(
     }
 
     if (skipWarnings.length > 0) {
-      // eslint-disable-next-line no-console
-      console.warn(`[providers] completed with ${skipWarnings.length} skipped provider preflight/runtime checks`);
-      return { ok: true, skipped: { reason: `skipped providers: ${skipWarnings.length}` } };
+      return { ok: false, error: `provider_contract_matrix_requested_provider_skipped:\n${skipWarnings.join('\n')}` };
     }
     return { ok: true };
   } catch (e: any) {

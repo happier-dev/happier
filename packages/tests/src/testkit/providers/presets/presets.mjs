@@ -1,30 +1,50 @@
-export const PROVIDER_ENV_FLAG_BY_PRESET_ID = Object.freeze({
-  opencode: 'HAPPIER_E2E_PROVIDER_OPENCODE',
-  opencode_server: 'HAPPIER_E2E_PROVIDER_OPENCODE_SERVER',
-  claude: 'HAPPIER_E2E_PROVIDER_CLAUDE',
-  codex: 'HAPPIER_E2E_PROVIDER_CODEX',
-  kilo: 'HAPPIER_E2E_PROVIDER_KILO',
-  gemini: 'HAPPIER_E2E_PROVIDER_GEMINI',
-  qwen: 'HAPPIER_E2E_PROVIDER_QWEN',
-  kimi: 'HAPPIER_E2E_PROVIDER_KIMI',
-  auggie: 'HAPPIER_E2E_PROVIDER_AUGGIE',
-  pi: 'HAPPIER_E2E_PROVIDER_PI',
-  copilot: 'HAPPIER_E2E_PROVIDER_COPILOT',
-  grok: 'HAPPIER_E2E_PROVIDER_GROK',
-  fx: 'HAPPIER_E2E_PROVIDER_FX',
-  droid: 'HAPPIER_E2E_PROVIDER_DROID',
-  devin: 'HAPPIER_E2E_PROVIDER_DEVIN',
-  antigravity: 'HAPPIER_E2E_PROVIDER_ANTIGRAVITY',
-  // Deterministic local ACP fixtures: selectable directly, but intentionally
-  // excluded from the real-provider aggregate lane.
-  codex_acp_stub: 'HAPPIER_E2E_PROVIDER_CODEX_ACP_STUB',
-  cursor_acp_stub: 'HAPPIER_E2E_PROVIDER_CURSOR_ACP_STUB',
-});
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../../../..');
+
+/** Every Agent engine's specification: the engine plugins first, then the test-only variants. */
+export function listProviderSpecFiles(rootDir = REPO_ROOT) {
+  return [
+    { baseDir: join(rootDir, 'packages', 'plugins'), e2ePath: ['src', 'agent', 'e2e'] },
+    { baseDir: join(rootDir, 'packages', 'tests', 'fixtures', 'cli-backends'), e2ePath: ['e2e'] },
+  ].flatMap(({ baseDir, e2ePath }) => (existsSync(baseDir) ? readdirSync(baseDir, { withFileTypes: true }) : [])
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => ({ entryName: entry.name, e2eDir: join(baseDir, entry.name, ...e2ePath) }))
+    .map((entry) => ({ ...entry, specPath: join(entry.e2eDir, 'providerSpec.json') }))
+    .filter(({ specPath }) => existsSync(specPath)));
+}
+
+const PROVIDER_SPECS = listProviderSpecFiles().map(({ specPath }) => JSON.parse(readFileSync(specPath, 'utf8')));
+
+export const PROVIDER_ENV_FLAG_BY_PRESET_ID = Object.freeze(
+  Object.fromEntries(PROVIDER_SPECS.map((spec) => [spec.id, spec.enableEnvVar])),
+);
 
 export const PROVIDER_PRESET_IDS = Object.freeze(Object.keys(PROVIDER_ENV_FLAG_BY_PRESET_ID));
+// Deterministic local ACP fixtures: selectable directly, but excluded from the real-provider aggregate lane.
 export const STUB_PROVIDER_PRESET_IDS = Object.freeze(PROVIDER_PRESET_IDS.filter((id) => id.endsWith('_acp_stub')));
 const AGGREGATE_PROVIDER_PRESET_IDS = Object.freeze(PROVIDER_PRESET_IDS.filter((id) => !STUB_PROVIDER_PRESET_IDS.includes(id)));
-export const ACP_PROVIDER_PRESET_IDS = Object.freeze(PROVIDER_PRESET_IDS.filter((id) => id !== 'claude'));
+export const ACP_PROVIDER_PRESET_IDS = Object.freeze(
+  PROVIDER_SPECS.filter((spec) => spec.protocol === 'acp').map((spec) => spec.id),
+);
+
+/**
+ * The engines the environment asks for. `missing` names plugins whose flag is set although they
+ * have no specification, so asking for them cannot pass as "nothing to do".
+ */
+export function resolveRequestedProviders(env) {
+  const enabled = (flag) => (env[flag] ?? '').trim() === '1';
+  const known = Object.values(PROVIDER_ENV_FLAG_BY_PRESET_ID);
+  return {
+    providerIds: PROVIDER_PRESET_IDS.filter((id) => enabled(PROVIDER_ENV_FLAG_BY_PRESET_ID[id])),
+    missing: readdirSync(join(REPO_ROOT, 'packages', 'plugins')).filter((name) => {
+      const flag = `HAPPIER_E2E_PROVIDER_${name.toUpperCase().replaceAll('-', '_')}`;
+      return !known.includes(flag) && enabled(flag);
+    }),
+  };
+}
 
 export function resolveProviderPresetIds(id) {
   if (id === 'all') return [...AGGREGATE_PROVIDER_PRESET_IDS];

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
-import { resolveProviderRunPreset } from '../src/testkit/providers/presets/presets.mjs';
+import { PROVIDER_PRESET_IDS, resolveProviderRunPreset } from '../src/testkit/providers/presets/presets.mjs';
 import { terminateProcessTreeByPid } from '../../../scripts/testing/process/processTree.mjs';
 
 const KNOWN_FLAGS = new Set(['--update-baselines', '--strict-keys', '--flake-retry', '--no-flake-retry']);
@@ -73,7 +73,7 @@ function usage(exitCode, message) {
       'Usage:',
       '  pnpm providers:run <preset> <tier> [--update-baselines] [--strict-keys] [--flake-retry|--no-flake-retry]',
       '',
-      'Presets: opencode | claude | codex | kilo | gemini | qwen | kimi | auggie | pi | grok | all',
+      `Presets: ${[...PROVIDER_PRESET_IDS, 'all'].join(' | ')}`,
       'Tiers:   smoke | extended',
       '',
       'Examples:',
