@@ -559,10 +559,11 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
     ...(recoveryKeyStdin ? ['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json'] : ['auth', 'login'])];
   // The CLI alone reads and validates recovery material from inherited stdin.
   // Stack only supplies its existing listener bootstrap and selected CLI scope.
-  if (recoveryKeyStdin) return { command, args, env: omitServerOnlyEnv(merged) };
   if (String(merged.HAPPIER_AUTH_FORCE ?? '').trim() === '1') {
-    args.push('--force');
+    // A forced recovery-key sign-in pairs this Machine again; the CLI accepts these two options only together.
+    args.push('--force', ...(recoveryKeyStdin ? ['--keep-machine-id'] : []));
   }
+  if (recoveryKeyStdin) return { command, args, env: omitServerOnlyEnv(merged) };
   if (String(merged.HAPPIER_NO_BROWSER_OPEN ?? '').trim() === '1') {
     args.push('--no-open');
   }
