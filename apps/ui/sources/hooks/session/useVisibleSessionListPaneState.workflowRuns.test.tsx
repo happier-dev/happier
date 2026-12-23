@@ -307,7 +307,8 @@ describe('the mounted unified list feed', () => {
         const leavesAt = Date.now() + 3 * 86_400_000;
         // Only a Home that removes old cloud copies is asked which Sessions are leaving.
         const { retentionFeatures } = await import('@/dev/testkit/fixtures/retentionFeatures');
-        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: retentionFeatures(Date.now() - 86_400_000, 60) } });
+        const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse(retentionFeatures(Date.now() - 86_400_000, 60)) } });
         home.answer(serverId, '/v2/sessions/leaving', { body: {
             rule: { retentionDays: 60, noticeDays: 7, floorAt: 1 }, count: 1, newestLeavesAt: leavesAt,
             sessions: [{ id: 'session-1', leavesAt }], nextCursor: null,
