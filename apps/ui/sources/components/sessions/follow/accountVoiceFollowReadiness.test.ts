@@ -4,15 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { ExecutionRunEnsureOrStartResponseSchema, ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import { ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRetainedVoiceAgentActionHttpBoundaries, createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 // Only Home/daemon transport is synthetic; readiness, Account, provider and
 // execution owners below it run unchanged.
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
+let retainedAgent: Awaited<ReturnType<typeof createRetainedVoiceAgentRpcBoundary>>;
 installDisconnectedServerSocketBoundary(socket => {
     configureConnectedServerSocketBoundary(socket);
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload) => {
@@ -20,21 +20,8 @@ installDisconnectedServerSocketBoundary(socket => {
         if (!payload || typeof payload !== 'object' || !('method' in payload) || typeof payload.method !== 'string') {
             throw new Error('Expected Home RPC request');
         }
-        const method = payload.method.slice(payload.method.indexOf(':') + 1);
-        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) {
-            return { ok: true, result: ExecutionRunListResponseSchema.parse({ runs: [] }) };
-        }
-        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
-            || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
-            return { ok: true, result: ExecutionRunEnsureOrStartResponseSchema.parse({ ok: true, runId: 'voice-run', created: true }) };
-        }
-        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
-            return { ok: true, result: ExecutionRunStopResponseSchema.parse({ ok: true }) };
-        }
-        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) {
-            return { ok: true, result: { error: 'Run not found', errorCode: 'execution_run_not_found' } };
-        }
-        throw new Error(`Unexpected daemon RPC: ${method}`);
+        return { ok: true, result: await retainedAgent.dispatch(payload.method.slice(payload.method.indexOf(':') + 1),
+            'params' in payload ? payload.params : undefined) };
     });
 });
 
@@ -49,6 +36,7 @@ const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/l
 const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
 const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
 const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
+const { localVoiceRuntimeController } = await import('@/voice/local/localVoiceRuntimeController');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('@/voice/agent/voiceAgentGlobalSessionId');
 const { useAccountVoiceFollowReadiness } = await import('./useAccountVoiceFollowReadiness');
 let account: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>>;
@@ -56,6 +44,11 @@ import { resolveAccountVoiceFollowReadiness } from './accountVoiceFollowReadines
 
 describe('useAccountVoiceFollowReadiness', () => {
     beforeEach(async () => {
+        const home = { serverUrl: 'https://voice-follow.test', serverIdentityId: 'srv_voice_follow', accountId: 'account-a' };
+        // The agent starts through the Account's Action on its Machine, so this Home admits and serves that Run.
+        retainedAgent = await createRetainedVoiceAgentRpcBoundary();
+        const actionHttp = await createRetainedVoiceAgentActionHttpBoundaries({ ...home, machineId: 'machine-1',
+            dispatch: (method, input) => retainedAgent.dispatch(method, input) });
         account = await createVoiceSettingsAccountTestHarness(settingsParse({
             experiments: true, featureToggles: { voice: true, 'voice.agent': true, 'execution.runs': true },
             voice: { providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId: 'machine-1' },
@@ -63,9 +56,16 @@ describe('useAccountVoiceFollowReadiness', () => {
                     conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'claude', prewarmOnConnect: false,
                         transcript: { persistenceMode: 'ephemeral', epoch: 0 } },
                 } } } },
-        }));
+        }), { ...home, token: createAccountTokenForTests('account-a', { currentAccount: true }),
+            handleRequest: async (path, init) => {
+                for (const boundary of actionHttp) {
+                    const response = await boundary.handle(new URL(path, home.serverUrl), init);
+                    if (response) return response;
+                }
+                return null;
+            } });
         const carrier = createSessionFixture({ id: 'voice-carrier', serverId: account.scope.serverId, active: true,
-            metadata: { path: '/voice', host: 'test', flavor: 'claude' } });
+            metadata: { path: '/voice', host: 'test', flavor: 'claude', machineId: 'machine-1' } });
         storage.setState({ sessions: {
             [carrier.id]: carrier,
             'session-1': createSessionFixture({ serverId: account.scope.serverId }),
@@ -88,6 +88,8 @@ describe('useAccountVoiceFollowReadiness', () => {
             conversationSessionAddress: { serverId: account.scope.serverId, sessionId: carrier.id },
             targetSessionAddress: null, transcriptMode: 'native_session', lifetime: 'runtime_attempt', updatedAt: Date.now(),
         });
+        // Production starts this Agent through the local engine, which the controller loads on its first use.
+        await localVoiceRuntimeController.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, false);
         await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
     });
 
