@@ -161,7 +161,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     };
     const invoke = (actionId: ActionId, input: object, headers = bearer, targetApp = app) => targetApp.inject({
         method: 'POST', url: `/v1/actions/${actionId}`, headers,
-        payload: { v: 1, requestId: randomUUID(), input },
+        // The App names a Session start after its attempt, not with a bare UUID.
+        payload: { v: 1, requestId: `${actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? 'new-session-attempt-' : ''}${randomUUID()}`, input },
     });
     const direct = (actionId: HomeDomainActionIdV1, input: Record<string, unknown>) => {
         const request = bindHomeDomainActionHttpRequestV1(actionId, input);

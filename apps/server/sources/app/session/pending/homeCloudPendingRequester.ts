@@ -1,3 +1,4 @@
+import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import { AuthTokenAuthenticationEvidenceV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { CallerInputConstraintsV1Schema } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
@@ -8,7 +9,7 @@ import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 const StoredHomeCloudRequesterSchema = z.strictObject({
     kind: z.literal('home_cloud_requester_v1'),
     accountId: z.string(),
-    requestId: z.uuid(),
+    requestId: ExternalActionRequestIdV1Schema,
     authentication: z.strictObject({
         authority: z.enum(['present_user', 'account_automation']),
         verifiedPresentAccountCredential: z.optional(z.literal(true)),
