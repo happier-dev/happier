@@ -11,6 +11,8 @@ import { GROK_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugin
 import { verifyResumeReachableCodex } from '../../../../../../packages/plugins/codex/src/agent/auth/services/runtime/control/verifyResumeReachable';
 import { verifyResumeReachableClaude } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/verifyResumeReachable';
 import { antigravityConnectedAccountLaunch } from '../../../../../../packages/plugins/antigravity/src/agent/connectedServices/continuity';
+import { DROID_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../../packages/plugins/droid/src/agent/runtime/connectedAccount';
+import { verifyResumeReachableOhMyPi } from '../../../../../../packages/plugins/ohmypi/src/agent/connectedServices/reachability';
 import { FX_STATE_SHARING, verifyFxResumeReachable } from '../../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 
 import { verifyDeclaredResumeFileReachability } from './verifyDeclaredResumeFileReachability';
@@ -261,6 +263,8 @@ describe('verifyDeclaredResumeFileReachability', () => {
   it.each([
     ['codex', verifyResumeReachableCodex, (id: string) => `rollout-2026-11-08T15-02-00-${id}.jsonl`],
     ['claude', verifyResumeReachableClaude, (id: string) => `${id}.jsonl`],
+    ['droid', DROID_CONNECTED_ACCOUNT_LAUNCH.continuity.verifyResumeReachable, (id: string) => `${id}.jsonl`],
+    ['ohmypi', verifyResumeReachableOhMyPi, (id: string) => `2026-07-23T10-00-00-000Z_${id}.jsonl`],
   ] as const)('finds a %s conversation by name with file work that does not grow with the store', async (_agent, verifyResumeReachable, nameFor) => {
     const id = '019e7327-46cc-7dca-bb14-8473727db321';
     const countFileWork = async (unrelated: number) => {
