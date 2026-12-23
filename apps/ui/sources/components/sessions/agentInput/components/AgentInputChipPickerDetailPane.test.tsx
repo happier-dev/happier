@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '../agentInputTestHelpers';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,5 +86,27 @@ describe('AgentInputChipPickerDetailPane', () => {
         expect(renderDetailContent).toHaveBeenCalledTimes(2);
         expect(reopenedScreen.findByTestId('agent-input-chip-picker.detail-deferred-placeholder')).toBeNull();
         expect(reopenedScreen.findByTestId('detail:heavy-model-picker')).toBeTruthy();
+    });
+
+    it('closes the picker before a link inside it opens its page', async () => {
+        const order: string[] = [];
+        const push = vi.spyOn((await import('expo-router')).router, 'push').mockImplementation(() => { order.push('open'); });
+        const Link = () => {
+            const router = useRouter();
+            return React.createElement('View', { testID: 'detail:link', onPress: () => router.push('/settings/providers') });
+        };
+        const { AgentInputChipPickerDetailPane } = await import('./AgentInputChipPickerDetailPane');
+        const screen = await renderScreen(
+            <AgentInputChipPickerDetailPane
+                option={{ id: 'engine:claude', label: 'Claude', detailContent: <Link /> }}
+                onApply={() => {}}
+                applyLabel="Use"
+                onSelectDetailOption={() => {}}
+                onRequestClose={() => { order.push('close'); }}
+            />,
+        );
+        await act(async () => { screen.findByTestId('detail:link')?.props.onPress(); });
+        push.mockRestore();
+        expect(order).toEqual(['close', 'open']);
     });
 });

@@ -16,6 +16,7 @@ import {
 import { deferAgentInputPopoverClose } from "@/components/sessions/agentInput/selection/deferAgentInputPopoverClose";
 import { runAfterInteractionsWithFallback } from "@/utils/timing/runAfterInteractionsWithFallback";
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 
 export type AgentInputChipPickerDetailPaneProps = Readonly<{
   option: AgentInputChipPickerOption;
@@ -87,6 +88,15 @@ export function AgentInputChipPickerDetailPane(
     ? props.option.renderDetailContent({ onRequestClose: props.onRequestClose })
     : props.option.detailContent;
   const detailSelectOptions = props.option.detailSelectOptions ?? [];
+  const { onRequestClose } = props;
+  const parentPresentation = React.useContext(ModalRoutePresentationContext);
+  const routePresentation = React.useMemo(() => ({
+    suspended: parentPresentation?.suspended,
+    willNavigate: (href: string) => {
+      onRequestClose();
+      parentPresentation?.willNavigate(href);
+    },
+  }), [onRequestClose, parentPresentation]);
 
   return (
     <View style={[styles.detailPane, props.style]}>
@@ -105,7 +115,9 @@ export function AgentInputChipPickerDetailPane(
 
       {detailContent ? (
         <AgentInputChipPickerCloseContext.Provider value={props.onRequestClose}>
-          <View style={styles.detailCustomContent}>{detailContent}</View>
+          <ModalRoutePresentationContext.Provider value={routePresentation}>
+            <View style={styles.detailCustomContent}>{detailContent}</View>
+          </ModalRoutePresentationContext.Provider>
         </AgentInputChipPickerCloseContext.Provider>
       ) : null}
 
