@@ -1891,6 +1891,8 @@ describe('VoiceConversationController', () => {
       expect(composed.getController().getOwnedAttemptId()).toBe(attemptId);
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
       expect(useVoiceConversationRuntimeStore.getState().snapshot.reconnecting).toBe(false);
+      // Stop joins the socket's own close task, which the fake clock would hold.
+      vi.useRealTimers();
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
       expect(composed.getController().getOwnedControlSessionId()).toBeNull();
       expect(environment.physicalSockets[1]!.readyState).toBeGreaterThanOrEqual(2);

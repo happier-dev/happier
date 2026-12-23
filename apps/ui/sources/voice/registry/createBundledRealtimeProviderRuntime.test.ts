@@ -797,8 +797,12 @@ describe('createBundledRealtimeProviderRuntime', () => {
     const releaseTargetSelection = createDeferredVoid();
     const targetAddress = {
       serverId: environment.accountConnection.home.id,
-      sessionId: environment.historySessionId,
+      sessionId: 'voice-target-openai-composed',
     };
+    // A visible Session other than the history carrier: selecting the carrier itself writes nothing.
+    storage.getState().applySessions([createSessionFixture({
+      id: targetAddress.sessionId, serverId: targetAddress.serverId, active: true, encryptionMode: 'plain',
+    })]);
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
     const binding = voiceSessionBindingStore.getState().getByControlSessionId(composed.controlSessionId);
     if (!binding) throw new Error('Expected the recipe conversation binding');
@@ -1868,6 +1872,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'session-1',
       attemptId: 1,
       request: { textOnly: true },
+      session: { config: {}, safeMetadata: null },
       signal: new AbortController().signal,
     });
     expect(host.beginTranscriptAttempt).toHaveBeenCalledWith({ conversationSessionId: 'session-1' });
@@ -2069,9 +2074,10 @@ describe('createBundledRealtimeProviderRuntime', () => {
     expect(resolveOutputInterruptionCandidate).toHaveBeenCalledWith('confirmed');
     expect(performTurnControl).toHaveBeenCalledWith('cancel_response');
     interruptionPolicy = 'provider_immediate';
+    beginOutputInterruptionCandidate.mockClear();
     await runtimeEvents.onCanonicalEvent({ type: 'assistant_output_started' });
     await runtimeEvents.onCanonicalEvent({ type: 'input_speech_started' });
-    expect(beginOutputInterruptionCandidate).toHaveBeenCalledTimes(1);
+    expect(beginOutputInterruptionCandidate).not.toHaveBeenCalled();
     const controllerProtocol = (controllerInput as unknown as Readonly<{
       adapter: Readonly<{ prepare(input: unknown): Promise<unknown> }>;
       machine: Readonly<{
@@ -2228,6 +2234,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'session-1',
       attemptId: 2,
       request: {},
+      session: { config: {}, safeMetadata: null },
       signal: new AbortController().signal,
     });
     await vi.waitFor(() => {
@@ -2258,6 +2265,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       controlSessionId: 'session-1',
       attemptId: 3,
       request: {},
+      session: { config: {}, safeMetadata: null },
       signal: new AbortController().signal,
     })).resolves.toEqual({ kind: 'declined', code: 'mic_permission_denied' });
 
@@ -2883,6 +2891,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
             sessionId: 'carrier-1',
           },
         },
+        session: { config: {}, safeMetadata: null },
         signal: new AbortController().signal,
       });
       activeResourceAttemptId = 1;
@@ -2929,6 +2938,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
         controlSessionId: 'voice-global',
         attemptId: 2,
         request: {},
+        session: { config: {}, safeMetadata: null },
         signal: new AbortController().signal,
       });
       activeResourceAttemptId = 2;
@@ -3040,6 +3050,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
         controlSessionId: 'voice-global',
         attemptId: 3,
         request: {},
+        session: { config: {}, safeMetadata: null },
         signal: new AbortController().signal,
       });
       activeResourceAttemptId = 3;
@@ -3105,6 +3116,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
         controlSessionId: 'voice-global',
         attemptId: 4,
         request: {},
+        session: { config: {}, safeMetadata: null },
         signal: new AbortController().signal,
       });
       activeResourceAttemptId = 4;
