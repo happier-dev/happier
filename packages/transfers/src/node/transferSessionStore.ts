@@ -3,7 +3,8 @@ import { open, rm, stat } from 'fs/promises';
 import { join, relative, isAbsolute, sep, posix } from 'path';
 
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
-import { computeCanonicalDomainSeparatedHexDigest, type SessionAttachmentHandleV1 } from '@happier-dev/protocol';
+import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import type { UploadTransferTarget } from './uploadTransferTarget.js';
 
 type IssuedAttachment = Readonly<{

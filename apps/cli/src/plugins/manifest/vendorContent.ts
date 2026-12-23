@@ -5,7 +5,7 @@ import semver from 'semver';
 import { z } from 'zod';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { PluginMcpServerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/mcp';
-import { PluginWorkflowContributionV1Schema } from '@happier-dev/protocol/plugins/manifest';
+import { PluginWorkflowContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import type { PluginContentNotImportedV1 } from '@happier-dev/protocol/plugins/source-spec';
 import { McpRemoteUrlV1Schema } from '@happier-dev/protocol/mcp/remoteUrlV1';

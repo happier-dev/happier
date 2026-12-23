@@ -489,14 +489,16 @@ export {
   createUnavailableRuntimeActionExecutor,
   dispatchRuntimeAction,
   resolveRuntimeActionExecutionFamily,
-  type RuntimeActionDisabledReason,
-  type RuntimeActionExecute,
-  type RuntimeActionExecuteArgs,
-  type RuntimeActionExecuteArgsFor,
-  type RuntimeActionExecutionFamily,
-  type RuntimeActionInputById,
-  type RuntimeActionResultById,
-} from './executor/index.js';
+} from './executor/dispatch.js';
+export type {
+  RuntimeActionDisabledReason,
+  RuntimeActionExecute,
+  RuntimeActionExecuteArgs,
+  RuntimeActionExecuteArgsFor,
+  RuntimeActionExecutionFamily,
+  RuntimeActionInputById,
+  RuntimeActionResultById,
+} from './executor/types.js';
 
 export {
   assertNonEscalatingPermissionMode,

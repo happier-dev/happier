@@ -1,4 +1,4 @@
-import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol';
+import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { formatHomeCertificateFailureReason } from '@/server/homeClientCertificateFiles';
 
