@@ -110,6 +110,9 @@ describe("V4 Connected Account pool shared membership", () => {
             expect(owned.statusCode).toBe(200);
             const ownedPool = QualifiedConnectedAccountGroupResponseV4Schema.parse(owned.json()).group;
             expect(ownedPool.members).toMatchObject([{ connectedAccountId: "owned-account" }]);
+            // A new pool works at once: its first usable member is in use without a further step.
+            expect(ownedPool).toMatchObject({ activeConnectedAccountId: "owned-account",
+                state: { activeSince: { accountId: "owned-account", atMs: expect.any(Number) } } });
 
             const added = await add(actor.id, ownedPool, { teamCredential });
             expect(added.statusCode, added.body).toBe(200);
@@ -118,6 +121,8 @@ describe("V4 Connected Account pool shared membership", () => {
                 { connectedAccountId: "owned-account" },
                 { teamCredential, memberKey: expect.any(String) },
             ]);
+            expect(mixed.activeConnectedAccountId).toBe("owned-account");
+            expect(mixed.state.activeSince).toEqual(ownedPool.state.activeSince);
             const reopened = await app.inject({
                 method: "GET",
                 url: "/v4/connect/qualified/group?group=" + encodeURIComponent(JSON.stringify(pool.ref)),
@@ -126,6 +131,29 @@ describe("V4 Connected Account pool shared membership", () => {
             expect(reopened.statusCode, reopened.body).toBe(200);
             expect(QualifiedConnectedAccountGroupResponseV4Schema.parse(reopened.json()).group).toEqual(mixed);
             expect(reopened.body).not.toContain("upstream-account");
+
+            const borrowedOnly = await add(actor.id, await createPool(actor.id, "borrowed-first"), { teamCredential });
+            expect(borrowedOnly.statusCode, borrowedOnly.body).toBe(200);
+            const borrowedPool = QualifiedConnectedAccountGroupResponseV4Schema.parse(borrowedOnly.json()).group;
+            const borrowedFirst = borrowedPool.members[0];
+            if (!borrowedFirst || !("memberKey" in borrowedFirst)) throw new Error("Missing shared pool member");
+            expect(borrowedPool.activeTeamCredentialMemberKey).toBe(borrowedFirst.memberKey);
+
+            // A member that is off is never put in use; turning it on settles a pool that has none.
+            const offPool = await add(actor.id, await createPool(actor.id, "starts-off"), { connectedAccountId: "owned-account", enabled: false });
+            expect(offPool.statusCode, offPool.body).toBe(200);
+            const off = QualifiedConnectedAccountGroupResponseV4Schema.parse(offPool.json()).group;
+            expect(off.activeConnectedAccountId).toBeNull();
+            // The order never puts a member in use that is still off.
+            const orderedPool = await add(actor.id, off, { teamCredential, priority: 1, enabled: false });
+            expect(orderedPool.statusCode, orderedPool.body).toBe(200);
+            const turnedOn = await app.inject({
+                method: "PATCH", url: "/v4/connect/qualified/group/member", headers: { "x-test-user-id": actor.id },
+                payload: { group: off.ref, expectedGeneration: off.generation + 1, expectedIncarnation: off.incarnation,
+                    connectedAccountId: "owned-account", enabled: true },
+            });
+            expect(turnedOn.statusCode, turnedOn.body).toBe(200);
+            expect(QualifiedConnectedAccountGroupResponseV4Schema.parse(turnedOn.json()).group.activeConnectedAccountId).toBe("owned-account");
 
             const outsiderPool = await createPool(outsider.id, "no-grant");
             const denied = await add(outsider.id, outsiderPool, { teamCredential });

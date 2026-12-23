@@ -1405,7 +1405,6 @@ async function mutateQualifiedGroupMember(
         mutation: unknown;
         operation: "create" | "update";
         expectedIncarnation?: string | null;
-        activateWhenGroupHasNoLegacyActiveAccount?: boolean;
     }>,
 ): Promise<QualifiedConnectedAccountGroupMutationResult> {
     const mutation = params.operation === "create"
@@ -1508,16 +1507,18 @@ async function mutateQualifiedGroupMember(
                 && existing !== undefined
                 && mutation.enabled === false
                 && active !== null && matchesGroupMember(existing, active);
-            const shouldSetInitialActiveAccount = params.operation === "create"
-                && params.activateWhenGroupHasNoLegacyActiveAccount === true
-                && current.activeProfileId === null
-                && current.activeTeamCredentialMemberKey === null
-                && mutation.enabled !== false;
-            const fallbackActiveMember = shouldReplaceActiveAccount
-                ? current.members.find((candidate) =>
-                    candidate.id !== existing?.id
-                    && candidate.enabled)
-                : undefined;
+            // A pool with no member in use takes the first enabled one in its order as soon as it has one,
+            // so it works for Agents and for people it is shared with without a further step.
+            const turnedOn = params.operation === "create" ? mutation.enabled !== false : mutation.enabled === true;
+            const firstEnabledOther = current.members.find(candidate => candidate.id !== existing?.id && candidate.enabled);
+            const turnedOnPriority = mutation.priority ?? existing?.priority ?? 100;
+            const initialActive = active !== null || !turnedOn ? null
+                : firstEnabledOther && firstEnabledOther.priority <= turnedOnPriority
+                    ? { selection: readGroupMemberSelection(firstEnabledOther), legacyProfileId: firstEnabledOther.credential?.profileId }
+                    : existing
+                        ? { selection: readGroupMemberSelection(existing), legacyProfileId: existing.credential?.profileId }
+                        : { selection: createdActive, legacyProfileId: createdMemberLegacyProfileId };
+            const fallbackActiveMember = shouldReplaceActiveAccount ? firstEnabledOther : undefined;
             const clearedAutomaticDisableState = (
                 params.operation === "update"
                 && existing !== undefined
@@ -1580,12 +1581,12 @@ async function mutateQualifiedGroupMember(
                             legacyProfileId: current.vendor === null ? null : fallbackActiveMember?.credential?.profileId,
                         })
                         : {}),
-                    ...(shouldSetInitialActiveAccount
+                    ...(initialActive
                         ? encodeQualifiedGroupActiveMemberData({
                             currentStateJson: current.stateJson,
                             previous: active,
-                            next: createdActive,
-                            legacyProfileId: current.vendor === null ? null : createdMemberLegacyProfileId,
+                            next: initialActive.selection,
+                            legacyProfileId: current.vendor === null ? null : initialActive.legacyProfileId,
                         })
                         : {}),
                     ...(mutation.state !== undefined
@@ -1642,7 +1643,6 @@ export async function createQualifiedConnectedAccountGroupMember(
         accountId: string;
         mutation: unknown;
         expectedIncarnation?: string | null;
-        activateWhenGroupHasNoLegacyActiveAccount?: boolean;
     }>,
 ): Promise<QualifiedConnectedAccountGroupMutationResult> {
     return await mutateQualifiedGroupMember({

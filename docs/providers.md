@@ -3192,6 +3192,8 @@ separate Remove from pool action on account details remains available.
 ### Team credential resources (development only)
 
 A pool can contain an owned Connected Account or an exact brokered Team share.
+The Home puts a pool's first enabled member in use when that member is added or
+turned on, so a new pool serves Agents and Team members without a further choice.
 Sharing a mixed pool uses its existing Team credential resource. If the pool
 selects a borrowed member, the worker opens the upstream share as the actual
 Session or Run requester. That share owns the request admission, limit and usage
