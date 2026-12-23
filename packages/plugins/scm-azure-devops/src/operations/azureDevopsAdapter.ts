@@ -259,7 +259,7 @@ function matchesAzureBranchHeadContext(input: Readonly<{
   if (input.pullRequest.provider.id !== input.provider.id) return false;
   if (input.pullRequest.provider.kind !== input.provider.kind) return false;
   if (input.pullRequest.provider.baseUrl !== input.provider.baseUrl) return false;
-  if (input.pullRequest.state !== 'open') return false;
+  if (input.pullRequest.state !== 'open' && input.pullRequest.state !== 'draft') return false;
   if (input.pullRequest.baseBranch !== input.baseBranch) return false;
   if (input.pullRequest.headBranch !== input.headBranch) return false;
   const expected = normalizeNameWithOwner(input.provider.nameWithOwner);

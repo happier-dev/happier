@@ -254,7 +254,7 @@ describe('Bitbucket API adapter', () => {
     expect(requests[0]).toMatch(/^https:\/\/api\.bitbucket\.org\/2\.0\//u);
   });
 
-  it('reuses a matching pull request found after the first legacy listing page', async () => {
+  it.each([false, true])('reuses a matching pull request after the first legacy listing page (draft=%s)', async (draft) => {
     const mod = await import('./bitbucketApiAdapter.js').catch(() => null);
     expect(mod).not.toBeNull();
     if (!mod) return;
@@ -264,7 +264,7 @@ describe('Bitbucket API adapter', () => {
       fetcher: async (url: string, init?: RequestInit) => {
         requests.push({ url, method: init?.method });
         if (url.includes('page=2')) {
-          return jsonResponse({ values: [createBitbucketPullRequest()] });
+          return jsonResponse({ values: [createBitbucketPullRequest({ draft })] });
         }
         const next = new URL(url);
         next.searchParams.set('page', '2');

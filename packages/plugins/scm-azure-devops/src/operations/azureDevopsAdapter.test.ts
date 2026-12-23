@@ -430,12 +430,12 @@ describe('Azure DevOps operations adapter', () => {
     expect(fetched.headRepositoryNameWithOwner).toBe('happier-dev/platform/happier');
   });
 
-  it('reuses duplicate pull requests only after Azure branch-head context validation', async () => {
+  it.each([false, true])('reuses duplicate pull requests only after Azure branch-head context validation (draft=%s)', async (isDraft) => {
     const wrongHint = createAzurePullRequest({
       pullRequestId: 7,
       sourceRefName: 'refs/heads/other-branch',
     });
-    const validExisting = createAzurePullRequest({ pullRequestId: 42 });
+    const validExisting = createAzurePullRequest({ pullRequestId: 42, isDraft });
     const runtimeServices = createRuntimeServices({
       'repos pr list --organization https://dev.azure.com/happier-dev --project platform --repository happier --source-branch feature/azure --target-branch main --status active --output json': [],
       'repos pr create --organization https://dev.azure.com/happier-dev --project platform --repository happier --source-branch feature/azure --target-branch main --title Add Azure support --description Body --draft false --output json': new Error('TF401179: An active pull request already exists: https://dev.azure.com/happier-dev/platform/_git/happier/pullrequest/7'),
