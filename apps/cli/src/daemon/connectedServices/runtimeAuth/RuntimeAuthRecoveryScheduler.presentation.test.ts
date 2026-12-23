@@ -1,3 +1,5 @@
+import '@/testkit/async/mockNodeTimers';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { DaemonSessionMutationAdmissionError } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -32,7 +34,11 @@ describe('runtime-auth background presentation admission', () => {
         });
         await scheduler.cancel({ sessionId: id });
       }
-      expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'cancelled', nextRetryAtMs: null });
+      expect(scheduler.readForSession(sessionId)[0]).toMatchObject({
+        status: 'cancelled',
+        nextRetryAtMs: null,
+        pendingVisibleEvents: [{ transition: 'terminal', transcriptEvent: { status: 'cancelled' } }],
+      });
       scheduler.schedulePendingVisibleEventDrain({ deliver, delayMs: 0 });
       await vi.advanceTimersByTimeAsync(0);
       expect(requests).toBe(2);

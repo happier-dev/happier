@@ -513,19 +513,23 @@ export function createPredecessorCompatibleRuntimeAuthRecoveryStore(
     });
   }
 
+  function readKeysAuthoritative(currentKeys: readonly string[]): ReadonlyMap<string, unknown> {
+    const physicalKeys = new Set(currentKeys);
+    for (const currentKey of currentKeys) {
+      const currentKeyParts = parseCurrentRuntimeAuthRecoveryKey(currentKey);
+      if (currentKeyParts) physicalKeys.add(buildPredecessorRuntimeAuthRecoveryKey(currentKeyParts));
+    }
+    const snapshot = store.readKeysAuthoritative([...physicalKeys]);
+    return new Map(currentKeys.map(currentKey => [
+      currentKey,
+      readCompatiblePhysicalOwner(currentKey, ownerKey => snapshot.get(ownerKey) ?? null),
+    ]));
+  }
+
   return {
     read: (currentKey) => readCompatiblePhysicalOwner(currentKey, (ownerKey) => store.read(ownerKey)),
-    readAuthoritative: (currentKey) => {
-      const currentKeyParts = parseCurrentRuntimeAuthRecoveryKey(currentKey);
-      const physicalKeys = currentKeyParts
-        ? [currentKey, buildPredecessorRuntimeAuthRecoveryKey(currentKeyParts)]
-        : [currentKey];
-      const currentByPhysicalKey = store.readKeysAuthoritative(physicalKeys);
-      return readCompatiblePhysicalOwner(
-        currentKey,
-        (ownerKey) => currentByPhysicalKey.get(ownerKey) ?? null,
-      );
-    },
+    readAuthoritative: currentKey => readKeysAuthoritative([currentKey]).get(currentKey) ?? null,
+    readKeysAuthoritative,
     readAll: () => {
       const candidatesByCurrentKey = new Map<string, Array<readonly [string, RuntimeAuthRecoveryIntent, unknown]>>();
       for (const [actualKey, value] of store.readAll?.() ?? []) {

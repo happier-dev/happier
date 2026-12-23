@@ -92,7 +92,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       } } };
     const classification: ConnectedServiceRuntimeFailureClassification = { kind: projection === 'provider_capacity' ? 'capacity' : 'plan',
       limitCategory: projection === 'provider_capacity' ? 'capacity' : 'plan_invalid',
-      quotaScope: projection === 'provider_capacity' ? 'provider' : 'model', providerLimitId: 'fixture-model',
+      quotaScope: projection === 'provider_capacity' ? 'provider' : 'account', providerLimitId: 'fixture-plan',
       serviceId, groupId: 'pool', profileId: 'A', groupGeneration: 1,
       expectedCredentialRevision: projection === 'predecessor' ? null : revisionA,
       resetsAtMs: 604_800_000, planType: null, rateLimits: null, source: 'structured_provider_error' };

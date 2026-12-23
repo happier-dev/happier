@@ -156,7 +156,7 @@ describe('qualified external connected-service runtime-auth failure contract', (
         ['consumed', 'gateway-primary', 'reset-1', 0, 1_000, false],
         ['consumed', 'gateway-primary', 'reset-1', NaN, 1_000, false],
         ['consumed', 'gateway-primary', 'reset-1', 80, NaN, false],
-    ] as const)('retains the exact qualified service continuation and usable reset identity (%s, %s, %s, %s, %s)', async (resetStatus, activeProfileId, resetKey, remainingPercent, capturedAtMs, shouldContinue) => {
+    ] as const)('continues the exact qualified service after a usable reset or replacement (%s, %s, %s, %s, %s)', async (resetStatus, activeProfileId, resetKey, remainingPercent, capturedAtMs, shouldContinue) => {
         const generation = activeProfileId === 'gateway-backup' ? 4 : 3;
         const tracked = {
             trackingKey: legacyPidSessionTrackingKey(4242), startedBy: 'daemon' as const,
@@ -257,8 +257,7 @@ describe('qualified external connected-service runtime-auth failure contract', (
             },
         });
         expect(continuation.attemptId).toBe(
-            `connected-service-auth-switch|hot_applied|${EXTERNAL_SERVICE_KEY}:group:acme-gateway:${activeProfileId}:${generation}`
-            + (resetStatus ? `|quota-recovery:${JSON.stringify(resetStatus === 'no_receipt' ? `quota-snapshot:${capturedAtMs}` : resetKey)}` : ''),
+            `connected-service-auth-switch|hot_applied|${EXTERNAL_SERVICE_KEY}:group:acme-gateway:${activeProfileId}:${generation}`,
         );
     });
 });
