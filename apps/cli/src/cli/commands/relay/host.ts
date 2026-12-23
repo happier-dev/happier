@@ -643,7 +643,7 @@ export async function runRelayHostSubcommand(
       { buildServerUrlReachabilityHintLines },
       { getActiveServerProfile, upsertServerProfileByUrl },
       { completeServerSelectionMutation },
-      { prepareFirstPartyComponentPayloadFromGitHubRelease },
+      { FirstPartyAcquisitionError, prepareFirstPartyComponentPayloadFromGitHubRelease, readUnfinishedPersonalHomeUpdatePayload },
       { defaultNameFromUrl, defaultWebappUrlFromServerUrl },
     ] = await Promise.all([
       import('chalk'),
@@ -771,6 +771,7 @@ export async function runRelayHostSubcommand(
         })()
       : (async () => {
           const override = resolveTestFirstPartyPayloadOverride();
+          const releaseRing = channel === 'dev' ? 'publicdev' : channel;
           const prepared = await (async () => {
             if (localServerPayloadOverride) {
               return {
@@ -788,8 +789,14 @@ export async function runRelayHostSubcommand(
             }
             return await steps.run('Downloading relay', () => prepareFirstPartyComponentPayloadFromGitHubRelease({
               componentId: 'happier-server',
-              channel: channel === 'dev' ? 'publicdev' : channel,
-            }));
+              channel: releaseRing,
+            })).catch(async (error: unknown) => {
+              if (!(error instanceof FirstPartyAcquisitionError) || error.phase !== 'resolvingRelease') throw error;
+              // No release can be looked up: an update that did not finish still has its own version here.
+              const unfinished = await readUnfinishedPersonalHomeUpdatePayload({ channel: releaseRing, mode: taskParams.mode ?? 'user' });
+              if (!unfinished) throw error;
+              return { ...unfinished, cleanup: async () => undefined };
+            });
           })();
           try {
             const serverBinaryPath = selfHostRelayBinaryOverride || resolveLocalServerBinaryFromPayloadRoot(prepared.payloadRoot);

@@ -22,6 +22,7 @@ import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installL
 import { installVersionedPayload } from '../../firstPartyRuntime/installVersionedPayload.js';
 import {
   prepareFirstPartyComponentPayloadFromGitHubRelease,
+  resolveFirstPartyComponentRelease,
   type PreparedFirstPartyComponentPayload,
 } from '../../firstPartyRuntime/prepareFirstPartyComponentPayloadFromGitHubRelease.js';
 import { resolveInstalledFirstPartyComponentPaths } from '../../firstPartyRuntime/resolveInstalledComponentPaths.js';
@@ -380,18 +381,33 @@ export async function ensureLocalFirstPartyComponentCommand(params: LocalFirstPa
   return command;
 }
 
+/** The server an install or update runs: the channel's newest release, or the one here when none can be looked up. */
 export async function ensureLocalRelayServerInstallCommand(params: Omit<LocalFirstPartyCommandOptions, 'componentId' | 'minimumVersion'> & Readonly<{
+  mode: 'user' | 'system';
   installedVersion?: string | null;
 }>): Promise<string> {
+  const component = { ...params, componentId: 'happier-server' as const };
+  const channel = params.releaseRing ?? 'stable';
   // Identity-aware setup arrived in 0.3, including its prereleases.
   const firstIdentityAwareVersion = '0.3.0-0';
-  const needsUpgrade = params.installedVersion
-    && (compareSemVer(params.installedVersion, firstIdentityAwareVersion) ?? 0) < 0;
-  return await ensureLocalFirstPartyComponentCommand({
-    ...params,
-    componentId: 'happier-server',
-    ...(needsUpgrade ? { minimumVersion: firstIdentityAwareVersion } : {}),
-  });
+  let minimumVersion = params.installedVersion
+    && (compareSemVer(params.installedVersion, firstIdentityAwareVersion) ?? 0) < 0 ? firstIdentityAwareVersion : undefined;
+  if (!minimumVersion && resolveExplicitOrInstalledLocalFirstPartyCommand(component)?.provenance === 'managed') {
+    const { currentVersionId } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout(component));
+    const newest = await resolveFirstPartyComponentRelease({ componentId: 'happier-server', channel, signal: params.signal })
+      .then((release) => release.versionId, () => null);
+    params.signal?.throwIfAborted();
+    if (newest && currentVersionId && (compareSemVer(newest, currentVersionId) ?? 0) > 0) minimumVersion = newest;
+  }
+  try {
+    return await ensureLocalFirstPartyComponentCommand({ ...component, ...(minimumVersion ? { minimumVersion } : {}) });
+  } catch (error) {
+    if (!(error instanceof SystemTaskExecutionError) || error.code !== 'cli_acquisition_resolvingRelease_failed') throw error;
+    const { readUnfinishedPersonalHomeUpdatePayload } = await import('../../firstPartyRuntime/relayRuntimeInstall.js');
+    const unfinished = await readUnfinishedPersonalHomeUpdatePayload({ channel, mode: params.mode });
+    if (!unfinished) throw error;
+    return join(unfinished.payloadRoot, 'bin', process.platform === 'win32' ? 'happier-server.exe' : 'happier-server');
+  }
 }
 
 /**

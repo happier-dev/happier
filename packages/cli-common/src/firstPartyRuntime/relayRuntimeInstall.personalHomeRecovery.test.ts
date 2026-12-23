@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -598,6 +598,72 @@ describe('installOrUpdateRelayRuntimeLocal Personal Home restore-point lifecycle
       });
       await expect(readFile(installedBinaryPath, 'utf8')).resolves.toContain('selected-candidate');
       expect(serviceEvents).toContain('service:quarantine');
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it.each([
+    { offered: '0.3.2', finishes: '0.3.2' },
+    { offered: '0.3.1', finishes: '0.3.1' },
+    { offered: '0.3.0', finishes: '0.3.1' },
+    { offered: null, finishes: '0.3.1' },
+  ])('finishes a failed update to 0.3.1 with $finishes when the next try offers $offered', async ({ offered, finishes }) => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-personal-home-retry-version-'));
+    try {
+      const { resolveRelayRuntimeDefaults } = await import('./relayRuntime.js');
+      const { resolvePersonalHomeRuntimeLayout } = await import('./personalHome/layout.js');
+      const { readPersonalHomeUpdateRecoveryRecord } = await import('./personalHome/updateRecovery.js');
+      const { installOrUpdateRelayRuntimeLocal, readUnfinishedPersonalHomeUpdatePayload } = await import('./relayRuntimeInstall.js');
+      const defaults = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      const layout = resolvePersonalHomeRuntimeLayout({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      await mkdir(join(defaults.installRoot, 'bin'), { recursive: true });
+      await writeFile(join(defaults.installRoot, 'bin', 'happier-server'), 'server 0.2.0', 'utf8');
+      await writeFile(join(defaults.installRoot, 'self-host-state.json'), JSON.stringify({ version: '0.2.0' }), 'utf8');
+      const restorePointPath = join(layout.backupsDir, 'restore-points', 'pre-upgrade-original.tar');
+      await mkdir(dirname(restorePointPath), { recursive: true });
+      await writeFile(restorePointPath, 'data before the update', 'utf8');
+      const createPersonalHomeRestorePoint = vi.fn(async () => ({
+        backup: { path: restorePointPath, manifest: { homeServerIdentityId: 'home-expected', schemaVersion: 'schema-v1' } },
+        dispose: async () => undefined,
+      } as never));
+      const update = async (version: string | null) => {
+        const payloadRoot = join(homeDir, `payload-${version}`);
+        await mkdir(join(payloadRoot, 'ui-web', 'current'), { recursive: true });
+        await writePersonalHomeServerArtifactCapability(payloadRoot);
+        await writeFile(join(payloadRoot, 'happier-server'), `#!/bin/sh\n# server ${version}\n`, 'utf8');
+        await writeFile(join(payloadRoot, 'ui-web', 'current', 'index.html'), `app ${version}`, 'utf8');
+        return await installOrUpdateRelayRuntimeLocal({
+          serverBinaryPath: join(payloadRoot, 'happier-server'),
+          channel: 'preview', mode: 'user', platform: 'linux', homeDir, version,
+          purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+          resolvePersonalHomeUpdateLayout: async () => layout,
+          readPersonalHomeWasRunning: async () => true,
+          assertPersonalHomeStopped: async () => undefined,
+          openPersonalHomeRestorePoint: async () => { throw new Error('not reached'); },
+          createPersonalHomeRestorePoint,
+          env: { PORT: '43123', AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
+        });
+      };
+      checkRelayRuntimeHealthMock.mockResolvedValueOnce({ reachable: false, url: 'http://127.0.0.1:43123' });
+      await expect(update('0.3.1')).rejects.toMatchObject({ code: 'personal_home_update_retry_required' });
+      const failed = await readPersonalHomeUpdateRecoveryRecord(layout);
+      await expect(readUnfinishedPersonalHomeUpdatePayload({ channel: 'preview', mode: 'user', platform: 'linux', homeDir }))
+        .resolves.toMatchObject({ versionId: '0.3.1' });
+
+      await expect(update(offered)).resolves.toMatchObject({ version: finishes });
+
+      await expect(readFile(join(defaults.installRoot, 'bin', 'happier-server'), 'utf8')).resolves.toBe(`#!/bin/sh\n# server ${finishes}\n`);
+      const state = JSON.parse(await readFile(join(defaults.installRoot, 'self-host-state.json'), 'utf8')) as Record<string, string>;
+      expect(state.version).toBe(finishes);
+      const env = await readFile(join(defaults.configDir, 'server.env'), 'utf8');
+      expect(env.match(/^HAPPIER_SERVER_UI_DEPLOYMENT_ID=.*$/gmu)).toEqual([`HAPPIER_SERVER_UI_DEPLOYMENT_ID=${state.uiDeploymentId}`]);
+      expect(state.uiDeploymentId === failed?.candidate?.state.uiDeploymentId).toBe(finishes === '0.3.1');
+      // The data copy from before the first try stays the only one, and nothing is left behind.
+      expect(createPersonalHomeRestorePoint).toHaveBeenCalledOnce();
+      await expect(readPersonalHomeUpdateRecoveryRecord(layout)).resolves.toBeNull();
+      expect((await readdir(dirname(defaults.installRoot))).filter((name) => name.startsWith('.relay-runtime-backup-'))).toEqual([]);
+      await expect(readUnfinishedPersonalHomeUpdatePayload({ channel: 'preview', mode: 'user', platform: 'linux', homeDir })).resolves.toBeNull();
     } finally {
       await rm(homeDir, { recursive: true, force: true });
     }

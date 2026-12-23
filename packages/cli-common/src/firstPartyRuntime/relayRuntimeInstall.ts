@@ -34,6 +34,7 @@ import {
 } from './serverRuntimeArtifactLayout.js';
 import { copyDirectoryTreePreservingSymlinks } from './copyDirectoryTreePreservingSymlinks.js';
 import { resolveNonCollidingRelayPort } from './resolveNonCollidingRelayPort.js';
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import { computeUiDeploymentDigest, resolveUiDeploymentIdentity } from './uiDeploymentIdentity.js';
 import { isPidPresent } from '../process/processLiveness.js';
 import {
@@ -1063,6 +1064,8 @@ async function assertIrreversibleMigrationRollbackAllowed(params: Readonly<{
     );
 }
 
+const UI_DEPLOYMENT_ID_ENV = 'HAPPIER_SERVER_UI_DEPLOYMENT_ID';
+
 export class PersonalHomeUpdateRecoveryRequiredError extends Error {
     readonly code: 'personal_home_update_retry_required';
     constructor(
@@ -1109,6 +1112,121 @@ async function runInstalledRelayRuntimeMigrations(params: Readonly<{
         env: { ...process.env, ...params.env },
         context: 'relay-runtime database migration',
     });
+}
+
+async function resolvePayloadUiDeployment(params: Readonly<{
+    payloadRoot: string;
+    platform: NodeJS.Platform;
+    previousStateText: string | null;
+}>): Promise<ReturnType<typeof resolveUiDeploymentIdentity> | null> {
+    const uiDir = params.platform === 'win32'
+        ? win32Path.join(params.payloadRoot, 'ui-web', 'current')
+        : join(params.payloadRoot, 'ui-web', 'current');
+    if (!existsSync(join(uiDir, 'index.html'))) return null;
+    return resolveUiDeploymentIdentity({
+        digest: await computeUiDeploymentDigest(uiDir),
+        previousStateText: params.previousStateText,
+        generateId: randomUUID,
+    });
+}
+
+/** Copies the exact payload into the backup root and makes both durable, so a record may select it. */
+async function stagePersonalHomeUpdateCandidate(params: Readonly<{
+    payloadRoot: string;
+    serverBinaryName: string;
+    backupRoot: string;
+}>): Promise<Readonly<{ directoryName: 'candidate'; sha256: string }>> {
+    const candidateDir = join(params.backupRoot, 'candidate');
+    await copyNamedRootEntries({
+        sourceDir: params.payloadRoot,
+        destDir: candidateDir,
+        entryNames: await listRelayRuntimeManagedRootEntries(params.payloadRoot),
+    });
+    if (!existsSync(join(candidateDir, 'bin', params.serverBinaryName))) {
+        throw new Error('[relay-runtime] staged Personal Home update candidate has no server binary');
+    }
+    const sha256 = await computeRelayRuntimePayloadDigest(candidateDir);
+    await syncPersonalHomeTree(params.backupRoot, { allowSymbolicLinks: true });
+    await syncPersonalHomeParentDirectory(params.backupRoot);
+    return { directoryName: 'candidate', sha256 };
+}
+
+/**
+ * Trying an unfinished update again with a newer version finishes it with that version. The record
+ * moves to the new payload in one write and keeps the data copy from before the first try, so
+ * stopping at any point leaves one version to finish.
+ */
+async function selectNewerInterruptedUpdateCandidate(params: Readonly<{
+    layout: PersonalHomeRuntimeLayout;
+    record: PersonalHomeUpdateRecoveryRecordV1;
+    serverBinaryPath: string;
+    serverBinaryName: string;
+    channel: PublicReleaseRingId;
+    version: string | null;
+}>): Promise<PersonalHomeUpdateRecoveryRecordV1> {
+    const { record, layout, version } = params;
+    if (record.phase === 'committed' || !record.candidate?.state.version || !version
+        || (compareSemVer(version, record.candidate.state.version) ?? 0) <= 0) return record;
+
+    const prepared = await prepareRelayRuntimePayloadForInstall(params);
+    let backupRoot: string | null = null;
+    try {
+        await assertPersonalHomeServerArtifactCapability({
+            payloadRoot: prepared.payloadRoot, provenance: { channel: params.channel, version },
+        });
+        backupRoot = await mkdtemp(join(dirname(layout.installRoot), '.relay-runtime-backup-'));
+        const payload = await stagePersonalHomeUpdateCandidate({ ...params, payloadRoot: prepared.payloadRoot, backupRoot });
+        const uiDeployment = await resolvePayloadUiDeployment({
+            payloadRoot: prepared.payloadRoot, platform: layout.platform, previousStateText: JSON.stringify(record.candidate.state),
+        });
+        const { uiDeploymentDigest: _digest, uiDeploymentId: _id, ...state } = record.candidate.state;
+        const next: PersonalHomeUpdateRecoveryRecordV1 = {
+            ...record,
+            phase: 'prepared',
+            expectedStartupNonce: randomUUID(),
+            activation: null,
+            candidate: {
+                envText: removeEnvironmentAssignments(record.candidate.envText, new Set([UI_DEPLOYMENT_ID_ENV]))
+                    + (uiDeployment ? `${UI_DEPLOYMENT_ID_ENV}=${uiDeployment.deploymentId}\n` : ''),
+                state: {
+                    ...state,
+                    version,
+                    updatedAt: new Date().toISOString(),
+                    ...(uiDeployment ? { uiDeploymentDigest: uiDeployment.digest, uiDeploymentId: uiDeployment.deploymentId } : {}),
+                },
+                payload,
+            },
+            // A started update only goes forward, so the program from before it is not carried along.
+            runtimeBackup: {
+                ...record.runtimeBackup, directoryName: basename(backupRoot),
+                hasPayload: false, hasRestorableServerBinary: false, hasMigrations: false,
+            },
+        };
+        await writePersonalHomeUpdateRecoveryRecord(layout, next);
+        backupRoot = null;
+        await rm(resolvePersonalHomeUpdateRecoveryReferences({ layout, record }).runtimeBackupRoot, { recursive: true, force: true });
+        return next;
+    } finally {
+        if (backupRoot) await rm(backupRoot, { recursive: true, force: true }).catch(() => undefined);
+        if (prepared.cleanupPath) await rm(prepared.cleanupPath, { recursive: true, force: true }).catch(() => undefined);
+    }
+}
+
+/** The payload an unfinished Personal Home update kept, for trying again when no release can be looked up. */
+export async function readUnfinishedPersonalHomeUpdatePayload(params: Readonly<{
+    channel: PublicReleaseRingId;
+    mode: 'user' | 'system';
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+}>): Promise<Readonly<{ payloadRoot: string; versionId: string }> | null> {
+    const lane = { platform: params.platform ?? process.platform, mode: params.mode, channel: params.channel, homeDir: params.homeDir ?? homedir() };
+    const layout = await resolvePersonalHomeRuntimeLayoutForInstallRoot({
+        ...lane, installRoot: resolveRelayRuntimeDefaults(lane).installRoot,
+    });
+    const record = await readPersonalHomeUpdateRecoveryRecord(layout);
+    if (!record?.candidate?.state.version) return null;
+    const { candidatePayloadDir } = resolvePersonalHomeUpdateRecoveryReferences({ layout, record });
+    return candidatePayloadDir ? { payloadRoot: candidatePayloadDir, versionId: record.candidate.state.version } : null;
 }
 
 async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
@@ -1496,7 +1614,14 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         }
         return await reconcileInterruptedPersonalHomeUpdate({
             layout: personalHomeUpdateLayout,
-            record: interruptedUpdate,
+            record: await selectNewerInterruptedUpdateCandidate({
+                layout: personalHomeUpdateLayout,
+                record: interruptedUpdate,
+                serverBinaryPath: params.serverBinaryPath,
+                serverBinaryName,
+                channel: params.channel,
+                version: params.version ?? null,
+            }),
             homeDir,
             backend,
             serviceName,
@@ -1674,17 +1799,9 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         const uiDir = platform === 'win32'
             ? win32Path.join(defaults.installRoot, 'ui-web', 'current')
             : join(defaults.installRoot, 'ui-web', 'current');
-        const candidateUiDir = platform === 'win32'
-            ? win32Path.join(payloadRoot, 'ui-web', 'current')
-            : join(payloadRoot, 'ui-web', 'current');
-        const candidateUiIndexPath = join(candidateUiDir, 'index.html');
-        const uiDeployment = existsSync(candidateUiIndexPath)
-            ? resolveUiDeploymentIdentity({
-                digest: await computeUiDeploymentDigest(candidateUiDir),
-                previousStateText: previousInstallState.previousStateText,
-                generateId: randomUUID,
-            })
-            : null;
+        const uiDeployment = await resolvePayloadUiDeployment({
+            payloadRoot, platform, previousStateText: previousInstallState.previousStateText,
+        });
         const existingEnvTextRaw = previousInstallState.previousEnvText ?? '';
         const normalizedExistingEnvText = params.purpose?.kind === 'personal-home'
             ? removeLegacyPersonalHomePublicOrigin(existingEnvTextRaw, params.purpose.canonicalServerUrl)
@@ -1794,26 +1911,15 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         let selectedPayloadRoot = payloadRoot;
         if (pendingPersonalHomeUpdateRecoveryRecord && personalHomeUpdateLayout && params.purpose?.kind === 'personal-home') {
             selectedPayloadRoot = join(previousInstallState.backupRoot, 'candidate');
-            const candidateEntryNames = await listRelayRuntimeManagedRootEntries(payloadRoot);
-            await copyNamedRootEntries({
-                sourceDir: payloadRoot,
-                destDir: selectedPayloadRoot,
-                entryNames: candidateEntryNames,
+            const payload = await stagePersonalHomeUpdateCandidate({
+                payloadRoot, serverBinaryName, backupRoot: previousInstallState.backupRoot,
             });
-            if (!existsSync(join(selectedPayloadRoot, 'bin', serverBinaryName))) {
-                throw new Error('[relay-runtime] staged Personal Home update candidate has no server binary');
-            }
-            const candidatePayloadSha256 = await computeRelayRuntimePayloadDigest(selectedPayloadRoot);
-            // The record is allowed to select this candidate only after both its exact payload and
-            // the prior-runtime rollback bytes it references have reached the durable boundary.
-            await syncPersonalHomeTree(previousInstallState.backupRoot, { allowSymbolicLinks: true });
-            await syncPersonalHomeParentDirectory(previousInstallState.backupRoot);
             const nextPersonalHomeUpdateRecoveryRecord = Object.freeze({
                 ...pendingPersonalHomeUpdateRecoveryRecord,
                 candidate: {
                     envText,
                     state: { ...state, purpose: params.purpose },
-                    payload: { directoryName: 'candidate', sha256: candidatePayloadSha256 },
+                    payload,
                 },
             } satisfies PersonalHomeUpdateRecoveryRecordV1);
             personalHomeUpdateRecoveryRecord = nextPersonalHomeUpdateRecoveryRecord;

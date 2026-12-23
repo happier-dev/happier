@@ -150,6 +150,7 @@ export async function installOrUpdateRelayRuntime(params: RelayRuntimeTaskParams
         processEnv: process.env,
         envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
         releaseRing,
+        mode: localParams.mode === 'system' ? 'system' : 'user',
         installedVersion: localParams.purpose ? undefined : (await engine.readStatus(localParams)).version,
       });
 

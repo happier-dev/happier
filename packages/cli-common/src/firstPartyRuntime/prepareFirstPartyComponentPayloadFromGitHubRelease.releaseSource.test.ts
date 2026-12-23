@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareFirstPartyComponentPayloadFromGitHubRelease, resolveFirstPartyComponentRelease } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
-import { ensureLocalFirstPartyComponentCommand } from '../systemTasks/executors/happierJsonExecutor.js';
+import { ensureLocalFirstPartyComponentCommand, ensureLocalRelayServerInstallCommand, resolveInstalledLocalFirstPartyCommand } from '../systemTasks/executors/happierJsonExecutor.js';
 import { installVersionedPayload, readInstalledVersionMarkersSync, resolveFirstPartyInstallLayout } from './index.js';
 
 const override = 'HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL';
@@ -92,6 +92,48 @@ describe('development first-party release mirror', () => {
     });
     expect(new Set(requests)).toEqual(new Set(['/repos/happier-dev/happier/releases/tags/server-dev']));
     expect(readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout(target)).currentVersionId).toBe(versionId);
+  });
+
+  it.each([
+    { published: '0.3.2', result: 'fetches' },
+    { published: '0.3.1', result: 'keeps' },
+    { published: '0.3.0', result: 'keeps' },
+    { published: null, result: 'keeps' },
+  ])('install or update $result the server here (0.3.1) when the channel offers $published', async ({ published, result }) => {
+    const home = await mkdtemp(join(tmpdir(), 'first-party-server-latest-'));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    const target = {
+      componentId: 'happier-server', releaseRing: 'publicdev',
+      processEnv: { HAPPIER_HOME_DIR: home, HAPPIER_STACK_REPO_DIR: home, PATH: '' },
+    } as const;
+    const payloadRoot = join(home, 'payload');
+    await mkdir(payloadRoot);
+    await writeFile(join(payloadRoot, process.platform === 'win32' ? 'happier-server.exe' : 'happier-server'), 'server');
+    await installVersionedPayload({ ...target, versionId: '0.3.1', payloadRoot });
+    let baseUrl = '';
+    const server = http.createServer((req, res) => {
+      if (!published) { res.writeHead(404).end(); return; }
+      const os = process.platform === 'win32' ? 'windows' : process.platform;
+      const checksums = `checksums-happier-server-v${published}.txt`;
+      res.end(req.url?.includes('/releases/tags/') ? JSON.stringify({ assets: [
+        `happier-server-v${published}-${os}-${process.arch}.${os === 'windows' ? 'zip' : 'tar.gz'}`, checksums, `${checksums}.minisig`,
+      ].map((name) => ({ name, browser_download_url: `${baseUrl}/${name}` })) }) : 'not signed by the official publisher');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing mirror address');
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    cleanups.push(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    });
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv(override, baseUrl);
+
+    const command = ensureLocalRelayServerInstallCommand({ ...target, mode: 'user' });
+    // The mirror cannot sign, so reaching verification proves the newer release was fetched.
+    if (result === 'fetches') await expect(command).rejects.toMatchObject({ code: 'cli_acquisition_verifying_failed' });
+    else await expect(command).resolves.toBe(resolveInstalledLocalFirstPartyCommand(target)?.command);
   });
 
   it('resolves through loopback without forwarding GitHub credentials and keeps official signature verification', async () => {

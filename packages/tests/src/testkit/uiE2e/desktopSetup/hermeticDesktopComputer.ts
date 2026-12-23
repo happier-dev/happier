@@ -276,6 +276,8 @@ export async function createHermeticDesktopComputer(params: Readonly<{
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
         // The CLI's daily update check calls the public release API; this computer is offline.
         HAPPIER_CLI_UPDATE_CHECK: '0',
+        // Nothing answers here, so no release can be looked up either.
+        HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL: 'http://127.0.0.1:9',
         // This computer's server starts from the checkout's source, minutes on a busy test host.
         HAPPIER_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS: '600000',
     };

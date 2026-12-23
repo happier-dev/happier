@@ -144,6 +144,7 @@ export async function installOrUpdateRelayRuntimeDefault(
         processEnv: process.env,
         envVarNames: ['HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH'],
         releaseRing,
+        mode,
         installedVersion: params.purpose ? undefined : (await engine.readStatus(params)).version,
       });
 

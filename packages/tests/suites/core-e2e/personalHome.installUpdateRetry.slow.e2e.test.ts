@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { cp, mkdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -142,7 +142,7 @@ describe.skipIf(process.platform !== 'linux')('own Home install, update and retr
         await expectAccountKept();
     });
 
-    it('says why an update stopped, in the app and the CLI, and finishes it on the next try', async () => {
+    it('says why an update stopped, in the app and the CLI, and the next try ends on the newer version', async () => {
         await publishServerVersion('0.3.3');
         writeFileSync(failStart('0.3.3'), '');
         const { [HEALTH_WAIT_ENV]: sourceStartWait } = computer.env;
@@ -153,27 +153,28 @@ describe.skipIf(process.platform !== 'linux')('own Home install, update and retr
         expect(failed.ok ? '' : failed.error.message).toMatch(/The Home update did not finish: .+Your data was kept/su);
         expect(await status()).toMatchObject({ healthy: false });
 
-        const updateFromCli = async () => await computer.runCli(['relay', 'host', 'install', '--channel', 'dev', '--json',
-            // The option takes the version from the package's folder, so not through the `current` link.
-            '--server-binary', realpathSync(resolveInstalledLocalFirstPartyCommand({
-                componentId: 'happier-server', processEnv: computer.env, releaseRing: 'publicdev' })!.command),
-        ], { allowFailure: true, timeoutMs: 700_000 });
+        const updateFromCli = async (...args: string[]) => await computer.runCli(
+            ['relay', 'host', 'install', '--channel', 'dev', '--json', ...args], { allowFailure: true, timeoutMs: 700_000 });
+        // This computer is offline, so the CLI tries the version the update kept.
         const cli = await updateFromCli();
         expect(cli.status).not.toBe(0);
         const envelope = JSON.parse(cli.stdout.slice(cli.stdout.indexOf('{'))) as { error: { code: string; message: string } };
         expect(envelope.error.code).toBe('personal_home_update_retry_required');
         expect(envelope.error.message).toContain('The Home update did not finish: ');
 
-        rmSync(failStart('0.3.3'));
+        // 0.3.3 stays broken; its repair is a newer version.
+        await publishServerVersion('0.3.4');
         computer.env[HEALTH_WAIT_ENV] = sourceStartWait;
-        const finished = await updateFromCli();
+        // The option takes the version from the package's folder, so not through the `current` link.
+        const finished = await updateFromCli('--server-binary', realpathSync(resolveInstalledLocalFirstPartyCommand({
+            componentId: 'happier-server', processEnv: computer.env, releaseRing: 'publicdev' })!.command));
         if (finished.status !== 0) throw new Error(`relay host install failed: ${finished.stdout}${finished.stderr}`);
-        expect(await status()).toMatchObject({ healthy: true, version: '0.3.3' });
+        expect(await status()).toMatchObject({ healthy: true, version: '0.3.4' });
         await expectAccountKept();
     });
 
     it('finishes an update whose executor was killed halfway', async () => {
-        await publishServerVersion('0.3.4');
+        await publishServerVersion('0.3.5');
         const taskId = await start('relay.runtime.installOrUpdate.v1');
         const recordExists = () => readdirSync(computer.happierHomeDir, { recursive: true })
             .some((path) => String(path).endsWith('runtime-update-recovery.v1.json'));
@@ -183,7 +184,7 @@ describe.skipIf(process.platform !== 'linux')('own Home install, update and retr
         expect(recordExists()).toBe(true);
 
         await updateSucceeds();
-        expect(await status()).toMatchObject({ healthy: true, version: '0.3.4' });
+        expect(await status()).toMatchObject({ healthy: true, version: '0.3.5' });
         await expectAccountKept();
         expect(recordExists()).toBe(false);
     });
