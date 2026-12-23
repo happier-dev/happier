@@ -76,7 +76,8 @@ describe('transcript message row mount cost', () => {
         expect(originParses.mock.calls.length).toBe(0);
         expect(screen.tree.root.findAllByType(TranscriptVisualContextProvider)).toHaveLength(0);
         // One container View per message (centered column), not a row plus a column.
-        expect(rowInstances / rows.length).toBeLessThanOrEqual(36);
+        // 38 = 36 plus two things a person uses: a message's reactions and tap-to-copy on inline code.
+        expect(rowInstances / rows.length).toBeLessThanOrEqual(38);
     });
 
     it('mounts a code block with one text component per line; its token runs are inherited spans', async () => {

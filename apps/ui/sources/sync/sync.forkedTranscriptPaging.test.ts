@@ -79,7 +79,8 @@ type SyncForkPagingTestAccess = {
     sessionMessagesHasMoreOlderByKey: Map<string, boolean>;
     disconnectServer: () => void;
     fetchMessages: (sessionId: string) => Promise<void>;
-    replaceWithServerTranscript: (session: Session, authority: { kind: 'hosted' }) => Promise<boolean>;
+    replaceWithServerTranscript: (session: Session, authority: { kind: 'hosted' }, read: unknown) => Promise<boolean>;
+    withSessionTranscriptRead: <T>(sessionId: string, operation: (read: unknown) => Promise<T>) => Promise<T>;
     prefetchForkedTranscriptContext: (sessionId: string) => Promise<void>;
     loadOlderMessagesForkAware: (sessionId: string) => Promise<{
         loaded: number;
@@ -248,7 +249,9 @@ describe('sync forked transcript paging', () => {
         });
         try {
             const { sync } = await import('./sync');
-            await (sync as unknown as SyncForkPagingTestAccess).replaceWithServerTranscript(storage.getState().sessions.child!, { kind: 'hosted' });
+            const syncForTest = sync as unknown as SyncForkPagingTestAccess;
+            await syncForTest.withSessionTranscriptRead('child', read => (
+                syncForTest.replaceWithServerTranscript(storage.getState().sessions.child!, { kind: 'hosted' }, read)));
             expect(storage.getState().sessionMessagesHistoryStartLoaded.child === true).toBe(!hasMore);
             expect(firstSeqAtCoverage).toEqual(hasMore ? [] : [2]);
             expect(Object.values(storage.getState().sessionMessages.child!.messagesById).map((message) => message.seq)).toEqual([2]);

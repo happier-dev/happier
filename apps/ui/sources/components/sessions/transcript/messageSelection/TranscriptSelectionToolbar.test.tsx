@@ -110,7 +110,8 @@ describe('TranscriptSelectionToolbar', () => {
         const session = createSessionFixture({ id: 'selection-export-source', serverId: 'source-home' });
         storage.getState().applySessions([session]);
         // applySessions publishes for the active Home; model this retained source on its own Home.
-        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: { ...state.sessions[session.id]!, serverId: 'source-home' } } }));
+        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: { ...state.sessions[session.id]!, serverId: 'source-home' } },
+            profileScope: { serverId: 'source-home', accountId: 'export-account' } }));
         storage.getState().applyMessages(session.id, [
             { id: 'export-a', seq: 17, localId: null, createdAt: 1, role: 'user', isSidechain: false, content: { type: 'text', text: 'Selected' } },
             { id: 'export-b', seq: 18, localId: null, createdAt: 2, role: 'user', isSidechain: false, content: { type: 'text', text: 'Not selected' } },
@@ -133,7 +134,7 @@ describe('TranscriptSelectionToolbar', () => {
         await pressByTestId(screen, 'enter-export');
         await pressByTestId(screen, 'transcript-selection-export');
         expect(Modal.show).toHaveBeenLastCalledWith({ component: ExportSheet, props: {
-            sessionId: session.id, serverId: 'source-home', selectedMessages: [selected], initialScope: 'selection',
+            sessionId: session.id, serverId: 'source-home', expectedAccountId: 'export-account', selectedMessages: [selected], initialScope: 'selection',
         } });
         await screen.unmount();
     });

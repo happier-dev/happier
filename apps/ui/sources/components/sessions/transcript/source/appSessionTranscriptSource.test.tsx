@@ -215,7 +215,9 @@ describe('app transcript source', () => {
                 id: `historical-${index}`, seq: index + 1, localId: null, createdAt: index + 1,
                 role: 'user', isSidechain: false, content: { type: 'text', text: `Earlier question ${index}` },
             })), { id: 'prompt', seq: historySize + 1, localId: null, createdAt: historySize + 1,
-                role: 'user', isSidechain: false, content: { type: 'text', text: 'Check the project' } }, stream('', 2)]);
+                role: 'user', isSidechain: false, content: { type: 'text', text: 'Check the project' } },
+                // A blank row's first text makes it selectable, which is a structure change; count the text after it.
+                stream('Progress', 2)]);
             storage.getState().applyMessagesLoaded(session.id);
             const transcript = storage.getState().sessionMessages[session.id]!;
             streamingId = transcript.messageIdsOldestFirst.at(-1)!;
@@ -231,6 +233,12 @@ describe('app transcript source', () => {
             }
             const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId={session.id}><Root /></AppSessionTranscriptSourceProvider>);
             await flushHookEffects({ cycles: 5, turns: 2 });
+            // The signed-in Home keeps loading after the mount; count only once the root has gone quiet.
+            await vi.waitFor(async () => {
+                const seen = rootRenders;
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+                expect(rootRenders).toBe(seen);
+            }, { timeout: 10_000 });
             const before = { rootRenders, derivations: derivations(), rowRenders, historyReads };
             expect(before.derivations).toBeGreaterThan(0);
             const order = screen.findByTestId('root-order')!.props.children;

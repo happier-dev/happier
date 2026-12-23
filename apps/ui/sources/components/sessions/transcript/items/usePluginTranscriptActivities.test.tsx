@@ -64,6 +64,7 @@ const { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection, normalizePlugin
 const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
 const { PluginContextualResourceStoreProvider } = await import('@/components/plugins/surfaces/PluginContextualResourceStoreProvider');
 const { storage } = await import('@/sync/domains/state/storage');
+const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
 const {
     appendPluginTranscriptActivityTranscriptItems,
     buildPluginTranscriptActivityIdentityKey,
@@ -901,7 +902,10 @@ describe('plugin transcript Activity Resource projection', () => {
             }, `sha256:${'b'.repeat(64)}`);
             const recoveryStart = renderedTitles.length;
             await act(async () => {
-                await vi.advanceTimersByTimeAsync(250);
+                // A failed watch waits for the Machine's own signal, never a timer.
+                publishMachineContributionRegistryProjectionInvalidation({
+                    machineId: 'machine-1', serverId: ACCOUNT_LIFETIME.scope.serverId,
+                }, 'refresh');
                 await Promise.resolve();
                 await Promise.resolve();
             });
