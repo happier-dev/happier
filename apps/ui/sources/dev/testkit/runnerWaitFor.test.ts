@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRunnerWaitFor } from './runnerWaitFor';
+import { createRunnerWaitFor, resolveBareWaitMs } from './runnerWaitFor';
 
 describe('vi.waitFor under the runner budget', () => {
     it('lets a bare wait outlast the library default while the case is still within its test timeout', async () => {
         let ready = false;
         setTimeout(() => { ready = true; }, 1_500);
         await vi.waitFor(() => { expect(ready).toBe(true); });
+    });
+
+    it('ends a bare wait long before its case, and never after it', () => {
+        expect(resolveBareWaitMs(60_000)).toBe(10_000);
+        expect(resolveBareWaitMs(120_000)).toBe(20_000);
+        expect(resolveBareWaitMs(5_000)).toBe(5_000);
     });
 
     it('keeps an explicit per-call timeout', async () => {

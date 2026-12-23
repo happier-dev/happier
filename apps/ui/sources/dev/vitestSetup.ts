@@ -14,7 +14,7 @@ import { createReanimatedModuleMock } from './testkit/mocks/reanimated';
 import { createReactNavigationNativeMock } from './testkit/mocks/reactNavigation';
 import { installShippedNativeFrameScheduler } from './testkit/legend/shippedNativeLegendRuntime';
 import { resolveRunnerTestTimeoutMs } from './testkit/runnerTestTimeout';
-import { createRunnerWaitFor } from './testkit/runnerWaitFor';
+import { createRunnerWaitFor, resolveBareWaitMs } from './testkit/runnerWaitFor';
 import {
     hasBundledPluginUiArtifactsConsumer,
     loadBundledPluginUiArtifacts,
@@ -24,7 +24,7 @@ import {
 // boundary in every Node suite, before their modules or effects can schedule work.
 installShippedNativeFrameScheduler();
 
-vi.waitFor = createRunnerWaitFor(vi.waitFor.bind(vi), resolveRunnerTestTimeoutMs,
+vi.waitFor = createRunnerWaitFor(vi.waitFor.bind(vi), () => resolveBareWaitMs(resolveRunnerTestTimeoutMs()),
     () => TestRunner.getCurrentTest()?.context.signal);
 
 // UI tests should not inherit embedded build-policy gating (set in CI).
