@@ -64,6 +64,10 @@ describe('Provider Action placement declarations', () => {
         catalogSourceKey: input.catalogSourceKey, agentTargetKey: input.agentTargetKey } }),
     ]));
     expect(rows[0]).toMatchObject({ path: 'modelId' });
+    // The compatibility check's own values say nothing a person can judge; they wait in Technical details.
+    expect(rows.filter(row => row.kind === 'value' && !row.technical).map(row => row.path))
+      .toEqual(['modelId', 'agentTargetKey', 'connectionId']);
+    expect(rows).toContainEqual(expect.objectContaining({ path: 'compatibilityFingerprint', technical: true }));
   });
   it('rejects the retired Team confirmation subject while retaining personal confirmation', () => {
     const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.models.experimental.confirm')!;

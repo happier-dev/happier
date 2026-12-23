@@ -136,7 +136,8 @@ describe('Provider approval reference reading', () => {
         const account = await captureLazyActionAccountContext(home);
         try {
             const missing = readActionApprovalSubject({ ...request, actionArgs: { ...actionArgs, connectionId: 'pc_missing' } });
-            expect(await readApprovalReferenceForConfirmation(missing, account)).toMatchObject({ text: '', named: false });
+            // Without its connection the catalog name is unknown; the model still reads by the id it is asked for by.
+            expect(await readApprovalReferenceForConfirmation(missing, account)).toMatchObject({ text: 'deepseek-flash', named: true });
             const name = 'DeepSeek V4.1 Flash';
             const confirmation = await readApprovalReferenceForConfirmation(readActionApprovalSubject(request), account);
             expect({ mountedText: screen.getTextContent(), confirmation }).toMatchObject({
@@ -146,6 +147,32 @@ describe('Provider approval reference reading', () => {
             account.dispose();
             await screen.unmount();
         }
+    });
+
+    it.each([
+        { action: actionId, actionArgs: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse({ ...input, modelId: 'my-local-model' }) },
+        { action: 'providers.defaults.set', actionArgs: { agentTargetKey: input.agentTargetKey, selection: { v: 1, updatedAt: 1,
+            ref: { agentTargetKey: input.agentTargetKey, providerConnectionId: input.connectionId, modelId: 'my-local-model' } } } },
+    ])('shows a hand-typed model by the id the person typed ($action)', async ({ action, actionArgs }) => {
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+            connections: [{ v: 1, id: input.connectionId, source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' },
+                role: 'named', displayName: 'My gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+            manualModelsByConnectionId: { [input.connectionId]: [{ id: 'my-local-model', addedAt: 1 }] },
+        });
+        const accountFixture = createProviderSettingsAccountHarness();
+        onTestFinished(async () => {
+            standardCleanup();
+            await accountFixture.reset();
+            installHomeGovernanceBoundaries(harness);
+        });
+        const { serverId: home } = await accountFixture.restore({ accountId: 'recipient',
+            serverIdentityId: 'srv_approval', currentAccount: true, catalog });
+        const request = { actionId: action, actionArgs, status: 'open' } as const;
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={home}
+            request={request} presentation={describeApprovalActionFields(request)} />);
+        expect(screen.getTextContent()).toContain('my-local-model');
+        expect(screen.getTextContent()).not.toContain('Its name can’t be shown');
+        await screen.unmount();
     });
 
     it('uses the declared model as the subject and names the Agent in the generic approval reader', async () => {

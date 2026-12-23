@@ -15,16 +15,14 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 beforeEach(async () => { standardCleanup(); resetProviderCatalogSnapshotsForTests(); await harness.reset(); });
 afterEach(standardCleanup);
 
-it('omits model identifiers when their display owner has no name', async () => {
+it('names a Provider model by its own id when no catalog names it, and still omits an unnamed native model', async () => {
     const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://missing-model-reference.test', accountId: 'recipient' });
     const account = await captureLazyActionAccountContext(home);
     try {
-        for (const reference of [
-            { kind: 'agentModel', id: 'opaque-unregistered-model', agentTargetKey: 'agent:acme.agent/custom' },
-            { kind: 'providerModel', id: 'opaque-unregistered-model', connectionId: 'missing', agentTargetKey: 'agent:happier.agent.codex/codex' },
-        ] as const) {
-            expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject({ text: '', named: false });
-        }
+        expect(await readApprovalReferenceForConfirmation({ kind: 'providerModel', id: 'hand-typed-model', connectionId: 'missing',
+            agentTargetKey: 'agent:happier.agent.codex/codex' }, account)).toMatchObject({ text: 'hand-typed-model', named: true });
+        expect(await readApprovalReferenceForConfirmation({ kind: 'agentModel', id: 'opaque-unregistered-model',
+            agentTargetKey: 'agent:acme.agent/custom' }, account)).toMatchObject({ text: '', named: false });
     } finally { account.dispose(); }
 });
 

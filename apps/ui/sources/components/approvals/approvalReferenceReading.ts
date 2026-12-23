@@ -144,8 +144,9 @@ function readApprovalProjectBaseline(reference: ApprovalReference | undefined, r
     return readProjectBaselineRef(rows.workspaceRefs, { serverId: rows.scope.serverId, projectKey: reference!.id });
 }
 
+/** A Provider model always has a name to show: its catalog's, else the id it is asked for by (a hand-typed model is in no catalog). */
 function readApprovalProviderModelName(scope: ServerAccountScope | null | undefined, reference: ApprovalReference | undefined): string | null {
-    if (!scope || reference?.kind !== 'providerModel') return null;
+    if (reference?.kind !== 'providerModel') return null;
     const { connectionId, id } = reference;
     const manual = readProviderCatalogModel(scope, connectionId, id);
     const source = readProviderCatalogConnection(scope, connectionId)?.source;
@@ -153,9 +154,7 @@ function readApprovalProviderModelName(scope: ServerAccountScope | null | undefi
         ? readAccountProviderDeclaration(source.contributionKey, { kind: 'account' })?.definition.catalog
         : undefined;
     const staticModels = catalog && 'staticModels' in catalog ? catalog.staticModels : [];
-    const name = resolveModelDisplayName(manual ?? { id }, staticModels);
-    // The catalog's fallback is the raw ID. An approval keeps that ID in Technical details.
-    return name === id ? manual?.name ?? null : name;
+    return resolveModelDisplayName(manual ?? { id }, staticModels);
 }
 
 /** An invocation has captured its Account; references are read there, never on the focused Home. */

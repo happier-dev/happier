@@ -271,6 +271,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
           ? { path: 'batch.requestCount', title: 'Request count', widget: 'integer', required: true }
           : field) },
       } : {}),
+      ...(id === 'providers.models.experimental.confirm' ? { technicalInputPaths: ['catalogSourceKey', 'compatibilityFingerprint'] } : {}),
     },
     inputHints, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   } satisfies ProviderActionSpec<Id>;

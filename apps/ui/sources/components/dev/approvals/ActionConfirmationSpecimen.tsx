@@ -18,6 +18,7 @@ export const ACTION_CONFIRMATION_SCENES = [
   'restart',
   'accountDelete',
   'reviewFailed',
+  'providerModel',
 ] as const;
 export type ActionConfirmationScene =
   (typeof ACTION_CONFIRMATION_SCENES)[number];
@@ -124,6 +125,21 @@ const SCENES: Record<ActionConfirmationScene, SceneInput> = {
     preview: null,
     subject: 'devbox',
     reviewFailed: true,
+  },
+  // A model typed by hand on a custom Provider: no catalog names it.
+  providerModel: {
+    actionId: 'providers.models.experimental.confirm',
+    actionArgs: {
+      action: 'confirmExperimental',
+      connectionId: 'pc_local',
+      catalogSourceKey: 's'.repeat(43),
+      expectedConnectionRevision: 1,
+      agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      modelId: 'qwen3-coder-30b-local',
+      compatibilityFingerprint: 'compatibility:v1:mFyr2WMhcpDpWCIzKcaSo-uTH-bSM8u1WXcoB0yYmTg',
+    },
+    preview: null,
+    subject: 'qwen3-coder-30b-local',
   },
 };
 
