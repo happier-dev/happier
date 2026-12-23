@@ -2,7 +2,7 @@ import { AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, Automat
 import { AutomationOccurrenceKeyV1Schema, AutomationRunExecutionInputV1Schema, deriveAccountMachineKeyFromRecoverySecret, materializeWorkflowAcceptedSnapshotV1, openAutomationTemplateStoredV1 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from "@happier-dev/protocol/automations/automationLegacyWorkflowV1";
-import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from "@happier-dev/protocol/workflows/workflowRunDataKeyV1";
@@ -26,6 +26,8 @@ import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/acc
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import {
@@ -51,6 +53,7 @@ import {
     readMachinePredecessorInstallationsInTx,
 } from "@/app/machines/machinePredecessorInstallations";
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -87,6 +90,18 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         await app?.close();
         await harness?.close();
     });
+
+    /** The released template, sealed in the same 0.2 format to another Account's key. */
+    function resealReleasedTemplate(machineKey: Uint8Array): string {
+        const releasedKey = deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(7));
+        const envelope = JSON.parse(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
+        const opened = openAccountScopedBlobCiphertext({ kind: "automation_template_payload", source: "trusted_stored_field",
+            material: { type: "dataKey", machineKey: releasedKey }, ciphertext: envelope.payloadCiphertext });
+        if (!opened) throw new Error("Expected the released template to open");
+        return JSON.stringify({ ...envelope, payloadCiphertext: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), kind: "automation_template_payload",
+            material: { type: "dataKey", machineKey }, payload: opened.value, randomBytes: length => new Uint8Array(randomBytes(length)) }) });
+    }
 
     async function fixture(binding = createSignedAccountContentBinding()) {
         const account = await db.account.create({
@@ -804,7 +819,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
     });
 
     it("publishes and reopens a retained Run Now snapshot after the Account switch", async () => {
-        const recoverySecret = new Uint8Array(32).fill(7);
+        const recoverySecret = new Uint8Array(32).fill(8);
         const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
         const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -815,7 +830,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const automation = await db.automation.create({ data: {
             accountId: f.account.id, name: "Retained Run Now", enabled: true,
             targetType: "existing_session", templateVersion: 3,
-            templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+            templateCiphertext: resealReleasedTemplate(machineKey),
             assignments: { create: { machineId: f.id, enabled: true } },
         }, select: { id: true } });
         const automationId = automation.id;
@@ -1136,18 +1151,24 @@ describe("Machine installation registration at the 0.3 cutover", () => {
     it("stores the Account-signed installation binding and refuses it once the installation is replaced", async () => {
         const f = await fixture();
         const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-        const recoverySecret = new Uint8Array(32).fill(61);
+        const seed = 61;
+        const recoverySecret = new Uint8Array(32).fill(seed);
         const accountMlDsa65Pk = toB64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
-        await db.account.update({ where: { id: f.account.id }, data: { pqSigningPublicKey: Buffer.from(accountMlDsa65Pk, "base64url") } });
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const accountRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(accountRecipient.publicKey);
+        const dataEncryptionKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "machine", contentRoot,
+            dataKey: randomBytes(32), randomBytes })).toString("base64");
         const terminal = await auth.createToken(f.account.id, { session: randomUUID() }, {
             signIn: "new", kind: "terminal", authority: "account_automation",
         });
         const recipient = toB64((await createXWingDraft11Recipient(new Uint8Array(32).fill(62))).publicKey);
         const proposal = (key: { publicKey: Uint8Array; secretKey: Uint8Array }, installationId: string) => ({
-            id: f.id, metadata: "opaque-metadata", installationId,
+            id: f.id, metadata: "opaque-metadata", dataEncryptionKey, contentPublicKeyFingerprint, installationId,
             installationPublicKey: toB64(key.publicKey), installationXWingPublicKey: recipient,
             installationProof: signMachineInstallationProof({
-                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId, installationXWingPublicKey: recipient },
+                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId, installationXWingPublicKey: recipient,
+                    contentPublicKeyFingerprint },
                 privateKey: key.secretKey,
             }),
         });
@@ -1159,26 +1180,28 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const sign = (machineId: string) => signMachineInstallationBindingV1({
             payload: { ...payload, machineId }, recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
         });
-        const moved = await f.register(terminal, { ...incumbent, installationBinding: await sign(randomUUID()) });
-        expect(moved.statusCode, moved.body).toBe(400);
-        expect(moved.json()).toMatchObject({ reason: "machine_installation_binding_invalid" });
+        let binding: Awaited<ReturnType<typeof sign>> = null;
+        // The production writers store the enrollment, and later the replaced key, as one complete set.
+        await createRotatedE2eeAccount({ seed, existingAccountId: f.account.id, beforeRotation: async () => {
+            const moved = await f.register(terminal, { ...incumbent, installationBinding: await sign(randomUUID()) });
+            expect(moved.statusCode, moved.body).toBe(400);
+            expect(moved.json()).toMatchObject({ reason: "machine_installation_binding_invalid" });
 
-        const binding = await sign(f.id);
-        const accepted = await f.register(terminal, { ...incumbent, installationBinding: binding });
-        expect(accepted.statusCode, accepted.body).toBe(200);
-        const again = await f.register(terminal, incumbent);
-        expect(again.statusCode, again.body).toBe(200);
-        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toEqual(binding);
-        const owner = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
-        const prepared = await app.inject({
-            method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
-            headers: { authorization: `Bearer ${owner}`, accept: "application/json;happier-machine-projection=prepared-birth" },
-        });
-        expect(prepared.json()).toMatchObject({ results: [{ status: "found", machine: { installationBinding: binding } }] });
-
-        const rotatedSecret = new Uint8Array(32).fill(63);
+            binding = await sign(f.id);
+            const accepted = await f.register(terminal, { ...incumbent, installationBinding: binding });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const again = await f.register(terminal, incumbent);
+            expect(again.statusCode, again.body).toBe(200);
+            expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toEqual(binding);
+            const owner = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            const prepared = await app.inject({
+                method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
+                headers: { authorization: `Bearer ${owner}`, accept: "application/json;happier-machine-projection=prepared-birth" },
+            });
+            expect(prepared.json()).toMatchObject({ results: [{ status: "found", machine: { installationBinding: binding } }] });
+        } });
+        const rotatedSecret = new Uint8Array(32).fill(seed + 12);
         const rotatedSigningKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(rotatedSecret));
-        await db.account.update({ where: { id: f.account.id }, data: { pqSigningPublicKey: Buffer.from(rotatedSigningKey) } });
         const afterRotation = await f.register(terminal, { ...incumbent, installationBinding: binding });
         expect(afterRotation.statusCode, afterRotation.body).toBe(200);
         expect(afterRotation.json()).toMatchObject({ installationBindingStatus: "installation_binding_stale" });
