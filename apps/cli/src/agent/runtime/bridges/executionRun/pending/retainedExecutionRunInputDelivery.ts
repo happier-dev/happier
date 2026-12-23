@@ -3,7 +3,7 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import type { HappierStructuredInputV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
+import type { AgentDispatchStructuredInputV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -60,7 +60,7 @@ export type QueuedExecutionRunInput = Readonly<{
     localId: string;
     delivery: 'prompt' | 'steer_if_supported' | 'interrupt';
     text: string;
-    structuredInput?: HappierStructuredInputV1;
+    structuredInput?: AgentDispatchStructuredInputV1;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: ExecutionRunAdmittedPendingInputV1['actionRequestAttributionV1'];
     beforeNativeDispatch: () => void;

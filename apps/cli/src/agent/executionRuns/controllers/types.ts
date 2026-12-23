@@ -36,7 +36,8 @@ export type ExecutionRunSendDelivery = NonNullable<import('@happier-dev/protocol
 
 export type ExecutionRunLiveIntervention = Readonly<{
   message: string;
-  structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
+  /** As its sender wrote it, or already prepared for the Agent by the Session queue's delivery. */
+  structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1 | import('@happier-dev/protocol').AgentDispatchStructuredInputV1;
   delivery: ExecutionRunSendDelivery;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;

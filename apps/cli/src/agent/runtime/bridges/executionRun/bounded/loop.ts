@@ -118,7 +118,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
       startedAtMs,
       ...(params.structuredOutputRecovery ? { structuredOutputRecovery: params.structuredOutputRecovery } : {}),
     } as const;
-    let effectiveInput = { instructions: start.instructions, structuredInput: params.structuredInput };
+    let effectiveInput: Readonly<{
+      instructions: typeof start.instructions;
+      structuredInput: ExecutionRunLiveIntervention['structuredInput'];
+    }> = { instructions: start.instructions, structuredInput: params.structuredInput };
     const prompt = profile.buildPrompt(start);
     const outputSchema = profile.buildNativeOutputSchema?.(start);
 

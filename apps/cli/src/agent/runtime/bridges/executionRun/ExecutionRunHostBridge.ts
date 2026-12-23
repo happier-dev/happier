@@ -1258,10 +1258,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   /** Hands one message from the Session's queue to the working one-shot Run and reports what became of it. */
   private async queueBoundedRunInput(runId: string, input: QueuedExecutionRunInput): Promise<ExecutionRunRuntimeDeliveryOutcome> {
-    const { localId, text, delivery, beforeNativeDispatch, ...facts } = input;
-    const result = await this.send(runId, { message: text, delivery, ...facts, queuedInput: { localId, beforeNativeDispatch } });
+    const { localId, text, delivery, structuredInput, beforeNativeDispatch, ...facts } = input;
+    const result = await this.send(runId, { message: text, delivery, ...facts,
+      queuedInput: { localId, ...(structuredInput ? { structuredInput } : {}), beforeNativeDispatch } });
     if (result.ok) return { status: 'admitted' };
-    if (result.errorCode === 'execution_run_send_outcome_unknown') return { status: 'outcome_unknown', issue: result.error };
+    if (result.errorCode === 'execution_run_send_outcome_unknown') return { status: 'outcome_unknown', issue: result.error ?? result.errorCode };
     return { status: 'rejected_before_effect', reason: result.errorCode === 'execution_run_steer_unsupported'
       ? 'steering_unavailable' : 'provider_unavailable_before_acceptance',
     diagnostic: { code: result.errorCode ?? 'execution_run_failed', message: result.error, severity: 'error' }, retryable: false };
@@ -3616,7 +3617,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       admittedRun?: ExecutionRunState;
       projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
       /** A message this Run's own queue consumer claimed for the working one-shot turn. */
-      queuedInput?: Readonly<{ localId: string; beforeNativeDispatch: () => void }>;
+      queuedInput?: Pick<QueuedExecutionRunInput, 'localId' | 'structuredInput' | 'beforeNativeDispatch'>;
       /** Session Pending custody, installed before the recovered bounded turn can emit output. */
       pendingInput?: Readonly<{
         acceptance: Promise<DurableProviderInputAcceptanceV1>;
