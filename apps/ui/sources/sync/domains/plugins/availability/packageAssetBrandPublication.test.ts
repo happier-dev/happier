@@ -24,11 +24,8 @@ import {
     DaemonPluginUiResourceReadResponseSchema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import {
     PluginManifestV2Schema} from '@happier-dev/protocol/plugins/manifest/v2';
-import {
-    createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
-import {
-    convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
-} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
     createPackageAssetArchiveV1,
     PluginAccountAvailabilityIntentReadResponseV1Schema,
@@ -117,22 +114,23 @@ describe('portable brand publication and daemon-offline consumption', () => {
         const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.packageAsset.read'];
         harness.answer(homeId, publishPath, { select: (input) => {
                 const payload = PluginAvailabilityPackageAssetPublishActionInputV1Schema.parse(input);
+                // The Home checks the owner key the publisher sealed for; it is not part of the saved record.
+                const { expectedOwnerContentPublicKeyFingerprint: _ownerKey, ...artifact } = payload.artifact;
                 stored.current = PluginAvailabilityPackageAssetReadActionOutputV1Schema.parse({
                     link: { release: payload.release, artifactId: payload.artifactId, descriptor: archive.descriptor },
-                    artifact: { ...payload.artifact, headerVersion: 1, bodyVersion: 1, seq: 0 },
+                    artifact: { ...artifact, headerVersion: 1, bodyVersion: 1, seq: 0 },
                 });
                 return { body: { outcome: 'created', link: stored.current.link } };
         } });
         harness.answer(homeId, readPath, { select: () => stored.current ? { body: stored.current } : { status: 404 } });
         const secret = new Uint8Array(32).fill(7);
         const credentials = { token: connection!.credentials.token, ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
-        const contentKeyFingerprint = mode === 'e2ee'
-            ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(createAccountScopedCryptoMaterialSnapshotV1({
-                accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret },
-            }).contentPublicKeyFingerprint)
-            : null;
+        const currentness = mode === 'e2ee'
+            ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: scope.serverId, accountId: scope.accountId })
+            : createPlainAccountEncryptionCurrentnessFixture();
         harness.answer(homeId, '/v1/account/encryption', { body: { mode, updatedAt: 0 } });
-        harness.answer(homeId, '/v1/account/encryption/currentness', { body: { mode, version: 1, signingKeyFingerprint: null, updatedAt: 0, contentKeyFingerprint } });
+        // An enrolled Account's Home answers with its signed recipient; the page is sealed to it.
+        harness.answer(homeId, ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, { body: currentness });
         await connection?.dispose();
         connection = await restoreServerAccountForTest({ serverUrl: 'https://brand-publication.test', serverIdentityId: 'srv_brand_publication', credentials, request: harness.request });
         const { storage } = await import('@/sync/domains/state/storage');
