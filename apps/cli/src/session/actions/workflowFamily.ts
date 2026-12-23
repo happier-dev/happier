@@ -663,6 +663,9 @@ export function createCliWorkflowFamily(
         definitions: workflowDefinitions,
         ...(workflowTriggers ? { triggers: workflowTriggers } : {}),
         runs: (() => {
+          const sessionRequester = params.requesterSessionBootstrap;
+          const readSessionRequesterCustody = async (requester: NonNullable<typeof sessionRequester>) =>
+            (await import('@/daemon/workflows/requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester);
           const owner = createWorkflowRunActionOwner({
           readReviewPorts: host.readReviewPorts,
           ...(combinedRun ? { readCombinedRunHost } : {}),
@@ -688,7 +691,12 @@ export function createCliWorkflowFamily(
           ...(params.runtimeActionMachineId && params.externalActionMachineInstallationId ? { hostExecutionTarget: {
             machineId: params.runtimeActionMachineId, installationId: params.externalActionMachineInstallationId,
           } } : {}),
-          ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody } : {}),
+          // A Session's Run keeps acting with that Session's admitted requester after its Turn ends.
+          ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody }
+            : sessionRequester ? { workflowRequesterCustody: {
+              retain: async scope => await (await readSessionRequesterCustody(sessionRequester)).retain(scope),
+              retire: async (scope, options) => await (await readSessionRequesterCustody(sessionRequester)).retire(scope, options),
+            } } : {}),
           resolveServerProfileScopeId: identifier => isSameActionHomeId(identifier) ? actionHomeId : null,
           resolveDiscussionOrigin: async ({ origin, context }) => {
             const [{ readRequesterAccountActionContext }, { resolveWorkflowDiscussionOrigin }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/daemon/workflows/workflowDiscussion")]);

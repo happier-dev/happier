@@ -49,7 +49,9 @@ import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionA
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { configuration } from '@/configuration';
 import { bindRequesterSessionCredentialScope, readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
-import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { acquireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { hashPrivateBearer } from '@/daemon/privateBearerFile';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -2739,7 +2741,8 @@ describe('createCliActionDeps workflow boundary', () => {
     { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, missingBackend: true },
     { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, nullCallerPermission: true },
     { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, miswiredSelection: true },
-  ])('starts or rejoins a Session Workflow with its exact installed signer ($hasSigner, Session channel: $viaSession, Machine routed: $machineRouted, fresh Wait: $freshWait, unavailable workspace: $unavailableWorkspace, missing backend: $missingBackend, null caller permission: $nullCallerPermission)', async ({ hasSigner, viaSession, machineRouted, freshWait, unavailableWorkspace, credentialedFactory, missingBackend, nullCallerPermission, miswiredSelection }) => {
+    { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, guestSession: true },
+  ])('starts or rejoins a Session Workflow with its exact installed signer ($hasSigner, Session channel: $viaSession, Machine routed: $machineRouted, fresh Wait: $freshWait, unavailable workspace: $unavailableWorkspace, missing backend: $missingBackend, null caller permission: $nullCallerPermission, guest Session: $guestSession)', async ({ hasSigner, viaSession, machineRouted, freshWait, unavailableWorkspace, credentialedFactory, missingBackend, nullCallerPermission, miswiredSelection, guestSession }) => {
     const sessionId = 'c' + '1'.repeat(24);
     const nativeSessionId = miswiredSelection ? 'foreign-selection-session' : sessionId;
     const nativeRpc = new RpcHandlerManager({ scopePrefix: nativeSessionId, encryptionMode: 'plain' });
@@ -2817,6 +2820,13 @@ describe('createCliActionDeps workflow boundary', () => {
       ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     });
     const authenticatedReads: string[] = [];
+    // The Machine belongs to another Account; the Session keeps its own admitted person.
+    const requesterChannel = guestSession ? await createRequesterCurrentnessSocketHarness() : null;
+    onTestFinished(async () => { await requesterChannel?.close(); });
+    let requesterAtAdmission: string | null = null;
+    const readRunRequester = () => acquireWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, serverId: 'profile',
+      machineId: 'machine-1', installationId: identity.installationId, scopeId: runId, accountId: 'account-1',
+      homeServerIdentityId: 'home', serverHttpBaseUrl: 'https://session-home.test' });
     http.request.mockImplementation(async (request: { url: string; method: string; headers: Record<string, string> }) => {
       expect(request).toMatchObject({
         url: `https://session-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`,
@@ -2836,6 +2846,12 @@ describe('createCliActionDeps workflow boundary', () => {
         return { status: 200, data: { ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
           ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, runReportPolicy: { preset: 'quiet' } } };
       }
+      if (guestSession && url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (guestSession && url.includes('/v1/machines/machine-1/access')) return { status: 200, data: createMachineAccessReadFixture({
+        machineId: 'machine-1', custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }) };
+      if (guestSession && url.endsWith('/v1/account/entity-rows/prompt-library')) return { status: 200, data: { status: 'listed',
+        rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+          content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) } };
       if (viaSession && url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
       if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200,
         data: { session: createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain',
@@ -2908,6 +2924,12 @@ describe('createCliActionDeps workflow boundary', () => {
         throw Object.assign(new Error('not found'), { response: { status: 404 } });
       }
       if (freshWait && body.operation === 'admit') {
+        if (guestSession) {
+          // The Machine can claim the Run as soon as Home admits it.
+          const retained = await readRunRequester();
+          requesterAtAdmission = retained?.credentials.token ?? null;
+          await retained?.release();
+        }
         // Read real producer bytes through the coordinator's stored reader,
         // then validate the accepted value against the canonical strict schema.
         const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -2957,6 +2979,14 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(hasSigner ? { externalActionMachineRequestPrivateKey: identity.privateKeyBase64,
         externalActionMachineInstallationId: identity.installationId } : {}),
     });
+    const guest = guestSession ? await prepareRequesterSessionBootstrap({ credentials, homeServerIdentityId: 'home',
+      attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId },
+      preparedSessionId: sessionId, boundSessionId: sessionId,
+      boundary: { serverId: 'profile', serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: configuration.happyHomeDir },
+      machineAdmission: { actorAccountId: 'account-1', custodianAccountId: 'machine-owner', role: 'use' },
+      verifyMachineAdmissionCurrent: async () => true }) : null;
+    if (guestSession && !guest) throw new Error('guest_session_bootstrap_required');
+    onTestFinished(async () => { await guest?.admitted.dispose(); });
     const selectionRpcCount = () => sessionRpc.mock.calls.filter(([request]) =>
       request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`)).length;
     if (machineRouted) {
@@ -3007,6 +3037,7 @@ describe('createCliActionDeps workflow boundary', () => {
           externalActionMachineRequestPrivateKey: identity.privateKeyBase64,
           externalActionMachineInstallationId: identity.installationId,
           resolveServerFeaturesSnapshot: () => enabledFeatures,
+          ...(guest ? { requesterSessionBootstrap: guest.admitted } : {}),
         }) : createActionExecutor(deps),
       });
       type TransportBoundary = 'transport.header' | 'transport.request_parse' | 'transport.context'
@@ -3109,6 +3140,7 @@ describe('createCliActionDeps workflow boundary', () => {
     if (machineRouted) expect(context.externalActionExecutionAuthorization!.binding.target).toEqual({
       kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory },
     });
+    if (guestSession) expect(requesterAtAdmission).toBe(credentials.token);
     expect(authenticatedReads).toContain('get');
   });
 
