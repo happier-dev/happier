@@ -729,11 +729,12 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               ...(onTitleLine ? { marginVertical: -titleLineSlack } : {}) }}>
               <View pointerEvents="box-none" {...(row ? { onLayout: onControlsLayout } : {})}
                 style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
-                {meta ? <View pointerEvents="auto" style={{ flexShrink: 0 }}>{meta}</View> : null}
+                {/* On a line of their own the meta's names shorten before the ⋯ leaves the card. */}
+                {meta ? <View pointerEvents="auto" style={controlsBelow ? { flexShrink: 1, minWidth: 0 } : { flexShrink: 0 }}>{meta}</View> : null}
                 {/* The slot is a box around its controls, not a target: words in it (a card's reason) pass a press on.
                     A card keeps the box with no controls in it, so it takes no gap then: the meta ends on the content edge. */}
                 {!plain || props.accessory ? <View pointerEvents="box-none" style={props.accessoryPlacement === 'overlay'
-                  ? ACCESSORY_OVERLAY_STYLE : { flexShrink: 1, minWidth: 0,
+                  ? ACCESSORY_OVERLAY_STYLE : { flexShrink: controlsBelow ? 0 : 1, minWidth: 0,
                     ...(meta && !isEmptySlot(props.accessory) ? { marginLeft: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>{props.accessory ?? null}</View> : null}
               </View>
             </View> : null}

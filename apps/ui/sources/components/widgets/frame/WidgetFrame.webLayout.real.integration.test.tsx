@@ -72,7 +72,7 @@ it.each([390, 1440])('right-aligns the Machine action in the title row at %i px'
 
 it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390, 366, 'Design panel', 'NLDW3-5-36-33'],
     // A Session Board in a desktop side pane: the window is wide, the card is not.
-    [1440, 284, 'Design panel', 'NLDW3-5-36-33']])('gives a narrow Board title the row when a named Machine takes too much space (%i px window, %i px card, %s)', async (width, cardWidth, frameTitle, machineName) => {
+    [1440, 284, 'Design panel', 'NLDW3-5-36-33'], [1440, 284, 'Analytics view', 'Studio Mac for Product Analytics']])('gives a narrow Board title the row when a named Machine takes too much space (%i px window, %i px card, %s)', async (width, cardWidth, frameTitle, machineName) => {
     const height = 844;
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
     const { WidgetFrameHeaderAction } = await import('./widgetFrameHeaderBinding');
@@ -82,7 +82,7 @@ it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390,
     const root = createRoot(container);
     try {
         await act(async () => root.render(<View style={{ width: cardWidth }}><WidgetFrame testID="board-view" placement="board" narrow={width > cardWidth * 2} frameStyle="card"
-            title={frameTitle} menu={<View style={{ width: 60, height: 28 }} />} body={{ kind: 'content', children: (
+            title={frameTitle} menu={<View testID="board-view-menu" style={{ width: 60, height: 28 }} />} body={{ kind: 'content', children: (
                 <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{ id: 'run-on', label: 'Run on',
                     valueLabel: machineName, testID: 'board-machine-chip',
                     options: [{ id: 'studio', label: machineName }], onChange: () => {},
@@ -94,6 +94,8 @@ it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390,
         const chip = layout.rect('board-machine-chip');
         expect(chip.top).toBeGreaterThanOrEqual(title.bottom);
         expect(chip.receivesPointer).toBe(true);
+        // A long Machine name shortens; the card's ⋯ stays inside it.
+        expect(layout.rect('board-view-menu').right).toBeLessThanOrEqual(layout.rect('board-view').right);
     } finally {
         await act(async () => root.unmount());
         container.remove();

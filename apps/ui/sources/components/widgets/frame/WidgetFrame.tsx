@@ -886,6 +886,8 @@ const stylesheet = StyleSheet.create((theme) => {
             opacity: motionTokens.press.opacity,
         },
         headerActions: {
+            flexShrink: 1,
+            minWidth: 0,
             flexDirection: 'row',
             alignItems: 'center',
             gap: theme.space.s6,
