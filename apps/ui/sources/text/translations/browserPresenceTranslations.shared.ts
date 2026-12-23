@@ -143,8 +143,6 @@ export type BrowserPresenceTranslations = Readonly<{
         chooseFile: string;
         chooseFiles: string;
         otherViewer: string;
-        chooserUnavailable: string;
-        downloadUnavailable: string;
         downloadProgress: (params: Readonly<{ received: string; total: string }>) => string;
         downloadCanceled: string;
         save: string;
@@ -290,8 +288,6 @@ export const browserPresenceTranslationsEnglish = { en: {
             chooseFile: 'Choose file',
             chooseFiles: 'Choose files',
             otherViewer: 'The person in control answers this.',
-            chooserUnavailable: 'This page asked for a file, but uploads aren’t available here',
-            downloadUnavailable: 'This page started a download, but downloads aren’t available here',
             downloadProgress: ({ received, total }) => `${received} of ${total}`,
             downloadCanceled: 'Canceled',
             save: 'Save',

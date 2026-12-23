@@ -4948,8 +4948,6 @@ const browserPresenceTranslations = { pt: {
             chooseFile: 'Escolher arquivo',
             chooseFiles: 'Escolher arquivos',
             otherViewer: 'Quem tem o controle responde.',
-            chooserUnavailable: 'Esta página pediu um arquivo, mas o envio não está disponível aqui',
-            downloadUnavailable: 'Esta página iniciou um download, mas os downloads não estão disponíveis aqui',
             downloadProgress: ({ received, total }) => `${received} de ${total}`,
             downloadCanceled: 'Cancelado',
             save: 'Salvar',

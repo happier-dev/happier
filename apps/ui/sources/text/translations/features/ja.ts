@@ -4912,8 +4912,6 @@ const browserPresenceTranslations = { ja: {
             chooseFile: 'ファイルを選択',
             chooseFiles: 'ファイルを選択',
             otherViewer: '操作中の人が応答します。',
-            chooserUnavailable: 'このページはファイルを求めましたが、ここではアップロードできません',
-            downloadUnavailable: 'このページでダウンロードが始まりましたが、ここではダウンロードできません',
             downloadProgress: ({ received, total }) => `${received} / ${total}`,
             downloadCanceled: 'キャンセル済み',
             save: '保存',

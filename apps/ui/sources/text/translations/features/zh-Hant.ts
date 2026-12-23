@@ -4873,8 +4873,6 @@ const browserPresenceTranslations = { 'zh-Hant': {
             chooseFile: '選擇檔案',
             chooseFiles: '選擇檔案',
             otherViewer: '由正在控制的人作答。',
-            chooserUnavailable: '此頁面要求了檔案，但這裡無法上傳',
-            downloadUnavailable: '此頁面開始了下載，但這裡無法下載',
             downloadProgress: ({ received, total }) => `${received} / ${total}`,
             downloadCanceled: '已取消',
             save: '儲存',

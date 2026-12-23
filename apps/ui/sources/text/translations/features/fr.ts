@@ -4991,8 +4991,6 @@ const browserPresenceTranslations = { fr: {
             chooseFile: 'Choisir un fichier',
             chooseFiles: 'Choisir des fichiers',
             otherViewer: 'La personne qui a la main y répond.',
-            chooserUnavailable: 'Cette page a demandé un fichier, mais l’envoi n’est pas disponible ici',
-            downloadUnavailable: 'Cette page a lancé un téléchargement, mais les téléchargements ne sont pas disponibles ici',
             downloadProgress: ({ received, total }) => `${received} sur ${total}`,
             downloadCanceled: 'Annulé',
             save: 'Enregistrer',

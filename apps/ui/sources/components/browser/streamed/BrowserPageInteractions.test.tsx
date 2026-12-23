@@ -65,6 +65,22 @@ describe('BrowserPageInteractions', () => {
     }
   });
 
+  it('claims no download or file request over a page that made none, whatever this browser cannot do', async () => {
+    const { BrowserPageInteractions } = await import('./BrowserPageInteractions');
+    const over = (interaction: BrowserInteractionStateV1) =>
+      <BrowserPageInteractions testID="page" pageHost={null} interaction={interaction} />;
+    const screen = await renderScreen(over(NONE));
+    const quiet = screen.getTextContent();
+    for (const unavailable of [{ download: 'runtime_unavailable' }, { fileChooser: 'runtime_unavailable' }] as const) {
+      await screen.update(over({ ...NONE, unavailable }));
+      expect(screen.getTextContent()).toBe(quiet);
+    }
+    const download = { downloadId: 'real', name: 'invoice.pdf', state: 'completed', receivedBytes: 1, totalBytes: 1 } as const;
+    await screen.update(over({ ...NONE, downloads: [download] }));
+    expect(screen.getTextContent()).toContain('invoice.pdf');
+    await screen.unmount();
+  });
+
   it('answers a page confirm as this viewer, and a prompt with what the person typed', async () => {
     const { BrowserPageInteractions } =
       await import('./BrowserPageInteractions');

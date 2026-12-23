@@ -500,8 +500,6 @@ const FRAMES: readonly Frame[] = [
             { downloadId: 'dl1', name: 'lumen-invoice-2026-10.pdf', state: 'completed', receivedBytes: 184_320, totalBytes: 184_320 },
             { downloadId: 'dl2', name: 'brand-assets-final.zip', state: 'inProgress', receivedBytes: 23_400_000, totalBytes: 61_200_000 },
         ] } }} /> },
-    { id: 'Hu', title: 'Human input · uploads unavailable', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true,
-        interaction: { ...NO_INTERACTION, unavailable: { fileChooser: 'runtime_unavailable' } } }} /> },
     { id: 'Hl', title: 'Human input · sized by another viewer', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: false, letterbox: true }} /> },
     { id: 'Hk', title: 'Human input · phone keyboard', render: () => <SpecimenShell kind="streamed" controller="human" human={{ controlling: true, editable: true }} /> },
 ];

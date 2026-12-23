@@ -4977,8 +4977,6 @@ const browserPresenceTranslations = { pl: {
             chooseFile: 'Wybierz plik',
             chooseFiles: 'Wybierz pliki',
             otherViewer: 'Odpowiada osoba, która ma kontrolę.',
-            chooserUnavailable: 'Ta strona poprosiła o plik, ale przesyłanie nie jest tu dostępne',
-            downloadUnavailable: 'Ta strona rozpoczęła pobieranie, ale pobieranie nie jest tu dostępne',
             downloadProgress: ({ received, total }) => `${received} z ${total}`,
             downloadCanceled: 'Anulowano',
             save: 'Zapisz',

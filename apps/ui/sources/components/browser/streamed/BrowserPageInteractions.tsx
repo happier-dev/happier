@@ -26,7 +26,6 @@ import { nativePickFiles } from '@/utils/files/nativePickFiles';
 import { getPreferredLanguage, t } from '@/text';
 
 import type { BrowserViewerInputEvent } from '../adapters/BrowserStreamedTarget';
-import { BrowserFrameStatusCapsule } from '../frame/BrowserFrameStatusCapsule';
 
 type Dialog = NonNullable<BrowserInteractionStateV1['dialog']>;
 type FileChooser = NonNullable<BrowserInteractionStateV1['fileChooser']>;
@@ -127,8 +126,8 @@ export type BrowserPageInteractionsProps = Readonly<{
  * its file request and its downloads, as the daemon projects them on this view's stream. A dialog
  * or a file request is page-modal — one card over the dimmed page, built from the app's dialog card
  * — because the page cannot go on until someone answers. Downloads never block: they stand in the
- * page's corner until dismissed. A capability the browser could not set up says so once, in the
- * page's status capsule.
+ * page's corner until dismissed. `unavailable` says what this browser cannot do, never that the
+ * page tried it, so nothing here speaks for it.
  */
 export function BrowserPageInteractions(
   props: BrowserPageInteractionsProps,
@@ -147,12 +146,6 @@ export function BrowserPageInteractions(
   }, []);
   const interaction = props.interaction ?? null;
   const host = props.pageHost ?? t('browserPresence.interaction.thisPage');
-  const unavailable = interaction?.unavailable;
-  const unavailableText = unavailable?.fileChooser
-    ? t('browserPresence.interaction.chooserUnavailable')
-    : unavailable?.download
-      ? t('browserPresence.interaction.downloadUnavailable')
-      : null;
   return (
     <View
       style={StyleSheet.absoluteFill}
@@ -165,11 +158,6 @@ export function BrowserPageInteractions(
         narrow={size !== null && size.width < NARROW_PAGE_PX}
         onSave={props.onSaveDownload}
         testID={`${props.testID}-downloads`}
-      />
-      <BrowserFrameStatusCapsule
-        visible={unavailableText !== null}
-        text={unavailableText ?? ''}
-        testID={`${props.testID}-unavailable`}
       />
       {interaction?.dialog ? (
         <PageModal size={size}>

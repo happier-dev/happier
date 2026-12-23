@@ -4852,8 +4852,6 @@ const browserPresenceTranslations = { 'zh-Hans': {
             chooseFile: '选择文件',
             chooseFiles: '选择文件',
             otherViewer: '由正在控制的人作答。',
-            chooserUnavailable: '此页面请求了文件，但这里无法上传',
-            downloadUnavailable: '此页面开始了下载，但这里无法下载',
             downloadProgress: ({ received, total }) => `${received} / ${total}`,
             downloadCanceled: '已取消',
             save: '保存',

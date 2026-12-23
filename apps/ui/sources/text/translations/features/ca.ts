@@ -4954,8 +4954,6 @@ const browserPresenceTranslations = { ca: {
             chooseFile: 'Tria un fitxer',
             chooseFiles: 'Tria fitxers',
             otherViewer: 'Respon qui té el control.',
-            chooserUnavailable: 'Aquesta pàgina ha demanat un fitxer, però aquí no es poden pujar fitxers',
-            downloadUnavailable: 'Aquesta pàgina ha iniciat una baixada, però aquí no hi ha baixades',
             downloadProgress: ({ received, total }) => `${received} de ${total}`,
             downloadCanceled: 'Cancel·lada',
             save: 'Desa',

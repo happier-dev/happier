@@ -4987,8 +4987,6 @@ const browserPresenceTranslations = { ru: {
             chooseFile: 'Выбрать файл',
             chooseFiles: 'Выбрать файлы',
             otherViewer: 'Ответит тот, кто управляет.',
-            chooserUnavailable: 'Страница запросила файл, но загрузка здесь недоступна',
-            downloadUnavailable: 'Страница начала загрузку, но загрузки здесь недоступны',
             downloadProgress: ({ received, total }) => `${received} из ${total}`,
             downloadCanceled: 'Отменено',
             save: 'Сохранить',

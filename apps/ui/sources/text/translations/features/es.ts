@@ -4849,8 +4849,6 @@ const browserPresenceTranslations = { es: {
             chooseFile: 'Elegir archivo',
             chooseFiles: 'Elegir archivos',
             otherViewer: 'Responde quien tiene el control.',
-            chooserUnavailable: 'Esta página pidió un archivo, pero aquí no se pueden subir archivos',
-            downloadUnavailable: 'Esta página inició una descarga, pero aquí no hay descargas',
             downloadProgress: ({ received, total }) => `${received} de ${total}`,
             downloadCanceled: 'Cancelada',
             save: 'Guardar',
