@@ -6,7 +6,16 @@ import { join, resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
+import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+
 const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
+
+/** Compile these files alone. The CLI entry would first build every workspace package. */
+function compile(args: readonly string[]) {
+  const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: repositoryRoot, prepareWorkspaceDeclarations: false });
+  return spawnSync(invocation.command, [...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? []), ...(invocation.compilerThreadArgs ?? [])],
+    { cwd: repositoryRoot, encoding: 'utf8', env: { ...process.env, ...invocation.compilerThreadEnv } });
+}
 
 function declarationType(source: string, name: string): string {
   const parsed = ts.createSourceFile('schema.d.ts', source, ts.ScriptTarget.Latest, true);
@@ -24,8 +33,7 @@ function declarationType(source: string, name: string): string {
 it('emits availability aliases more compactly than their canonical schema declarations', async () => {
   const outputDirectory = await mkdtemp(join(tmpdir(), 'happier-availability-declarations-'));
   try {
-    const result = spawnSync(process.execPath, [
-      join(repositoryRoot, 'scripts/workspaces/runTypeScriptCli.mjs'),
+    const result = compile([
       join(repositoryRoot, 'packages/protocol/src/auth/tr46.d.ts'),
       join(repositoryRoot, 'packages/protocol/src/plugins/availability/actions.ts'),
       '--declaration', '--emitDeclarationOnly',
@@ -34,7 +42,7 @@ it('emits availability aliases more compactly than their canonical schema declar
       '--outDir', outputDirectory,
       '--pretty', 'false', '--module', 'ESNext', '--moduleResolution', 'Bundler',
       '--target', 'ES2022', '--strict', '--skipLibCheck', '--types', 'node',
-    ], { cwd: repositoryRoot, encoding: 'utf8' });
+    ]);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
 
     const [availability, actions, manifest, compatibilityProjection] = await Promise.all([
