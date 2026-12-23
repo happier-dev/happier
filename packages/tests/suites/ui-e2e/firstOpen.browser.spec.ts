@@ -607,6 +607,39 @@ test('J3 | a new person connects a computer, asks for something and reads the fi
     }
 });
 
+test('J5 | the first Session is in My work, on the Sessions page and behind the phone tabs', async ({ page }, testInfo) => {
+    test.setTimeout(900_000);
+    const daemon = await connectOwnComputer(page, testInfo);
+    try {
+        const sessionId = await askFromHome(page, 'Find me again later');
+        const occurrence = sessionListOccurrenceId(await resolveCanonicalServerIdForUi(server!.baseUrl), sessionId);
+        const inSession = (url: URL) => url.pathname === `/session/${encodeURIComponent(sessionId)}`;
+
+        const myWork = page.getByTestId('navigation-sidebar').getByTestId(`session-list-item-${occurrence}`);
+        await expect(myWork).toBeVisible({ timeout: 60_000 });
+
+        await page.getByTestId('app-rail-more.trigger').filter({ visible: true }).click();
+        await page.getByTestId('app-rail-more:sessionsLibrary').click();
+        await expect(page).toHaveURL(url => url.pathname === '/sessions');
+        await page.getByTestId('sessions-library').getByTestId(`sessions-library-row:${occurrence}`).click();
+        await expect(page).toHaveURL(inSession);
+
+        // The same person at phone size, from a cold start. With work to return to, the phone opens on My work.
+        await page.setViewportSize({ width: 390, height: 844 });
+        await openApp(page);
+        const row = page.getByTestId(`session-list-item-${occurrence}`).filter({ visible: true });
+        await expect(row).toBeVisible({ timeout: 60_000 });
+        await page.getByTestId('tabbar-tab-projects').click();
+        await expect(row).toBeHidden();
+        await page.getByTestId('tabbar-tab-sessions').click();
+        await row.click();
+        await expect(page).toHaveURL(inSession);
+        await expect(transcriptMessage(page, 'FAKE_CLAUDE_OK_1')).toBeVisible({ timeout: 60_000 });
+    } finally {
+        await daemon.stop();
+    }
+});
+
 test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser }) => {
     test.skip(liveStack, 'Uses the lane-owned disposable Home fixture');
     if (!server) throw new Error('Missing first-open Home fixture');
