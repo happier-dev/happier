@@ -47,8 +47,13 @@ describe('authenticated Account Home continuation Action', () => {
         const spec = getActionSpec('account.home_continuation.invoke');
         expect(listActionSpecsForSurface('agent')).toContain(spec);
         expect(listActionSpecsForSurface('mcp')).toContain(spec);
-        expect(listActionSpecsForSurface('api')).not.toContain(spec);
+        // The API catalog lists it, and an API call without a person is refused with that reason (5086f9f3bfd).
+        expect(listActionSpecsForSurface('api')).toContain(spec);
         expect(spec.requiredAuthority).toBe('present_user');
+        expect(await executor.execute(spec.id, { operation: 'refresh', commandId: command.id }, {
+            surface: 'api', serverId, expectedAccountId: 'alice',
+        })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(effects).toBe(0);
         expect(await executor.execute(spec.id, { operation: 'refresh', commandId: command.id, credential: 'must-not-be-durable' }, {
             surface: 'agent', serverId, expectedAccountId: 'alice',
         })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

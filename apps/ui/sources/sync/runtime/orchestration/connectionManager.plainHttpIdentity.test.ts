@@ -373,7 +373,8 @@ describe('a plain-HTTP Home without Iroh', () => {
 
       if (answer === 'the Home') {
         expect(outcome).toBe('connected');
-        expect(network.publicReadsBeforeSigning()).toBe(1);
+        // The connection owner asks once, and its readiness probe asks again before the sign-in leaves (b7f11363841).
+        expect(network.publicReadsBeforeSigning()).toBe(2);
         return;
       }
       expect(outcome).toBe('refused');
