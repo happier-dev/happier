@@ -441,6 +441,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         ...comparisonSource, locator: { ...comparisonSource.locator, number: currentPullRequestNumber,
             baseOid: revision.baseSha, headOid: revision.headSha },
     });
+    let capturedComparison: Readonly<{ id: string; source: typeof comparisonSource; [fact: string]: unknown }> | undefined;
     const preparedWorkspace = { kind: 'prepared' as const, repositoryPath: TESTKIT_SELECTED_WORKSPACE.rootPath,
         branch: 'pr-17', created: false, pullRequest: { number: 17 }, currentness: { kind: 'currentAtObservedHead' as const } };
     const signal = options.signal ?? new AbortController().signal;
@@ -533,15 +534,19 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 if (actionId === 'scm.diffSummary.capture') {
                     events.push('scm.diffSummary.capture'); captureInputs.push(input);
                     if (options.captureComparison) return options.captureComparison();
-                    const { source } = input as { source: typeof comparisonSource }; // SCM transport fixture.
+                    // SCM transport fixture. A retained comparison is read by its id alone.
+                    const { source, comparisonId } = input as { source?: typeof comparisonSource; comparisonId?: string };
+                    if (source === undefined) return capturedComparison && capturedComparison.id === comparisonId
+                        ? { success: true, comparison: capturedComparison } : { success: false };
                     const revision = providerRevisions.get(source.locator.headOid);
                     if (revision?.baseSha !== source.locator.baseOid || source.locator.number !== currentPullRequestNumber) {
                         return { success: false };
                     }
-                    return { success: true, comparison: { id: 'c'.repeat(64), source,
+                    capturedComparison = { id: 'c'.repeat(64), source,
                         repository: { rootPath: preparedWorkspace.repositoryPath },
                         endpoints: { before: 'c'.repeat(40), after: revision.headSha },
-                        pullRequest: { baseOid: revision.baseSha }, inventory: { state: 'complete', files: [], reasons: [] } } };
+                        pullRequest: { baseOid: revision.baseSha }, inventory: { state: 'complete', files: [], reasons: [] } };
+                    return { success: true, comparison: capturedComparison };
                 }
                 if (actionId === 'scm.file.read') {
                     rulesReads.push(input);

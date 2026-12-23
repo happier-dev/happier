@@ -3,7 +3,9 @@ import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import {
     deriveWorkflowSessionInputLocalIdV2,
     materializeWorkflowAcceptedSnapshotV1,
@@ -20,9 +22,11 @@ import { auth } from '../sources/app/auth/auth';
 import { enableAuthentication } from '../sources/app/api/utils/enableAuthentication';
 import { automationRoutes } from '../sources/app/api/routes/automations/automationRoutes';
 import { registerAccountEncryptionRoutes } from '../sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { sessionRoutes } from '../sources/app/api/routes/session/sessionRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../sources/testkit/lightSqliteHarness';
 import { createTrustedMachineInstallation } from '../sources/testkit/pluginInstallationPublisherTestkit';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '../sources/app/automations/automationAccountCurrentness';
+import * as machineRpc from '../../cli/src/session/transport/rpc/machineRpc';
 import { createProductionWorkflowRunCoordinator } from '../../cli/src/daemon/workflows/production';
 import { createWorkflowAcceptedAuthorizationCurrentness } from '../../cli/src/daemon/workflows/daemonRuntime';
 import { createWorkflowRunStorageClient } from '../../cli/src/daemon/workflows/workflowRunStorageClient';
@@ -32,7 +36,7 @@ import { preflightWorkflowSessionInputAdmissionV2 } from '../../cli/src/daemon/w
 import { createCliActionExecutorFromCredentials } from '../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { createGitWorkflowWorkspaceTestDependencies } from '../../cli/src/daemon/workflows/workflowWorkspace.testkit';
 import { configuration, reloadConfiguration } from '../../cli/src/configuration';
-import { updateSettings } from '../../cli/src/persistence';
+import { updateMachineRegistration } from '../../cli/src/daemon/machineIdentity/machineRegistrationStore';
 import { readOrCreateInstallationIdentity } from '../../cli/src/daemon/identity/store';
 import { readCurrentMachineInstallation } from '../../cli/src/daemon/identity/currentMachineInstallation';
 import type { Update } from '../../cli/src/api/types';
@@ -123,6 +127,7 @@ describe('review across the real worker, coordinator, opaque store and SQLite ow
         await enableAuthentication(app);
         automationRoutes(app);
         registerAccountEncryptionRoutes(app);
+        sessionRoutes(app);
         app.addHook('onSend', async (request, reply, payload) => {
             if (!capacityOne || (!request.url.includes('/assignments') && !request.url.endsWith('/runs/claim'))) return payload;
             const projected: (typeof capacityTransport)[number] = { path: request.url, status: reply.statusCode };
@@ -160,19 +165,27 @@ describe('review across the real worker, coordinator, opaque store and SQLite ow
         const machineId = randomUUID();
         const runId = randomUUID();
         const sessionId = randomUUID();
-        await db.session.create({ data: { id: sessionId, tag: randomUUID(), accountId, metadata: '{}', encryptionMode: 'plain' } });
-        await updateSettings((settings) => ({ ...settings,
-            machineIdByServerId: { ...settings.machineIdByServerId, [configuration.activeServerId]: machineId },
-            machineIdByServerIdByAccountId: { ...settings.machineIdByServerIdByAccountId,
-                [configuration.activeServerId]: { [accountId]: machineId } },
-            lastTokenSubByServerId: { ...settings.lastTokenSubByServerId, [configuration.activeServerId]: accountId },
-        }));
+        const sessionMetadata = { path: process.cwd(), machineId, host: 'fixture', claudeSessionId: 'native-session',
+            runtimeDescriptorV1: { v: 1 as const, agentId: 'claude', agent: {} } };
+        const ownerMetadata = createSessionOwnerMetadataV1({ metadata: sessionMetadata });
+        if (!ownerMetadata.ok) throw new Error('Expected canonical Session owner metadata');
+        await db.session.create({ data: { id: sessionId, tag: randomUUID(), accountId, encryptionMode: 'plain', active: true,
+            metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: sessionMetadata })),
+            ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata)) } });
+        // The Machine that hosts the existing Session is outside this fixture; it answers that the Session is ready.
+        const readiness = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
+            expect(request).toMatchObject({ machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION });
+            return { type: 'success', sessionId };
+        });
+        onTestFinished(() => readiness.mockRestore());
+        await updateMachineRegistration(current => ({ ...current, accountId, machineId,
+            machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: machineId } }));
         const identity = await readOrCreateInstallationIdentity();
         expect(await readCurrentMachineInstallation()).toMatchObject({ machineId,
             identity: { installationId: identity.installationId } });
         await createTrustedMachineInstallation({ accountId, machineId, installationId: identity.installationId,
             keyPair: tweetnacl.sign.keyPair.fromSecretKey(Buffer.from(identity.privateKey, 'base64url')) });
-        const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const witness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: accountId }, select: automationAccountCurrentnessSelect }));
         // The composed runner owns the real moving checkout; Git inspection
@@ -257,7 +270,7 @@ describe('review across the real worker, coordinator, opaque store and SQLite ow
                 detachedRun: { actionExecutor: createCliActionExecutorFromCredentials({ credentials: { token, encryption: null }, machineId }),
                     buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
             } });
-        worker = startAutomationWorker({ token, machineId, spawnSession: async () => { throw new Error('existing conversation only'); },
+        worker = startAutomationWorker({ token, credentials: { token, encryption: null }, machineId, spawnSession: async () => { throw new Error('existing conversation only'); },
             ...(capacityOne ? { env: { ...process.env, HAPPIER_AUTOMATION_LEASE_MS: '5000', HAPPIER_AUTOMATION_HEARTBEAT_MS: '1000' } } : {}),
             coordinateWorkflowRun: async (claim: Parameters<typeof coordinate>[0]) => {
                 try {
@@ -344,9 +357,12 @@ describe('review across the real worker, coordinator, opaque store and SQLite ow
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'queued', dueAt: originalDueAt });
                 releaseSecond.resolve();
             }
-            // The existing worker reconciliation (45s + <=15s jitter) owns
-            // recovery from a dropped queued hint, even with zero assignments.
-            // No test-owned poll or second scheduler wakes the Run.
+            if (parkFirst && dropHint) {
+                // An idle worker never polls. A dropped queued hint is recovered
+                // by the connection catch-up, even with zero assignments.
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'queued' });
+                await worker.catchUp();
+            }
             await terminal.promise;
             if (capacityOne) {
                 await thirdFinished.promise;

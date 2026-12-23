@@ -431,7 +431,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                         actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings, allowEnvironmentOverride: false }),
                         onApprovalRequested,
                     });
-                    const registry = createTargetActionInvocationRegistry({ actions: [{ pluginId: GITHUB_PLUGIN_ID,
+                    const registry = createTargetActionInvocationRegistry({ executionRealm: 'account', actions: [{ pluginId: GITHUB_PLUGIN_ID,
                         pluginVersion: manifest.version, occurrenceId, localId,
                         sourceCustody,
                         definition: { ...declaration, hostAccessRequests: resolveManifestHostAccessRequests({ manifest,
@@ -450,7 +450,9 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                             actionExecutor: executor, invokeContributedAction: async () => { throw new Error('Unexpected nested contributed Action'); } }) }),
                     });
                     registries.push(registry);
-                    const runtime = { ...admitted.registry, targetActionInvocations: registry };
+                    // The publication Action runs on the Account, so the loaded runtime is the Account's.
+                    const runtime = { ...admitted.registry, executionRealm: 'account' as const, revalidateAccountExecution: async () => true,
+                        targetActionInvocations: registry };
                     const invocation = executor.bindInvocation(controller.signal, { actionId: 'action.invoke', signal: controller.signal,
                         surface: 'cli', isCurrent: () => !controller.signal.aborted });
                     const instance = configuredInstance();
