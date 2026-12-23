@@ -37,7 +37,9 @@ export function quickRunModuleCacheKey({ source, installIdentity, environment = 
           }
         } else {
           // The file lists of type-check projects change often and decide nothing about a transform.
-          settings = JSON.stringify([config.extends, config.compilerOptions]);
+          // The Server's path plugin reads this one's lists, to choose the files its mappings apply to.
+          const { files, include, exclude } = basename(path) === 'tsconfig.vitest.json' ? config : {};
+          settings = JSON.stringify([config.extends, config.compilerOptions, files, include, exclude]);
         }
       } catch { /* A file that isn't plain JSON counts with its full text. */ }
       hash.update(`${path}\0${settings}\0`);

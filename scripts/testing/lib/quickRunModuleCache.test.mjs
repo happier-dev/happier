@@ -88,6 +88,10 @@ test('a warm cache never hides a change that alters what a test loads', linux, a
   assert.equal(run().cache, typed, 'a longer file list for the type check keeps the cache');
   await write('apps/ui/tsconfig.json', '{"compilerOptions":{"target":"es2020"},"files":["src/all.ts"]}');
   assert.notEqual(run().cache, typed, 'a changed compiler option starts a new cache');
+  await write('apps/ui/tsconfig.vitest.json', '{"include":["src/**/*"]}');
+  const mapped = run().cache;
+  await write('apps/ui/tsconfig.vitest.json', '{"include":["src/all.ts"]}');
+  assert.notEqual(run().cache, mapped, 'the lists of the config a path plugin reads count');
   install('install-2');
   assert.notEqual(run().cache, base.cache, 'changed dependencies start a new cache');
 });

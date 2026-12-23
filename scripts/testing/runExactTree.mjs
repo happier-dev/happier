@@ -324,7 +324,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const focusedScope = scoped && request.focusedWorktree && name === 'GREEN' && request.literalTests?.length
-    && (component === 'apps/ui' || component === 'apps/cli') ? readOwnJobScopeMemoryMax()?.unit : undefined;
+    && QUICK_TEST_COMPONENTS.includes(component) ? readOwnJobScopeMemoryMax()?.unit : undefined;
   const expectedInstallIdentity = process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
   const focusedSourceClaimed = Boolean(expectedInstallIdentity);
   delete process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
@@ -666,12 +666,14 @@ async function runFocusedWorktree(argv, signal, named = false) {
   return await main([`--repo=${repo}`, `--base=${tree}`, `--component=${component}`, ...options, '--', ...command], signal, context);
 }
 
-// Schema, server and priority requests keep the scheduled route.
+// Named test files of these packages take a direct slot. Schema, `--server-source` and priority requests keep the scheduled route.
+const QUICK_TEST_COMPONENTS = ['apps/ui', 'apps/cli', 'apps/server', 'packages/protocol'];
+
 export function isOrdinaryFocusedRequest(request) {
   if (request.focusedTree) return !request.red && !request.queueFirst && request.component === 'packages/protocol';
   return request.focusedWorktree === true && !request.red && !request.queueFirst && !request.baselineProbe
     && !request.serverSource && !request.workspaceCustody && request.validationKind !== 'typecheck' && request.literalTests?.length > 0
-    && ['apps/ui', 'apps/cli'].includes(request.component) && request.preparationComponent === request.component
+    && QUICK_TEST_COMPONENTS.includes(request.component) && request.preparationComponent === request.component
     && isDirectVitestCommand(readExactTreeCommand(request.command).argv, request.component);
 }
 

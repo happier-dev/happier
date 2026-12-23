@@ -3178,6 +3178,8 @@ test('quick-test slots name their hosts and leave each host its other work', asy
   await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
   const hosts = await focusedSlotWorkers(repoRoot, invocation.env, 'focused-validation-ui');
   assert.deepEqual(hosts.map(({ name, connection }) => [name, connection.focusedSlots]), [['nl2', 16], ['nl3', 8]]);
+  assert.deepEqual((await focusedSlotWorkers(repoRoot, invocation.env, 'focused-validation')).map(({ name }) => name), ['nl2', 'nl3'],
+    'Server and Protocol test files share the slots');
   assert.deepEqual(await focusedSlotWorkers(repoRoot, invocation.env, 'runtime-build'), []);
   const names = async resource => (await exactConnections(repoRoot, invocation.env, resource)).workers.map(({ name }) => name);
   assert.deepEqual(await names('runtime-build'), ['nl3']);

@@ -7,7 +7,7 @@ execution_target_is_automatic() {
 execution_target_accepts_resource_class() {
   # Quick-test slots sit beside a host's other work and its class list.
   if [ "${HSTACK_EXEC_FOCUSED_WORKTREE-}" = direct ]; then
-    case "$2" in focused-validation-ui|focused-validation-cli) ;; *) return 1 ;; esac
+    case "$2" in focused-validation|focused-validation-ui|focused-validation-cli) ;; *) return 1 ;; esac
     [ -n "$(value_for_target focused_slots "$1")" ]
     return
   fi
