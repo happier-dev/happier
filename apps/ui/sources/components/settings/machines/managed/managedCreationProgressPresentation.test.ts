@@ -185,6 +185,14 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
     expect(run?.failure?.details).toBe('target_unavailable');
   });
 
+  it('marks the last step when the machine joined and only its Agent refused to start', () => {
+    const run = presentManagedCreationRun('Guest', { kind: 'failed', code: 'AGENT_AUTH_REQUIRED', managedId: 'managed-1',
+      operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed', error: {
+        errorCode: 'AGENT_AUTH_REQUIRED', error: 'AGENT_AUTH_REQUIRED',
+        details: { kind: 'managedAgentStart', machineId: 'guest-1', agentId: 'claude' } } } });
+    expect(run?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'failed']);
+  });
+
   it('has no run before Send admits an operation', () => {
     expect(presentManagedCreationRun('Guest', { kind: 'idle' })).toBeNull();
   });

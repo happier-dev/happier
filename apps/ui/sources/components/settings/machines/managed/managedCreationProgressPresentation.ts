@@ -156,7 +156,10 @@ function draftCreationSteps(
     : progress.kind === 'failed' || setup.state === 'failed' ? 'failed'
       : setup.state === 'succeeded' || setup.state === 'skipped' ? 'done'
         : setup.state === 'running' ? 'running' : 'upcoming';
+  const refusal = operation?.error?.details;
   const current: ManagedCreationProgressStep['id'] = setup ? 'setup'
+    // The machine joined; only its first Agent refused to start.
+    : refusal && 'kind' in refusal && refusal.kind === 'managedAgentStart' ? 'ready'
     : progress.kind === 'enrollment_pending' ? 'install'
       : phaseStage === 'install' || phaseStage === 'setup' ? phaseStage
         : progress.kind === 'failed' && progress.retryInstallationAvailable ? 'install'
