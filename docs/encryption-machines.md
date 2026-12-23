@@ -68,8 +68,7 @@ that needs Account content is refused with `pq_account_foreign_machine`. The sea
 missing or mismatched installation key pin. For rotated custody, the CLI
 authenticates the key through SELF-wrapped Machine content or, when the Machine
 DEK is OTHER-wrapped, through the Machine's `installationKeySelfBindingV1`.
-The Machine's daemon writes this optional binding during registration, on
-restart and when it saves a content root it received while running. It contains a SELF-sealed, versioned digest of the Home, Account,
+The Machine's daemon writes this optional binding when it registers at its start. It contains a SELF-sealed, versioned digest of the Home, Account,
 Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
 The requester verifies it with its own content root and the exact seal recipient.
 Home clears the binding on installation key replacement or a switch to Plain.
@@ -349,8 +348,9 @@ backup password and the Cloudflare tunnel token of an E2EE Account:
   that Machine's `installationKeySelfBindingV1` under the person's content root.
   A missing or different binding refuses with `installation_key_unbound`, names
   the computer and seals nothing. Updating or restarting Happier there publishes
-  the binding. A daemon that receives its content root while running publishes
-  the binding as soon as the root is saved.
+  the binding. A daemon that receives its content root while running saves
+  it and hands over to a fresh daemon within about 30 seconds; that one publishes
+  the binding and confirms the root to the Home.
 - **Another person's computer.** This binding exists only for own computers. The
   Home vouches for the key and for whose computer it is (accepted 2026-11-23). The
   `deployments.bindings.set` and `deployments.environments.update` results

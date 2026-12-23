@@ -112,6 +112,7 @@ import {
   sameStoredCredentials,
   type StoredCredentials,
   writeDaemonStateForLockOwner,
+  receivedAccountKeyAfterStart,
 } from '@/persistence';
 
 import { reattachTrackedSessionsFromMarkers } from './sessions/reattachFromMarkers';
@@ -4353,7 +4354,6 @@ export async function startDaemon(
             coverage: 'unread',
           };
         },
-        restartWithReceivedAccountKey: requestControlServerSelfRestart,
         onMachineControlReadinessChange: machineControlReady => {
           if (admissionDrain.isPublicationQuiescing()) return;
           // Registration may finish before bootstrap begins reading status.
@@ -5477,7 +5477,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isPublicationQuiescing,
       renewCredentials: async () => {
         const renewed = await renewStoredCredentialsForActiveHome();
-        return renewed !== null && renewed.token !== credentials.token;
+        return renewed !== null && (renewed.token !== credentials.token || receivedAccountKeyAfterStart(credentials, renewed));
       },
       requestSelfRestart: async (selfRestartParams) =>
         await requestDaemonSelfRestartWithLockHandoff({

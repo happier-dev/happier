@@ -101,14 +101,14 @@ async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredent
 
 /**
  * Consume an exact enrolled-Account wake. All credentials and installation keys are local to the daemon.
- * `account_key_saved`: this computer just received the Account key. The daemon that asked still runs with the
- * sign-in it started with, so a fresh daemon confirms the key and the Home hands out no work before that.
+ * A computer that just received the Account key only saves it: the daemon that asked still runs with the sign-in it
+ * started with, so a fresh daemon confirms the key and the Home hands out no work before that.
  */
 export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
     installation: CurrentMachineInstallation;
     /** A recovery-key login may supply its live proof after registering this exact installation. */
     recovery?: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
-}>): Promise<'account_key_saved' | undefined> {
+}>): Promise<void> {
     const { credentials, installation, signal } = scope;
     if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
     if (!credentials.encryption) return;
@@ -215,13 +215,12 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
         try {
             signal.throwIfAborted();
             if (!await commitMachineContentRootToCredentials(scope.serverId, credentials, root)) return;
-            if (credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return 'account_key_saved';
+            if (credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return;
             const delivery = state.slot.sealed.delivery;
             await transport.write({ op: 'acknowledge', delivery,
                 installationSignature: encodeBase64(signEd25519Message(
                     createMachineContentRootAcknowledgementInputV1(delivery), installationSecret,
                 ), 'base64url') });
-            return undefined;
         } finally {
             root.fill(0);
         }

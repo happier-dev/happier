@@ -194,7 +194,6 @@ export function createDaemonMachineBootstrapRuntime(
     predecessorDaemonPid?: number;
     organizationPolicySummaryV1?: BootstrapRuntime['organizationPolicySummaryV1'];
     onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
-    restartWithReceivedAccountKey?: ApiMachineClientLifecycleDependencies['restartWithReceivedAccountKey'];
     credentials: StoredCredentials;
     providerAccountSettings?: BootstrapRuntime['providerAccountSettings'];
     providerAccountUsageStore?: BootstrapRuntime['providerAccountUsageStore'];
@@ -594,7 +593,6 @@ export function createDaemonMachineBootstrapRuntime(
             predecessorDaemonPid: params.predecessorDaemonPid,
             acquireServiceExportForward: params.acquireServiceExportForward,
             onMachineControlReadinessChange: params.onMachineControlReadinessChange,
-            restartWithReceivedAccountKey: params.restartWithReceivedAccountKey,
             ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),
             homeApplicationUrl: params.homeApplicationUrl,
             isDaemonQuiescing: params.isPublicationQuiescing ?? params.isShuttingDown,

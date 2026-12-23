@@ -112,7 +112,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { latestMachineOutcomeSummaries, retainMachineOutcomeSummary, type MachineResourceOutcomeV1 } from '@happier-dev/protocol/machines/resources/machineOutcomeSummaryV1';
 import { retainInstalledBackupOutcomeSummary, type InstalledBackupOutcomeEventV1 } from '@happier-dev/protocol/deployments/installedBackupOutcomesV1';
 import { createCliAccountKvJsonCollectionTransport } from './client/accountKvJsonTransport';
-import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, receivedAccountKeyAfterStart, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import { createExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
@@ -613,8 +613,6 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     predecessorDaemonPid?: number;
     /** Publish this client’s acknowledged control readiness to daemon-local status. */
     onMachineControlReadinessChange?: (ready: boolean) => void;
-    /** Hands over to a fresh daemon: every part of a daemon uses the sign-in it read at its start. */
-    restartWithReceivedAccountKey?: () => Promise<void>;
     /** A committed Workflow original return wakes the incumbent custody reader. */
     onWorkflowReplyReturned?: (workflowRunId: string) => Promise<void>;
     /** The daemon's one outside-install copy owner consumes current Prompt Library reads. */
@@ -1932,6 +1930,8 @@ export class ApiMachineClient {
             void (async () => {
                 const authority = await captureRecipientPreparationAuthority(signal);
                 if (!authority || !await authority.isCurrent()) return;
+                // The heartbeat replaces this daemon; its successor confirms the key to the Home.
+                if (receivedAccountKeyAfterStart(this.lifecycleDependencies.installedCredentials, authority.credential)) return;
                 const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
                 if (!homeId || !await authority.isCurrent()) return;
                 const { readCurrentMachineInstallation } = await import('@/daemon/identity/currentMachineInstallation');
@@ -1948,9 +1948,7 @@ export class ApiMachineClient {
                 await runSessionDataKeyPreparationDetached(
                     JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, wake, authority.transportGeneration]),
                     async () => {
-                        if (await upgradeOwnMachineContentRoot({ ...input, installation }) === 'account_key_saved') {
-                            await this.lifecycleDependencies.restartWithReceivedAccountKey?.();
-                        }
+                        await upgradeOwnMachineContentRoot({ ...input, installation });
                     },
                 );
             })().catch(error => {

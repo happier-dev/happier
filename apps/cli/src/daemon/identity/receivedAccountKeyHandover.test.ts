@@ -14,6 +14,7 @@ import { createMachineContentRootAccountKeyProofV1, signMachineContentRootReques
 import { preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
 import type { z } from 'zod/mini';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import type { StoredCredentials } from '@/persistence';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }));
@@ -24,13 +25,13 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, extras: { sess
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.resetModules(); });
 
-it('hands over to a fresh daemon when a running daemon receives the Account key', async () => {
+it('leaves confirming a received Account key to a fresh daemon', async () => {
     await withTempDir('received-account-key-', async home => {
         for (const [name, value] of Object.entries({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: serverUrl, HAPPIER_API_TOKEN: undefined,
             HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined, HAPPY_ENABLE_V2_CHANGES: '1' })) vi.stubEnv(name, value);
         vi.resetModules();
         const { configuration } = await import('@/configuration');
-        const { readSettings, readStoredCredentials, writeCredentialsDataKey, writeSettings } = await import('@/persistence');
+        const { readSettings, readStoredCredentials, receivedAccountKeyAfterStart, writeCredentialsDataKey, writeSettings } = await import('@/persistence');
         const { readOrCreateInstallationXWingSeed } = await import('./store');
         const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
         const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
@@ -75,7 +76,6 @@ it('hands over to a fresh daemon when a running daemon receives the Account key'
         const enrolled = { ...before, version: 2, pqEnrollmentAvailable: true as const };
         const publishedMachine = { id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null,
             daemonStateVersion: 0, dataEncryptionKey: null, installationId: identity.installationId };
-        const restarted = vi.fn(async () => {});
         let acknowledged = false;
         const network = (await import('axios')).default;
         vi.spyOn(network, 'get').mockImplementation(async url => {
@@ -97,18 +97,39 @@ it('hands over to a fresh daemon when a running daemon receives the Account key'
             encryptionKey: machineKey, encryptionVariant: 'dataKey' as const };
         const socket = createApiSessionSocketStub();
         bindApiSessionSocketMock(io, socket);
-        const client = new ApiMachineClient(token, machine, undefined, { loadMachine: async () => machine, resolveCurrentServerIdentityId: () => homeId,
-            restartWithReceivedAccountKey: restarted });
-        try {
+        const connect = (installedCredentials: StoredCredentials | null) => new ApiMachineClient(token, machine, undefined, {
+            loadMachine: async () => machine, resolveCurrentServerIdentityId: () => homeId, installedCredentials: installedCredentials! });
+        const wake = async (client: InstanceType<typeof ApiMachineClient>, seq: number) => {
             await expect(client.resolveAuthenticatedAccountId()).resolves.toBe(accountId);
             const detach = client.readSessionHostAccountCurrentnessSource({ accountId, credentialEpoch: 0 })?.subscribe(() => {});
-            socket.trigger('update', { id: 'enrollment', seq: 2, createdAt: 2,
-                body: { t: 'update-account', id: accountId, encryptionCurrentness: enrolled } });
+            socket.trigger('update', { id: `enrollment-${seq}`, seq, createdAt: seq,
+                body: { t: 'update-account', id: accountId, encryptionCurrentness: { ...enrolled, version: seq } } });
             detach?.();
-            await vi.waitFor(() => expect(restarted).toHaveBeenCalledOnce(), { timeout: 10_000 });
-            expect((await readStoredCredentials())?.encryption).toMatchObject({
-                type: 'dataKey', contentRoot: deriveAccountContentRootV2(recoverySecret) });
-            expect(acknowledged, 'the Home waits for the fresh daemon').toBe(false);
-        } finally { await client.shutdown(); }
+        };
+        const started = await readStoredCredentials();
+        const running = connect(started);
+        try {
+            await wake(running, 2);
+            await vi.waitFor(async () => expect((await readStoredCredentials())?.encryption).toMatchObject({
+                type: 'dataKey', contentRoot: deriveAccountContentRootV2(recoverySecret) }), { timeout: 10_000 });
+        } finally { await running.shutdown(); }
+        const saved = await readStoredCredentials();
+        expect(receivedAccountKeyAfterStart(started!, saved!), 'the heartbeat replaces this daemon').toBe(true);
+
+        // The replacement failed and the old daemon connects again: it still leaves the confirmation to a fresh one.
+        const reconnected = connect(started);
+        const reads = vi.mocked(network.get).mock.calls.length;
+        try {
+            await wake(reconnected, 3);
+            await new Promise(resolve => setTimeout(resolve, 500));
+            expect(vi.mocked(network.get).mock.calls.slice(reads).some(([url]) => url.endsWith('/content-root-upgrade'))).toBe(false);
+        } finally { await reconnected.shutdown(); }
+        expect(acknowledged).toBe(false);
+
+        const fresh = connect(saved);
+        try {
+            await wake(fresh, 4);
+            await vi.waitFor(() => expect(acknowledged).toBe(true), { timeout: 10_000 });
+        } finally { await fresh.shutdown(); }
     });
 }, 90_000);
