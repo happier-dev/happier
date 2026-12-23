@@ -47,7 +47,7 @@ function designPanelWorkflowReference(pluginId: string, workflow = DESIGN_PANEL_
     return formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: { pluginId, localId: workflow.id } });
 }
 
-export function readDesignPanelRunResult(result: unknown, runId: string, sessionId: string, pluginId: string) {
+export function readDesignPanelRunResult(result: unknown, runId: string, sessionId: string, pluginId: string): z.output<typeof WorkflowRunGetResultV1Schema> {
     if (isPluginActionApprovalRequestCreated(result)) {
         throw new PluginError({ code: 'approval_required', message: 'Opening this Design panel requires approval.' });
     }

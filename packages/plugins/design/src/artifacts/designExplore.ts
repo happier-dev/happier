@@ -1,11 +1,15 @@
 import { z } from 'zod/v4';
+import type { $ZodType } from 'zod/v4/core';
 import { ArtifactRevisionV1Schema, CanvasArtifactRefV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignExplorationModeSchema, DesignPanelPreviousSchema, designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { designId } from './designMarkup.js';
 
+// Keep declaration emit on public Zod types while reusing the SDK validator.
+const artifactRef: $ZodType<z.output<typeof CanvasArtifactRefV1Schema>> = CanvasArtifactRefV1Schema;
+
 export const DesignPinnedFrameSchema = z.strictObject({
-    ref: CanvasArtifactRefV1Schema,
+    ref: artifactRef,
     revision: ArtifactRevisionV1Schema,
     frameId: designId,
     frameRevision: z.number().int().positive(),

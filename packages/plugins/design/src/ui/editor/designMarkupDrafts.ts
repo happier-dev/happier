@@ -27,7 +27,7 @@ const MarkupDraftSchema = z.object({
 type MarkupDraft = Readonly<{
   strokes: readonly DesignMarkupStroke[];
   note: string;
-  failure: z.infer<typeof MarkupDraftSchema>['failure'];
+  failure: string | Readonly<{ message: string; cause: NonNullable<DesignHandoff['failure']> }> | null;
   approvalPending: ActionApprovalRequestCreatedResult | null;
 }>;
 const EMPTY = { strokes: [], note: '', failure: null, approvalPending: null } satisfies MarkupDraft;

@@ -48,7 +48,8 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
 }
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
-export function prepareDesignComment(target: CanvasNodeRefV1, draft: DesignCommentInput, parent: unknown, serverId: string) {
+export function prepareDesignComment(target: CanvasNodeRefV1, draft: DesignCommentInput, parent: unknown,
+  serverId: string): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
   return prepareCanvasDiscussionMutationV1({
     target, localId: globalThis.crypto.randomUUID(),
     content: { v: 1, parts: buildDesignCommentParts(draft) },

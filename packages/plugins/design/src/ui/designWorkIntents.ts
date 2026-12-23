@@ -306,10 +306,12 @@ export function designPanelEngineInput(rows: readonly DesignPanelEngine[], value
 }
 
 const sameEngine = (left: unknown, right: unknown) => {
-  const parsed = [left, right].map((engine) => parseWorkflowLiteralEngineSelectionV1(engine));
   // One model over one connection is the same engine whichever selection version wrote it, and whenever it was picked.
-  const [a, b] = parsed.map(({ data }) => {
-    if (!data || !('agentTarget' in data) || !data.modelSelection) return data;
+  const [a, b] = [left, right].map((engine) => {
+    const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
+    if (!parsed.success) return undefined;
+    const { data } = parsed;
+    if (!('agentTarget' in data) || !data.modelSelection) return data;
     const { ref } = data.modelSelection;
     if (!('source' in ref) || (ref.source !== 'account_provider_connection' && ref.source !== 'native')) return { ...data, modelSelection: ref };
     const { source: _source, ...model } = ref;
@@ -325,8 +327,10 @@ const sameEngine = (left: unknown, right: unknown) => {
 export function withDesignPanelEngine(rows: readonly DesignPanelEngine[], engine: unknown, session?: true): readonly DesignPanelEngine[] {
   const listed = designPanelEngineFor(rows, engine);
   if (listed) return session ? rows.map((row) => row === listed ? { ...row, session } : row) : rows;
-  const { data } = parseWorkflowLiteralEngineSelectionV1(engine);
-  if (!data || !('agentTarget' in data) || !data.modelSelection) return rows;
+  const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
+  if (!parsed.success) return rows;
+  const { data } = parsed;
+  if (!('agentTarget' in data) || !data.modelSelection) return rows;
   const at = rows.findIndex((row) => sameEngine(row.value, { agentTarget: data.agentTarget }));
   const agent = rows[at];
   if (!agent) return rows;

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import type { $ZodType } from 'zod/v4/core';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/plugin-sdk/manifest';
 import { designActionJsonSchema } from '../actions/designActionJsonSchema.js';
@@ -39,13 +40,17 @@ export const DesignPanelJudgeNotesSchema = z.strictObject({
     reviews: z.array(z.strictObject({ variant: DesignPanelVariantRefSchema, notes: z.array(DesignPanelNoteSchema) })),
 });
 
+/** One Judge note as the Discussion create Action takes it. Named so declaration emit can refer to it. */
+export interface DesignNotePublication extends z.output<typeof DiscussionCreateInputV1Schema> {}
+const notePublication: $ZodType<DesignNotePublication> = DiscussionCreateInputV1Schema;
+
 const designPanelAcceptedReviews = z.strictObject({
     status: z.literal('completed'),
     reviews: z.array(z.strictObject({
         variant: DesignPanelVariantRefSchema,
         basis: z.enum(['rendered', 'structure']),
         variantIndex: z.number().int().nonnegative(),
-        notes: z.array(z.strictObject({ note: DiscussionCreateInputV1Schema, variantIndex: z.number().int().nonnegative() })),
+        notes: z.array(z.strictObject({ note: notePublication, variantIndex: z.number().int().nonnegative() })),
     })),
 });
 
@@ -88,7 +93,7 @@ export const DesignPanelImproveAuthoringBestSchema = DesignPanelImproveBestSchem
 export const DesignPanelImproveEvaluationSchema = DesignPanelImproveReviewSchema.extend({
     best: DesignPanelImproveBestSchema,
     basis: z.enum(['rendered', 'structure']),
-    notePublications: z.array(DiscussionCreateInputV1Schema).optional(),
+    notePublications: z.array(notePublication).optional(),
 });
 const designPanelImproveReviewProjection = DesignPanelImproveReviewSchema.extend({
     basis: z.enum(['rendered', 'structure']),
