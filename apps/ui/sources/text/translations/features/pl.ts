@@ -3155,7 +3155,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const pl: Copy = {
     encryptionModeDescription: "Szyfruje zawartość konta przed wysłaniem jej do Twojego Home.",
     enableEncryptionConfirmTitle: "Włącz szyfrowanie od końca do końca",
-    enableEncryptionConfirmSummary: "Zawartość Twojego konta zostanie zaszyfrowana. Zachowaj klucz odzyskiwania, aby otwierać zaszyfrowane treści na innym urządzeniu.",
+    enableEncryptionConfirmSummary: "Zawartość Twojego konta zostanie zaszyfrowana. Zachowaj klucz odzyskiwania, aby otwierać zaszyfrowane treści na innym urządzeniu. Sparuj ponownie komputery, które zostały sparowane przy wyłączonym szyfrowaniu.",
     enableEncryptionRecoveryKeyRequired: "Wpisz klucz odzyskiwania, aby włączyć szyfrowanie od końca do końca. Klucz pozostaje na tym urządzeniu.",
     rotatedE2eeReenableUnavailable: "Nie możesz jeszcze ponownie włączyć szyfrowania od końca do końca na tym koncie.",
     encryptionUpdateRequired: "Zaktualizuj Happier na tym urządzeniu i ponownie włącz szyfrowanie od końca do końca.",

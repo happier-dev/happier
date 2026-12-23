@@ -3101,7 +3101,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const ja: Copy = {
     encryptionModeDescription: "アカウントのコンテンツを Home に送信する前に暗号化します。",
     enableEncryptionConfirmTitle: "エンドツーエンド暗号化を有効にする",
-    enableEncryptionConfirmSummary: "アカウントのコンテンツが暗号化されます。別のデバイスで暗号化されたコンテンツを開くには、リカバリーキーを保管してください。",
+    enableEncryptionConfirmSummary: "アカウントのコンテンツが暗号化されます。別のデバイスで暗号化されたコンテンツを開くには、リカバリーキーを保管してください。暗号化がオフの間にペアリングしたコンピューターは、もう一度ペアリングしてください。",
     enableEncryptionRecoveryKeyRequired: "エンドツーエンド暗号化を有効にするには、リカバリーキーを入力してください。キーはこのデバイスに留まります。",
     rotatedE2eeReenableUnavailable: "このアカウントでは、まだエンドツーエンド暗号化を再び有効にできません。",
     encryptionUpdateRequired: "このデバイスで Happier を更新してから、もう一度エンドツーエンド暗号化を有効にしてください。",

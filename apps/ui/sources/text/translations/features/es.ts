@@ -3038,7 +3038,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const es: Copy = {
     encryptionModeDescription: "Cifra el contenido de tu cuenta antes de enviarlo a tu Home.",
     enableEncryptionConfirmTitle: "Activar el cifrado de extremo a extremo",
-    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo.",
+    enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo. Vuelve a vincular los ordenadores que vinculaste mientras el cifrado estaba desactivado.",
     enableEncryptionRecoveryKeyRequired: "Introduce tu clave de recuperación para activar el cifrado de extremo a extremo. La clave permanece en este dispositivo.",
     rotatedE2eeReenableUnavailable: "Aún no puedes volver a activar el cifrado de extremo a extremo en esta cuenta.",
     encryptionUpdateRequired: "Actualiza Happier en este dispositivo y vuelve a activar el cifrado de extremo a extremo.",

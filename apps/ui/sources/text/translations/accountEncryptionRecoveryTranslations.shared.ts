@@ -7,7 +7,7 @@ export type Copy = typeof en;
 export const en = {
     encryptionModeDescription: "Encrypt your Account content before it’s sent to your Home.",
     enableEncryptionConfirmTitle: "Turn on end-to-end encryption",
-    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.",
+    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again.",
     enableEncryptionRecoveryKeyRequired: "Enter your recovery key to turn on end-to-end encryption. The key stays on this device.",
     rotatedE2eeReenableUnavailable: "You can't turn end-to-end encryption back on for this Account yet.",
     encryptionUpdateRequired: "Update Happier on this device, then turn on end-to-end encryption again.",

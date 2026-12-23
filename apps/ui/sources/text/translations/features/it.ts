@@ -3150,7 +3150,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const it: Copy = {
     encryptionModeDescription: "Cifra il contenuto del tuo account prima di inviarlo al tuo Home.",
     enableEncryptionConfirmTitle: "Attiva la crittografia end-to-end",
-    enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo.",
+    enableEncryptionConfirmSummary: "I contenuti del tuo account verranno crittografati. Conserva la chiave di recupero per aprire i contenuti crittografati su un altro dispositivo. Associa di nuovo i computer che hai associato quando la crittografia era disattivata.",
     enableEncryptionRecoveryKeyRequired: "Inserisci la chiave di recupero per attivare la crittografia end-to-end. La chiave resta su questo dispositivo.",
     rotatedE2eeReenableUnavailable: "Non puoi ancora riattivare la crittografia end-to-end per questo account.",
     encryptionUpdateRequired: "Aggiorna Happier su questo dispositivo, poi riattiva la crittografia end-to-end.",

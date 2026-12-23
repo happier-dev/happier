@@ -2,13 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance } from 'fastify';
 import {
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+  sealTerminalProvisioningV3Payload,
   sealTerminalProvisioningV3TokenOnlyPayload,
 } from '@happier-dev/protocol';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import tweetnacl from 'tweetnacl';
 
+import { encodeBase64, encrypt } from '@/api/encryption';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
-import { readStoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, readStoredCredentials, writeCredentialsDataKey, writeAccountE2eeCustodyForServerId } from '@/persistence';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -35,6 +41,7 @@ type StoredMachine = Record<string, unknown> & { id: string; accountId: string; 
 function createPairingHome(app: FastifyInstance) {
   const state = {
     approval: null as null | { token: string; response: string },
+    mode: 'plain' as 'plain' | 'e2ee',
     machines: new Map<string, StoredMachine>(),
     retiredSignIns: new Set<string>(),
     rePairRequests: 0,
@@ -49,7 +56,8 @@ function createPairingHome(app: FastifyInstance) {
   app.post('/v1/auth/request', async () => ({ state: 'requested' }));
   app.get('/v1/auth/request/status', async () => ({ status: state.approval ? 'authorized' : 'pending', supportsV2: true }));
   app.post('/v1/auth/request/claim', async () => ({ state: 'authorized', ...state.approval!, serverIdentityId: HOME_ID }));
-  app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+  app.get('/v1/account/encryption', async () => ({ mode: state.mode, updatedAt: 1 }));
+  app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: state.mode }));
   const publicRow = ({ accountId: _account, signInId: _signIn, revoked: _revoked, ...row }: StoredMachine) => row;
   app.get('/v1/machines/:machineId', async (request, reply) => {
     const machine = state.machines.get((request.params as { machineId: string }).machineId);
@@ -113,7 +121,10 @@ describe('pairing a computer that is already paired', () => {
   }
 
   /** This computer asks to pair, and a person approves that request in their App with the given new sign-in. */
-  async function approvePairing(home: PairingHome, token: string): Promise<string> {
+  async function approvePairing(home: PairingHome, token: string, keys?: {
+    contentPrivateKey: Uint8Array;
+    contentRoot: Uint8Array;
+  }): Promise<string> {
     home.approval = null;
     const output = captureConsoleLogAndMuteStdout();
     let request: { publicKey: string; pairing: { secretB64Url: string; createdAtMs: number; expiresAtMs: number } };
@@ -121,17 +132,19 @@ describe('pairing a computer that is already paired', () => {
       await handleAuthRequest(['--json']);
       request = JSON.parse(output.logs[0] ?? '') as typeof request;
     } finally { output.restore(); }
-    home.approval = { token, response: Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
+    const channel = {
       terminalEphemeralPublicKey: new Uint8Array(Buffer.from(request.publicKey, 'base64')),
       pairingSecret: new Uint8Array(Buffer.from(request.pairing.secretB64Url, 'base64url')),
       createdAtMs: request.pairing.createdAtMs, expiresAtMs: request.pairing.expiresAtMs,
-      randomBytes: length => new Uint8Array(length).fill(17),
-    })).toString('base64') };
+      randomBytes: (length: number) => new Uint8Array(length).fill(17),
+    };
+    const response = keys ? sealTerminalProvisioningV3Payload({ ...channel, ...keys }) : sealTerminalProvisioningV3TokenOnlyPayload(channel);
+    home.approval = { token, response: Buffer.from(response).toString('base64') };
     return request.publicKey;
   }
 
-  async function pair(home: PairingHome, token: string): Promise<{ success: boolean; machineId: string }> {
-    const publicKey = await approvePairing(home, token);
+  async function pair(home: PairingHome, token: string, keys?: Parameters<typeof approvePairing>[2]): Promise<{ success: boolean; machineId: string }> {
+    const publicKey = await approvePairing(home, token, keys);
     const output = captureConsoleLogAndMuteStdout();
     try {
       await handleAuthWait(['--public-key', publicKey, '--json']);
@@ -177,6 +190,47 @@ describe('pairing a computer that is already paired', () => {
       expect(home.retiredSignIns).toEqual(new Set(['sign-in-1']));
       expect(await storedToken()).toBe(bearer('account-a', 'sign-in-2'));
       expect(await readiness()).toMatchObject({ machineRegistered: true, machineId: first.machineId });
+    });
+  });
+
+  it('activates the newly paired sign-in and still opens the older content after the Account re-enables encryption', async () => {
+    await onComputer(async home => {
+      const oldToken = bearer('account-a', 'sign-in-1');
+      const machineKey = new Uint8Array(32).fill(23);
+      const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+      const oldContent = createMachineDataEncryptionKeyV1({
+        material: { type: 'dataKey', machineKey }, dataKeyPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
+      });
+
+      const first = await pair(home, oldToken);
+      await writeCredentialsDataKey({ token: oldToken, publicKey, machineKey });
+      expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, oldToken, 'historical')).toBe(true);
+      const retained = await readStoredCredentials();
+      if (!retained) throw new Error('Expected the older Machine key');
+      expect(readAccountE2eeCustody(retained)).toBe('historical');
+
+      const newToken = bearer('account-a', 'sign-in-2');
+      const contentRoot = new Uint8Array(32).fill(41);
+      const machine = home.machines.get(first.machineId);
+      if (typeof machine?.metadata !== 'string') throw new Error('Expected the Plain Machine row');
+      // The Home publishes encrypted Machine storage when the Account changes mode.
+      const currentContent = createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: tweetnacl.randomBytes });
+      machine.metadata = encodeBase64(encrypt(currentContent.encryptionKey, 'dataKey', decodePlainMachineStoredContent(machine.metadata)));
+      machine.dataEncryptionKey = encodeBase64(currentContent.dataEncryptionKey);
+      home.mode = 'e2ee';
+
+      await expect(pair(home, newToken, { contentPrivateKey: machineKey, contentRoot })).resolves
+        .toMatchObject({ success: true, machineId: first.machineId });
+      expect(home.machines.get(first.machineId)?.signInId).toBe('sign-in-2');
+
+      const current = await readStoredCredentials();
+      if (current?.encryption?.type !== 'dataKey') throw new Error('Expected the newly paired Account keys');
+      expect(current.token).toBe(newToken);
+      expect(readAccountE2eeCustody(current)).toBe('active');
+      expect(current.encryption.contentRoot).toEqual(contentRoot);
+      expect(openEncryptedDataKeyEnvelopeV1({
+        envelope: oldContent.dataEncryptionKey, recipientSecretKeyOrSeed: current.encryption.machineKey,
+      })).toEqual(oldContent.encryptionKey);
     });
   });
 

@@ -47,7 +47,7 @@ export class PairingContentRelinkRequiredError extends Error {
   readonly code = PAIRING_CONTENT_RELINK_REQUIRED;
 
   constructor() {
-    super('Re-link this device from a trusted device with the current Account content key.');
+    super('Pair this device again from a trusted device that has the current Account key.');
     this.name = 'PairingContentRelinkRequiredError';
   }
 }

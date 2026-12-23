@@ -157,7 +157,7 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
     return {
       titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
       summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
-      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.',
+      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again.',
     } as const;
   }
   return {
