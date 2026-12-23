@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunBackendController, ExecutionRunLiveIntervention } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from './executionRunTypes';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import { createExecutionRunDiagnosticError } from './errors';
 import { settleExecutionRunController } from './settleExecutionRunController';
 import { createTestExecutionRunHostRuntime } from './testkit/runtime';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -76,6 +77,17 @@ function createBoundedSendHarness() {
 }
 
 describe('ExecutionRunHostBridge bounded send custody', () => {
+  it('returns the typed provider refusal to a sender waiting in the Run', async () => {
+    const { bridge, controller, runId } = createBoundedSendHarness();
+    const send = bridge.send(runId, { message: 'Continue', delivery: 'steer_if_supported' });
+    await vi.waitFor(() => expect(controller.admittedLiveInterventions).toHaveLength(1));
+    const failureCause = { phase: 'provider.input', errorClass: 'TypeError', errorCode: 'provider_refused', httpStatus: 429 };
+    controller.admittedLiveInterventions.shift()!.reject(createExecutionRunDiagnosticError({
+      code: 'provider_busy', severity: 'error', details: { failureCause },
+    }, 2));
+    await expect(send).resolves.toMatchObject({ ok: false, errorCode: 'provider_busy', failureCause });
+  });
+
   it('keeps the sender attached after the runner adopts a slow provider steer', async () => {
     const { bridge, controller, runId, retainedRun } = createBoundedSendHarness();
     vi.useFakeTimers();

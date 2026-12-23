@@ -72,6 +72,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
   if (!ctrl) return;
   if (ctrl.kind !== 'backend') return;
   const backendCtrl = ctrl as ExecutionRunBackendController;
+  let terminalFailure: Error | undefined;
   let initialInputAdmissionSettled = false;
   const resolveInitialInputAdmission = (): void => {
     if (initialInputAdmissionSettled) return;
@@ -162,19 +163,30 @@ export async function executeBoundedBackendRun(args: Readonly<{
       resolveInitialInputAdmission();
     }
 
-    async function waitForTurnComplete(sendPromptPromise: Promise<void>): Promise<void> {
+    async function waitForTurnComplete(sendPromptPromise: Promise<void>, replacement?: ExecutionRunLiveIntervention): Promise<void> {
       let sendError: unknown;
       try {
-        await raceExecutionRunControllerFailure(backendCtrl, sendPromptPromise);
+        const admission = raceExecutionRunControllerFailure(backendCtrl, sendPromptPromise);
+        if (replacement) {
+          await Promise.race([admission, backendCtrl.terminalPromise.then(() => {
+            throw terminalFailure ?? createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running');
+          })]);
+        } else {
+          await admission;
+        }
       } catch (error) {
         sendError = error;
       }
-      const initialHostBarrier = readExecutionRunControllerHostBarrier(backendCtrl);
-      if (initialHostBarrier) {
-        await initialHostBarrier;
+      try {
+        const initialHostBarrier = readExecutionRunControllerHostBarrier(backendCtrl);
+        if (initialHostBarrier) await initialHostBarrier;
+        if (sendError !== undefined) throw sendError;
+        throwIfExecutionRunControllerFailed(backendCtrl);
+        replacement?.resolve();
+      } catch (error) {
+        replacement?.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
+        throw error;
       }
-      if (sendError !== undefined) throw sendError;
-      throwIfExecutionRunControllerFailed(backendCtrl);
       if (backendCtrl.backend.waitForTurnCompletion) {
         let completionError: unknown;
         try {
@@ -270,7 +282,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
               const refusal = projectExecutionRunError(createExecutionRunDiagnosticError(
                 result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
               ), { runId });
-              next.reject(createExecutionRunCodedError(refusal.code, refusal.message));
+              next.reject(Object.assign(createExecutionRunCodedError(refusal.code, refusal.message), refusal));
               retireLiveIntervention();
               continue;
             }
@@ -324,9 +336,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
             text: updatedPrompt,
             ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
           }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1);
-          await updatedSendPromise;
-          completionPromise = waitForTurnComplete(updatedSendPromise);
-          next.resolve();
+          completionPromise = waitForTurnComplete(updatedSendPromise, next);
         } catch (error) {
           next.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
           throw error;
@@ -596,10 +606,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
       },
       completion.structuredMeta,
     );
-  } catch (e: any) {
+  } catch (e) {
     if (backendCtrl.cancelled && (!args.initialInputAdmission || initialInputAdmissionSettled)) return;
     const error = projectExecutionRunError(e, { runId: args.runId });
-    rejectInitialInputAdmission(createExecutionRunCodedError(error.code, error.message));
+    terminalFailure = Object.assign(createExecutionRunCodedError(error.code, error.message), error);
+    rejectInitialInputAdmission(terminalFailure);
     if (backendCtrl.cancelled) return;
     if (params.localInputId && backendCtrl.currentInputTurn) {
       backendCtrl.lastInputTurn = {
@@ -676,6 +687,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       runId,
       controller: backendCtrl,
       controllers: args.controllers,
+      failure: terminalFailure,
     });
     // `finishRun` publishes while the terminal controller still owns cleanup,
     // so publish once more after retirement to expose the canonical

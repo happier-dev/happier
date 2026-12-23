@@ -466,15 +466,21 @@ describe('executeBoundedBackendRun', () => {
 
     it('fails a refused typed input without waiting for a turn that was not admitted', async () => {
       const waitForTurnCompletion = vi.fn(async () => undefined);
+      const failureCause = { phase: 'provider.input', errorClass: 'TypeError', errorCode: 'input_refused', httpStatus: 429 };
       const runtime = createRuntime({
         async deliverInput() {
-          return { status: 'rejected', diagnostic: { code: 'input_refused', severity: 'error', message: 'PRIVATE_BOUNDED_READMISSION_BODY' }, retryable: false };
+          return { status: 'rejected', diagnostic: { code: 'input_refused', severity: 'error',
+            message: 'PRIVATE_BOUNDED_READMISSION_BODY', details: { failureCause } }, retryable: false };
         },
         waitForTurnCompletion,
       });
       const ctrl = createController(runtime, 'child-refused');
-      const finishRun = vi.fn<FinishExecutionRun>();
       const rejectAdmission = vi.fn<(error: Error) => void>();
+      const rejectQueued = vi.fn<(error: Error) => void>();
+      const finishRun = vi.fn<FinishExecutionRun>(async () => {
+        // A send may reach the controller while the terminal result is being published.
+        ctrl.admittedLiveInterventions.push({ message: 'follow up', delivery: 'steer_if_supported', resolve() {}, reject: rejectQueued });
+      });
       await executeBoundedBackendRun({
         runId: 'run-refused', callId: 'call-refused', sidechainId: 'side-refused', startedAtMs: 0,
         params: {
@@ -488,6 +494,8 @@ describe('executeBoundedBackendRun', () => {
       });
       expect(rejectAdmission).toHaveBeenCalledWith(expect.objectContaining({ executionRunErrorCode: 'input_refused' }));
       expect(rejectAdmission.mock.calls[0]?.[0].message).not.toContain('PRIVATE_BOUNDED_READMISSION_BODY');
+      expect(projectExecutionRunError(rejectAdmission.mock.calls[0]?.[0])).toMatchObject({ code: 'input_refused', failureCause });
+      expect(projectExecutionRunError(rejectQueued.mock.calls[0]?.[0])).toMatchObject({ code: 'input_refused', failureCause });
       expect(waitForTurnCompletion).not.toHaveBeenCalled();
       expect(finishRun).toHaveBeenCalledWith('run-refused',
         expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'input_refused' }) }),

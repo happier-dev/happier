@@ -176,7 +176,7 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
-import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, markExecutionRunStartPreparationFailure } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, markExecutionRunStartPreparationFailure } from './errors';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type {
@@ -3791,7 +3791,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       result = await new Promise((resolve) => {
         let settled = false;
         let onAbort: (() => void) | null = null;
-        const finish = (result: { ok: boolean; errorCode?: string; error?: string }) => {
+        const finish = (result: Awaited<ReturnType<typeof sendBackendLongLivedRun>>) => {
           if (settled) return;
           settled = true;
           if (onAbort) params.signal?.removeEventListener('abort', onAbort);
@@ -3819,11 +3819,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             }
           },
           resolve: () => finish({ ok: true }),
-          reject: (e: Error) => finish({
-            ok: false,
-            errorCode: readExecutionRunErrorCode(e) ?? 'execution_run_failed',
-            error: e.message,
-          }),
+          reject: (error: Error) => {
+            const failure = projectExecutionRunError(error, {
+              runId, requestId: params.actionRequestId ?? params.actionRequestAttributionV1?.requestRef,
+            });
+            finish({ ok: false, errorCode: failure.code, error: failure.message,
+              ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) });
+          },
         } as const;
         onAbort = () => {
           const index = ctrl.admittedLiveInterventions.indexOf(queuedMessage);

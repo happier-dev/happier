@@ -42,6 +42,7 @@ export async function settleExecutionRunController(args: Readonly<{
   runId: string;
   controller: ExecutionRunController;
   controllers: Map<string, ExecutionRunController>;
+  failure?: Error;
 }>): Promise<void> {
   if (!args.controller.settlementPromise) {
     args.controller.settlementPromise = (async () => {
@@ -57,7 +58,7 @@ export async function settleExecutionRunController(args: Readonly<{
       if (args.controller.kind === 'backend') {
         args.controller.heldChildJobs?.close();
         args.controller.currentInputPermissionRequestStore?.releaseResponseTarget();
-        const liveInterventionRetired = createExecutionRunCodedError(
+        const liveInterventionRetired = args.failure ?? createExecutionRunCodedError(
           'execution_run_not_allowed',
           'Execution run is no longer running',
         );
