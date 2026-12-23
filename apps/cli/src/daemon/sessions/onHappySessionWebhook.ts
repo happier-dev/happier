@@ -153,7 +153,8 @@ function registerExternalTrackedSession(input: Readonly<{
   const path = resolveSessionWebhookPath(input.metadata.path);
   const metadata = path === input.metadata.path ? input.metadata : { ...input.metadata, path };
   const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), startedBy: 'happy directly - likely by user from terminal',
-    happySessionId: input.sessionId, happySessionMetadataFromLocalWebhook: metadata, pid: input.pid };
+    happySessionId: input.sessionId, happySessionMetadataFromLocalWebhook: metadata, pid: input.pid,
+    sessionAcceptedAtMs: Date.now() };
   trackSession(input.trackedSessionsByKey, tracked);
   invalidateProcessLaunchDiscovery();
   return tracked;
