@@ -4,6 +4,13 @@ import './player.css';
 import { applyPluginUiThemeCssVariables, createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
 import { readRecording, recordingReference } from './recording.js';
 
+// The v3.18.0 recording driver emits this documented event, but its types omit it.
+declare module 'asciinema-player' {
+    interface Player {
+        addEventListener(eventName: 'error', handler: (this: Player, error: { name: string; message: string }) => void): void;
+    }
+}
+
 async function mount(): Promise<void> {
     const status = document.getElementById('status');
     const root = document.getElementById('player');
@@ -22,19 +29,33 @@ async function mount(): Promise<void> {
     const ref = recordingReference(context.launchInput);
     if (!ref) { status.textContent = 'Open a .cast file and choose Asciinema to play it.'; return; }
     let player: ReturnType<typeof create> | undefined;
-    context.signal.addEventListener('abort', () => player?.dispose(), { once: true });
+    const disposePlayer = () => {
+        const current = player;
+        player = undefined;
+        current?.dispose();
+    };
+    const showLoadFailure = () => {
+        status.hidden = false;
+        status.textContent = 'The recording could not be loaded. Reload or choose Default to see the file.';
+    };
+    context.signal.addEventListener('abort', disposePlayer, { once: true });
     const load = async () => {
         retry.disabled = true;
-        player?.dispose();
-        player = undefined;
         status.hidden = false;
         status.textContent = 'Loading recording…';
         try {
+            disposePlayer();
             const result = await readRecording(context.hostApi, ref, context.signal);
             if (context.signal.aborted) return;
             if (result.status === 'ready') {
-                player = create({ data: result.text, parser: 'asciicast' }, root, { preload: true, autoPlay: false, fit: 'width' });
+                const current = create({ data: result.text, parser: 'asciicast' }, root, { preload: true, autoPlay: false, fit: 'width' });
+                player = current;
                 status.hidden = true;
+                current.addEventListener('error', () => {
+                    if (player !== current) return;
+                    showLoadFailure();
+                    disposePlayer();
+                });
             } else {
                 const messages = {
                     invalid: 'This is not a valid asciicast v2 or v3 recording. Choose Default to inspect the file.',
@@ -47,7 +68,7 @@ async function mount(): Promise<void> {
                 status.textContent = messages[result.status];
             }
         } catch {
-            if (!context.signal.aborted) status.textContent = 'The recording could not be loaded. Reload or choose Default to see the file.';
+            if (!context.signal.aborted) showLoadFailure();
         } finally {
             retry.hidden = false;
             retry.disabled = false;
