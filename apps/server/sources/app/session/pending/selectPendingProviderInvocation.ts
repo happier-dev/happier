@@ -33,6 +33,8 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
 }>): boolean {
     if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row);
     if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return false;
+    // A 0.2 input has no receipt; it is held only when another person wrote it, and they can send it again.
+    if (row.inputAdmissionReceipt == null) return true;
     const follow = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1;
     return follow?.delivery === 'wake' && 'sourceSessionId' in follow.original;
 }

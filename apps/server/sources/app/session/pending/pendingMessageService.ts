@@ -2897,6 +2897,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     deliveryBlockedReason: true,
                     discardedReason: true,
                     messageRole: true,
+                    authorAccountId: true,
                     content: true,
                     requestedAction: true,
                     position: true,
@@ -2989,8 +2990,15 @@ export async function settlePendingInputAdmission(params: Readonly<{
             }
             if (existing.deliveryState !== "delivering") return { ok: false, error: "conflict" } as const;
             const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
-            if (!receipt.success) return { ok: false, error: "conflict" } as const;
-            if (!await isSessionInputTargetCurrentForPublisherInTx(tx, receipt.data, params.publisherAuthority)) {
+            // 0.2 queued ordinary Session input without a receipt. It has no protected authority to settle, so only
+            // its exact stored original may be admitted; refusing it would hold everything queued behind it for good.
+            const isReleasedInput = existing.inputAdmissionReceipt == null
+                && existing.targetExecutionRunId === null
+                && params.decision.validation === undefined
+                && (params.decision.kind === "reject" || isDeepStrictEqual(existing.content, params.decision.finalContent));
+            if (!receipt.success && !isReleasedInput) return { ok: false, error: "conflict" } as const;
+            const admissionReceipt = receipt.success ? receipt.data : null;
+            if (!await isSessionInputTargetCurrentForPublisherInTx(tx, admissionReceipt, params.publisherAuthority)) {
                 return { ok: false, error: "forbidden" } as const;
             }
             const committedAdmission = existing.targetExecutionRunId === null && params.decision.kind === 'admit'
@@ -3004,16 +3012,20 @@ export async function settlePendingInputAdmission(params: Readonly<{
             const settledOriginal = committedAdmission !== null
                 && isDeepStrictEqual(committedAdmission.content, existing.content)
                 && isDeepStrictEqual(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
-                    .safeParse(committedAdmission.inputAdmissionReceipt).data, receipt.data);
-            const followOriginal = receipt.data.followDeliveryV1?.original;
+                    .safeParse(committedAdmission.inputAdmissionReceipt).data ?? null, admissionReceipt);
+            const followOriginal = admissionReceipt?.followDeliveryV1?.original;
             const withdrawParentRunFollow = params.decision.kind === 'reject' && params.decision.code === 'session_input_cancelled'
                 && existing.targetExecutionRunId === null && existing.turnStartWitnessId === null
-                && receipt.data.admittedTarget !== undefined && followOriginal !== undefined && 'terminalEventId' in followOriginal
+                && admissionReceipt?.admittedTarget !== undefined && followOriginal !== undefined && 'terminalEventId' in followOriginal
                 && 'sessionId' in followOriginal.source && followOriginal.source.sessionId === sessionId;
             // The current publisher is retiring an exact claim before dispatch. No
             // provider input or autonomous exchange is being admitted in this case.
             const domainValidation: Awaited<ReturnType<typeof validateInputSettlementDomainFactsInTx>> = withdrawParentRunFollow
                 ? { ok: true }
+                // Only a receipt carries another person's authorship and permission limit into the turn.
+                : !admissionReceipt && params.decision.kind === "admit" && existing.authorAccountId !== actorUserId
+                ? { ok: false, holdReason: "session_input_target_unavailable",
+                    failureCause: projectActionFailureCauseV1(undefined, "session.input.released_author") }
                 : await validateInputSettlementDomainFactsInTx({
                     tx,
                     accountId: actorUserId,
@@ -3039,8 +3051,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                             autonomousExchangeCause: 'agent_session',
                         } : {}) },
                 });
-                if (receipt.data.issuer === 'authenticatedMachine' && receipt.data.discussionAddressing) {
-                    await markDiscussionReadersChangedInTx({ tx, discussionId: receipt.data.discussionAddressing.discussionId });
+                if (admissionReceipt?.issuer === 'authenticatedMachine' && admissionReceipt.discussionAddressing) {
+                    await markDiscussionReadersChangedInTx({ tx, discussionId: admissionReceipt.discussionAddressing.discussionId });
                 }
                 const state = await applyPendingSessionStateChange({ tx, sessionId,
                     pendingBlockedCountDelta: 1 });
@@ -3106,8 +3118,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     runtimeIssueV1: decision.kind === 'reject' && 'runtimeIssueV1' in decision ? decision.runtimeIssueV1 : undefined,
                 });
                 if (!state) return { ok: false, error: "conflict" } as const;
-                if (withdrawParentRunFollow) {
-                    await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: sessionId, receipt: receipt.data });
+                if (withdrawParentRunFollow && admissionReceipt) {
+                    await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: sessionId, receipt: admissionReceipt });
                 }
                 return {
                     ok: true,
@@ -3142,11 +3154,11 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 // Admission may have committed while its ACK was lost. Only the
                 // exact committed admission can rejoin without admitting again.
                 if (settledOriginal) {
-                    if (receipt.data.followDeliveryV1?.delivery === 'wake'
-                        && (isRunFollowOriginalV1(receipt.data.followDeliveryV1.original)
+                    if (admissionReceipt?.followDeliveryV1?.delivery === 'wake'
+                        && (isRunFollowOriginalV1(admissionReceipt.followDeliveryV1.original)
                             || existing.turnStartWitnessId === null && existing.autonomousExchangeRootLocalId === null)
                         && domainValidation.ok && domainValidation.exchangeRoot && !await bindAutonomousExchangeInputRootInTx(tx, {
-                            sessionId, localId, receipt: receipt.data, root: domainValidation.exchangeRoot,
+                            sessionId, localId, receipt: admissionReceipt, root: domainValidation.exchangeRoot,
                             cause: domainValidation.exchangeCause,
                             ...(domainValidation.exchangeRootState ? { state: domainValidation.exchangeRootState } : {}),
                         })) return { ok: false, error: 'conflict' } as const;
@@ -3180,19 +3192,19 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     select: { contentBytes: true, content: true, inputAdmissionReceipt: true },
                 }).then(row => decodeStoredSessionMessage(row))
                 : null;
-            const unchangedResendAuthority = settledPredecessor !== null
+            const unchangedResendAuthority = admissionReceipt !== null && settledPredecessor !== null
                 && isDeepStrictEqual(settledPredecessor.content, requestContent)
-                && isDeepStrictEqual(readStoredSessionInputAdmissionReceipt(settledPredecessor.inputAdmissionReceipt), receipt.data);
+                && isDeepStrictEqual(readStoredSessionInputAdmissionReceipt(settledPredecessor.inputAdmissionReceipt), admissionReceipt);
             if (
                 requestContent.t !== finalContent.t
                 || requestContent.t === "plain"
                     && !unchangedLegacyInput
                     && !unchangedResendAuthority
-                    && !isExactPlainRequestToAuthorityReplacement({
+                    && (!admissionReceipt || !isExactPlainRequestToAuthorityReplacement({
                         requestContent,
                         finalContent,
-                        inputAdmissionReceipt: receipt.data,
-                    })
+                        inputAdmissionReceipt: admissionReceipt,
+                    }))
             ) return { ok: false, error: "conflict" } as const;
             if (existing.targetExecutionRunId !== null) {
                 const recipient = finalContent.t === "plain" ? readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(finalContent)) : null;
@@ -3215,7 +3227,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             const sessionEncryptionMode = session.encryptionMode === "plain" ? "plain" : "e2ee";
             if (existingEquality !== undefined && !existingEquality.success) return { ok: false, error: "conflict" } as const;
             const accountEncryptedRequestDigest = existingEquality === undefined
-                && receipt.data.issuer === "authenticatedAccount"
+                && admissionReceipt?.issuer === "authenticatedAccount"
                 && requestContent.t === "encrypted" && finalContent.t === "encrypted"
                 && requestContent.c !== finalContent.c
                 ? deriveAccountEncryptedRequestDigest({ content: requestContent, requestedAction: requestedAction.data })
@@ -3232,7 +3244,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 usageTimingV1: decision.usageTimingV1,
                 messageRole: "user",
                 pendingRequestedAction: requestedAction.data,
-                inputAdmissionReceipt: receipt.data,
+                ...(admissionReceipt ? { inputAdmissionReceipt: admissionReceipt } : {}),
                 ...(retainedEquality ? { requestEqualityEvidenceV1: retainedEquality } : {}),
             });
             if (!committed.ok) return { ok: false, error: "conflict" } as const;
@@ -3247,10 +3259,10 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 });
             }
             if (domainValidation.ok && !domainValidation.exchangeRoot
-                && !domainValidation.exchangeCause && !params.decision.validation?.automation && !receipt.data.followDeliveryV1
+                && !domainValidation.exchangeCause && !params.decision.validation?.automation && !admissionReceipt?.followDeliveryV1
                 && params.decision.validation?.autonomousCheckIn
-                && receipt.data.issuer === 'authenticatedAccount'
-                && receipt.data.actorAccountId === actorUserId) {
+                && admissionReceipt?.issuer === 'authenticatedAccount'
+                && admissionReceipt.actorAccountId === actorUserId) {
                 const state = createAutonomousExchangeStateV1(
                     params.decision.validation.autonomousCheckIn.afterTurns);
                 await tx.sessionMessage.update({ where: { sessionId_localId: { sessionId, localId } },
@@ -3259,7 +3271,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     data: { autonomousExchangeState: state } });
             }
             if (domainValidation.ok && domainValidation.exchangeRoot) {
-                if (!await bindAutonomousExchangeInputRootInTx(tx, { sessionId, localId, receipt: receipt.data,
+                if (!admissionReceipt || !await bindAutonomousExchangeInputRootInTx(tx, { sessionId, localId, receipt: admissionReceipt,
                     root: domainValidation.exchangeRoot,
                     cause: domainValidation.exchangeCause,
                     ...(domainValidation.exchangeRootState ? { state: domainValidation.exchangeRootState } : {}),
