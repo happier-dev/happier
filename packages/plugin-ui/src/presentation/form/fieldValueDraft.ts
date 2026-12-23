@@ -80,9 +80,12 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
   const savedValue = useRef(value);
   savedValue.current = value;
   const dirty = useRef(false);
-  const submitted = useRef<Readonly<{ text: string }> | null>(null);
+  const submitted = useRef<Readonly<{ text: string; pending?: true }> | null>(null);
   const show = useCallback((text: string) => { currentDraft.current = text; setDraft(text); }, []);
   useEffect(() => {
+    // While its Action is unanswered, a value equal to the draft is only a preview of it. Taking it as saved would
+    // lose the person's text when the Action is refused and the preview is withdrawn.
+    if (submitted.current?.pending) return;
     if (currentDraft.current === committedValue || (acknowledgedValue !== undefined && value === committedValue)) {
       dirty.current = false;
       submitted.current = null;
@@ -104,7 +107,7 @@ export function useHappierFieldValueDraft(input: HappierFieldValueDraftInput): R
   }, [committedValue, onDraftChange, show]);
   const submit = useCallback((next: string) => {
     const shown = onCommit(next);
-    const submission = { text: next };
+    const submission = shown instanceof Promise ? { text: next, pending: true as const } : { text: next };
     submitted.current = submission;
     dirty.current = true;
     show(typeof shown === 'string' ? shown : next);
