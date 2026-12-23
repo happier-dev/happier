@@ -20,6 +20,17 @@ function issue(overrides: Partial<SessionRuntimeIssueV1>): SessionRuntimeIssueV1
 }
 
 describe('resolveSessionStartFailureNotice', () => {
+    it('shows the reported reason for a rejected Session open', () => {
+        const reason = 'This workspace cannot use the selected model.';
+        const failed = issue({ code: 'agent_startup_rpc_rejected', failureCause: {
+            phase: 'thread_open', failureReason: 'unknown', providerErrorCode: -32000,
+            providerErrorMessage: `${reason} Bearer fake-vendor-secret-token`, retryable: false,
+        } });
+        const notice = resolveSessionStartFailureNotice({ issue: failed, sessionActive: false });
+        expect(notice).toMatchObject({ message: expect.stringContaining(reason), retryable: false });
+        expect(notice?.message).not.toContain('fake-vendor-secret-token');
+    });
+
     it('leaves a failed accepted turn to its transcript recovery even when the cause is known', () => {
         const failed = issue({ code: 'provider_model_not_found',
             failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'model_not_found' } });

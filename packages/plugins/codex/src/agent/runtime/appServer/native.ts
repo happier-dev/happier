@@ -413,14 +413,17 @@ function createSanitizedNativeStartupError(error: unknown, phase: 'client_start'
   // owner's closed diagnostic, or a closed Node system-error identity, without
   // copying either exception's raw cause, paths, addresses or values.
   const details = readAgentStartupFailureDetails(failure);
+  const failureCause = readCodexAppServerFailureCause(failure);
+  const message = code === 'agent_startup_rpc_rejected' && failureCause.providerErrorMessage
+    ? `${code}: ${failureCause.providerErrorMessage}`
+    : `${code}: ${readSessionStartupFailurePreview(code) ?? 'Agent startup failed'}.${startupFailure ? ` ${JSON.stringify(startupFailure)}` : ''}`;
   // The host preserves structured startup facts through the public PluginError
   // boundary. An ordinary Error's ad-hoc details are discarded on reconstruction.
   const sanitized = new PluginError({
     code,
-    message: `${code}: ${readSessionStartupFailurePreview(code) ?? 'Agent startup failed'}.${startupFailure ? ` ${JSON.stringify(startupFailure)}` : ''}`,
+    message,
     retryable: 'retryable' in failure && typeof failure.retryable === 'boolean' ? failure.retryable : undefined,
-    details: { v: 1, agentId: 'codex', source: readCodexAppServerRuntimeIssueSource(failure), ...details,
-      failureCause: readCodexAppServerFailureCause(failure) },
+    details: { v: 1, agentId: 'codex', source: readCodexAppServerRuntimeIssueSource(failure), ...details, failureCause },
   });
   if (startupFailure) Object.assign(sanitized, { startupFailure });
   const classification = sanitizeCodexAppServerRuntimeAuthClassification(

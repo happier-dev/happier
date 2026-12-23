@@ -227,23 +227,24 @@ describe('native Codex attachment preparation', () => {
       nativeCleanupFailure: Object.assign(new Error('PRIVATE_CLEANUP_PATH'), { code: 'EACCES' }) });
   });
 
-  it('retains only typed provider rejection evidence through native startup and issue publication', async () => {
+  it('retains the correlated refusal through native startup and issue publication', async () => {
     await withFixture(async ({ openConfiguredSession, requests }) => {
       const failure = await openConfiguredSession().then(
         () => { throw new Error('Expected native startup refusal'); },
         (error: unknown) => error,
       );
+      expect(failure).toMatchObject({ message: expect.stringContaining('Thread creation failed') });
       const retained = sanitizeNativeAgentSessionBoundaryError(failure, true);
       const issue = SessionRuntimeIssueV1Schema.parse(classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', error: retained, provider: 'codex', occurredAt: 100,
       }));
       expect(retained).toMatchObject({ code: 'agent_startup_rpc_rejected', details: { failureCause: {
         phase: 'thread_open', providerErrorCode: -32603,
-        providerErrorMessage: expect.stringContaining('JSON-RPC -32603'),
+        providerErrorMessage: expect.stringContaining('Thread creation failed'),
       } } });
       expect(issue).toMatchObject({ failureCause: {
         phase: 'thread_open', providerErrorCode: -32603,
-        providerErrorMessage: expect.stringContaining('JSON-RPC -32603'),
+        providerErrorMessage: expect.stringContaining('Thread creation failed'),
       } });
       for (const value of [failure, retained, issue]) {
         expect(JSON.stringify(value)).not.toContain('PRIVATE_SOCKET');

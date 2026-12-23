@@ -280,6 +280,9 @@ export function presentSessionStartupFailureCauseFromRedactedText(
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
         return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }
+    if (code === 'agent_startup_rpc_rejected' && failureCause?.phase === 'thread_open') {
+        return failureCause.providerErrorMessage?.trim() || message;
+    }
     const preparationCause = issue?.source === 'dependency_failure' ? issue.failureCause?.preparationCause : undefined;
     const preparationMessage = message ?? issue?.sanitizedPreview;
     const presented = preparationCause && preparationMessage
