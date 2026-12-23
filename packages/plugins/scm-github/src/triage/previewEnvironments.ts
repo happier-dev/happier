@@ -9,6 +9,10 @@ type Environment = Extract<DeploymentsActionResultById['deployments.environments
 type NativePreviewHead = Pick<ReturnType<typeof DeploymentTargetFindPreviewInputV1ProtocolSchema.parse>,
   'pullRequestNumber' | 'headBranch' | 'headSha'>;
 
+// Older Action hosts and Homes can reject an optional field before they read anything. Their codes
+// can be outside the current Action result type.
+const PRE_READ_REJECTIONS: readonly string[] = ['deployment_invalid', 'invalid_parameters'];
+
 export async function readGithubNativePreviews(serverId: string, route: GithubRepositoryRouteV1, pullRequestId: string,
   findPreview: NativePreviewHead, context: GithubTriageInvocationContext) {
   const { previewRepository, previewPullRequestIds } = buildGithubPreviewEnvironmentQueryV1(serverId, route, [pullRequestId]);
@@ -18,8 +22,7 @@ export async function readGithubNativePreviews(serverId: string, route: GithubRe
   }, { signal: context.signal });
   if (isPluginActionApprovalRequestCreated(page)) return { ok: false as const, error: 'deployment_unavailable' };
   if (page.ok) return { ok: true as const, links: page.nativePreviews ?? [] };
-  // A pre-findPreview host can reject the projection before it reaches any provider.
-  if (page.error === 'deployment_invalid' || page.error === 'invalid_parameters') return { ok: true as const, links: [] };
+  if (PRE_READ_REJECTIONS.includes(page.error)) return { ok: true as const, links: [] };
   return page;
 }
 
@@ -37,9 +40,8 @@ export async function readGithubPreviewEnvironments(serverId: string, route: Git
       ...query, ...(withAvailability ? { includeNativePreviewAvailability: withAvailability } : {}),
     }, { signal: context.signal });
     let page = await read(includeNativePreviewAvailability);
-    // Older Action hosts and Homes can reject the optional field before reading anything.
     if (includeNativePreviewAvailability && !isPluginActionApprovalRequestCreated(page) && !page.ok
-      && (page.error === 'deployment_invalid' || page.error === 'invalid_parameters')) {
+      && PRE_READ_REJECTIONS.includes(page.error)) {
       includeNativePreviewAvailability = undefined;
       page = await read();
     }
