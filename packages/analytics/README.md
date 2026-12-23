@@ -96,12 +96,24 @@ With the hosted URL absent, the endpoints return
 `503 hosted_analytics_not_configured`. Self-hosted collectors use their own
 store configuration and default to SQLite WAL.
 
-The monthly event allowance controls billing and admission. Size your
-ClickHouse deployment with concurrent ingestion and queries on your target
-hardware, and verify that you can restore its data on a separate node. The
-low-memory benchmark hit a memory limit while ingesting just over one million
-events. Concurrent trend reads and funnel queries failed in the experimental
-ten-million-event run.
+The monthly event allowance controls billing and admission, not capacity. Size
+your ClickHouse deployment for the events you keep, and verify that you can
+restore its data on a separate node. Each server runs its ClickHouse reads one
+after another, so people wait for each other instead of running out of memory,
+and arriving events never wait for a read. Measured with the shipped
+configuration on 2 GiB and 2 CPUs, with 100 events arriving per second and half
+of all events in the Environment being read:
+
+| Stored events | Whole Product page, one person | Four people at once |
+| --- | --- | --- |
+| 1 million | 2 seconds | 4 seconds, at most 8 |
+| 10 million | 10 seconds | 20 seconds, at most 40 |
+
+No read failed and no event was refused. To plan another size, run the
+[benchmark](../../scripts/benchmarks/analytics-store/benchmark.ts) with its
+`--memory`, `--cpus` and `--events` options. Homes that
+already run ClickHouse with the low-RAM configuration keep their old memory
+share until you copy the current template and restart ClickHouse.
 
 Send `{ "events": [...] }` to `POST /v1/hosted/analytics/events` with the
 Environment's `pub_…` key as a bearer credential or the `key` query parameter.

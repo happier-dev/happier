@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
+import { readAnalyticsFunnel } from './funnels.js';
 import { readAnalyticsOverview } from './overview.js';
 
 describe('readAnalyticsOverview ClickHouse query batching cost contract', () => {
@@ -72,5 +73,37 @@ describe('readAnalyticsOverview ClickHouse query batching cost contract', () => 
             limit: 10,
         });
         expect(queries).toHaveLength(2);
+    });
+
+    it('runs a page\'s reads one after another, so their memory does not add up, and never holds back new events', async () => {
+        let reading = 0;
+        let mostReads = 0;
+        let releaseReads: () => void = () => {};
+        const readsMayFinish = new Promise<void>(resolve => { releaseReads = resolve; });
+        const store = createClickHouseAnalyticsStore({
+            url: 'http://clickhouse.test',
+            fetch: (async (url, init) => {
+                if (typeof init?.body !== 'string') {
+                    return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: '1' }) } });
+                }
+                if (!init.body.includes('FINAL')) return new Response('');
+                mostReads = Math.max(mostReads, ++reading);
+                await readsMayFinish;
+                reading -= 1;
+                return String(url).includes('failing') ? new Response('', { status: 500 }) : new Response('');
+            }) satisfies typeof fetch,
+        });
+        const window = { partition: 'env-1', since: 1_000, until: 2_000 };
+        const failed = store.queryTrend({ ...window, bucketMs: 1_000, event: 'failing' }).catch(() => 'failed');
+        const page = Promise.all([
+            readAnalyticsOverview(store, { ...window, bucketMs: 1_000, limit: 10, includeVisitMetrics: true }),
+            readAnalyticsFunnel(store, { ...window, comparisonBucketMs: 1_000, steps: [{ event: 'start' }, { event: 'finish' }] }),
+            store.queryRetention(window),
+        ]);
+        await expect(store.ingest('env-1', [{ id: 'event-1', at: 1_500, name: 'start' }])).resolves.toEqual({ accepted: 1 });
+        releaseReads();
+        await page;
+        await failed;
+        expect(mostReads).toBe(1);
     });
 });

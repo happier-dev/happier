@@ -133,6 +133,15 @@ function httpError(status?: number, clickhouseCode?: string | null) {
     return Object.assign(new Error(`ClickHouse analytics request failed (HTTP ${status})`), { status, clickhouseCode });
 }
 
+function createSerializer() {
+    let pending = Promise.resolve();
+    return <T>(operation: () => Promise<T>) => {
+        const result = pending.then(operation);
+        pending = result.then(() => undefined, () => undefined);
+        return result;
+    };
+}
+
 export function createClickHouseAnalyticsStore(options: {
     url: string | URL;
     retentionDays?: number;
@@ -203,9 +212,15 @@ export function createClickHouseAnalyticsStore(options: {
         return { body, headers: response.headers };
     }
 
-    async function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
+    async function lookup<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
         const { body } = await request(`${sql} FORMAT JSONEachRow`, params, undefined, signal);
         return body.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Row);
+    }
+    // One page asks for many reads at once. Together they need several times the memory of the largest
+    // one, and ClickHouse then ends them all, so each read starts when the one before it has finished.
+    const serializeRead = createSerializer();
+    function query<Row>(sql: string, params: Bindings, signal?: AbortSignal) {
+        return serializeRead(() => lookup<Row>(sql, params, signal));
     }
 
     let ready: Promise<unknown> | undefined;
@@ -227,12 +242,7 @@ export function createClickHouseAnalyticsStore(options: {
         return send(sql, params, incoming, signal, queryId);
     }
 
-    let pendingClear = Promise.resolve();
-    function serializeClear<T>(operation: () => Promise<T>) {
-        const result = pendingClear.then(operation);
-        pendingClear = result.then(() => undefined, () => undefined);
-        return result;
-    }
+    const serializeClear = createSerializer();
 
     const trend: AnalyticsStore['queryTrend'] = async input => {
         const { where, params } = selection(input);
@@ -334,7 +344,7 @@ export function createClickHouseAnalyticsStore(options: {
     return {
         async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
             if (!ids.length) return new Set();
-            const rows = await query<{ id: string }>(
+            const rows = await lookup<{ id: string }>(
                 'SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}',
                 { partition, ids },
             );
@@ -350,7 +360,7 @@ export function createClickHouseAnalyticsStore(options: {
             if (bounded.length) {
                 // This sample is on the same single-node store as the insert. An expired query can
                 // still own a block admitted earlier, so require both expiry and absence from the process list.
-                const [sample] = await query<{ observedAt: number; runningIds: string[] }>(
+                const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
                     `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
                     FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
                     { queryIds: bounded.map(([queryId]) => queryId) });
@@ -365,7 +375,7 @@ export function createClickHouseAnalyticsStore(options: {
                 }
             }
             if (!pending.size) return true;
-            const rows = await query<{ query_id: string }>(
+            const rows = await lookup<{ query_id: string }>(
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
                 AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
@@ -600,8 +610,7 @@ export function createClickHouseAnalyticsStore(options: {
             if (bucketMs !== undefined) {
                 const conversionBuckets = await query<{ at: number; conversionFromStart: number }>(`
                     SELECT bucket AS at, countIf(length(times) = {finalStep:UInt64}) / count() AS conversionFromStart
-                    FROM (${progress}) GROUP BY bucket ORDER BY bucket
-                    SETTINGS max_threads = 1, max_block_size = 8192`, scope, input.signal);
+                    FROM (${progress}) GROUP BY bucket ORDER BY bucket`, scope, input.signal);
                 return { steps: [], medianSecondsToConvert: null, conversionBuckets };
             }
             const rows = await query<{ bucket: number; step: number; actors: number; median: number | null; conversionMedian: number | null }>(`
@@ -612,8 +621,7 @@ export function createClickHouseAnalyticsStore(options: {
                 FROM (${progress})
                 ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed,
                     arrayMap(time -> time - times[1], times) AS elapsedFromStart
-                GROUP BY bucket, step ORDER BY bucket, step
-                SETTINGS max_threads = 1, max_block_size = 8192`, scope, input.signal);
+                GROUP BY bucket, step ORDER BY bucket, step`, scope, input.signal);
             const byStep = new Map(rows.map(row => [row.step - 1, row]));
             const start = byStep.get(0)?.actors ?? 0;
             return { steps: input.steps.map(({ event }, index) => {
@@ -693,6 +701,6 @@ export function createClickHouseAnalyticsStore(options: {
                 options.publish?.(partition);
             });
         },
-        async close() { await pendingClear; },
+        async close() { await serializeClear(async () => {}); },
     };
 }
