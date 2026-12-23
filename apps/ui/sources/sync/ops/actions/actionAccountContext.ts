@@ -55,7 +55,7 @@ import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serve
 import { throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
-import { reportServerUnreachable, waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -244,6 +244,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             request: embed.request, requestEffectReceipt: unavailable, requestHomeAction: undefined, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
             resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, withAccountEncryptionReadRequest: unavailable,
+            withReconnectableReadRequest: unavailable,
             prepareAutomationArmingGrant: async (_input: ScopedAutomationArmingGrantInput, _signal?: AbortSignal) => null,
             readSettings: unavailable, readRawSettings: unavailable,
             readRawSettingsSnapshot: unavailable,
@@ -636,10 +637,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const requestHomeAction = <T>(path: string, init: RequestInit, options: ServerFetchOptions,
             consumeResponse: (response: Response) => Promise<T>) =>
             requestAtHome(path, init, { ...options, retainCapturedCredential: true }, consumeResponse);
-        const withAccountEncryptionRequest = async <TResult>(operationSignal: AbortSignal | undefined,
-            superviseReachability: boolean, read: (request: ServerFetch, signal: AbortSignal,
+        const withAccountScopedReadRequest = async <TResult>(operationSignal: AbortSignal | undefined,
+            reachability: 'direct' | 'supervised' | 'reconnect', read: (request: ServerFetch, signal: AbortSignal,
                 transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>) => Promise<TResult>) => {
-            throwIfHomeKnownUnreachable(serverId);
+            if (reachability !== 'reconnect') throwIfHomeKnownUnreachable(serverId);
             const requestCredentials = currentCredentials;
             const transport = await resolveServerScopedTransport({ profile, credentials: requestCredentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);
@@ -659,13 +660,18 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     // Mounted readiness retries this read until it succeeds. While the
                     // Home is unreachable it waits on the canonical reachability owner
                     // instead of re-requesting at the retry cadence.
-                    superviseReachability,
+                    superviseReachability: reachability === 'supervised',
                     isCurrent: accountLifetime.isCurrent,
                 });
                 adoptRequestObservation(endpointRequest, currentObservation);
                 const scopedRequest: ServerFetch = lendAccountEncryptionObservation(
-                    (path: string, init?: RequestInit, options?: ServerFetchOptions) =>
-                        endpointRequest(path, { ...init, signal: cancellation.signal }, options),
+                    (path: string, init?: RequestInit, options?: ServerFetchOptions) => {
+                        const requestInit = { ...init, signal: cancellation.signal };
+                        if (reachability === 'reconnect' && requestAuthorization) {
+                            return prepareRequest(path, requestInit).then(prepared => endpointRequest(path, prepared, options));
+                        }
+                        return endpointRequest(path, requestInit, options);
+                    },
                     endpointRequest);
                 const result = await read(scopedRequest, cancellation.signal, transport);
                 assertCurrent();
@@ -680,8 +686,27 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const withAccountEncryptionReadRequest = <T>(operationSignal: AbortSignal | undefined,
             read: (request: ServerFetch, signal: AbortSignal) => Promise<T>) =>
-            withAccountEncryptionRequest(operationSignal, false, read);
-        const loadAccountMode = (operationSignal?: AbortSignal) => withAccountEncryptionRequest(operationSignal, true,
+            withAccountScopedReadRequest(operationSignal, 'direct', read);
+        const waitForReadReconnect = async (transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>,
+            readSignal: AbortSignal) => {
+            throwIfAborted(readSignal);
+            const token = currentCredentials.token;
+            await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
+                homeCarrier: transport.homeCarrier, ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}),
+                signal: readSignal, acceptAuthFailed: true, recheckAfterFailure: true });
+        };
+        const withReconnectableReadRequest = <T>(operationSignal: AbortSignal | undefined,
+            read: (request: ServerFetch, signal: AbortSignal) => Promise<T>) =>
+            withAccountScopedReadRequest(operationSignal, 'reconnect', async (scopedRequest, readSignal, transport) => {
+                for (;;) {
+                    try { return await read(scopedRequest, readSignal); }
+                    catch (error) {
+                        if (!readServerUnreachableFetchCode(error)) throw error;
+                        await waitForReadReconnect(transport, readSignal);
+                    }
+                }
+            });
+        const loadAccountMode = (operationSignal?: AbortSignal) => withAccountScopedReadRequest(operationSignal, 'supervised',
             async (modeRequest, modeSignal, transport) => {
                 const readMode = () => fetchAccountEncryptionMode(currentCredentials,
                     { request: modeRequest, readTransport, signal: modeSignal, usage: 'identity', includeIdentity: true });
@@ -689,19 +714,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 catch (error) {
                     if (!readTransport || !readServerUnreachableFetchCode(error)) throw error;
                     // The shared currentness attempt settles before this Action waits for its Home.
-                    const token = currentCredentials.token;
-                    reportServerUnreachable(transport.canonicalServerUrl, error, token, transport.certificateEndpoint);
-                    await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
-                        homeCarrier: transport.homeCarrier,
-                        ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}), signal: modeSignal,
-                        acceptAuthFailed: true });
+                    await waitForReadReconnect(transport, modeSignal);
                     return await readMode();
                 }
             });
         const readBorrowedAccountEncryptionCurrentness = (operationSignal?: AbortSignal) =>
             requestAuthorization
                 ? fetchBorrowedAccountEncryptionCurrentness(currentCredentials, { request, signal: operationSignal })
-                : withAccountEncryptionRequest(operationSignal, false, (projectionRequest, projectionSignal) =>
+                : withAccountScopedReadRequest(operationSignal, 'direct', (projectionRequest, projectionSignal) =>
                     fetchBorrowedAccountEncryptionCurrentness(currentCredentials,
                         { request: projectionRequest, readTransport, signal: projectionSignal }));
         type CapturedAccountMode = Awaited<ReturnType<typeof loadAccountMode>>;
@@ -1298,6 +1318,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             resolveHomeTarget, shareableServerUrl,
             request, requestEffectReceipt, requestHomeAction, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
             resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness, withAccountEncryptionReadRequest,
+            withReconnectableReadRequest,
             prepareAutomationArmingGrant: (input: ScopedAutomationArmingGrantInput, operationSignal?: AbortSignal) =>
                 withActionAccountRequestSignal({ accountLifetime, invocationSignal: signal }, operationSignal, ownedSignal =>
                     prepareScopedAutomationArmingGrant({

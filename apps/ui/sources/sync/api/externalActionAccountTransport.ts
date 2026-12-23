@@ -10,6 +10,7 @@ import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -97,7 +98,7 @@ import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sy
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { HappyError } from '@/utils/errors/errors';
-import { ServerFetchWriteTimeoutError } from '@/sync/http/client';
+import { ServerFetchWriteTimeoutError, type ServerFetch } from '@/sync/http/client';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isDeploymentReadCarrierAdmissionV1, isExactDeploymentBuildLogCarrierAdmissionV1,
@@ -178,20 +179,29 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
     if (!authentication) return null;
     const serverIdentityId = account.serverIdentityId;
     // The reader's persisted Account mode decides whether the executor key must be pinned; Home's root only echoes it.
-    const { accountMode } = await account.resolveAccountEncryption();
-    return withActionAccountRequestSignal(account, params.signal, signal => executeRequesterActionOperationV1({
+    const { accountMode } = await account.resolveAccountEncryption(params.signal);
+    const waitForTerminal = operation.actionId === ACTION_OPERATION_GET_ACTION_ID_V1 && operation.input.waitForTerminal === true;
+    const read = (request: ServerFetch, signal?: AbortSignal) => executeRequesterActionOperationV1({
         ...operation, accountId: account.accountId, accountEncryptionMode: accountMode, serverIdentityId, tokenEpoch: authentication.tokenEpoch,
         requestId: params.requestId, context: params.context, randomBytes: getRandomBytes,
         request: async (path, body) => {
-            const response = await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json',
+            const response = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json',
                 ...(params.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
                 body: JSON.stringify(body), ...(signal ? { signal } : {}) }, { includeAuth: true, retry: 'none' });
-            const value: unknown = await response.json().catch(() => undefined);
+            const value: unknown = await response.json().catch(error => {
+                if (waitForTerminal && readServerUnreachableFetchCode(error)) throw error;
+                return undefined;
+            });
+            signal?.throwIfAborted();
             account.assertCurrent();
             return { status: response.status, value };
         },
         readExecutorKeyPin: async machineId => readOpenedExecutorKeyPin(account, machineId),
-    }));
+    });
+    // Resume the admitted operation with a fresh read authorization and codec.
+    return waitForTerminal
+        ? account.withReconnectableReadRequest(params.signal, read)
+        : withActionAccountRequestSignal(account, params.signal, signal => read(account.request, signal));
 }
 
 /** The reader's opened Machine content for the installation sealer; a Machine it cannot open stays Home-vouched. */

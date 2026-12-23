@@ -67,6 +67,7 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machi
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
 const disclosureConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 vi.mock('@/modal', async () => {
@@ -85,7 +86,7 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { observeRequesterMachineNotices } = await import('@/sync/ops/account/requesterMachineNotice');
 const { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput,
-    readOriginalAccountActionMachine } = await import('./externalActionAccountTransport');
+    executeOriginalAccountRequesterOperation, readOriginalAccountActionMachine } = await import('./externalActionAccountTransport');
 const { machinePluginUiResourceRead, machinePluginStructuredMessageActionExecute } = await import('@/sync/ops/machineContributionRegistryProjection');
 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
 let serverId: string;
@@ -312,6 +313,73 @@ async function answerRequesterOperationWithAsk(machineId: string, operationId: s
         },
         failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null });
 }
+
+it.each(['authorization', 'delivery'] as const)('resumes the accepted requester operation after a Home connection drop during %s', async (phase) => {
+    const captured = account!;
+    const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
+    const machineId = 'machine-1';
+    const operationId = 'accepted-start';
+    const terminal = { kind: 'found', operation: { operationId, state: 'succeeded' } };
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const interruptedPath = phase === 'authorization' ? mintPath : `/v1/actions/${actionId}`;
+    const execute = vi.fn((input: unknown) => {
+        expect(input).toMatchObject({ serverId: binding.serverIdentityId, machineId, operationId, waitForTerminal: true });
+        return terminal;
+    });
+    await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId, tokenEpoch: 0,
+        requesterInvocation: 'none', execute });
+    let interrupted = false;
+    setRuntimeFetch((input, init) => {
+        if (!interrupted && String(input) === `${captured.endpointUrl}${interruptedPath}`) {
+            interrupted = true;
+            return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return homes.request(input, init);
+    });
+
+    await expect(executeOriginalAccountRequesterOperation({ account: captured, actionId, requestId: 'await-start',
+        input: { serverId, machineId, operationId, waitForTerminal: true } })).resolves.toEqual({ ok: true, result: terminal });
+    expect(interrupted).toBe(true);
+    expect(homes.requestsFor(mintPath)).toHaveLength(phase === 'authorization' ? 1 : 2);
+    expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it('settles an accepted operation wait when its Account retires before Home reconnects', async () => {
+    const captured = account!;
+    const actionId = ACTION_OPERATION_GET_ACTION_ID_V1;
+    const machineId = 'machine-1';
+    const operationId = 'accepted-start';
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const execute = vi.fn();
+    await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId, tokenEpoch: 0,
+        requesterInvocation: 'none', execute });
+    const probeStarted = createDeferred<'probing'>();
+    const probeResponse = createDeferred<Response>();
+    let deliveryInterrupted = false;
+    const requestCountBeforeWait = homes.requestsFor(mintPath).length;
+    setRuntimeFetch((input, init) => {
+        if (String(input) === `${captured.endpointUrl}/v1/actions/${actionId}`) {
+            deliveryInterrupted = true;
+            return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        if (deliveryInterrupted && String(input) === `${captured.endpointUrl}/v1/auth/ping`) {
+            probeStarted.resolve('probing');
+            return probeResponse.promise;
+        }
+        return homes.request(input, init);
+    });
+    const result = executeOriginalAccountRequesterOperation({ account: captured, actionId, requestId: 'await-start',
+        input: { serverId, machineId, operationId, waitForTerminal: true } });
+    try {
+        await expect(Promise.race([probeStarted.promise, result])).resolves.toBe('probing');
+        await TokenStorage.removeCredentialsForServerUrl(captured.endpointUrl, { serverId });
+        await expect(result).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+        expect(homes.requestsFor(mintPath)).toHaveLength(requestCountBeforeWait + 1);
+        expect(execute).not.toHaveBeenCalled();
+    } finally {
+        probeResponse.resolve(Response.json({ ok: true }));
+    }
+});
 
 it('settles the Team Setup wait with the parent review under installed Ask policy', async () => {
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
