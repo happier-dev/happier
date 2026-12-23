@@ -63,6 +63,12 @@ details; this list is the overview.
   usable, so the older key still counts for them. It no longer signs in.
   Somebody who holds the older key and also controls the Home could present
   their own content as such an item.
+- **Workspace steps to another person's computer.** A computer confirms the key
+  of the Account's own computers itself. When the Home says that the destination
+  belongs to somebody else, the Home also vouches for that computer's key.
+- **A person you share a computer with is known through the Home.** The Home
+  signs that person in. A dishonest Home could act on the shared computer under
+  the name of a person you chose, within the access you gave them.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.
@@ -165,19 +171,20 @@ through `requireOwnAccountSealRecipientV1`: it seals only when the proof names t
 X-Wing key derived from the device's local content root, and refuses otherwise.
 The Home-supplied locator plays no part in that decision.
 
-A Machine acting for another person's Account holds that requester's predecessor
-content key but never its content root. So the requester's own device derives its
-Account X-Wing public key and puts it in the installation-sealed requester credentials
+A Machine acting for another person's Account holds none of that Account's private
+keys, neither the content root nor an older content key. So the requester's own
+device derives its Account X-Wing public key and puts it in the installation-sealed requester credentials
 as `accountXWingPublicKey` (`encodeRequesterCredentials` in the CLI,
 `serializeRequesterAccountCredentials` in the App). On the receiving Machine,
 `readOwnAccountXWingPublicKey` returns that carried key, and the same
 `requireOwnAccountSealRecipientV1` check applies: an Ask the Machine creates in the
 requester's Account is sealed only when the Home's signed proof names that exact key.
-An older admission carrying a predecessor key without the public key gets
+An older admission without the public key gets
 `requester_account_material_unavailable` with reason `requester_readmission_required`.
 That requester can ask again from their own device. A token-only E2EE requester
-still gets `approvals_not_supported`. Both refusals occur before any Artifact is written. The carried key is public. Trusting it adds no trust
-beyond the predecessor key the same sealed credentials already carry.
+still gets `approvals_not_supported`. Both refusals occur before any Artifact is written. The carried key is public. It
+arrives in the same sealed request as the requester's sign-in, so the Home cannot
+exchange it.
 
 Session birth in 0.3 development preserves a failed currentness observation as
 `currentness_unavailable`, with a bounded timeout, network, HTTP-status or invalid-response
