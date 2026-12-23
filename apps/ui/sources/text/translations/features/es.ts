@@ -5287,7 +5287,7 @@ const computerUseTranslations = { es: {
             accessSee: 'Verla',
             accessSeeHint: ({ agent }) => `Las capturas van a ${agent}. No puede hacer clic ni escribir.`,
             accessSeeHintMachine: "Los agentes reciben capturas de pantalla. No pueden hacer clic ni escribir.",
-            accessUseHint: ({ agent }) => `${agent} también puede hacer clic y escribir en lo que compartas.`,
+            accessUseHint: ({ agent }) => `Las capturas van a ${agent}. También puede hacer clic y escribir en lo que compartas.`,
             accessUseHintMachine: "Los agentes también pueden hacer clic y escribir en lo que compartes.",
             displayUnavailable: 'No se puede compartir toda la pantalla de este equipo.',
             wholeDisplayBody: ({ display }) => `Todo lo visible en ${display} se puede ver, incluidas otras apps y notificaciones.`,

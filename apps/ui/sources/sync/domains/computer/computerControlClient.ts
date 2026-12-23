@@ -88,6 +88,10 @@ export function createComputerControlClient(scope: ComputerScope, execute: Compu
         listTargets: () => run<ComputerTargetsListResponseV1>('computer.targets.list', machine, ComputerTargetsListResponseV1Schema),
         selectTarget: (target: ComputerTargetV1, access?: ComputerAccessV1) => run<ComputerSelectedTargetResponseV1>(
             'computer.target.select', { ...machine, target, access: resolveComputerAccess(access) }, ComputerSelectedTargetResponseV1Schema),
+        /** The person confirmed the share, so the Machine need not ask for this target again. */
+        consentToTarget: (target: ComputerTargetV1, access?: ComputerAccessV1) => run<ComputerSelectedTargetResponseV1>(
+            'computer.target.select', { ...machine, target, access: resolveComputerAccess(access), agentConsent: true },
+            ComputerSelectedTargetResponseV1Schema),
         openSettings: (permission: 'capture' | 'input') => run(
             'computer.permissions.openSettings', { ...machine, permission }, ComputerOpenSettingsResponseV1Schema),
         status: () => run<ComputerControlStatusResponseV1>('computer.control.status', machine, ComputerControlStatusResponseV1Schema),

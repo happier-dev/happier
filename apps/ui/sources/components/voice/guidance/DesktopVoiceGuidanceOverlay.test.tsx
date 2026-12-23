@@ -111,10 +111,14 @@ describe('Desktop Voice guidance overlay', () => {
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const selection = {
-            consentGranted: true, sourceId: 'source', selectedTarget: target, provider: 'cua', access: 'see',
+            consentGranted: false, sourceId: 'source', selectedTarget: target, provider: 'cua', access: 'see',
             approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false, access: 'see' },
         } as const;
-        const execute = async () => ({ ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden' });
+        const requests: unknown[] = [];
+        const execute = async (actionId: string, input: unknown) => {
+            requests.push({ actionId, input });
+            return { ok: true as const, result: { ...selection, consentGranted: true } };
+        };
         function ComputerShare() {
             const voice = useMachineComputerVoiceShare({
                 feature: feature.available ? feature : null, accountLifetime, selection, execute,
@@ -132,8 +136,11 @@ describe('Desktop Voice guidance overlay', () => {
                 await act(async () => button!.click());
             }
             await press('computer-voice-share');
+            await vi.waitFor(() => expect(feature.readComputerShare()?.sourceId).toBe('source'));
             const binding = feature.readComputerShare();
-            expect(binding?.sourceId).toBe('source');
+            // The confirmed share is the person's consent, so the Machine doesn't ask again at Voice's first look.
+            expect(requests).toEqual([{ actionId: 'computer.target.select',
+                input: { machineId: 'machine', target, access: 'see', agentConsent: true } }]);
             await act(async () => {
                 const captured = {
                     id: 'guided-picture', image: assistantDocument.image, uri: 'data:image/png;base64,AA==',

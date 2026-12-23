@@ -341,7 +341,7 @@ export const computerUseTranslationsEnglish = { en: {
             accessSee: 'See it',
             accessSeeHint: ({ agent }) => `Screenshots go to ${agent}. It can’t click or type.`,
             accessSeeHintMachine: "Agents get screenshots. They can’t click or type.",
-            accessUseHint: ({ agent }) => `${agent} can also click and type in what you share.`,
+            accessUseHint: ({ agent }) => `Screenshots go to ${agent}. It can also click and type in what you share.`,
             accessUseHintMachine: "Agents can also click and type in what you share.",
             displayUnavailable: 'Whole-display sharing is unavailable on this machine.',
             wholeDisplayBody: ({ display }) => `Everything visible on ${display} can be seen, including other apps and notifications.`,

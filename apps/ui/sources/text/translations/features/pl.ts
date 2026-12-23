@@ -5415,7 +5415,7 @@ const computerUseTranslations = { pl: {
             accessSee: 'Tylko oglądać',
             accessSeeHint: ({ agent }) => `Zrzuty ekranu trafiają do ${agent}. Nie może klikać ani pisać.`,
             accessSeeHintMachine: "Agenci dostają zrzuty ekranu. Nie mogą klikać ani pisać.",
-            accessUseHint: ({ agent }) => `${agent} może też klikać i pisać w tym, co udostępnisz.`,
+            accessUseHint: ({ agent }) => `Zrzuty ekranu trafiają do ${agent}. Może też klikać i pisać w tym, co udostępnisz.`,
             accessUseHintMachine: "Agenci mogą też klikać i pisać w tym, co udostępniasz.",
             displayUnavailable: 'Udostępnianie całego ekranu tego komputera jest niedostępne.',
             wholeDisplayBody: ({ display }) => `Wszystko, co widać na ${display}, będzie widoczne, także inne aplikacje i powiadomienia.`,

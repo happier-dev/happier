@@ -5405,7 +5405,7 @@ const computerUseTranslations = { de: {
             accessSee: 'Nur ansehen',
             accessSeeHint: ({ agent }) => `Screenshots gehen an ${agent}. Klicken oder Tippen ist nicht möglich.`,
             accessSeeHintMachine: "Agenten erhalten Screenshots. Klicken oder Tippen ist nicht möglich.",
-            accessUseHint: ({ agent }) => `${agent} kann in dem, was du teilst, auch klicken und tippen.`,
+            accessUseHint: ({ agent }) => `Screenshots gehen an ${agent}. Klicken und Tippen ist in dem, was du teilst, auch möglich.`,
             accessUseHintMachine: "Agenten können in dem, was du teilst, auch klicken und tippen.",
             displayUnavailable: 'Der gesamte Bildschirm dieses Computers kann nicht geteilt werden.',
             wholeDisplayBody: ({ display }) => `Alles, was auf ${display} sichtbar ist, kann gesehen werden, auch andere Apps und Mitteilungen.`,

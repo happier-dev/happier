@@ -5399,7 +5399,7 @@ const computerUseTranslations = { it: {
             accessSee: 'Solo vedere',
             accessSeeHint: ({ agent }) => `Gli screenshot vanno a ${agent}. Non può fare clic né digitare.`,
             accessSeeHintMachine: "Gli agenti ricevono screenshot. Non possono fare clic né digitare.",
-            accessUseHint: ({ agent }) => `${agent} può anche fare clic e digitare in ciò che condividi.`,
+            accessUseHint: ({ agent }) => `Gli screenshot vanno a ${agent}. Può anche fare clic e digitare in ciò che condividi.`,
             accessUseHintMachine: "Gli agenti possono anche fare clic e digitare in ciò che condividi.",
             displayUnavailable: 'Non è possibile condividere l’intero schermo di questo computer.',
             wholeDisplayBody: ({ display }) => `Tutto ciò che è visibile su ${display} può essere visto, incluse altre app e notifiche.`,

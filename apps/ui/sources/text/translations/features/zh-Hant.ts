@@ -5311,7 +5311,7 @@ const computerUseTranslations = { 'zh-Hant': {
             accessSee: '僅查看',
             accessSeeHint: ({ agent }) => `截圖會傳送給 ${agent}。它不能點擊或輸入。`,
             accessSeeHintMachine: "截圖會傳送給智慧體。它們不能點擊或輸入。",
-            accessUseHint: ({ agent }) => `${agent} 也可以在你分享的內容中點擊和輸入。`,
+            accessUseHint: ({ agent }) => `截圖會傳送給 ${agent}。它也可以在你分享的內容中點擊和輸入。`,
             accessUseHintMachine: "智慧體也可以在你分享的內容中點擊和輸入。",
             displayUnavailable: '此電腦無法分享整個顯示器。',
             wholeDisplayBody: ({ display }) => `${display} 上可見的一切都能被看到，包括其他 App 和通知。`,

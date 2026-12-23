@@ -251,9 +251,13 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         const request = ComputerTargetSelectRequestV1Schema.parse(parsed.data);
         const access = resolveComputerAccess(request.access);
         const existing = selected(provider);
+        const select = (source: import('./source').ComputerCaptureSource) => {
+          if (request.agentConsent && context.authority === 'present_user') source.grantConsent();
+          return selection(provider);
+        };
         if (request.target && conflictingSelection(sourceIdentity, provider, request.target)) return failure('computer_target_in_use');
         if (request.target && existing && !existing.status().uncertain && !existing.isClosed()
-          && access === existing.access && computerTargetKey(request.target) === computerTargetKey(existing.target)) return selection(provider);
+          && access === existing.access && computerTargetKey(request.target) === computerTargetKey(existing.target)) return select(existing);
         let connection: Awaited<ReturnType<typeof resolveConnection>>;
         let driver: Awaited<ReturnType<typeof createManagedComputerDriver>>;
         try {
@@ -282,7 +286,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         if (conflictingSelection(sourceIdentity, provider, target)) return failure('computer_target_in_use');
         if (selected(provider) !== existing) return failure('computer_target_selection_changed');
         if (existing && !existing.isClosed() && !existing.status().uncertain
-          && access === existing.access && computerTargetKey(target) === computerTargetKey(existing.target)) return selection(provider);
+          && access === existing.access && computerTargetKey(target) === computerTargetKey(existing.target)) return select(existing);
         if (existing) {
           try { await closeSource(existing); } catch (error) { return computerNativeFailure(error, actionId); }
           if (selected(provider) !== existing) return failure('computer_target_selection_changed');
@@ -297,7 +301,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         const sourceId = source.sourceId;
         input.registry.register({ sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
           capabilities: { v: 1, sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
-        return selection(provider);
+        return select(source);
       }
       const request = ComputerTargetRequestV1Schema.parse({ machineId: parsed.data.machineId,
         target: 'target' in parsed.data ? parsed.data.target : undefined,

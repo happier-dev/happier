@@ -111,6 +111,8 @@ export type ComputerTargetRequestV1 = z.infer<typeof ComputerTargetRequestV1Sche
 export const ComputerTargetSelectRequestV1Schema = lazyZodSchema(() => z.extend(ComputerMachineRequestV1Schema, {
   target: z.optional(ComputerTargetV1Schema),
   access: z.optional(ComputerAccessV1Schema),
+  /** The person confirmed that Happier may use this target. Counts only from the person, never from an agent. */
+  agentConsent: z.optional(z.literal(true)),
   /** A proposed window title or app hint, not host-resolved display metadata. */
   requestedTarget: z.optional(IdSchema),
 }).check(z.refine(request => request.target !== undefined || request.requestedTarget !== undefined, {

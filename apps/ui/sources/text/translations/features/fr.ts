@@ -5429,7 +5429,7 @@ const computerUseTranslations = { fr: {
             accessSee: 'Voir seulement',
             accessSeeHint: ({ agent }) => `Les captures vont à ${agent}. Il ne peut ni cliquer ni taper.`,
             accessSeeHintMachine: "Les agents reçoivent des captures d’écran. Ils ne peuvent ni cliquer ni taper.",
-            accessUseHint: ({ agent }) => `${agent} peut aussi cliquer et taper dans ce que vous partagez.`,
+            accessUseHint: ({ agent }) => `Les captures vont à ${agent}. Il peut aussi cliquer et taper dans ce que vous partagez.`,
             accessUseHintMachine: "Les agents peuvent aussi cliquer et taper dans ce que vous partagez.",
             displayUnavailable: 'Le partage de l’écran entier n’est pas disponible sur cet ordinateur.',
             wholeDisplayBody: ({ display }) => `Tout ce qui est visible sur ${display} peut être vu, y compris les autres apps et les notifications.`,

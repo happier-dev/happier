@@ -5350,7 +5350,7 @@ const computerUseTranslations = { ja: {
             accessSee: '見るだけ',
             accessSeeHint: ({ agent }) => `スクリーンショットは ${agent} に送られます。クリックや入力はできません。`,
             accessSeeHintMachine: "エージェントにはスクリーンショットが送られます。クリックや入力はできません。",
-            accessUseHint: ({ agent }) => `${agent} は共有したものの中でクリックや入力もできます。`,
+            accessUseHint: ({ agent }) => `スクリーンショットは ${agent} に送られます。共有したものの中でクリックや入力もできます。`,
             accessUseHintMachine: "エージェントは共有した内容でクリックや入力もできます。",
             displayUnavailable: 'このコンピュータでは画面全体を共有できません。',
             wholeDisplayBody: ({ display }) => `${display} に表示されているものはすべて見えます。ほかのアプリや通知も含まれます。`,

@@ -10,7 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { Modal } from '@/modal';
-import { subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
+import { createComputerControlClient, subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { readServerAccountScopeOwnerLifetime, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -208,6 +208,11 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     facts: [{ label: t('computerUse.presentation.sourceA11y'), value: title }],
                 });
             if (!confirmed) return;
+            // Without this answer the share still works; the Machine then asks at Voice's first use.
+            if (selection && !selection.consentGranted) {
+                const consent = await createComputerControlClient(scope, execute, accountLifetime).consentToTarget(target, availableAccess);
+                if (lifetime.signal.aborted || (consent.ok && consent.value.sourceId !== sourceId)) return;
+            }
             const next = await review.share();
             if (!('marks' in next) || next.signal.aborted) return;
             subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId }, next.sourceId, next.signal, next.release);

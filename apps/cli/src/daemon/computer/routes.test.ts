@@ -531,7 +531,8 @@ describe('native computer route authority', () => {
   });
   it.each(['see', 'use'] as const)('binds standalone Voice with %s access to the admitted person and exact share', async access => {
     native.call.mockImplementation(async ({ name }) => {
-      if (name === 'list_windows') return { structuredContent: { windows: [{ pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: 'Fixture' }] } };
+      if (name === 'list_windows') return { structuredContent: { windows: [{ pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: 'Fixture' },
+        { pid: cuaTarget.pid, window_id: 77, title: 'Session window' }] } };
       if (name === 'get_window_state') return captureResult();
       if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
       return { structuredContent: { effect: 'unverifiable' } };
@@ -567,8 +568,12 @@ describe('native computer route authority', () => {
       expect(await routes.dispatch('computer.target.get', request, voice))
         .toMatchObject({ errorCode: 'present_user_required' });
       expect(native.tools).toHaveLength(nativeCalls);
+      expect(await routes.dispatch('computer.target.select', { ...request, target: { ...cuaTarget, windowId: 77 }, agentConsent: true },
+        { authority: 'account_automation', bypassApprovals: true, defaultSessionId: 'session' })).toMatchObject({ consentGranted: false });
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget, access, agentConsent: true }, human))
+        .toMatchObject({ sourceId, access, consentGranted: true });
       const { executor } = policyExecutor(routes);
-      const mounted = { ...voice, bypassApprovals: true, voiceActionTransport: 'mounted_client',
+      const mounted = { ...voice, voiceActionTransport: 'mounted_client',
         externalActionTarget: { kind: 'machine', machineId: 'machine' } } as const;
       const capture = await executor.execute('computer.capture', share, mounted);
       expect(capture).toMatchObject({ ok: true, result: { status: 'captured', sourceId } });

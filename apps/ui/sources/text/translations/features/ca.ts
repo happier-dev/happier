@@ -5392,7 +5392,7 @@ const computerUseTranslations = { ca: {
             accessSee: 'Veure-la',
             accessSeeHint: ({ agent }) => `Les captures van a ${agent}. No pot fer clic ni escriure.`,
             accessSeeHintMachine: "Els agents reben captures de pantalla. No poden fer clic ni escriure.",
-            accessUseHint: ({ agent }) => `${agent} també pot fer clic i escriure en el que comparteixis.`,
+            accessUseHint: ({ agent }) => `Les captures van a ${agent}. També pot fer clic i escriure en el que comparteixis.`,
             accessUseHintMachine: "Els agents també poden fer clic i escriure en el que comparteixes.",
             displayUnavailable: 'No es pot compartir tota la pantalla d’aquest ordinador.',
             wholeDisplayBody: ({ display }) => `Tot el que es veu a ${display} es pot veure, incloses altres apps i notificacions.`,

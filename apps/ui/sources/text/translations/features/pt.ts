@@ -5386,7 +5386,7 @@ const computerUseTranslations = { pt: {
             accessSee: 'Só ver',
             accessSeeHint: ({ agent }) => `As capturas vão para ${agent}. Não pode clicar nem escrever.`,
             accessSeeHintMachine: "Os agentes recebem capturas de ecrã. Não podem clicar nem escrever.",
-            accessUseHint: ({ agent }) => `${agent} também pode clicar e escrever no que partilhar.`,
+            accessUseHint: ({ agent }) => `As capturas vão para ${agent}. Também pode clicar e escrever no que partilhas.`,
             accessUseHintMachine: "Os agentes também podem clicar e escrever no que partilhas.",
             displayUnavailable: 'Não é possível compartilhar a tela inteira deste computador.',
             wholeDisplayBody: ({ display }) => `Tudo o que estiver visível em ${display} pode ser visto, incluindo outras apps e notificações.`,

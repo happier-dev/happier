@@ -5290,7 +5290,7 @@ const computerUseTranslations = { 'zh-Hans': {
             accessSee: '仅查看',
             accessSeeHint: ({ agent }) => `截图会发送给 ${agent}。它不能点击或输入。`,
             accessSeeHintMachine: "截图会发送给智能体。它们不能点击或输入。",
-            accessUseHint: ({ agent }) => `${agent} 还可以在你共享的内容中点击和输入。`,
+            accessUseHint: ({ agent }) => `截图会发送给 ${agent}。它还可以在你共享的内容中点击和输入。`,
             accessUseHintMachine: "智能体还可以在你共享的内容中点击和输入。",
             displayUnavailable: '此电脑无法共享整个显示屏。',
             wholeDisplayBody: ({ display }) => `${display} 上可见的一切都能被看到，包括其他应用和通知。`,
