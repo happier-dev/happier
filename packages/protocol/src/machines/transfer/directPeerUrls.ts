@@ -9,7 +9,7 @@ export const DIRECT_TRANSFER_SESSION_EXPIRES_AT_HEADER =
 
 export function isSafeDirectTransferEndpointCandidate(
   candidate: unknown,
-): candidate is TransferEndpointCandidate {
+): candidate is TransferEndpointCandidate & Readonly<{ kind: 'http' | 'https' }> {
   const parsedCandidate = TransferEndpointCandidateSchema.safeParse(candidate);
   if (!parsedCandidate.success) {
     return false;

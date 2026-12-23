@@ -88,7 +88,7 @@ export function createComputerRecording(input: Readonly<{
     service,
     async start(request: ComputerRecordingActionInput, source: ComputerCaptureSource, context?: RecordingOperationContext,
       requesterAccountId?: string) {
-      if (!('mediaTarget' in request) && !('destination' in request)) {
+      if (!('retentionClass' in request)) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
       }
       // Session media custody belongs to the invoking Session. A machine-only

@@ -127,7 +127,7 @@ function resolveAdvertisedEndpointCandidates(params: Readonly<{
   expiresAt: number;
   authorizationToken?: string;
   resolveTailscaleServeHttpsBaseUrl?: (() => string | null) | null;
-}>): readonly TransferEndpointCandidate[] {
+}>) {
   const merged: TransferEndpointCandidate[] = [...params.endpointCandidates];
   const baseUrl = params.listenerClasses.includes('tailscale_serve_https')
     ? normalizeTailscaleServeHttpsBaseUrl(params.resolveTailscaleServeHttpsBaseUrl?.() ?? '')

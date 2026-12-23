@@ -114,12 +114,11 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
           const [machine] = await listCurrentAccountMachines({ token: input.credentials.token, credentials: input.credentials,
             machineIds: [request.targetMachineId], serverHttpBaseUrl: input.serverApiUrl, ...(signal ? { signal } : {}) });
           if (!machine?.active || machine.revokedAt !== null || machine.replacedByMachineId !== null || (machine.access && machine.access.accessState !== 'ready')) return null;
-          const endpoint = readMachineIrohEndpointAuthorityV1({ capabilities: machine.operationProtocolCapabilities,
+          const authority = readMachineIrohEndpointAuthorityV1({ capabilities: machine.operationProtocolCapabilities,
             revision: machine.operationProtocolCapabilitiesRevision });
-          if (!endpoint) return null;
-          return { endpointId: endpoint.endpointId,
-            ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
-            ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}) };
+          if (!authority) return null;
+          const { revision: _projectionRevision, ...endpoint } = authority;
+          return endpoint;
         },
         requestGrant: async grantRequest => {
           await assertCurrent();

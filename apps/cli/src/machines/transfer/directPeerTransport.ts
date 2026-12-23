@@ -107,7 +107,7 @@ function readDirectPeerPublishedTransferRegistryMaxEntries(): number {
 export type PublishedDirectPeerTransfer = Readonly<{
   transferId: string;
   transferToken: string;
-  endpointCandidates: readonly TransferEndpointCandidate[];
+  endpointCandidates: Readonly<ReturnType<typeof filterDirectTransferEndpointCandidatesForAdvertisement>>;
   expiresAt: number;
 }>;
 
@@ -165,7 +165,7 @@ export type DirectPeerOnDemandTransferScope = Readonly<{
 
 export function filterDirectTransferEndpointCandidatesForAdvertisement(
   endpointCandidates: readonly TransferEndpointCandidate[],
-): readonly TransferEndpointCandidate[] {
+) {
   return endpointCandidates.filter(isSafeDirectTransferEndpointCandidate);
 }
 
@@ -401,12 +401,12 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     const transferToken = randomBytes(24).toString('base64url');
     const expiresAt = now() + readDirectPeerTtlMs();
     const endpointPath = buildDirectPeerTransferEndpointPath(input.transferId);
-    const endpoint: TransferEndpointCandidate = {
+    const endpoint = {
       kind: 'http',
       url: `http://${DIRECT_PEER_LOOPBACK_HOST}:${params.advertisedPort}${endpointPath}`,
       authorizationToken: transferToken,
       expiresAt,
-    };
+    } satisfies TransferEndpointCandidate;
     const endpointCandidates = input.finiteCarrierGrantId === undefined
       ? [endpoint].filter(isSafeDirectTransferEndpointCandidate)
       : [endpoint];

@@ -2,13 +2,13 @@ import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/m
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
-import type { IrohEndpointDescriptorV1 } from '@happier-dev/protocol';
+import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 /** One account-client grant/proof/target-pin owner for UI and headless finite senders. */
-export async function mintFiniteAccountClientTransferHandshake(input: Readonly<{
+export async function mintFiniteAccountClientTransferHandshake<Endpoint extends Omit<MachineIrohEndpointAuthorityV1, 'revision'>>(input: Readonly<{
   accountId: string;
   machineId: string;
-  readTargetEndpoint: () => IrohEndpointDescriptorV1 | null | Promise<IrohEndpointDescriptorV1 | null>;
+  readTargetEndpoint: () => Endpoint | null | Promise<Endpoint | null>;
   resolveInitiatorEndpointId: (targetRelayUrls: readonly string[]) => Promise<string>;
   randomBytes: (length: number) => Uint8Array;
   requestGrant: (request: ReturnType<typeof DirectRouteGrantRequestV2Schema.parse>) => Promise<unknown>;
