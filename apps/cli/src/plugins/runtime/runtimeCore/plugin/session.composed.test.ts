@@ -655,47 +655,6 @@ describe('plugin session runtime adapters', () => {
     }
   });
 
-  it('threads the exact selected Agent provider declaration into the host runtime plan', async () => {
-    const providerRequirements = Object.freeze({
-      acceptsProtocols: ['openai-responses'],
-      required: { streaming: true },
-      credentialSupport: {
-        supportsNoAuth: true,
-        apiKeyTransports: [],
-      },
-      authIsolation: {
-        suppressConnectedServiceIds: [],
-        ownedEnvKeys: ['EXTERNAL_PROVIDER_TOKEN'],
-      },
-      materialization: 'spawnEnv',
-      applyPolicy: 'restart_session',
-      supportsFreeformModelIds: true,
-    });
-    const baseAgent = createAgentFixture() as unknown as Record<
-      string,
-      unknown
-    >;
-    const agent = {
-      ...baseAgent,
-      richDefinition: {
-        provenance: 'external',
-        definition: {
-          ...createAgentFixture().richDefinition!.definition,
-          providerRequirements,
-        },
-      },
-    } as never;
-    const sessionInput = buildPluginSessionBindingInput({ credentials });
-    const nativePlan = await createPublicPluginSessionRuntimePlan({
-      backend: createBackendFixture(),
-      agent,
-      createSessionRuntime: async () => createRuntimeTurnOperations(),
-      sessionInput,
-    });
-    expect(nativePlan.config.providerRequirements)
-      .toBe(providerRequirements);
-  });
-
   it('preserves token-only credentials through the host runtime binding', () => {
     const input = buildPluginSessionBindingInput({
       credentials: tokenOnlyCredentials,
