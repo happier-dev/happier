@@ -60,7 +60,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
   const elapsedCaption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
   // The caption above already names the period; the headline's sentence says only what the figure leaves out.
-  useWidgetFrameBodySummary(view && !unknown && agentTime !== null ? {
+  const agentTimeAbove = useWidgetFrameBodySummary(view && !unknown && agentTime !== null ? {
     figure: agentTime,
     unit: t('usage.board.page.agentTime'),
     sentence: elapsedCaption,
@@ -142,7 +142,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     else if (column === 'agent') {
       // The query chooses the statistic; asynchronous arrivals only replace its value. An unanswered duration never
       // temporarily becomes Active days.
-      stats.push({ id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption: elapsedCaption });
+      if (!agentTimeAbove) stats.push({ id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption: elapsedCaption });
     } else
       stats.push({ id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
         caption: streak && streak.days > 0 ? [streak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,

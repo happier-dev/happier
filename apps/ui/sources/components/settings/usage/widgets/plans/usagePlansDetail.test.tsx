@@ -526,12 +526,15 @@ it('lends the admitted run-out to the Home catalogue frame and its hairline', as
   if (pace?.status !== 'available' || pace.depletesAtMs == null) throw new Error('Expected the quota owner to project run-out');
   const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
   const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
-  const frame = (reads: readonly ConnectedServiceQuotaGetResultV1[], placement: 'home' | 'board' = 'home') => wrap(
+  const frame = (reads: readonly ConnectedServiceQuotaGetResultV1[], placement: 'home' | 'board' = 'home', style: 'list' | 'chart' = 'list') => wrap(
     <WidgetFrame testID="catalogue" placement={placement} frameStyle="plain" grouped title="Will it last?"
       body={{ kind: 'content', children: <UsageProjectionsWidget {...bodyProps(reads)} id="usage_projections"
-        presentation={{ style: 'list' }} testID="pace" /> }} />,
+        presentation={{ style }} testID="pace" /> }} />,
   );
   const screen = await renderScreen(frame([read]));
+  const textOf = (host: ReturnType<typeof screen.findHostByTestId>) => host?.findAll(node => typeof node.type === 'string')
+    .flatMap(node => node.children).filter(child => typeof child === 'string').join(' ').replace(/\s+/g, ' ');
+  const runOut = formatMoment(pace.depletesAtMs, now).replace(/\s+/g, ' ');
   expect(screen.findHostByTestId('pace.projections')).toBeTruthy();
   expect.soft(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
   expect.soft(screen.findHostByTestId('catalogue.summary.hairline')?.props.style).toMatchObject({ backgroundColor: expect.any(String) });
@@ -549,6 +552,13 @@ it('lends the admitted run-out to the Home catalogue frame and its hairline', as
   await screen.update(frame([read], 'board'));
   expect(screen.findHostByTestId('pace.projections')).toBeTruthy();
   expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+  // The chart leads with the same run-out only where no card headline says it.
+  await screen.update(frame([read], 'board', 'chart'));
+  expect(textOf(screen.findHostByTestId('pace.headline'))).toContain(runOut);
+  await screen.update(frame([read], 'home', 'chart'));
+  expect(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
+  expect(screen.findHostByTestId('pace.headline')).toBeTruthy();
+  expect(textOf(screen.findHostByTestId('pace.headline'))).not.toContain(runOut);
 });
 
 it('names the reset on the same line as the run-out in a phone projection', async () => {

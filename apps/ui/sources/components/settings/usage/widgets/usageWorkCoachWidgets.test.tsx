@@ -259,7 +259,7 @@ const model: UsageWidgetBodyModel = {
 const props = { model, slice, query, serverId: 'home' };
 
 describe('Home catalogue frame summaries', () => {
-  it.each(['cost', 'shipped', 'week'] as const)('lends admitted %s evidence to the summary and hairline', async card => {
+  it.each(['cost', 'shipped', 'week'] as const)('says the admitted %s headline once: in the card frame, or in the body of a page section', async card => {
     const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
     const { UsageCostFactsWidget } = await import('./UsageCostFactsWidget');
     const { formatUsageDurationCompact } = await import('./usageHowYouWorkPresentation');
@@ -289,9 +289,11 @@ describe('Home catalogue frame summaries', () => {
       week: [(result: UsageQueryResultSlice) => <UsagePeriodSummaryWidget {...common} slice={result} id="usage_period_summary" />,
         'usage.summary', [formatUsageDurationCompact(5_400_000), t('usage.board.page.agentTime')]],
     } as const)[card];
-    const renderFrame = (placement: 'home' | 'board', result = admitted) => <WidgetFrame testID="catalogue" placement={placement} frameStyle="card"
+    const renderFrame = (placement: 'home' | 'board', result = admitted, pageSection = false) => <WidgetFrame testID="catalogue" placement={placement} pageSection={pageSection} frameStyle="card"
       title="Usage" body={{ kind: 'content', children: renderBody(result) }} />;
     const screen = await renderScreen(renderFrame('home'));
+    // The spoken reading and the drawn figures are two hosts of one statement; count the drawn ones.
+    const drawn = () => screen.tree.root.findAll(node => typeof node.type === 'string' && node.children.filter(child => typeof child === 'string').join('') === expected[card === 'shipped' ? 1 : 0]).length;
     expect(screen.findByTestId(bodyTestId)).toBeTruthy();
     expect.soft(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
     expect.soft(screen.findHostByTestId('catalogue.summary.hairline')).toBeTruthy();
@@ -299,6 +301,7 @@ describe('Home catalogue frame summaries', () => {
       typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
       .map(node => node.props.accessibilityLabel as string).join(' ');
     for (const phrase of expected) expect.soft(reading).toContain(phrase);
+    expect.soft(drawn()).toBe(1);
     await screen.update(renderFrame('home', absent));
     expect(screen.findByTestId(bodyTestId)).toBeFalsy();
     expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
@@ -306,6 +309,10 @@ describe('Home catalogue frame summaries', () => {
     await screen.update(renderFrame('board'));
     expect(screen.findByTestId(bodyTestId)).toBeTruthy();
     expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+    expect(drawn()).toBe(1);
+    await screen.update(renderFrame('home', admitted, true));
+    expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+    expect(drawn()).toBe(1);
   });
 });
 

@@ -49,7 +49,8 @@ export const WidgetFrameBodySummaryContext = React.createContext<
   ((reading: WidgetSummaryReading | null) => void) | null
 >(null);
 
-export function useWidgetFrameBodySummary(reading: WidgetSummaryReading | null): void {
+/** Lend the body's headline to its frame. True when the frame shows it: the body then leaves that figure out. */
+export function useWidgetFrameBodySummary(reading: WidgetSummaryReading | null): boolean {
   const lend = React.useContext(WidgetFrameBodySummaryContext);
   const { figure, unit, sentence, tone } = reading ?? {};
   React.useLayoutEffect(() => {
@@ -57,6 +58,7 @@ export function useWidgetFrameBodySummary(reading: WidgetSummaryReading | null):
     lend({ figure, unit, sentence, tone });
     return () => lend(null);
   }, [figure, unit, sentence, tone, lend]);
+  return lend !== null && figure !== undefined;
 }
 
 /**

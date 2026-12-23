@@ -296,7 +296,8 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
     const [viewportLayout, setViewportLayout] = React.useState<Readonly<{ width: number; height?: number }>>();
     const [bodySummary, lendBodySummary] = React.useState<WidgetSummaryReading | null>(null);
-    const acceptsBodySummary = props.placement === 'home' && props.presentation !== 'body'
+    // A page's own section (Usage) keeps the headline in its body, beside the page's period and metric controls.
+    const acceptsBodySummary = props.placement === 'home' && props.pageSection !== true && props.presentation !== 'body'
         && props.title !== null && props.body?.kind === 'content' && !props.summary;
     const summaryWidthPx = viewportLayout?.width;
     const summary = props.summary ?? (acceptsBodySummary && bodySummary ? {

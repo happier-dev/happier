@@ -3,6 +3,7 @@ import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetF
 import { View } from 'react-native';
 import {
   formatHappierDataValue,
+  HappierDataMetric,
   UsageAgentRiver, UsageConstellation, UsageCrew, UsageDayInAgents, UsageDaylight, UsageOrbit, UsagePlanetPortrait, UsageRunLength,
   UsageChartGhost, UsagePersonalRecords, UsageScore, UsageShipped, UsageSkyOfDays, UsageSteeringTide, UsageWeekTide, type UsageChartGhostShape,
 } from '@happier-dev/plugin-ui/presentation';
@@ -351,13 +352,14 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   const total = model?.total;
   const sessions = props.slice.workSummary?.mergedSessionCount;
-  useWidgetFrameBodySummary(total != null && total > 0 ? {
+  const headline = total != null && total > 0 ? {
     figure: formatWithCachedNumberFormatter(total),
     unit: t('usage.board.page.mergedPrsUnit', { count: total }),
     sentence: joinUsageCaption(sessions === undefined || props.slice.mergedOutcomes?.outsidePeriodMergedCount ? null
       : t('usage.board.page.sessionsCount', { count: formatWithCachedNumberFormatter(sessions) }),
     model?.mode === 'weeks' && model.undated ? t('usage.board.charts.noMergeDate') : null, usagePeriodPhrase(props.query)) || undefined,
-  } : null);
+  } : null;
+  const headlineAbove = useWidgetFrameBodySummary(headline);
   if (!model || model.total === 0) {
     const evidence = readUsageWorkOutcomesEvidence(props.slice, 'mergedOutcomes');
     if (evidence === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;
@@ -368,6 +370,8 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
     return <UsageBodyInsufficient testID={`${props.testID}.empty`} title={t('usage.board.charts.shippedEmptyTitle')} reason={cause ?? t('usage.board.charts.shippedEmptyReason')} />;
   }
   return <View style={{ gap: 12 }} testID={`${props.testID}.shipped`}>
+    {headline && !headlineAbove ? <HappierDataMetric testID={`${props.testID}.shipped.total`} theme={host.theme} size="stat"
+      label={headline.unit} value={headline.figure} unit={headline.unit} caption={headline.sentence} /> : null}
     <UsageShipped theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.shippedChart`}
       label={model.total === null
         ? `${title} · ${t('usage.board.page.mergedPrs')} · ${t('usage.board.page.notMeasuredYet')}`

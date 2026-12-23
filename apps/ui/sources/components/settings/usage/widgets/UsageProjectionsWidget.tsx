@@ -362,10 +362,11 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
   const runOutAt = depleting?.window.pace?.depletesAtMs;
   const forecast = focus && pace && pace.depletesAtMs === null ? planWindowStatement(focus.window, projectionNowMs) : null;
-  useWidgetFrameBodySummary(depleting && runOutAt != null && depletingStatement ? {
+  const headlineAbove = useWidgetFrameBodySummary(depleting && runOutAt != null && depletingStatement ? {
     figure: formatMoment(runOutAt, projectionNowMs),
     unit: t('usage.board.plans.projectionRunsOutLabel'),
-    sentence: joinUsageCaption(depleting.name.title, depleting.window.label, depletingStatement.text) || undefined,
+    sentence: joinUsageCaption(depleting.name.title, depleting.window.label, depleting.window.resetAtMs === null
+      ? null : t('usage.board.plans.capacityResets', { time: formatMoment(depleting.window.resetAtMs, projectionNowMs) })) || undefined,
     tone: 'danger',
   } : focus && focusName && forecast?.kind === 'at_reset' ? {
     figure: t('common.yes'),
@@ -385,7 +386,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       </View>
     );
   }
-  const depletingNote = depleting && depletingStatement ? (
+  const depletingNote = !headlineAbove && depleting && depletingStatement ? (
     <NoticeLine
       testID={`${props.testID}.ahead`}
       iconName="warning"
@@ -513,6 +514,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
             </Text>
           )}
           <ProjectionHeadline
+            statedAbove={headlineAbove && (!depleting || depleting.window.key === focus.window.key)}
             window={focus.window}
             nowMs={projectionNowMs}
             range={range}
@@ -660,7 +662,9 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
  * Where this pace lands, said once: the share used at the reset, or the time it runs out. It is always
  * an estimate and says how many readings it stands on; only "runs out before the reset" is red.
  */
-function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; range: string | null; exactRange: string | null; testID: string }>) {
+function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; range: string | null; exactRange: string | null;
+  /** The card's headline already says this window's outcome and its reset: only what it rests on is left to say. */
+  statedAbove: boolean; testID: string }>) {
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
   const statement = planWindowStatement(props.window, props.nowMs);
@@ -676,11 +680,12 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
   const basisOf = (range: string | null) => [
     range ?? t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
     pace.qualification === 'estimated' ? t('usage.board.plans.projectionProviderEstimate') : null,
-    props.window.resetAtMs !== null
+    props.window.resetAtMs !== null && !props.statedAbove
       ? t('usage.board.plans.capacityResets', { time: formatMoment(props.window.resetAtMs, props.nowMs) })
       : null,
   ].filter(Boolean).join(' · ');
   const basis = basisOf(props.range);
+  if (props.statedAbove) return <Text testID={props.testID} style={[styles.quiet, text.detail]}>{basis}</Text>;
   const exactBasis = basisOf(props.exactRange ?? props.range);
   const runsOut = pace.depletesAtMs !== null;
   const projectedPercent = Math.round(pace.projectedUsedFraction * 100);

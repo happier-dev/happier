@@ -121,7 +121,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const leadFigureText = total ? [qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ') : null;
   const invoice = total && leadKind !== 'invoice' ? facts.find(fact =>
     fact.kind === 'invoice' && fact.currency === total.selection.currency && fact.complete) : undefined;
-  useWidgetFrameBodySummary(leadFigureText !== null && leadKind ? {
+  const leadAbove = useWidgetFrameBodySummary(leadFigureText !== null && leadKind ? {
     figure: leadFigureText,
     unit: t('usage.cost'),
     sentence: joinUsageCaption(usageCostKindPhrase(leadKind, appCalls), bound === 'partial' ? usagePartialHistoryLabel() : null,
@@ -167,7 +167,10 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // facts its label tells it from them.
   const leadAlone = basisChip !== null || facts.length === 0;
   // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
-  const leadFigure = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
+  const leadFigure = leadAbove ? <>
+    {props.inlineModelPrices ? null : basisChip}
+    {tokenFloor ? <UsageBodyNote testID={`${props.testID}.total.tokens`}>{tokenFloor}</UsageBodyNote> : null}
+  </> : total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
     valueFormatter={formatLead} basis={props.inlineModelPrices ? null : basisChip} /> : null;
   // When the page names the basis, the lead amount still discloses the tokens behind its fact.
