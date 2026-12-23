@@ -282,6 +282,8 @@ describe('registerExternalActionRpcHandler', () => {
         return pending;
       },
       approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+      // The computer that holds the waiting call decides here.
+      admitOpenApprovalDecision: ({ artifactId: waitingId }) => coordinator.getLiveWaiterCount(waitingId) > 0 ? { kind: 'local' } : null,
       isApprovalExecutionOriginCurrent: async () => true,
     });
     registerExternalActionRpcHandler(registrar, { machineId: target.machineId, currentServerId: 'home-profile',
@@ -331,7 +333,7 @@ describe('registerExternalActionRpcHandler', () => {
       caller.abort();
 
       const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
-        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-profile' });
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: principal.accountId, serverId: 'home-profile' });
       expect(decision).toMatchObject({ ok: true, result: { status: 'approved' } });
       await expect.poll(() => approval?.status).toBe('executed');
       expect(writes).toEqual([{ name: 'SDK private fixture', kind: 'apiKey', value: syntheticValue }]);
@@ -598,6 +600,7 @@ describe('registerExternalActionRpcHandler', () => {
         catalog = write.catalog; catalogRevision++; return { status: 'updated' }; },
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      actionAutomations: createEmptyActionAutomationPort('account-1'),
       isApprovalExecutionOriginCurrent: async () => true,
       approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'peer-approval' }; },
       approvalsGet: async () => approval && structuredClone(approval),
@@ -791,7 +794,8 @@ describe('registerExternalActionRpcHandler', () => {
     // Session creation is the process boundary. Target selection, public input
     // binding and full Action admission run through their production owners.
     const sessionSpawnNew = vi.fn(async () => SESSION_SPAWN_PENDING_RESULT);
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSpawnNew });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      actionAutomations: createEmptyActionAutomationPort('account-1'), sessionSpawnNew });
     const execute = vi.spyOn(executor, 'execute');
     const spawn = projectSessionSpawnNewApiRequest({
       creationKey: 'canonical-ingress-start',
@@ -905,6 +909,8 @@ describe('registerExternalActionRpcHandler', () => {
       actionInput: request.envelope.input,
       target: { kind: 'session', sessionId: 'session-1' },
       currentMachineId: 'machine-1',
+      onAdmittedSessionMachine: expect.any(Function),
+      onSharedSession: expect.any(Function),
       context: { surface: 'api', actionCaller: undefined },
       signal,
     });

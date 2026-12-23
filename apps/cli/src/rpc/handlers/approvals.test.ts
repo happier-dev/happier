@@ -5,6 +5,7 @@ import type { JsonValue } from '@happier-dev/protocol';
 
 import { registerApprovalRpcHandlers } from './approvals';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
@@ -80,6 +81,7 @@ describe('approval RPC handlers', () => {
         isRequesterSourceCurrent: async () => true,
       });
       const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        actionAutomations: createEmptyActionAutomationPort('alice'),
         approvalsGet: async () => 'kind' in stored ? null : stored,
         approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
         targetActionApprovalReplay: targetOwner,
