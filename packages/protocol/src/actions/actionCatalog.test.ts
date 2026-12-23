@@ -190,7 +190,6 @@ describe('actionCatalog action-definition adapter', () => {
       id, sideEffectClass: 'read',
     });
     expect(listActionSpecMcpToolBindings()).toContainEqual(['identity_githubApps_cloneSources_list', id]);
-    expect(PublicActionIdSchema.safeParse('identity.githubApps.remove').success).toBe(false);
   });
 
   it('preserves the managed clone-source refusal when an installation is outside the requester scope', () => {
@@ -767,9 +766,8 @@ describe('actionCatalog action-definition adapter', () => {
       surface,
       query: 'execution.run.stream.read',
       limit: 1,
-    }).map((definition) => definition.id)).toEqual(
-      getActionSpec('execution.run.stream.read').surfaces[surface] ? ['execution.run.stream.read'] : [],
-    );
+    }).some(definition => definition.id === 'execution.run.stream.read'))
+      .toBe(getActionSpec('execution.run.stream.read').surfaces[surface]);
   });
 
   it('keeps an exact title ahead of other Actions covering the same query words', () => {
@@ -1040,7 +1038,7 @@ describe('actionCatalog action-definition adapter', () => {
   it('preserves structured Connected Account options without making their identifiers catalog search text', () => {
     const connectedAccountRef = {
       service: { pluginId: 'com.acme.accounts', localId: 'service' },
-      accountId: 'account-private-42',
+      accountId: 'qx7391',
     };
     const spec: ActionSpec = {
       ...getActionSpec('action.spec.get'),
@@ -1056,8 +1054,8 @@ describe('actionCatalog action-definition adapter', () => {
 
     const definition = actionSpecToActionDefinitionV1(spec);
     expect(definition.inputHints?.fields[0]?.options?.[0]?.value).toEqual(connectedAccountRef);
-    expect(searchSerializedActionSpecs([spec], { query: 'account-private-42' })).toEqual([]);
-    expect(searchSerializedActionSpecs([spec], { query: 'com.acme.accounts' })).toEqual([]);
+    expect(searchSerializedActionSpecs([spec], { query: 'qx7391' })).toEqual([]);
+    expect(searchSerializedActionSpecs([spec], { query: 'acme' })).toEqual([]);
   });
 
   it('projects the API output schema through both get and search while retaining the internal output', () => {

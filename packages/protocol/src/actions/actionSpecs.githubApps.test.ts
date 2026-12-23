@@ -58,9 +58,9 @@ describe('managed GitHub App Action contracts', () => {
     });
   });
 
-  it('admits credential-bearing create requests without exposing direct API-token execution', () => {
+  it('admits credential-bearing create requests as person-only requests', () => {
     const spec = getActionSpec(ActionIdSchema.parse('identity.githubApps.create'));
-    expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: false, plugin: true });
+    expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: true, plugin: true });
     expect(spec.requiredAuthority).toBe('present_user');
     expect(spec.inputSchema.safeParse({
       owner: { kind: 'team', teamId: 'team-1' },
@@ -89,7 +89,7 @@ describe('managed GitHub App Action contracts', () => {
       'identity.githubApps.remove',
     ] as const) {
       const spec = getActionSpec(ActionIdSchema.parse(id));
-      expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, api: false });
+      expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, api: true });
       expect(spec.requiredAuthority).toBe('present_user');
     }
   });

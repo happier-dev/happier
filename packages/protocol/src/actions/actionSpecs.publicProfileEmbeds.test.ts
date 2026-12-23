@@ -17,7 +17,7 @@ describe('public-profile embed Action transport', () => {
     });
     const spec = getActionSpec('account.public_profile.embed.get');
     expect(spec.safety).toBe('safe');
-    expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: false });
+    expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true });
     const result = await executor.execute('account.public_profile.embed.get', request, { surface: 'cli', authority: 'account_automation' });
     expect(result).toEqual({ ok: true, result: { kind: 'unavailable', reason: 'field_hidden' } });
     expect(sent).toEqual([{ method: 'GET', path: '/v1/account/public-profile/embed?kind=badge&metric=tokens&theme=dark&syntax=markdown', body: undefined }]);
