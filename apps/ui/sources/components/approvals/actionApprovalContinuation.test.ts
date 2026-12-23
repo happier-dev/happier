@@ -750,7 +750,7 @@ describe('createHomeActionApprovalContinuation', () => {
         observer.deliverSettlement();
         expect(observer.getSnapshot().approval).toBeNull();
         expect(onFailed).toHaveBeenCalledWith('approval_execution_outcome_unknown', {
-            ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown',
+            ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown', effectAttempted: true,
         });
         expect(onSucceeded).not.toHaveBeenCalled();
         observer.dispose();
