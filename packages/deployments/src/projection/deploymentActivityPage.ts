@@ -164,18 +164,14 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     const environment = environments.get(entry.environmentId);
                     if (!environment) continue;
                     if (query.kind !== 'operation' && entry.nextCursor !== null) {
-                        if (query.machineId) {
-                            const lastHeader = entry.items.at(-1);
-                            unfinishedSources.push({
-                                environment,
-                                cursor: entry.nextCursor,
-                                lastEdge: lastHeader
-                                    ? { requestedAtMs: lastHeader.requestedAtMs, id: `receipt:${lastHeader.id}` }
-                                    : null,
-                            });
-                        } else {
-                            more = true;
-                        }
+                        const lastHeader = entry.items.at(-1);
+                        unfinishedSources.push({
+                            environment,
+                            cursor: entry.nextCursor,
+                            lastEdge: lastHeader
+                                ? { requestedAtMs: lastHeader.requestedAtMs, id: `receipt:${lastHeader.id}` }
+                                : null,
+                        });
                     }
                     for (const receipt of entry.items) {
                         representedOperations.add(receipt.actionOperationId);
@@ -185,7 +181,9 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     }
                 }
                 await consumeHeaderCandidates(candidates);
-                if (query.kind !== 'operation' && query.machineId && unfinishedSources.length > 0) {
+                // A timestamp boundary can leave the entire batch before the Activity cursor.
+                // Use the Home's receipt cursor when the current candidates cannot fill the requested page.
+                if (unfinishedSources.length > 0) {
                     const compareDesc = (a: DeploymentActivityCursorV1, b: DeploymentActivityCursorV1) =>
                         b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
                     const continuationFilters = {
@@ -219,8 +217,10 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                                     const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
                                         kind: 'receipt' as const, environment: source.environment, receipt };
                                     if (!after(row)) continue;
-                                    if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
-                                    if (!receipt.machineIds.includes(query.machineId!)) continue;
+                                    if (query.machineId) {
+                                        if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
+                                        if (!receipt.machineIds.includes(query.machineId)) continue;
+                                    }
                                     items.push(row);
                                 }
                                 const nextCursor = page.nextCursor ?? undefined;
