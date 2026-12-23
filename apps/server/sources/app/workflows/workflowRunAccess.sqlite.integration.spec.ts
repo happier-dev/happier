@@ -32,6 +32,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { admitWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { executeHomeAccountRead, resolveHomeAccountRead } from "@/app/api/routes/actions/executeHomeAccountRead";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -739,7 +740,19 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
         try {
-            await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            await withAuthenticatedTestApp(app => {
+                registerWorkflowRunStorageRoutes(app);
+                // Home answers the same reads for the CLI and MCP from its own Action owner.
+                for (const [actionId, input] of [["workflow.run.list", { sourceArtifactId: f.artifact.id }],
+                    ["workflow.run.summaries", { sourceArtifactIds: [f.artifact.id], recent: 1 }]] as const) {
+                    app.post(`/home/${actionId}`, { preHandler: app.authenticate }, request => {
+                        const homeRead = resolveHomeAccountRead(actionId);
+                        if (!homeRead) throw new Error(`Home has no read for ${actionId}`);
+                        return executeHomeAccountRead(homeRead, input, request, { context: {}, encryptionMode: "plain" },
+                            new AbortController().signal, app);
+                    });
+                }
+            }, async app => {
                 const authenticationEvidence = [{ kind: "home_method", methodId: "email_password" }] as const;
                 const read = (payload: object, qualifies: boolean) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", payload,
                     headers: { "x-test-user-id": f.viewer.id, ...(qualifies ? { "x-test-authentication-evidence":
@@ -748,6 +761,13 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 const list = { operation: "list", request: { sourceArtifactId: f.artifact.id }, pageByteLimit: 1_000_000 };
                 expect((await read(get, true)).json()).toMatchObject({ run: { id: f.runId, ownerAccountId: f.owner.id } });
                 expect((await read(list, true)).json()).toMatchObject({ runs: [{ id: f.runId }] });
+                const readHome = async (url: string, qualifies: boolean) => (await app.inject({ method: "POST", url,
+                    headers: { "x-test-user-id": f.viewer.id, ...(qualifies ? { "x-test-authentication-evidence":
+                        JSON.stringify(authenticationEvidence) } : {}) } })).body;
+                for (const url of ["/home/workflow.run.list", "/home/workflow.run.summaries"]) {
+                    expect(await readHome(url, true), url).toContain(f.runId);
+                    expect(await readHome(url, false), url).not.toContain(f.runId);
+                }
                 const source = { kind: "workflow_run", runId: f.runId } as const;
                 const credential = createPresentUserSessionAccessAuthentication({ authenticationEvidence });
                 expect(await inTx(tx => canReadFollowSourceInTx(tx, { accountId: f.viewer.id, source, authentication: credential }))).toBe(true);

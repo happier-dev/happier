@@ -120,10 +120,11 @@ async function executeHomeWorkflowRunRead(
         normalizeAbsolutePath: () => null,
         randomBytes: () => { throw new Error("workflow_run_list_has_no_write_port"); },
         storage: { execute: async operation => {
+            const authentication = readSessionAccessAuthenticationFromRequest(request);
             if (operation.operation === "summaries") {
-                return await summarizeWorkflowRuns({ accountId: request.userId, ...operation.request, pageByteLimit: operation.pageByteLimit });
+                return await summarizeWorkflowRuns({ accountId: request.userId, authentication, ...operation.request, pageByteLimit: operation.pageByteLimit });
             }
-            return await listStoredWorkflowRuns(request.userId, WorkflowRunListStorageOperationSchema.parse(operation));
+            return await listStoredWorkflowRuns(request.userId, WorkflowRunListStorageOperationSchema.parse(operation), authentication);
         } },
     });
     try {
