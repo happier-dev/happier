@@ -5,7 +5,7 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -143,7 +143,8 @@ describe('included retention step (P41-R31)', () => {
         testID="steps"
       />,
     );
-    await flushHookEffects({ cycles: 25 });
+    // The current rule is read from the Home through the Action executor, which loads on first use.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Now: '));
     const text = screen.getTextContent();
     // The step reads by its outcome, never the generic "Change when a machine stops", and says what it replaces.
     expect(text).toContain(t('approvals.includedStepKeepAlwaysOn'));
