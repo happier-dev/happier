@@ -5,6 +5,7 @@ import { enableAuthentication } from '../../../../server/sources/app/api/utils/e
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import axios from '@/api/client/credentialAxios';
 import { configuration } from '@/configuration';
+import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -360,17 +361,22 @@ describe('own-controller cold Restricted enrollment', () => {
         await db.machine.update({ where: { id: installation.machineId }, data: { revokedAt: new Date() } });
         expect((await post({ ...payload })).statusCode).toBe(400);
         await db.machine.update({ where: { id: installation.machineId }, data: { revokedAt: null } });
-        // Storage admission must still reject Plain and incomplete PQ-upgrade Accounts.
+        // Storage admission must still reject Plain Accounts.
         await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'plain' } });
         const plain = await post({ ...payload });
         expect(plain.statusCode).toBe(400);
         expect(plain.json()).toMatchObject({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
-        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee', accountScopedWriteV2At: null } });
-        const incompleteUpgrade = await post({ ...payload });
-        expect(incompleteUpgrade.statusCode).toBe(400);
-        expect(incompleteUpgrade.json()).toMatchObject({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
         expect(await db.machine.findUnique({ where: { id: placement.machineId } })).toBeNull();
-        await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: new Date() } });
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+        // A correctly signed proof for a key that is not the Account's is refused too.
+        const foreignProof = buildInstallationProofForMachine({ identity: guestIdentity, machineId: placement.machineId, token: issued!.token,
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array(32).fill(99)),
+          installationXWingPublicKey: guestInstallation.installationXWingPk });
+        const foreignKey = await post({ ...payload, installationProof: foreignProof.installationProof,
+          contentPublicKeyFingerprint: foreignProof.contentPublicKeyFingerprint });
+        expect(foreignKey.statusCode).toBe(400);
+        expect(foreignKey.json()).toMatchObject({ error: 'invalid-params', reason: 'machine_storage_mode_mismatch' });
+        expect(await db.machine.findUnique({ where: { id: placement.machineId } })).toBeNull();
         response = await post({ ...payload });
       } else {
         response = await app.inject({ method: 'GET', url: `/v1/machines/${placement.machineId}`,

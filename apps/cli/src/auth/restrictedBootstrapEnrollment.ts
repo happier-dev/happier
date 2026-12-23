@@ -8,6 +8,7 @@ import { type RestrictedArmingDelegationContextV1, verifyHostedRestrictedRunGran
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -124,7 +125,8 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
       if (!installationKey) mismatch();
       const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey,
         recipientPublicKey: accountRecipient, kem: await loadXWingDraft11(), randomBytes });
-      const proof = buildInstallationProofForMachine({ identity, machineId, token, contentPublicKey: accountRecipient, installationXWingPublicKey: installationXWingPk });
+      const proof = buildInstallationProofForMachine({ identity, machineId, token,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountRecipient), installationXWingPublicKey: installationXWingPk });
       const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
         ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
       await axios.post(url, {
