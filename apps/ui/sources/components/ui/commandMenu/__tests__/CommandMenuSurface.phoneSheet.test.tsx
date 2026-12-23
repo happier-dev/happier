@@ -14,10 +14,8 @@ installPopoverCommonModuleMocks({
         });
     },
 });
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 34, left: 0 }),
-    initialWindowMetrics: null,
-}));
+vi.mock('react-native-safe-area-context', async () =>
+    (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 24, right: 0, bottom: 34, left: 0 }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 afterEach(() => { standardCleanup(); viewport.width = 390; viewport.height = 844; });

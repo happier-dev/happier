@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { act } from 'react-test-renderer';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -24,14 +25,6 @@ vi.mock('react-native', async () => {
         useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
     });
 });
-
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => safeAreaState,
-    initialWindowMetrics: {
-        insets: { top: 59, bottom: 34, left: 0, right: 0 },
-        frame: { x: 0, y: 0, width: 390, height: 844 },
-    },
-}));
 
 // The Node resolver selects the base/web sibling. Map this iOS suite to the
 // genuine native sibling; it retains the owner's safe-area normalization.
@@ -161,7 +154,7 @@ describe('UniversalSearchNativeHost', () => {
         const { OVERLAY_CAPSULE_ROW_HEIGHT } = await import('@/components/ui/overlays/OverlayCapsuleButton');
         keyboardState.height = 336;
 
-        const screen = await renderScreen(<UniversalSearchNativeHost {...(defaultProps() as any)} />);
+        const screen = await renderScreen(<SafeAreaInsetsContext.Provider value={safeAreaState}><UniversalSearchNativeHost {...(defaultProps() as any)} /></SafeAreaInsetsContext.Provider>);
 
         expect(screen.root.findByType(SelectionList).props.maxHeight).toBe(
             resolveUniversalSearchPlaneMaxHeight({
@@ -178,7 +171,7 @@ describe('UniversalSearchNativeHost', () => {
 
     it('seats the plane above the home indicator only while the keyboard is down', async () => {
         const { UniversalSearchNativeHost } = await import('./UniversalSearchNativeHost');
-        const screen = await renderScreen(<UniversalSearchNativeHost {...(defaultProps() as any)} />);
+        const screen = await renderScreen(<SafeAreaInsetsContext.Provider value={safeAreaState}><UniversalSearchNativeHost {...(defaultProps() as any)} /></SafeAreaInsetsContext.Provider>);
         const flatten = (style: unknown): Record<string, unknown> => (
             Array.isArray(style)
                 ? style.reduce<Record<string, unknown>>((acc, entry) => ({ ...acc, ...flatten(entry) }), {})
@@ -190,7 +183,7 @@ describe('UniversalSearchNativeHost', () => {
 
         keyboardState.height = 336;
         await act(async () => {
-            await screen.update(<UniversalSearchNativeHost {...(defaultProps() as any)} />);
+            await screen.update(<SafeAreaInsetsContext.Provider value={safeAreaState}><UniversalSearchNativeHost {...(defaultProps() as any)} /></SafeAreaInsetsContext.Provider>);
         });
 
         expect(flatten(screen.findHostByTestId('universal-search-native-host:plane')?.props.style).paddingBottom)
@@ -201,7 +194,7 @@ describe('UniversalSearchNativeHost', () => {
         safeAreaState.left = 47;
         safeAreaState.right = 21;
         const { UniversalSearchNativeHost } = await import('./UniversalSearchNativeHost');
-        const screen = await renderScreen(<UniversalSearchNativeHost {...(defaultProps() as any)} />);
+        const screen = await renderScreen(<SafeAreaInsetsContext.Provider value={safeAreaState}><UniversalSearchNativeHost {...(defaultProps() as any)} /></SafeAreaInsetsContext.Provider>);
         const flatten = (style: unknown): Record<string, unknown> => (
             Array.isArray(style)
                 ? style.reduce<Record<string, unknown>>((acc, entry) => ({ ...acc, ...flatten(entry) }), {})

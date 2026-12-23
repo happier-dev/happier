@@ -69,10 +69,8 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
     return createReactNavigationNativeMock();
 });
 
-vi.mock('react-native-safe-area-context', () => ({
-    initialWindowMetrics: null,
-    useSafeAreaInsets: () => safeAreaInsetsMock,
-}));
+vi.mock('react-native-safe-area-context', async () =>
+    (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock(safeAreaInsetsMock));
 
 vi.mock('@/components/sessions/shell/SessionView', () => ({
     SessionView: (props: Record<string, unknown> & { contentOverride?: React.ReactNode }) => React.createElement(
@@ -344,9 +342,10 @@ describe('SessionCockpitSurfaceScreen', () => {
     it('publishes the focused surface as the cockpit navigation owner', async () => {
         const switchSurface = vi.fn();
         const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
         const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
         const screen = await renderScreen(
-            <NavigationContext.Provider value={{} as React.ContextType<typeof NavigationContext>}>
+            <NavigationContext.Provider value={createNavigationPropMock()}>
                 <AppPaneProvider>
                     <SessionCockpitChromeRegistryProvider>
                         <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
