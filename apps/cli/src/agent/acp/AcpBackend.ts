@@ -4157,7 +4157,7 @@ export class AcpBackend implements AgentBackend {
         }
 
         const tokens = readAcpUsageTokens(usage as Record<string, unknown>);
-        if (!tokens || Object.keys(tokens).length === 0) return;
+        if (!tokens) return;
 
         const modelId =
           typeof promptResponseRecord.modelId === 'string'

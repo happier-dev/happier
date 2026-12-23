@@ -73,15 +73,6 @@ function clampTokenCountTokensForForwarding(tokens: Record<string, number>): Rec
     count++;
   }
 
-  if (out.total == null) {
-    // Only derive a total from components the provider actually reported.
-    // A window-only report ({size}) must stay total-less instead of claiming 0 usage.
-    const componentKeys = ['input', 'output', 'cache_creation', 'cache_read', 'thought'] as const;
-    if (componentKeys.some((key) => out[key] != null)) {
-      out.total = componentKeys.reduce((sum, key) => sum + (out[key] ?? 0), 0);
-    }
-  }
-
   return out;
 }
 

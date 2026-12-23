@@ -4515,7 +4515,7 @@ export class ApiSessionClient extends EventEmitter {
     sendAgentMessage(
         provider: ACPProvider,
         body: ACPMessageData,
-        opts?: { localId?: string; meta?: Record<string, unknown> },
+        opts?: { localId?: string; meta?: Record<string, unknown>; suppressUsageReport?: boolean },
     ) {
         const lifecycleMarker = observeAcpLifecycleMarker({
             lifecycle: this.sessionTurnLifecycle,
@@ -4566,7 +4566,7 @@ export class ApiSessionClient extends EventEmitter {
         });
 
         // Best-effort: allow ACP providers to report token usage via a token_count message.
-        if (normalizedBody.type === 'token_count') {
+        if (normalizedBody.type === 'token_count' && opts?.suppressUsageReport !== true) {
             try {
                 const report = buildUsageReportFromAcpTokenCount({
                     provider,

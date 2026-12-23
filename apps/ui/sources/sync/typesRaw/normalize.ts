@@ -1227,9 +1227,7 @@ export function normalizeRawMessage(
         if (contentType === 'codex' || contentType === 'acp') {
             const dataType = (raw.content as any).data?.type;
             if (
-                dataType === 'token_count'
-                || dataType === 'token-count'
-                || dataType === 'task_started'
+                dataType === 'task_started'
                 || dataType === 'task_complete'
                 || dataType === 'turn_failed'
                 || dataType === 'turn_cancelled'

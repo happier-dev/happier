@@ -833,34 +833,21 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             expect(normalizeRawMessage('msg-acp-token-count-turn-agg', null, 1000, raw)).toBeNull();
         });
 
-        it('normalizeRawMessage() preserves total-only token measurements', () => {
+        it.each(['token-count', 'token_count'])('keeps %s totals without context measurements out of the transcript and context badge', (type) => {
             const raw = {
                 role: 'agent',
                 content: {
                     type: 'acp',
                     provider: 'gemini',
                     data: {
-                        type: 'token-count',
-                        tokens: {
-                            total: 12_345,
-                        },
+                        type,
+                        key: 'acp-usage-update',
+                        tokens: { total: 12_345 },
                     },
                 },
             };
 
-            const normalized = normalizeRawMessage('msg-acp-token-count-total-only', null, 1000, raw);
-
-            expect(normalized).not.toBeNull();
-            expect(normalized).toMatchObject({
-                id: 'msg-acp-token-count-total-only',
-                role: 'agent',
-                content: [],
-                usage: {
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    context_used_tokens: 12_345,
-                },
-            });
+            expect(normalizeRawMessage('msg-acp-token-count-total-only', null, 1000, raw)).toBeNull();
         });
     });
 
