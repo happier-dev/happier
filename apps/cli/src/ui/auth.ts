@@ -1179,6 +1179,7 @@ async function authAndPrepareMachineIfNeeded(
             : null;
         const onAuthenticated = async ({ credentials: issuedCredentials, runtime, approvedByPerson }: AuthenticatedTerminal) => {
             opts.signal?.throwIfAborted();
+            if (approvedByPerson) console.log('Approved. Setting up this computer…');
             machineSetup = machineRegistrationMode === 'immediate'
                 ? await registerMachineWithAuthenticatedHomeRuntime({
                     credentials: issuedCredentials,

@@ -374,18 +374,18 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   ): Promise<void> {
     const { logger } = await import('@/ui/logger');
     const startedAt = performance.now();
-    logger.info('[session] Runtime bridge startup phase', { phase: 'entered', elapsedMs: 0 });
+    logger.infoFile('[session] Runtime bridge startup phase', { phase: 'entered', elapsedMs: 0 });
     const runtime = await this.createSessionRuntime(
       backendId,
       params,
       hostOptions,
     );
-    logger.info('[session] Runtime bridge startup phase', {
+    logger.infoFile('[session] Runtime bridge startup phase', {
       phase: 'runtime_plan', elapsedMs: Math.round(performance.now() - startedAt),
     });
     await hostOptions?.beforeRuntimePlanCommit?.();
     const { runHostSessionRuntimePlan } = await import('@/agent/runtime/session/loop/plan');
-    logger.info('[session] Runtime bridge startup phase', {
+    logger.infoFile('[session] Runtime bridge startup phase', {
       phase: 'plan_commit', elapsedMs: Math.round(performance.now() - startedAt),
     });
     await runHostSessionRuntimePlan(runtime);

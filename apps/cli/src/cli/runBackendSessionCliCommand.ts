@@ -146,7 +146,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
   let phaseStartedAt = startupStartedAt;
   const recordStartupPhase = (phase: string): void => {
     const now = performance.now();
-    logger.info('[session] Runner command startup phase', {
+    logger.infoFile('[session] Runner command startup phase', {
       phase, durationMs: Math.round(now - phaseStartedAt), elapsedMs: Math.round(now - startupStartedAt),
       processUptimeMs: Math.round(process.uptime() * 1_000),
     });

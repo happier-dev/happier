@@ -3734,7 +3734,7 @@ async function runHostedSessionRuntime(
       sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid,
       agentId: policyAgentId, initialEmpty: true,
     }, { signal: startupRegistrationLifetime.signal }).catch(() => ({ status: 'unavailable' as const })).then((result) => {
-      logger.info(`${config.uiLogPrefix} Startup parent selection registration`, {
+      logger.infoFile(`${config.uiLogPrefix} Startup parent selection registration`, {
         status: result.status,
         durationMs: Math.round(performance.now() - parentRegistrationStartedAt),
       });
