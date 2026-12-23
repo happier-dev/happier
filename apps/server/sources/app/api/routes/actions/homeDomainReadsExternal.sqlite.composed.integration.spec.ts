@@ -588,6 +588,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
+        { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
         { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'starts Cursor with owner Default', branch: 'default' },
@@ -630,13 +631,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             if (init?.method === 'POST' && (url.pathname === '/v1/agents' || url.pathname === agentPath + '/runs')) {
                 vendorSubmissions.push({ path: url.pathname, input: await new Response(init.body).json() });
+                if (branch === 'unknown' && vendorSubmissions.length === 2) throw new TypeError('Fixture lost the POST response');
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
             }
             if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
-            const stream = new RegExp(`^${agentPath}/runs/(run-[12])/stream$`).exec(url.pathname);
+            const stream = new RegExp(`^${agentPath}/runs/(run-[123])/stream$`).exec(url.pathname);
             if (url.pathname === agentPath + '/runs/run-2') {
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
@@ -664,7 +666,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         try {
             let targetApp = app;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal') {
+            if (branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
@@ -679,7 +681,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
-                if (branch === 'refusal') sessionPendingRoutes(targetApp);
+                if (branch === 'refusal' || branch === 'unknown') sessionPendingRoutes(targetApp);
                 await targetApp.ready();
             }
             const connectFixture = (accountId: string, apiKey: string) => expect(mutateQualifiedConnectedServiceCredential({
@@ -803,6 +805,31 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
                 }
             }, { timeout: 30_000 });
+
+            if (branch === 'unknown') {
+                const send = async (message: string) => {
+                    const response = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, startHeaders, targetApp);
+                    expect(response.json()).toMatchObject({ execution: { ok: true } });
+                };
+                await send('uncertain prompt');
+                await vi.waitFor(async () => {
+                    const response = await targetApp.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders });
+                    expect(response.json()).toMatchObject({ pending: [expect.objectContaining({ deliveryStatus: {
+                        status: 'blocked', reason: 'delivery_outcome_uncertain',
+                    } })] });
+                });
+                await send('next prompt');
+                await waitForReply('reply from run-3');
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: expect.objectContaining({ text: 'first prompt' }) }) },
+                    { path: agentPath + '/runs', input: expect.objectContaining({ prompt: expect.objectContaining({ text: 'uncertain prompt' }) }) },
+                    { path: agentPath + '/runs', input: expect.objectContaining({ prompt: expect.objectContaining({ text: 'next prompt' }) }) },
+                ]);
+                expect(await db.sessionPendingMessage.count({
+                    where: { sessionId, deliveryBlockedReason: 'delivery_outcome_uncertain' },
+                })).toBe(1);
+                return;
+            }
 
             if (branch === 'quiet' || branch === 'retire') {
                 const { preparePresenceTimeouts, resolvePresenceTimeoutConfig, runPresenceTimeoutTick } = await import('@/app/presence/timeout');

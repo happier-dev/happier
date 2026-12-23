@@ -642,7 +642,19 @@ async function materializePendingTargetInTx(
         const result = await (async () => {
             const sessionBefore = sessionRow;
 
-            const candidateScope = { sessionId, ...pendingMessageCandidateWhere };
+            const candidateScope = {
+                sessionId, ...pendingMessageCandidateWhere,
+                // The Home cloud dispatch has returned. Keep the uncertain row visible
+                // in Pending while selecting later inputs without reading past that row.
+                ...('kind' in publisherAuthority ? {
+                    AND: [{ OR: [
+                        { deliveryState: null },
+                        { deliveryState: { not: 'blocked' } },
+                        { deliveryBlockedReason: null },
+                        { deliveryBlockedReason: { not: 'delivery_outcome_uncertain' } },
+                    ] }],
+                } : {}),
+            };
             const ordinarySessionClaim = params.targetExecutionRunId === null && params.retainedContext === undefined;
             const targetCandidates = ordinarySessionClaim ? null : await tx.sessionPendingMessage.findMany({
                 where: candidateScope,

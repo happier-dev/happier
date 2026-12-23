@@ -1,0 +1,96 @@
+import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
+import {
+    publishAgentSessionInputCustody,
+    type AgentSessionRuntime,
+    type AgentSessionRuntimeContext,
+    type AgentSessionRuntimeEvent,
+    type AgentSessionSendRequest,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+import { expect, it, vi } from 'vitest';
+
+it('releases the cloud wait on unknown custody without allowing a duplicate send', async () => {
+    const posted: string[] = [];
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    let sequence = 0;
+    let uncertain: AgentSessionSendRequest | undefined;
+    type FixtureEvent = AgentSessionRuntimeEvent extends infer Event
+        ? Event extends AgentSessionRuntimeEvent ? Omit<Event, 'sessionId' | 'sequence' | 'emittedAtMs'> : never
+        : never;
+    const emit = (event: FixtureEvent) => observe?.({
+        ...event, sessionId: 'session', sequence: ++sequence, emittedAtMs: Date.now(),
+    });
+    const diagnostic = { code: 'fixture_receipt_lost', severity: 'error' } as const;
+    const session: AgentSessionRuntime = {
+        runtimeDescriptorV1: { v: 1, agentId: 'fixture', agent: { source: 'cloud' } },
+        watch(listener) {
+            observe = listener;
+            return { dispose() { observe = undefined; } };
+        },
+        dispose() {},
+        async send(input) {
+            posted.push(input.input.text);
+            if (input.input.text === 'unknown') {
+                uncertain = input;
+                publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic }, emit);
+            } else if (input.input.text === 'refused') {
+                publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic, retryable: false }, emit);
+                return { status: 'rejected', diagnostic, retryable: false };
+            } else {
+                publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
+            }
+            return { status: 'admitted' };
+        },
+    };
+    const { operations: runtime } = createNativeAgentSessionOperations({
+        host: {
+            logger: { debug() {}, warn() {}, infoFile() {} },
+            classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); },
+        },
+        session,
+        expectedSessionId: 'session',
+        directFacets: {
+            context: { session: { services: {} }, signal: new AbortController().signal } as AgentSessionRuntimeContext,
+            cwd: '/', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'] },
+            cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        },
+    });
+    const outcomes = vi.fn();
+    runtime.setOnPromptDeliveryOutcome?.(outcomes);
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+        await expect(runtime.sendTurnPrompt('refused', { localId: 'a', turnId: 'a' })).rejects.toThrow();
+        await expect(runtime.waitForTurnCompletion()).resolves.toBeUndefined();
+
+        await runtime.sendTurnPrompt('unknown', { localId: 'b', turnId: 'b' });
+        expect(outcomes).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'input-custody-unknown', localId: 'b' }));
+        expect(posted).toEqual(['refused', 'unknown']);
+        // The adapter and its event delivery both finished. No later event is needed to release this wait.
+        await expect(Promise.race([
+            runtime.waitForTurnCompletion().then(() => 'settled'),
+            Promise.resolve().then(() => 'still waiting'),
+        ])).resolves.toBe('settled');
+
+        await expect(runtime.sendTurnPrompt('unknown', { localId: 'b', turnId: 'b' })).rejects.toThrow();
+        await runtime.sendTurnPrompt('next', { localId: 'c', turnId: 'c' });
+        const nextDone = vi.fn();
+        const completion = runtime.waitForTurnCompletion().then(nextDone);
+        if (!uncertain) throw new Error('Missing uncertain input at the adapter boundary');
+        publishAgentSessionInputCustody(uncertain, { kind: 'accepted' }, emit);
+        emit({ kind: 'turn-start', startedBy: 'host', turnId: 'b' });
+        emit({ kind: 'transcript-message-committed', turnId: 'b', role: 'assistant', text: 'Late answer', messageId: 'vendor-b' });
+        emit({ kind: 'turn-complete', turnId: 'b' });
+        expect(events).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'turn-start', turnId: 'b', startingInputId: 'b' }),
+            expect.objectContaining({ kind: 'transcript-message-committed', turnId: 'b', text: 'Late answer' }),
+        ]));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(nextDone).not.toHaveBeenCalled();
+        emit({ kind: 'turn-start', startedBy: 'host', turnId: 'c' });
+        emit({ kind: 'turn-complete', turnId: 'c' });
+        await completion;
+        expect(posted).toEqual(['refused', 'unknown', 'next']);
+    } finally {
+        await runtime.resetOrDisposeRuntime('runtime_recovery');
+    }
+});
