@@ -81,3 +81,27 @@ it('retires a pending placement picker when its Account retires', async () => {
     expect(await pending).toMatchObject({ code: 'stale_surface' });
     expect(hide).toHaveBeenCalledWith('placement-picker');
 });
+
+it('offers to clone a repository that no saved project holds, and continues with the new checkout', async () => {
+    const shown: Array<Record<string, unknown>> = [];
+    vi.spyOn(Modal, 'show').mockImplementation(config => { shown.push(config.props as Record<string, unknown>); return `modal-${shown.length}`; });
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' };
+    const pending = Promise.resolve(mount().handler({ ...request, payload: {
+        hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, projectQuery: { kind: 'repository', repository },
+    } }));
+    await vi.waitFor(() => expect(shown).toHaveLength(1));
+    const section = (shown[0] as unknown as SelectionListProps).rootStep.sections[0];
+    if (section?.kind !== 'dynamic') throw new Error('expected paged project choices');
+    const page = await section.resolve('', new AbortController().signal);
+    expect(page.options).toMatchObject([{ subtitle: 'acme/app' }]);
+    page.options[0]?.onSelect?.();
+    await vi.waitFor(() => expect(shown).toHaveLength(2));
+    // The Open dialog is the person's boundary: it starts on this repository and reports the checkout it opened.
+    const dialog = shown[1] as { routeParams: Record<string, string>; onSelected: (result: unknown) => void };
+    expect(dialog.routeParams.repositoryAddress).toBe('https://github.com/acme/app');
+    dialog.onSelected({ kind: 'opened', directory: '/src/app', setup: 'notRequired',
+        workspace: { serverId: scope.serverId, workspaceId: 'project-new', machineId: 'machine-a', rootPath: '/src/app' } });
+    expect(await pending).toMatchObject({ kind: 'sessionPlacement', candidate: {
+        projectKey: { id: 'project-new' }, serverId: scope.serverId, machineId: 'machine-a', rootPath: '/src/app', reachable: true,
+    } });
+});

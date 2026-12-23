@@ -304,7 +304,7 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         );
                         let empty = false;
                         const query = parsed.data.projectQuery;
-                        const presentation = presentNewSessionPlacementSelection({ query, scope: lifetime.scope,
+                        const presentation = presentNewSessionPlacementSelection({ query, lifetime,
                             ...(query.kind === 'saved' ? { onEmpty: () => { empty = true; } } : {}),
                         }, input.anchor);
                         const cancel = () => presentation.close();

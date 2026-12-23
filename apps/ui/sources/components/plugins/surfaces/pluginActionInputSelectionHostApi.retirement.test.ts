@@ -37,7 +37,7 @@ describe('host selector Account retirement', () => {
                 : action === 'review.start'
                     ? { action, projection: 'executionRunLaunch' }
                     : { action, projection: 'serverStartDraft' };
-            const pending = select({ hostAction, ...(action === 'review.start' ? { sessionId: 'session-a', draft: { engineIds: ['claude'], instructions: 'Review this change' } } : {}) });
+            const pending = select({ hostAction, ...(action === 'review.start' ? { sessionId: 'session-a', draft: { reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review this change' } } : {}) });
             try {
                 await Promise.race([shown.promise, pending.then(result => { throw new Error(`Selector settled before presentation: ${JSON.stringify(result)}`); })]);
                 retireActiveServerAccountScopeLifetime();

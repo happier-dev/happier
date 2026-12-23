@@ -6,14 +6,15 @@ import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredSheetChrome';
 import { t } from '@/text';
 import { createNewSessionPlacementSelectionStep, createSavedProjectPlacementSection } from './newSessionPlacementSelectionStep';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { openProjectCloneDraft, showProjectOpenDialog } from '@/components/projects/activation/projectOpenPresentation';
 import { readSessionPlacementCandidateRows } from './useSessionPlacementCandidateRows';
 
 /** No-invoke presentation of New Session's existing saved-project picker. */
 export function presentNewSessionPlacementSelection(
     source: readonly PluginUiSessionPlacementCandidateV1[] | Readonly<{
         query: PluginUiSessionPlacementProjectQueryV1;
-        scope: ServerAccountScope;
+        lifetime: ServerAccountScopeLifetime;
         onEmpty?: () => void;
     }>,
     anchor?: PopoverAnchor,
@@ -28,6 +29,18 @@ export function presentNewSessionPlacementSelection(
         if (modalId) Modal.hide(modalId);
     };
     const close = () => settle(null);
+    // A repository with no checkout yet is cloned here, and the new checkout answers the picker.
+    const cloneRepository = 'query' in source && source.query.kind === 'repository' ? () => {
+        const { deployment, repository } = source.query.repository;
+        openProjectCloneDraft(
+            route => showProjectOpenDialog(route, ({ workspace }) => settle({
+                projectKey: { id: workspace.workspaceId }, serverId: workspace.serverId,
+                machineId: 'machineId' in workspace ? workspace.machineId : workspace.controller.machineId,
+                rootPath: workspace.rootPath, reachable: true, worktrees: [],
+            })),
+            source.lifetime.scope.serverId, `${deployment}/${repository}`, source.lifetime,
+        );
+    } : undefined;
     modalId = Modal.show({
         component: SelectionList,
         props: {
@@ -35,7 +48,8 @@ export function presentNewSessionPlacementSelection(
                 id: 'new-session-saved-project-placement',
                 title: t('newSession.selectWorkingDirectoryTitle'),
                 inputPlaceholder: t('common.search'),
-                sections: [createSavedProjectPlacementSection({ ...source, onSelect: settle,
+                sections: [createSavedProjectPlacementSection({ query: source.query, scope: source.lifetime.scope, onSelect: settle,
+                    ...(cloneRepository ? { onClone: cloneRepository } : {}),
                     ...(source.onEmpty === undefined ? {} : { onEmpty: () => { source.onEmpty?.(); close(); } }),
                 })],
             } : createNewSessionPlacementSelectionStep({ rows: readSessionPlacementCandidateRows(source), onSelect: settle }),

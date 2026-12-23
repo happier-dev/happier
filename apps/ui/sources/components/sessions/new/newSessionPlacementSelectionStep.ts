@@ -45,6 +45,8 @@ export function createSavedProjectPlacementSection(params: Readonly<{
     scope: ServerAccountScope;
     onSelect: PlacementSelectionParams['onSelect'];
     onEmpty?: () => void;
+    /** Offers to clone the queried repository when no saved project holds it. */
+    onClone?: () => void;
     title?: string;
 }>, pageRequest?: Readonly<{ offset: number; search: string }>): SelectionListSectionDescriptor {
     const offset = pageRequest?.offset ?? 0;
@@ -95,6 +97,10 @@ export function createSavedProjectPlacementSection(params: Readonly<{
             const next = page.nextOffset;
             if (offset === 0 && !search.trim() && next === undefined && !page.truncated && options.options.length === 0) {
                 params.onEmpty?.();
+                if (params.onClone && params.query.kind === 'repository') return { options: [{
+                    id: 'new-session-saved-projects-clone', label: t('projects.identity.addClone'),
+                    subtitle: params.query.repository.repository, onSelect: params.onClone,
+                }] };
             }
             return { options: next === undefined ? options.options : [...options.options, {
                 id: `new-session-saved-projects-more:${next}`,
