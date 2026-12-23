@@ -73,12 +73,14 @@ export function buildSettingsSearchRows(
             });
             continue;
         }
-        const subtitle = result.description || page?.path.join(PATH_SEPARATOR);
+        const pathLabel = page?.path.join(PATH_SEPARATOR);
+        const subtitle = result.description || pathLabel;
         pageRows.push({
             kind: 'page',
             id: result.id,
             title: page?.title ?? String(result.id),
             ...(subtitle ? { subtitle } : {}),
+            ...(pathLabel ? { pathLabel } : {}),
             ...(icon ? { icon } : {}),
             route: result.route,
         });

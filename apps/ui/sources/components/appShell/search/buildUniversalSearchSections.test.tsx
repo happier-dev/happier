@@ -809,6 +809,21 @@ describe('buildUniversalSearchSections', () => {
         expect(staticOptionIds(typed, 'sessions')).toHaveLength(1);
     });
 
+    it('lists a setting control once, as the Settings result that opens it', async () => {
+        const control = { id: 'setting-operation:voiceConversations.provider.acme/speech.voice.preview', kind: 'settingOperation' as const,
+            title: 'Voice · Preview · Voice conversations · Acme Speech', category: 'Voice', action: () => {} };
+        const sections = buildUniversalSearchSections(input({
+            query: 'Preview',
+            commands: [control, { id: 'open-preview', title: 'Open preview', category: 'Actions', action: () => {} }],
+            searchSettingsPages: () => [{ id: 'setting:voiceConversations.provider.acme/speech.voice.preview', route: '/settings/voice/conversations',
+                title: 'Voice · Preview', pathLabel: 'Voice conversations › Acme Speech' }],
+        }));
+        expect(sections.flatMap((section) => 'options' in section ? section.options : []).map((option) => option.id))
+            .toEqual(['command:open-preview']);
+        const settings = await dynamicSections(sections).find((section) => section.id === 'settings')!.resolve('Preview', new AbortController().signal);
+        expect(settings.options.map(({ label, subtitle }) => [label, subtitle])).toEqual([['Voice · Preview', 'Voice conversations › Acme Speech']]);
+    });
+
     it('shows only intentionally suggested commands before a query, then exposes the full command catalog', () => {
         const commands = Array.from({ length: 8 }, (_, index) => ({
             id: `command-${index}`,

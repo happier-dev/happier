@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "Vos connexions n’ont pas pu être lues. Les clés d’intégration de celles qui utilisent ce profil cessent de fonctionner à l’enregistrement ; créez-en de nouvelles ensuite dans Intégrations.",
     widenConnections: "Pour les connexions, les réglages de votre compte et les limites de chaque clé s’appliquent toujours.",
     saveAsTitle: "Enregistrer comme profil",
-    saveAsDescription: "Réutilisez ces actions pour d’autres clés et assistants, et modifiez-les au même endroit.",
     saveAsSubtitle: "Il garde ces actions et celles qui demandent d’abord. Tout le reste est désactivé.",
     saveAsWholeGroups: "Les groupes entiers sont enregistrés avec leurs actions d’aujourd’hui. Les suivantes ne s’y ajoutent pas.",
     editNamed: "Modifier {name}",

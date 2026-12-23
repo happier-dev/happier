@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "Your connections couldn’t be read. Embed keys made from any that use this profile stop working when you save; make new ones in Embeds afterwards.",
     widenConnections: "For connections, your Account settings and each key’s own limits still apply.",
     saveAsTitle: "Save as profile",
-    saveAsDescription: "Reuse these Actions for other keys and assistants, and change them in one place.",
     saveAsSubtitle: "It keeps these Actions and their Ask first choices. Everything else is off.",
     saveAsWholeGroups: "Whole groups are saved as the Actions in them today. Later ones won’t join.",
     editNamed: "Edit {name}",

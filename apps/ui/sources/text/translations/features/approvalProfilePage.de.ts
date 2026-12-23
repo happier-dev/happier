@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "Deine Verbindungen konnten nicht gelesen werden. Embed-Schlüssel aus Verbindungen mit diesem Profil funktionieren nach dem Speichern nicht mehr; erstelle danach neue unter Einbettungen.",
     widenConnections: "Für Verbindungen gelten weiterhin deine Konto-Einstellungen und die Grenzen des jeweiligen Schlüssels.",
     saveAsTitle: "Als Profil speichern",
-    saveAsDescription: "Verwende diese Aktionen für andere Schlüssel und Assistenten und ändere sie an einer Stelle.",
     saveAsSubtitle: "Es behält diese Aktionen und ihre „Zuerst fragen“-Einstellungen. Alles andere ist aus.",
     saveAsWholeGroups: "Ganze Gruppen werden mit ihren heutigen Aktionen gespeichert. Spätere kommen nicht dazu.",
     editNamed: "{name} bearbeiten",

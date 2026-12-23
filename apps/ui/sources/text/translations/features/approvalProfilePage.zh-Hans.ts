@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "无法读取你的连接。由使用此配置的连接创建的嵌入密钥在保存后会失效；之后请在“嵌入”中创建新的。",
     widenConnections: "对于连接，你的账户设置和每个密钥自身的限制仍然适用。",
     saveAsTitle: "保存为配置",
-    saveAsDescription: "将这些操作用于其他密钥和助手，并在一处更改。",
     saveAsSubtitle: "它会保留这些操作及其“先询问”选择。其他操作全部关闭。",
     saveAsWholeGroups: "整个分组会按其当前包含的操作保存。以后新增的操作不会加入。",
     editNamed: "编辑 {name}",

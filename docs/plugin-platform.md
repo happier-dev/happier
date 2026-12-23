@@ -1319,6 +1319,12 @@ non-object roots cannot be represented by the existing field-path grammar.
 Confidential paths, contextual choices and consequence descriptions still need
 authored hints; derivation never infers secret handling or execution authority.
 
+An Action's literal `description` is agent text, like a host Action spec's.
+`readPluginActionPersonDescription` in the App's `sync/domains/plugins/ui/actionPresentation.ts`
+decides this once: Search, menus, forms, Settings, the Action picker and confirmations
+show a contributed description only when it is declared with a translation key.
+`contributedActionDefinition.ts` keeps the declared text for Voice and Workflow discovery.
+
 A contributed Action that opens its own editor can declare exactly
 `inputHints: { fields: [] }` to omit the host input form. Hints containing only
 form title, description or submit-label copy still derive fields. The input

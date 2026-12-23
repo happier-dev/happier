@@ -64,7 +64,6 @@ export type ApprovalProfilePageCopy = Readonly<{
     stopsEmbedsUnknown: string;
     widenConnections: string;
     saveAsTitle: string;
-    saveAsDescription: string;
     saveAsSubtitle: string;
     saveAsWholeGroups: string;
     editNamed: string;

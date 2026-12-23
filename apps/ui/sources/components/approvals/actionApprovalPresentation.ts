@@ -235,7 +235,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const contributed = spec.id === 'action.invoke' ? readContributedActionReviewV1(input.preview) : null;
     if (contributed) {
         const verb = contributed.confirmVerb === undefined ? '' : resolvePluginLocalizedStringV2Text(contributed.confirmVerb).trim();
-        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body ?? contributed.description ?? null,
+        // The carried description is the declaration's text for agents; the declared confirmation is what a person reads.
+        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body ?? null,
             confirmLabel: verb || (input.kind === 'confirmation' ? contributed.title : resolveActionConfirmVerb(undefined)),
             ...(contributed.destructive ? { destructive: true } : {}) };
     }

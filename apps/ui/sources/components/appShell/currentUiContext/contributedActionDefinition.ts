@@ -12,10 +12,10 @@ import { readCurrentAppShellPluginUiTranslationRuntime } from '../plugins/commit
 
 /** One declaration projector for discovery and an exact in-process invocation. */
 export function projectedActionToDefinition(action: PluginProjectedActionV2, projection: PluginUiProjectionModel | null): ActionDefinitionSummaryV1 {
+    const localize = createPluginLocalizedTextResolver({ projection,
+        runtime: readCurrentAppShellPluginUiTranslationRuntime(projection), locale: getPreferredLanguage() });
     const presentation = resolvePluginProjectedActionPresentation({
-        pluginId: action.pluginId, presentation: action, projection, locale: getPreferredLanguage(),
-        localize: createPluginLocalizedTextResolver({ projection,
-            runtime: readCurrentAppShellPluginUiTranslationRuntime(projection), locale: getPreferredLanguage() }),
+        pluginId: action.pluginId, presentation: action, projection, locale: getPreferredLanguage(), localize,
     });
     const subjectKind = readPluginActionApprovalScopeSubjectKindV1({ declaration: action.approvalScope,
         pluginId: action.pluginId, subjectKinds: Object.values(projection?.subjectKindsById ?? {}) });
@@ -24,7 +24,8 @@ export function projectedActionToDefinition(action: PluginProjectedActionV2, pro
         ? { result: 'none' } : { result: 'required', flow: 'blocking' };
     return Object.freeze({
         id: formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.id }),
-        title: presentation.title, description: presentation.description,
+        // An agent reads this one, so it carries the declared description whoever it was written for.
+        title: presentation.title, description: action.description == null ? null : localize(action.pluginId, action.description),
         safety: action.dangerLevel === 'safe' ? 'safe' : 'danger', approval,
         executionPlacement: resolvePluginActionExecutionPlacementV2(action.execution),
         placements: [], slash: action.slash ?? null, bindings: null, examples: null,

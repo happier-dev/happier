@@ -7,7 +7,7 @@ import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
-import { ActionPicker } from '@/components/settings/actions/picker/ActionPicker';
+import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
 import { useActionPolicyWriter } from '@/components/settings/actions/useActionPolicyWriter';
 import type { ActionPickerSelection } from '@/components/settings/actions/picker/actionPickerSelection';
@@ -145,10 +145,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     filling: {
         flex: 1,
         minHeight: 0,
-    },
-    accountResult: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('meta'),
     },
 }));
 
@@ -642,7 +638,7 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
         row.enabled === false || row.disabledSurfaces?.includes(audience) ? [id] : []).sort().join('\n'), [audience, value.actionPolicy]);
     const off = React.useMemo(() => new Set(offKey ? offKey.split('\n') : []), [offKey]);
     const resolveMode = React.useCallback((id: string) => off.has(id) ? undefined : 'allowed' as const, [off]);
-    const renderResult = React.useCallback((id: string) => off.has(id) ? <KeyOffResult actionId={id} />
+    const renderStatus = React.useCallback((id: string) => off.has(id) ? <KeyOffResult actionId={id} />
         : <ApiTokenActionAccountResult actionId={id} audience={audience} target={targets.get(id)} />, [audience, off, targets]);
     const renderAccountAnswers = React.useCallback((id: string) => <ActionPickerAccountAnswers actionId={id} contributedActions={contributedActions} />,
         [contributedActions]);
@@ -657,7 +653,7 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
                 onChange={setSelection}
                 disabled={props.disabled}
                 resolveMode={resolveMode}
-                renderResult={renderResult}
+                renderStatus={renderStatus}
                 resultOf={resultOf}
                 renderAccountAnswers={renderAccountAnswers}
                 renderCategoryMark={renderPluginMark}
@@ -667,9 +663,9 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
     );
 });
 
-/** Under the list whatever it shows, and never redrawn by a selection. */
+/** Under the list whatever it shows, and never redrawn by a selection. One line: the sheet it opens says what a profile is for. */
 const SaveAsProfileRow = React.memo(function SaveAsProfileRow(props: Readonly<{ disabled?: boolean; onPress: () => void }>) {
-    return <Item testID="api-token-grant-save-as-profile" title={t('approvalProfilePage.saveAsTitle')} subtitle={t('approvalProfilePage.saveAsDescription')}
+    return <Item testID="api-token-grant-save-as-profile" title={t('approvalProfilePage.saveAsTitle')}
         icon={<Icon name="list-checks" />} disabled={props.disabled} onPress={props.onPress} />;
 });
 
@@ -679,6 +675,7 @@ const ApiTokenActionAccountResult = React.memo(function ApiTokenActionAccountRes
     audience: ApiTokenGrantAudience;
     target?: ActionSettingsTargetDefinition;
 }>) {
+    usePreferredLanguage();
     const answer = useSettingsSelector(
         ({ actionsSettingsV1: settings, scmRemoteConfirmPolicy }) => resolveAccountAnswer({
             settings, actionId: props.actionId as ActionSettingsActionId, targetId: props.audience, target: props.target, scmRemoteConfirmPolicy,
@@ -688,14 +685,14 @@ const ApiTokenActionAccountResult = React.memo(function ApiTokenActionAccountRes
     );
     if (answer === 'allowed') return null;
     return (
-        <Text testID={`api-token-grant-action-result:${props.actionId}`} style={stylesheet.accountResult}>
+        <ActionPickerFact testID={`api-token-grant-action-result:${props.actionId}`}>
             {t(answer === 'off' ? 'actionPicker.accountOff' : 'actionPicker.accountAsks')}
-        </Text>
+        </ActionPickerFact>
     );
 });
 
 function KeyOffResult(props: Readonly<{ actionId: string }>) {
-    return <Text testID={`api-token-grant-action-result:${props.actionId}`} style={stylesheet.accountResult}>{t('settingsActions.modes.off')}</Text>;
+    return <ActionPickerFact testID={`api-token-grant-action-result:${props.actionId}`}>{t('settingsActions.modes.off')}</ActionPickerFact>;
 }
 
 /**

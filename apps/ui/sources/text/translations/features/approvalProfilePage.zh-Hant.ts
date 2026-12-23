@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "無法讀取你的連線。由使用此設定檔的連線建立的嵌入金鑰在儲存後會失效；之後請在「嵌入」中建立新的。",
     widenConnections: "對於連線，你的帳戶設定和每個金鑰自身的限制仍然適用。",
     saveAsTitle: "儲存為設定檔",
-    saveAsDescription: "將這些動作用於其他金鑰和助理，並在一處變更。",
     saveAsSubtitle: "它會保留這些動作及其「先詢問」選擇。其他動作全部關閉。",
     saveAsWholeGroups: "整個群組會依其目前包含的動作儲存。之後新增的動作不會加入。",
     editNamed: "編輯 {name}",

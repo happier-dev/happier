@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "Nie udało się odczytać połączeń. Klucze osadzania z połączeń używających tego profilu przestaną działać po zapisaniu; utwórz potem nowe w sekcji Osadzenia.",
     widenConnections: "Dla połączeń nadal obowiązują ustawienia konta i limity każdego klucza.",
     saveAsTitle: "Zapisz jako profil",
-    saveAsDescription: "Użyj tych działań dla innych kluczy i asystentów i zmieniaj je w jednym miejscu.",
     saveAsSubtitle: "Zachowuje te działania i wybory „Najpierw zapytaj”. Wszystko inne jest wyłączone.",
     saveAsWholeGroups: "Całe grupy są zapisywane z dzisiejszymi działaniami. Późniejsze nie dołączą.",
     editNamed: "Edytuj {name}",

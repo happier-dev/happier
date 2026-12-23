@@ -1198,6 +1198,11 @@ describe('buildCommandPaletteCommands', () => {
         expect(pushes.at(-1)).toContain(row.id.slice('setting-operation:'.length));
       }
     }
+
+    // Each Voice provider has its own voice picker: a command names the one it opens.
+    const previews = commands.filter(command => /^setting-operation:voiceConversations\.provider\..*\.preview$/.test(command.id));
+    expect(previews.length).toBeGreaterThan(1);
+    expect(new Set(previews.map(command => command.title)).size).toBe(previews.length);
   });
 
   it('opens Review authoring globally while keeping plan runs Session-scoped', async () => {

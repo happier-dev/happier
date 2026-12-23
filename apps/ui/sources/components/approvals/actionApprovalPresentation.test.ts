@@ -71,7 +71,8 @@ describe('the shared Action approval presentation owner', () => {
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
             title: 'Change task status',
-            summary: 'Applies the selected status transition in its source.',
+            // The carried description was written for agents.
+            summary: null,
             confirmLabel: 'Change status',
         });
     });

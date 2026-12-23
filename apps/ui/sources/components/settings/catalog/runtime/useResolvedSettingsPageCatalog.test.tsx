@@ -965,7 +965,8 @@ describe('useResolvedSettingsPageCatalog', () => {
             const notifications = (await section.resolve('push', signal)).options
                 .find(option => option.id.endsWith(':notifications'));
             expect(notifications).toBeDefined();
-            expect(notifications?.subtitle).toBe(translations.settings.notificationsSubtitle);
+            // A page says where it lives; what it is for stays on the Settings page's own results.
+            expect(notifications?.subtitle).toBe('settings.system');
 
             const density = (await section.resolve('appearance density', signal)).options
                 .find(option => option.id.endsWith(':appearance.density'));

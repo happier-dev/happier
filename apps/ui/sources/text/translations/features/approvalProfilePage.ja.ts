@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "接続を読み取れませんでした。このプロファイルを使う接続から作成した埋め込みキーは、保存すると使えなくなります。その後、「埋め込み」で新しく作成してください。",
     widenConnections: "接続には、引き続きアカウント設定と各キーの制限が適用されます。",
     saveAsTitle: "プロファイルとして保存",
-    saveAsDescription: "これらのアクションを他のキーやアシスタントでも使い、1 か所で変更できます。",
     saveAsSubtitle: "これらのアクションと「先に確認」の設定を保持します。それ以外はすべてオフです。",
     saveAsWholeGroups: "グループ全体は、現在含まれるアクションとして保存されます。後から追加されたものは含まれません。",
     editNamed: "{name} を編集",

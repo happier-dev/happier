@@ -529,7 +529,7 @@ export function buildCommandPaletteCommands(
       placement: 'commandPalette',
       scope: pluginActionPresentation.scope,
     })) {
-      // The plugin's own description; never its qualified id.
+      // The plugin's own line for people; never its qualified id.
       const subtitle = typeof action.description === 'string' ? action.description.trim() : '';
       const open = async (dismiss?: () => void) => {
         await openPluginContributedAction({
@@ -737,8 +737,8 @@ export function buildCommandPaletteCommands(
         const route = page.subpage?.route ?? catalogPage?.route;
         const href = route ? buildSettingHref(route, ref) : null;
         if (!href) continue;
-        // Setting labels are local to their page. Search also needs the page and
-        // speech direction to distinguish controls without losing their anchors.
+        // Setting labels are local to their page. A command also names the page and the
+        // speech direction or provider, so controls that differ never read the same.
         const operation = readBuiltInSettingDeclarationV1(ref.anchor)?.operation;
         const kind = operation?.owner === 'voiceSettingsOperation' ? operation.options?.[0] : undefined;
         const speechModels = kind?.startsWith('stt_') ? t('settingsVoice.local.models.sttGroupTitle')
@@ -747,10 +747,10 @@ export function buildCommandPaletteCommands(
         const operationTitle = kind === 'tts_preview'
           ? t('settingsVoice.realtimeProviders.catalog.preview', { voice: controlTitle })
           : controlTitle;
-        const title = [operationTitle, catalogPage && t(catalogPage.titleKey), speechModels]
+        const title = [operationTitle, catalogPage && t(catalogPage.titleKey), speechModels ?? ref.sectionTitle]
           .filter(Boolean).join(' · ');
         cmds.push({
-          id: `${SETTING_OPERATION_COMMAND_PREFIX}${ref.anchor}`, title, icon: 'gear',
+          id: `${SETTING_OPERATION_COMMAND_PREFIX}${ref.anchor}`, kind: 'settingOperation', title, icon: 'gear',
           category: t('commandPalette.commands.voiceCategory'), action: () => nav.push(href),
         });
       }

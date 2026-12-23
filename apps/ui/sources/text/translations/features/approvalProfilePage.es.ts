@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "No se pudieron leer tus conexiones. Las claves de inserción de las que usan este perfil dejan de funcionar al guardar; crea otras nuevas después en Inserciones.",
     widenConnections: "Para las conexiones siguen valiendo los ajustes de tu cuenta y los límites de cada clave.",
     saveAsTitle: "Guardar como perfil",
-    saveAsDescription: "Reutiliza estas acciones en otras claves y asistentes, y cámbialas en un solo lugar.",
     saveAsSubtitle: "Conserva estas acciones y las que piden permiso primero. Todo lo demás está desactivado.",
     saveAsWholeGroups: "Los grupos completos se guardan con sus acciones de hoy. Las posteriores no se añaden.",
     editNamed: "Editar {name}",

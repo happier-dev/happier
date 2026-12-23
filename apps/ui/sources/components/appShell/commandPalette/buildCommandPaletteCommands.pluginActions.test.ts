@@ -116,7 +116,8 @@ describe('command-palette contributed Actions', () => {
             shortcutLabels: { 'action:acme.commands/actions/sync-notes': 'Ctrl+Shift+Y' },
             pluginActionPresentation: { controller, scope: 'session' },
         }).find((candidate) => candidate.id === 'plugin-action:acme.commands/sync-notes');
-        expect(command).toMatchObject({ title: 'Sync notes', subtitle: 'Synchronize the current notes', icon: 'magic-wand', category: 'Acme commands', shortcut: 'Ctrl+Shift+Y' });
+        expect(command?.subtitle).toBeUndefined();
+        expect(command).toMatchObject({ title: 'Sync notes', icon: 'magic-wand', category: 'Acme commands', shortcut: 'Ctrl+Shift+Y' });
         await command?.action();
         // The containing Session rides in Home's sealed requester context, never in the Action wrapper.
         expect(executeAtHome).toHaveBeenCalledWith(expect.objectContaining({

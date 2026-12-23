@@ -46,8 +46,6 @@ export type ActionPickerManage = Readonly<{
     onOpen: (id: string) => void;
     /** The row's own control (an enable switch), beside it. Keep it stable: rows read their own state. */
     renderControl: (item: ActionPickerItem) => React.ReactNode;
-    /** A line under the description (what the Account answers). Keep it stable. */
-    renderStatus?: (id: string) => React.ReactNode;
     /** The page's head, above the search; it scrolls with the rows. */
     head?: React.ReactNode;
 }>;
@@ -61,8 +59,11 @@ export type ActionPickerProps = Readonly<{
     value: ActionPickerSelection;
     onChange: (next: ActionPickerSelection) => void;
     disabled?: boolean;
-    /** The row's answer after the host's other limits ("Ask first"), drawn only by a mounted row. */
-    renderResult?: (id: string) => React.ReactNode;
+    /**
+     * What the host answers for an Action beyond this list ("Account asks you first"): an `ActionPickerFact` on the line
+     * under the title, drawn only by a mounted row. Keep it stable.
+     */
+    renderStatus?: (id: string) => React.ReactNode;
     /**
      * Gives each selected row its Ask first / Allowed choice: what the Action does until the person chooses (`null` when
      * that differs by caller), or `undefined` for one that has no such choice. Keep it stable.
@@ -90,7 +91,7 @@ export type ActionPickerProps = Readonly<{
  * which Actions are eligible and what surrounds the list, and gives it a bounded height to fill.
  */
 export const ActionPicker = React.memo(function ActionPicker(props: ActionPickerProps) {
-    const { catalog, value, disabled = false, manage, renderResult, resolveMode, resultOf } = props;
+    const { catalog, value, disabled = false, manage, renderStatus, resolveMode, resultOf } = props;
     const testID = props.testID ?? 'action-picker';
     const [query, setQuery] = React.useState('');
     const [category, setCategory] = React.useState<ActionPickerCategoryId | null>(null);
@@ -116,13 +117,10 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
     const selectedIds = React.useMemo(() => resolveSelectedActionIds(value, catalog), [catalog, value]);
     const choices = useRowChoices(value, (id, mode) => change({ ...value, modes: { ...value.modes, [id]: mode } }));
     const renderAccessory = React.useMemo(() => (manage ? manage.renderControl : resolveMode ? (item: ActionPickerItem) => (
-        <View style={styles.accessory}>
-            <ActionPickerRowChoice item={item} choices={choices} resolveMode={resolveMode} disabled={disabled} />
-            {renderResult?.(item.id)}
-        </View>
-    ) : renderResult ? (item: ActionPickerItem) => renderResult(item.id) : () => null), [choices, disabled, manage, renderResult, resolveMode]);
+        <ActionPickerRowChoice item={item} choices={choices} resolveMode={resolveMode} disabled={disabled} />
+    ) : () => null), [choices, disabled, manage, resolveMode]);
     const optionsByCategory = useActionOptions({ catalog, families: value.families, disabled, renderAccessory, openDetails,
-        managed: manage !== undefined, renderStatus: manage?.renderStatus });
+        managed: manage !== undefined, renderStatus });
 
     // Matching never reads the selection, so a toggle keeps every list below it and its rows. The cheap filters run first,
     // then the search ranks what is left, and only the Account's-answer filters (Ask first, Off) ask the host, on the
@@ -534,15 +532,16 @@ function useActionOptions(params: Readonly<{
                 id: item.id,
                 testID: `action-picker.action:${item.id}`,
                 label: item.title,
+                // The name says what is being allowed, so it wraps rather than cuts.
+                labelLines: 0,
                 // Matched and spoken as plain text; the drawn line leads with what running it does.
                 subtitle: item.description ?? undefined,
-                subtitleContent: () => renderStatus ? <><ActionPickerRowLine item={item} covered={covered} />{renderStatus(item.id)}</>
-                    : <ActionPickerRowLine item={item} covered={covered} />,
+                subtitleContent: () => <ActionPickerRowLine item={item} covered={covered} status={renderStatus?.(item.id)} />,
                 searchText: item.keywords ?? item.id,
                 disabled: !managed && (disabled || covered || item.personOnly === true),
                 rightAccessory: managed ? () => renderAccessory(item) : () => (
                     <View style={styles.row}>
-                        {item.personOnly ? <Text style={styles.personOnly}>{t('actionPicker.doInHappier')}</Text> : renderAccessory(item)}
+                        {item.personOnly ? null : renderAccessory(item)}
                         <IconButton testID={`action-picker.details:${item.id}`} iconName="caret-right" variant="plain"
                             accessibilityLabel={t('actionPicker.details', { name: item.title })} onPress={(event) => openDetails(item.id, event)} />
                     </View>
@@ -553,18 +552,27 @@ function useActionOptions(params: Readonly<{
     }, [catalog, disabled, families, managed, openDetails, renderAccessory, renderStatus]);
 }
 
-function ActionPickerRowLine(props: Readonly<{ item: ActionPickerItem; covered: boolean }>) {
+/** One more fact on a row's line, after what running the Action does. */
+export function ActionPickerFact(props: Readonly<{ testID?: string; children: string }>) {
+    return <Text style={styles.facts}>{' · '}<Text testID={props.testID} style={styles.facts}>{props.children}</Text></Text>;
+}
+
+/** What the row says about its Action: its facts, whole at any width and text size, then its description, which may be cut. */
+function ActionPickerRowLine(props: Readonly<{ item: ActionPickerItem; covered: boolean; status?: React.ReactNode }>) {
     const { item } = props;
     const description = props.covered && item.family
         ? t('settingsApiTokens.grant.actions.includedByFamily', { family: t(actionIdFamilyTitleKey(item.family)) })
         : item.description;
     return (
-        <Text style={styles.line} numberOfLines={1}>
-            <Text style={styles.effect}>{t(item.effect === 'reads' ? 'actionPicker.reads' : 'actionPicker.changes')}</Text>
-            {item.risky ? <Text style={styles.effect}>{` · ${t('actionPicker.risky')}`}</Text> : null}
-            {item.someUsesInHappier ? <Text style={styles.effect}>{` · ${t('actionPicker.someUsesInHappier')}`}</Text> : null}
-            {description ? ` · ${description}` : null}
-        </Text>
+        <>
+            <Text style={styles.facts}>
+                {t(item.effect === 'reads' ? 'actionPicker.reads' : 'actionPicker.changes')}
+                {item.risky ? <ActionPickerFact>{t('actionPicker.risky')}</ActionPickerFact> : null}
+                {item.someUsesInHappier ? <ActionPickerFact>{t('actionPicker.someUsesInHappier')}</ActionPickerFact> : null}
+                {item.personOnly ? <ActionPickerFact>{t('actionPicker.doInHappier')}</ActionPickerFact> : props.status}
+            </Text>
+            {description ? <Text style={styles.line} numberOfLines={2}>{description}</Text> : null}
+        </>
     );
 }
 
@@ -620,10 +628,8 @@ const styles = StyleSheet.create((theme) => ({
     fill: { flex: 1, minHeight: 0 },
     covered: { opacity: 0 },
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
-    personOnly: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
-    accessory: { alignItems: 'flex-end', gap: theme.space.s2 },
     line: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
-    effect: { ...Typography.default('medium'), color: theme.colors.text.primary },
+    facts: { ...Typography.variant('meta'), ...Typography.default('medium'), color: theme.colors.text.primary },
     summary: {
         flexDirection: 'row',
         flexWrap: 'wrap',

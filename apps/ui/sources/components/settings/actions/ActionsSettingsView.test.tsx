@@ -406,7 +406,7 @@ describe('ActionsSettingsView on the Account: the shared Action list', () => {
     }
   });
 
-  it('keeps the switch and settings affordance beside each action and the status under its description', async () => {
+  it('keeps the switch and settings affordance beside each action and the status among its facts', async () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const before = storage.getState().settings;
     try {
@@ -414,7 +414,7 @@ describe('ActionsSettingsView on the Account: the shared Action list', () => {
         v: 1, actions: { 'review.start': { enabled: false } },
       }) } }); });
       const screen = await renderScreen(<ActionsSettingsView />);
-      expect(screen.findByTestId('settings-actions:action:review.start:status')?.props.numberOfLines).toBe(1);
+      expect(screen.findByTestId('settings-actions:action:review.start:status')).not.toBeNull();
       expect(await screen.findByTestId('settings-actions:action:review.start:configure')).toBeTruthy();
       expect((await screen.findByTestId('settings-actions:action:review.start:enabled'))?.props.accessibilityLabel)
         .toBe(listOptions().find(option => option.id === 'review.start')?.label);

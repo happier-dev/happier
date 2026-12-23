@@ -57,7 +57,6 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     stopsEmbedsUnknown: "No s’han pogut llegir les teves connexions. Les claus d’incrustació de les que fan servir aquest perfil deixen de funcionar quan desis; crea’n de noves després a Incrustacions.",
     widenConnections: "Per a les connexions encara valen la configuració del teu compte i els límits de cada clau.",
     saveAsTitle: "Desa com a perfil",
-    saveAsDescription: "Reutilitza aquestes accions per a altres claus i assistents, i canvia-les en un sol lloc.",
     saveAsSubtitle: "Conserva aquestes accions i les que pregunten primer. Tota la resta està desactivada.",
     saveAsWholeGroups: "Els grups sencers es desen amb les accions d’avui. Les posteriors no s’hi afegeixen.",
     editNamed: "Edita {name}",

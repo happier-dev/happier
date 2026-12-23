@@ -199,6 +199,24 @@ describe('cost with the full catalog', () => {
         expect(optionVisits).toBe(0);
     });
 
+    it('says what the Account answers on the line of facts under the title, in the person’s language', async () => {
+        await Promise.all([preloadTranslations('en'), preloadTranslations('de')]);
+        const original = getPreferredLanguage();
+        const picker = await mountPicker({ families: [], ids: [] });
+        try {
+            for (const language of ['en', 'de'] as const) {
+                await act(async () => { commitPreferredLanguage(language); });
+                await picker.search('session.draft.delete');
+                expect(picker.screen.findByTestId('api-token-grant-action-result:session.draft.delete')).not.toBeNull();
+                expect(picker.screen.getTextContent().replace(/\s+/g, ' ')).toContain(
+                    [t('actionPicker.changes'), t('actionPicker.risky'), t('actionPicker.accountAsks')].join(' · '));
+            }
+        } finally {
+            await picker.screen.unmount();
+            commitPreferredLanguage(original);
+        }
+    });
+
     it('updates the affected Account answer without redrawing an unchanged mounted fact', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const before = storage.getState().settings;

@@ -955,10 +955,10 @@ export function buildUniversalSearchBaseSections(
 
     // Construction, currentness, availability, i18n and activation of commands
     // all stay with `buildCommandPaletteCommands`.
-    const nonRecentCommands = input.commands.filter((command) => command.kind !== 'recentSession');
+    const ownCommands = input.commands.filter((command) => command.kind === undefined);
     const visibleCommands = hasQuery
-        ? nonRecentCommands
-        : nonRecentCommands
+        ? ownCommands
+        : ownCommands
             .filter((command) => command.emptyQuerySuggested === true || command.contextCategory !== undefined);
     const commandSections = buildCommandPaletteSelectionListSections(visibleCommands, previousSections, titleQuery, input.commandActions, !hasQuery);
 

@@ -46,11 +46,7 @@ export function PluginDetailContributionsSection(props: Readonly<{
                             key={action.id}
                             testID={`settings.plugins.detail.${props.pluginId}.contribution.action.${action.id}`}
                             title={action.title}
-                            subtitle={action.description ?? (
-                                action.placementBindings.length > 0
-                                    ? action.placementBindings.join(', ')
-                                    : null
-                            )}
+                            subtitle={action.description}
                             showChevron={false}
                             mode="info"
                         />

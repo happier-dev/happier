@@ -53,6 +53,14 @@ export function resolvePluginActionConfirmationDecision(
     };
 }
 
+/**
+ * The line a person reads under an Action's title: only one its author declared for translation. A literal description
+ * tells an agent how to call the Action (`contributedActionDefinition` gives it to them), as a host Action's spec does.
+ */
+export function readPluginActionPersonDescription(description: PluginLocalizedStringV2 | null | undefined): PluginLocalizedStringV2 | null {
+    return typeof description === 'object' ? description : null;
+}
+
 function resolveActionText(params: Readonly<{
     value: PluginLocalizedStringV2;
     pluginId: string;
@@ -91,14 +99,12 @@ export function resolvePluginProjectedActionPresentation(params: Readonly<{
         locale: params.locale,
         localize: params.localize,
     });
-    const description = params.presentation.description;
+    const description = readPluginActionPersonDescription(params.presentation.description);
     const inputHints = params.presentation.inputHints;
 
     return Object.freeze({
         title: resolveText(params.presentation.title),
-        description: description === undefined || description === null
-            ? null
-            : resolveText(description),
+        description: description === null ? null : resolveText(description),
         inputHints: inputHints ? normalizeActionInputHintsText(inputHints, resolveText) : null,
     });
 }

@@ -24,7 +24,7 @@ import {
     type ActionSettingsContributedAction,
     type ActionSettingsEntry,
 } from './buildActionSettingsEntries';
-import { ActionPicker } from './picker/ActionPicker';
+import { ActionPicker, ActionPickerFact } from './picker/ActionPicker';
 import { buildActionPickerManageCatalog, type ActionPickerItem } from './picker/actionPickerCatalog';
 import type { ActionPickerSelection } from './picker/actionPickerSelection';
 import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
@@ -145,12 +145,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: Platform.select({ ios: 8, default: 10 }),
     },
-    actionStatusSubtitle: {
-        color: theme.colors.text.secondary,
-        fontSize: Platform.select({ ios: 12, default: 12 }),
-        lineHeight: 16,
-        marginTop: theme.space.s4,
-    },
     ruleCount: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     // The shared list fills the page below the shell and scrolls the page's head with its rows.
     accountList: { flex: 1, minHeight: 0 },
@@ -257,7 +251,7 @@ function readAccountActionEnabled(row: AccountActionRow, settings: ActionsSettin
 
 /**
  * Settings → Actions on the Account (plan U5, "One list for every host"): the shared Action list in manage mode. Each row
- * keeps the Account's enable switch, its keys and a caret, says what the Account answers under its description, and
+ * keeps the Account's enable switch, its keys and a caret, says what the Account answers among its facts, and
  * opens the Action's page. The page's head and the profiles scroll with the rows.
  */
 const AccountActionsList = React.memo(function AccountActionsList(props: Readonly<{
@@ -315,12 +309,12 @@ const AccountActionsList = React.memo(function AccountActionsList(props: Readonl
         });
         return asks ? 'ask_first' as const : 'allowed' as const;
     }, [entriesById, scmRemoteConfirmPolicy]);
-    const manage = React.useMemo(() => ({ onOpen: (id: string) => props.onOpen(id as ActionSettingsActionId), renderControl, renderStatus,
-        head: props.head }), [props.head, props.onOpen, renderControl, renderStatus]);
+    const manage = React.useMemo(() => ({ onOpen: (id: string) => props.onOpen(id as ActionSettingsActionId), renderControl,
+        head: props.head }), [props.head, props.onOpen, renderControl]);
     return (
         <View style={stylesheet.accountList}>
             <ActionPicker testID="settings-actions:list" catalog={catalog} value={NOTHING_CHOSEN} onChange={noChoice}
-                resultOf={resultOf} manage={manage} renderCategoryMark={props.renderPluginMark} later="followAccount" />
+                resultOf={resultOf} manage={manage} renderStatus={renderStatus} renderCategoryMark={props.renderPluginMark} later="followAccount" />
         </View>
     );
 });
@@ -348,20 +342,13 @@ const AccountActionControl = React.memo(function AccountActionControl(props: Rea
     );
 });
 
-/** What the Account answers for the Action, under its description; an untouched row says nothing. */
+/** What the Account answers for the Action, on the row's line of facts; an untouched row says nothing. */
 const AccountActionStatus = React.memo(function AccountActionStatus({ row }: Readonly<{ row: AccountActionRow }>) {
+    usePreferredLanguage();
     const text = useSettingsSelector(({ actionsSettingsV1: settings, scmRemoteConfirmPolicy }) => {
         return getActionSettingsEntryStatusText(row, settings, scmRemoteConfirmPolicy, undefined);
     }, ['actionsSettingsV1', 'scmRemoteConfirmPolicy'], 'accountActionStatus');
-    return text ? <AccountActionStatusLine actionId={row.actionId} text={text} /> : null;
-});
-
-const AccountActionStatusLine = React.memo(function AccountActionStatusLine(props: Readonly<{ actionId: string; text: string }>) {
-    return (
-        <Text testID={`settings-actions:action:${props.actionId}:status`} style={stylesheet.actionStatusSubtitle} numberOfLines={1} ellipsizeMode="tail">
-            {props.text}
-        </Text>
-    );
+    return text ? <ActionPickerFact testID={`settings-actions:action:${row.actionId}:status`}>{text}</ActionPickerFact> : null;
 });
 
 function getActionSettingsEntryStatusText(
