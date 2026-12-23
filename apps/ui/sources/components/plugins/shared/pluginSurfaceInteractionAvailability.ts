@@ -46,6 +46,8 @@ export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfaceP
 export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
     retry?: SurfaceStateAction;
     chooseMachine?: SurfaceStateAction;
+    /** The presence owner's sentence naming the one Machine that cannot answer ("MacBook Pro is offline"). */
+    machineSentence?: string;
 }> | null>(null);
 
 /**
@@ -63,12 +65,14 @@ export type PluginSurfaceSourceCause = 'unavailable' | 'required' | 'connecting'
  * Whether the execution-origin selection says this surface's Machine is offline, which is what offers the Machine
  * recovery (Retry, Choose another) and announces the surface as offline. Only a settled selection says so: while it
  * still resolves (its chip reads "Loading…"), interim refusals from other candidates are not this surface's state.
+ * A Machine its Home can't reach is the same to the person: that is what a Machine reads as right after it goes off,
+ * until its presence expires.
  */
 export function isPluginSurfaceSelectionOffline(selection: Readonly<{
     state: PluginMachineExecutionOriginStateV1;
     loading: boolean;
 }>): boolean {
-    return !selection.loading && selection.state.kind === 'unavailable' && selection.state.reasons.includes('offline');
+    return !selection.loading && selection.state.kind === 'unavailable' && selection.state.reasons.some(reason => reason === 'offline' || reason === 'home_unreachable');
 }
 
 /**
@@ -154,15 +158,17 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
         ? sourceCause : null;
     const preciseReason = preciseCause
         ? `${resolvePluginExecutionOriginReasonDetail(preciseCause)} ${t('pluginSurfaces.originReason.recovery')}` : undefined;
+    // The Machine by name says more than a surface or "this machine" being offline.
+    const machineSentence = React.useContext(PluginSurfaceMachineRecoveryContext)?.machineSentence;
     if ((available || hasContent) && !wasLoaded) setWasLoaded(true);
     // A chosen source still connecting is resolving, never offline: loaded content waits for it without an offline line.
     return wasLoaded && sourceCause !== 'connecting'
         ? {
-            title: sourceCause === 'unknown'
+            title: machineSentence ?? (sourceCause === 'unknown'
                 ? t('pluginSurfaces.state.sourceUnavailable.title')
-                : t('pluginSurfaces.state.offline.title'),
+                : t('pluginSurfaces.state.offline.title')),
             // Read-only only when the snapshot is inert; a page that stays usable names what waits for the Machine.
-            reason: preciseReason ?? (available
+            reason: (machineSentence ? undefined : preciseReason) ?? (available
                 ? t('pluginSurfaces.state.offline.reasonUsable')
                 : t('pluginSurfaces.state.offline.reason')),
             accessibilityLabel: t('pluginSurfaces.offlineSnapshot.accessibilityLabel', { title: snapshotTitle }),
@@ -179,7 +185,7 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
         : sourceCause === 'unavailable' || preciseCause ? {
             // A Home that cannot route to the machine is not a missing source: the title names what is true.
             title: preciseCause === 'home_unreachable'
-                ? t('pluginSurfaces.state.unreachable.title')
+                ? machineSentence ?? t('pluginSurfaces.state.unreachable.title')
                 : t('pluginSurfaces.state.sourceUnavailable.title'),
             reason: preciseReason ?? t('pluginSurfaces.state.sourceUnavailable.reason'),
             accessibilityLabel: undefined,
@@ -194,7 +200,7 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
             kind: 'unavailable',
         }
         : {
-            title: t('pluginSurfaces.state.offline.titleNothingLoaded'),
+            title: machineSentence ?? t('pluginSurfaces.state.offline.titleNothingLoaded'),
             reason: t('pluginSurfaces.state.offline.reasonNothingLoaded'),
             accessibilityLabel: undefined,
             nothingLoaded: !available,

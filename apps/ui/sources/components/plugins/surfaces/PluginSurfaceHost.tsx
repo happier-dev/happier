@@ -2220,13 +2220,6 @@ function PluginSurfaceHostMount(props: Readonly<(
     const addMachineAction = useAddMachineAction(router);
     // Unverified or offline, the recovery is the same: retry, or choose another Machine (lab: nothing is a dead end).
     const selectionOffline = isPluginSurfaceSelectionOffline(pluginExecution.selection);
-    const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
-        && (pluginExecution.unverified || selectionOffline) ? {
-        retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
-        ...(openMachinePicker ? { chooseMachine: {
-            label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
-        } } : {}),
-    } : null, [ephemeralMachineChoice, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     // A host-only renderer still has a real mounted caller. Retain only the
     // producer already stamped on this declaration, never elect a Machine for
     // presentation or turn generic executeAction into a daemon requirement.
@@ -2277,6 +2270,14 @@ function PluginSurfaceHostMount(props: Readonly<(
         serverId, machineId: machineId ?? (refusingMachineIds.length === 1 ? refusingMachineIds[0] : null),
         enabled: needsMachineExecution,
     });
+    const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
+        && (pluginExecution.unverified || selectionOffline) ? {
+        retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
+        ...(openMachinePicker ? { chooseMachine: {
+            label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
+        } } : {}),
+        ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.sentence } : {}),
+    } : null, [ephemeralMachineChoice, homeMachineOutage, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
     const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
         machine => machine?.isShared === true);

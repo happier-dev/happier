@@ -22,6 +22,7 @@ import {
     defineUiSurface,
     projectPluginActionRejectionV1,
     usePluginHostApi,
+    usePluginHostReadiness,
     usePluginTheme,
     usePluginTranslation,
     useSurfaceContext,
@@ -253,6 +254,8 @@ function LinkedRowPeek(props: Readonly<{
     const { row, sessionId, onRefresh } = props;
     const text = usePluginTranslation();
     const host = usePluginHostApi();
+    // The Machine reads the status. While it can't answer, the pane says so and a Refresh would only fail again.
+    const canRead = usePluginHostReadiness().ready !== false;
     const title = rowTitle(row, text);
     const { phase, unlink: unlinkRelationship } = useTriageUnlinkLinkedEntry(onRefresh);
     const [opening, setOpening] = React.useState(false);
@@ -316,7 +319,7 @@ function LinkedRowPeek(props: Readonly<{
             {hasDetails && status !== null ? <PullRequestStatusFacts status={status} /> : <Metadata entries={facts} />}
             {props.statusRead.phase === 'reading' ? <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.reading', 'Reading PR status…')} />
                 : props.statusRead.phase === 'unavailable' ? <FreshnessLine tone="warning" reason={text('plugins.triage.sessionLinks.status.unavailable', 'PR status is unavailable.')}
-                    action={{ label: text('plugins.triage.surface.refresh', 'Refresh'), onPress: onRefresh }} />
+                    {...(canRead ? { action: { label: text('plugins.triage.surface.refresh', 'Refresh'), onPress: onRefresh } } : {})} />
                     : partial ? <FreshnessLine tone="neutral" reason={text('plugins.triage.sessionLinks.status.partial', 'Some status details could not be read.')} /> : null}
             {/* A narrow pane wraps the actions to a second line; a label never breaks inside a word ("Op/en"). */}
             <Row gap="small" align="center" wrap>
