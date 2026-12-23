@@ -7,8 +7,6 @@ import { MCP_REQUEST_AUTH_PURPOSE } from '@/mcp/runtime/mcpRequestAuth';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { issueMcpRequestAuthCapability } from '@/mcp/runtime/issueMcpRequestAuthCapability';
 import { createConnectedAccountRequestAuthSubjectRegistry } from './ConnectedAccountRequestAuthSubjectRegistry';
@@ -60,11 +58,8 @@ describe('daemon requester request-auth Account callbacks', () => {
                     listGroups: async () => ({ groups: [] }), readGroup: async () => null } });
             return [accountId, purposes] as const;
         }));
-        const bundled = loadCurrentBundledPluginLocatorResult();
-        const contributes = host ? createResolvedContributionRegistry({}) : createResolvedContributionRegistry(projectLoadedPluginContributes({
-            loadResult: { loadedPlugins: bundled.loadedPlugins.filter(plugin => plugin.manifest.id === 'happier.agent.codex'), diagnosticsByPluginId: {} }, provenance: 'first_party' }));
         const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { contributes, pluginIds: host ? [] : ['happier.agent.codex'], connectedAccounts: accounts.get('alice')!.owner } });
+            runtimeOptions: { ...(host ? { contributes: createResolvedContributionRegistry({}) } : {}), pluginIds: host ? [] : ['happier.agent.codex'], connectedAccounts: accounts.get('alice')!.owner } });
         try {
             if (host && !runtime.registry.connectedAccountContributions?.describe(service)) {
                 runtime.registry.connectedAccountContributions?.registerHostConnectedAccountRuntime(createMcpSignInConnectedAccountRegistration());
@@ -83,7 +78,7 @@ describe('daemon requester request-auth Account callbacks', () => {
                         status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: revision,
                         configurationReady: true, configurationRevision: host ? 'configuration-host-1' : null, scopes: [] }] }) };
                 if (path === '/v4/connect/qualified/credential') {
-                    if (credentialFailure === 'missing') return { status: 404, data: null };
+                    if (credentialFailure === 'missing') return { status: 404, data: { error: 'connect_credential_not_found' } };
                     if (credentialFailure === 'schema') return { status: 200, data: { private: 'secret-payload' } };
                     if (credentialFailure === 'unexpected') throw Object.assign(new TypeError('secret-message'), { code: 'secret-code' });
                     credentialAccounts.push(accountId);
