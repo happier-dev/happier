@@ -18,7 +18,6 @@ import { ReviewEngineInventorySchema } from '../reviews/reviewEngines.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
-import { ActionsSettingsV1Schema } from './actionSettings.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   const reviews = createInMemoryReviewRecordPortV1();
@@ -225,11 +224,10 @@ it.each([
   { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted' },
   { sessionId: null, requestProfile: null, expected: null },
   { sessionId: 's1', requestProfile: undefined, expected: undefined },
-  { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', replay: true },
-  { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', replay: true, preset: true },
-] as const)('uses the admitted birth profile for a Run (Preset $preset, review $replay, Session $sessionId, override $requestProfile)', async testCase => {
-  const { sessionId, requestProfile, expected } = testCase;
-  const replay = 'replay' in testCase;
+  { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', preset: true },
+  { sessionId: null, requestProfile: undefined, unidentified: true },
+] as const)('starts an outside Workflow Run with its birth profile once its person approves (Preset $preset, unidentified $unidentified, Session $sessionId, override $requestProfile)', async testCase => {
+  const { sessionId, requestProfile } = testCase;
   const presetId = 'workflow-run-preset';
   const presetAgent = 'agent:happier.agent.codex/codex';
   const usesPreset = 'preset' in testCase;
@@ -258,41 +256,40 @@ it.each([
   const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
   const caller = { kind: 'workflowRun' as const, runId: 'workflow-1', authorization: {
     principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const,
-  }, ...(replay ? { authenticatedStarterV1: {
+  }, ...('unidentified' in testCase ? {} : { authenticatedStarterV1: {
     requestRef: 'workflow-1', requester: { serverId: account.serverIdentityId, accountId: account.runtimeAccountId },
-  } } : {}) };
+  } }) };
   const result = await executor.execute('execution.run.start', {
     ...(usesPreset ? { ...unresolvedRun, presetId } : RUN_START_BASE), sessionId, intent: 'agent', cwd: '/workspace',
     ...(requestProfile === undefined ? {} : { approvalProfileId: requestProfile }),
   }, { surface: 'agent', authority: 'account_automation', actionCaller: caller, callerPermissionMode: 'read-only',
     executionRunWorkflowRunId: caller.runId, executionRunTargetMachineId: 'm1', defaultSessionId: 's1',
     causalPermissionAuthority: ACTIVE_TURN_AUTHORITY, newSessionApprovalProfileId: 'builtin:external_restricted',
-    ...(replay ? { ...account, actionRequestId: 'start-from-workflow',
-      externalActionTarget: { kind: 'machine', machineId: 'm1' },
-      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-        'execution.run.start': { approvalRequiredSurfaces: ['agent'] },
-      } }) } : {}),
+    ...account, actionRequestId: 'start-from-workflow',
+    externalActionTarget: { kind: 'machine', machineId: 'm1' },
   });
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  if (replay) {
-    expect(result).toMatchObject({ result: { kind: 'approval_request_created', artifactId } });
-    expect(deps.executionRunStart).not.toHaveBeenCalled();
-    if (usesPreset) {
-      expect(presetReads).toBe(1);
-      expect(stored).toMatchObject({ actionArgs: { launchProfileId: presetId, permissionMode: 'read_only',
-        backendTarget: parseBackendTargetKeyV2(presetAgent), modelSelection: { modelId: 'preset-model' } } });
-      currentPresetAgent = 'agent:happier.agent.claude/claude';
-    }
-    const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
-      ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-      actionRequestId: 'decide-run-approval',
-    });
-    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
-    expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+  if ('unidentified' in testCase) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    expect(stored).toBeNull();
+    return;
   }
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+  if (usesPreset) {
+    expect(presetReads).toBe(1);
+    expect(stored).toMatchObject({ actionArgs: { launchProfileId: presetId, permissionMode: 'read_only',
+      backendTarget: parseBackendTargetKeyV2(presetAgent), modelSelection: { modelId: 'preset-model' } } });
+    currentPresetAgent = 'agent:happier.agent.claude/claude';
+  }
+  const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+    ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    actionRequestId: 'decide-run-approval',
+  });
+  expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+  expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
   const [deliveredSession, launched] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
   expect(deliveredSession).toBe(sessionId);
-  expect(launched.approvalProfileId).toBe(expected);
+  expect(launched.approvalProfileId).toBe(testCase.expected);
   if (usesPreset) {
     expect(presetReads).toBe(1);
     expect(launched).toMatchObject({ backendTarget: parseBackendTargetKeyV2(presetAgent),
@@ -778,8 +775,9 @@ it.each([
   expect(deps.executionRunStart).not.toHaveBeenCalled();
 });
 
-it('stamps a role engine over the requested engine and refuses a role with incompatible runs-as', async () => {
+it.each([undefined, 'caller-model'])('uses the Role model unless the caller names one (%s), and refuses a Role with incompatible runs-as', async callerModel => {
   const deps = createDeps({ executionRunCheckProtocolV2: async () => ({ ok: true }) });
+  const modelId = callerModel ?? 'role-model';
   const executor = createActionExecutor(deps);
   const role = {
     roleId: 'reviewer', name: 'Reviewer', instructions: 'Inspect', enabled: true,
@@ -788,7 +786,7 @@ it('stamps a role engine over the requested engine and refuses a role with incom
     workspaceWrites: 'deny', secondOpinion: 'off',
   } as const;
   const result = await executor.execute('execution.run.start', {
-    ...RUN_START_BASE, roleId: 'reviewer', modelId: 'caller-model',
+    ...RUN_START_BASE, roleId: 'reviewer', ...(callerModel ? { modelId: callerModel } : {}),
   }, { ...RUN_DISPATCHER_CALLER, agentStartContext: { ...START_CONTEXT, roles: { reviewer: role },
     baseline: { ...START_CONTEXT.baseline, configuration: {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -797,8 +795,8 @@ it('stamps a role engine over the requested engine and refuses a role with incom
   } });
   expect(result).toMatchObject({ ok: true });
   expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.objectContaining({
-    intent: 'review', modelId: 'role-model',
-    modelSelection: { agentTargetKey: role.engine.agentTargetKey, providerConnectionId: 'conn-1', modelId: 'role-model' },
+    intent: 'review', modelId,
+    modelSelection: { agentTargetKey: role.engine.agentTargetKey, providerConnectionId: 'conn-1', modelId },
   }), expect.anything());
   const mismatch = await executor.execute('execution.run.start', {
     ...RUN_START_BASE, roleId: 'reviewer',
@@ -827,10 +825,10 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
 );
 
 it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagents.delegate.start'] as const)(
-  'binds the resolved role through %s, including the Launch Profile without replacing the execution Profile', async (actionId) => {
+  'binds the resolved role through %s without replacing the execution Profile', async (actionId) => {
     const role = { roleId: 'bounded-worker', name: 'Bounded worker', instructions: 'Resolved role instructions', enabled: true,
       engine: { agentTargetKey: START_TARGET_KEY, modelId: 'role-model', effort: 'high' },
-      runsAs: { kind: 'background_run', intent: 'task' }, profileId: 'launch-profile',
+      runsAs: { kind: 'background_run', intent: 'task' },
       workspaceWrites: 'deny', secondOpinion: 'off' } as const;
     const profileSourceCustody = { kind: 'development', registeredRootId: 'execution-profile-root' } as const;
     const engine = { engineId: 'codex', value: START_TARGET_KEY, label: 'Codex', enabled: true,
@@ -847,7 +845,7 @@ it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagen
     });
     expect(result).toMatchObject({ ok: true });
     expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({
-      roleId: role.roleId, intent: 'task', modelId: 'role-model', launchProfileId: 'launch-profile',
+      roleId: role.roleId, intent: 'task', modelId: 'role-model',
       profileId: 'example.execution-profile', profileSourceCustody,
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     });

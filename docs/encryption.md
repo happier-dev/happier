@@ -9685,6 +9685,36 @@ definition, then updates the private profile record with the Artifact reference.
 Private secret bindings remain on that record. Send a copy is an explicit client
 file-export effect, not an access grant or a separately synchronized document.
 
+#### Crews (0.3 development)
+
+A Crew is a `crew.v1` Artifact and uses the Artifact envelope of its owner's
+mode. An E2EE Account's header and body are sealed; the server doesn't see
+names, rows or instructions. A Plain Account's Crew is readable by its Home.
+
+Sharing a Crew with a person, group or Team gives them the whole document:
+
+- its name, description, icon, row labels, jobs and row instructions
+- each row's custom setup, including the Agent, model, permission modes, tool
+  permissions and a fixed folder; a scoped tool permission can contain a path or
+  part of a command
+- ids of the Roles, Presets and Crews its rows use, with the saved Preset and
+  Crew names
+- ids of Team credentials and personal connected accounts chosen in a setup
+
+It doesn't give them the referenced Roles, Presets or Crews. A recipient opens
+those with their own access, and a start uses the recipient's own sign-ins. A
+setup has no field for a secret value.
+
+A portable copy (Store, plugin or a copy to another place) is a separate
+document made by `projectPortableCrewV1`. It includes the Roles and Presets the
+author could open. It leaves out account choices, configured Agents,
+Provider connections and their models, fixed folders, Approval Profiles, scoped
+tool permissions, environment values and references to Saved Secrets. A document
+that still carries one of these is refused on publication and on opening.
+
+A Session started from a Crew keeps its roster in owner-only Session metadata,
+so sharing the Session doesn't show the roster to its readers.
+
 Development Project authoring drafts retain their admitted original page,
 selected dashboard (including its qualified Home when attached), Code location, file or commit, and built-in or qualified plugin companion in the
 existing device-local draft supplement. The closed origin contains qualified

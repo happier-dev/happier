@@ -34,7 +34,7 @@ describe('approval principal references', () => {
     expect(read(settled.actionArgs).rows).toEqual(describeApprovalActionFields({ actionId, actionArgs }).rows);
     expect(read(settled.actionArgs).rows.find(row => row.path === 'principal')).toHaveProperty('reference', { kind: 'account', id: 'bob' });
     // Requests that finished earlier kept nothing: they say nothing, never that the values are unavailable.
-    expect(read(null)).toEqual({ rows: [] });
+    expect(read(null)).toEqual({ rows: [], unrepresentable: null });
     expect(describeApprovalActionFields({ actionId: 'machines.access.prepareKeys', actionArgs: null, status: 'failed' }).rows).toEqual([]);
   });
 
