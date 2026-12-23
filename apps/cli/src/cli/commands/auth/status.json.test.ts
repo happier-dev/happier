@@ -123,6 +123,35 @@ describe('happier auth status --json', () => {
     }
   });
 
+  it('tells a signed-in computer that is not registered yet to start its daemon', async () => {
+    try {
+      await withTempDir('happier-auth-status-unregistered-', async (home) => {
+        const output = captureConsoleText();
+        try {
+          envScope.patch({ HAPPIER_HOME_DIR: home });
+          reloadConfiguration();
+          vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url) => String(url).includes('/v1/account/profile')
+            ? Response.json({ id: 'account-1' }) : new Response(null, { status: 404 })));
+          await writeCredentialsTokenOnly({ token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1',
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature` });
+
+          await handleAuthCommand(['status']);
+
+          const text = output.text();
+          expect(text).toContain('Machine not registered');
+          expect(text).toContain('happier daemon start');
+          expect(text).not.toContain('auth login --force');
+        } finally {
+          output.restore();
+        }
+      });
+    } finally {
+      envScope.restore();
+      envScope = createEnvKeyScope(envKeys);
+      reloadConfiguration();
+    }
+  });
+
   it('prints the token account ID in an auth_status JSON envelope without including the bearer token', async () => {
     const prevExitCode = process.exitCode;
     process.exitCode = undefined;
@@ -496,9 +525,7 @@ describe('happier auth status --json', () => {
           reloadConfiguration();
           const fetchMock = vi.fn();
           vi.stubGlobal('fetch', fetchMock);
-          const payload = Buffer.from(JSON.stringify({ sub: 'account-a', provenance: {
-            v: 1, kind: 'account', authority: 'present_user',
-          } })).toString('base64url');
+          const payload = Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url');
           mkdirSync(dirname(configuration.privateKeyFile), { recursive: true });
           const stored = JSON.stringify({ secret: Buffer.alloc(32, 7).toString('base64'), token: `hdr.${payload}.sig` });
           writeFileSync(configuration.privateKeyFile, stored, 'utf8');

@@ -131,7 +131,9 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   } else {
     console.log(warn('Machine not registered'));
     const older = isOlderHome(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
-    console.log(gray(older ? `  ${OLDER_HOME_MESSAGE}` : `  Run ${cmd('happier auth login --force')} to fix this.`));
+    // The daemon registers this computer when it starts; signing in again would clear a working sign-in.
+    const next = daemonRunning ? 'happier auth login --force' : 'happier daemon start';
+    console.log(gray(older ? `  ${OLDER_HOME_MESSAGE}` : `  Run ${cmd(next)} to fix this.`));
   }
   console.log(daemonRunning ? ok('Daemon running') : neutral('Daemon not running'));
   console.log(definitionList([
