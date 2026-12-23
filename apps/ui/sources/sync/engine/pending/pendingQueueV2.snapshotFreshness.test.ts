@@ -112,6 +112,31 @@ describe('pending snapshot freshness on a newly opened session', () => {
         expect(getPendingMessageVisualState(message)).toMatchObject({ kind: 'delivering', deliveryMutationPolicy: 'effect_possible' });
     });
 
+    it('settles a Run message though the Session revision moves for another queue during the read', async () => {
+        const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain', pendingVersion: 26 } })]);
+        storage.getState().upsertPendingMessage(sessionId, {
+            id: localId, localId, recipient, createdAt: 1_000, updatedAt: 1_100,
+            source: 'server_pending', pendingOutboxScope: scope, text: 'hello', pendingDeliveryStatus: 'server_queued',
+            rawRecord: { role: 'user', content: { type: 'text', text: 'hello' } },
+        });
+        const encryption = await Encryption.create(new Uint8Array(32).fill(6));
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let started!: () => void;
+        const requestStarted = new Promise<void>((resolve) => { started = resolve; });
+        const refresh = fetchAndApplyPendingMessagesV2({
+            sessionId, recipient, encryption, outboxScope: scope, isOutboxScopeCurrent: () => true,
+            request: async () => { started(); await gate; return Response.json({ pending: [], recipient, pendingCount: 0, pendingVersion: 26 }); },
+        });
+        await requestStarted;
+        // No later notice names this Run, so nothing else will read its queue again.
+        storage.getState().applySessions([{ ...storage.getState().sessions[sessionId], pendingVersion: 27, pendingCount: 0 }]);
+        release();
+        await refresh;
+        expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
+    });
+
     it('starts a readable refresh when session encryption becomes available during an older read', async () => {
         storage.getState().applySessions([buildSession({ sessionId })]);
         const encryption = await Encryption.create(new Uint8Array(32).fill(6));

@@ -2203,7 +2203,10 @@ async function fetchAndApplyPendingMessagesV2Owned(
     const isRefreshTokenAuthoritative = (): boolean =>
         latestPendingSnapshotRefreshByScopedSession.get(refreshKey) === refreshToken
         && !refreshToken.isInvalidated
-        && readPendingSnapshotVersion(params.outboxScope, sessionId) === refreshToken.pendingVersionAtCapture;
+        // The Session's one revision also moves for the other queues. A newer notice for a Run registers its own
+        // refresh above; for any other notice nothing re-reads the Run, so its read must not be dropped.
+        && (params.recipient !== undefined
+            || readPendingSnapshotVersion(params.outboxScope, sessionId) === refreshToken.pendingVersionAtCapture);
     const isRefreshScopeCurrent = async (): Promise<boolean> => {
         if (!isRefreshTokenAuthoritative()) return false;
         const isScopeCurrent = params.isOutboxScopeCurrent
