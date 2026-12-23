@@ -2182,7 +2182,20 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       accountId: 'bob', serverId: 'bob-profile', serverIdentityId: 'srv_bob_home',
       serverHttpBaseUrl: 'https://bob-home.test', accountEncryptionMode: 'plain',
     });
-    expect(captured?.externalActionExecutionAuthorization?.requesterAccountProjection).toBeUndefined();
+    // An API-token root carries the token's own Account projection (c47512a4e60); it is a set of ports, never a credential.
+    const account = captured?.externalActionExecutionAuthorization?.requesterAccountProjection as Record<string, unknown> | undefined;
+    expect(account).toMatchObject({ accountId: 'bob', serverId: 'bob-profile', accountEncryptionMode: 'plain' });
+    const readable = Object.entries(account ?? {});
+    for (const [name, value] of readable) {
+      // Only plain facts and functions: no bytes (keys, content roots), no bearer or custodian token string.
+      expect(value instanceof Uint8Array, name).toBe(false);
+      if (typeof value === 'string') expect(['bob', 'bob-profile', 'plain'], name).toContain(value);
+      else expect(['function', 'object'], name).toContain(typeof value);
+    }
+    expect(Object.getOwnPropertySymbols(account ?? {}).map(symbol => Object.getOwnPropertyDescriptor(account, symbol)?.enumerable)).not.toContain(true);
+    const serialized = JSON.stringify(captured?.externalActionExecutionAuthorization);
+    expect(serialized).not.toContain('requesterAccountProjection');
+    expect(serialized).not.toContain('alice-daemon');
     expect(JSON.stringify(captured?.externalActionExecutionAuthorization)).not.toContain('requesterHttpProjection');
     expect(network).toHaveBeenCalled();
   });
