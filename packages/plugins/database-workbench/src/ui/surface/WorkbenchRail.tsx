@@ -271,6 +271,8 @@ const SchemaGroup = React.memo(function SchemaGroup(
       {...(props.open && count !== undefined ? { count } : {})}
       expanded={props.open}
       onExpandedChange={onExpandedChange}
+      {...(props.open && status === 'empty'
+        ? { empty: props.translate('plugins.database.insights.noTables', 'No tables in this schema') } : {})}
     >
       {props.open ? renderRelationCatalogue(view, () => (
         <>

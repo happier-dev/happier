@@ -297,6 +297,36 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
   } finally { await page.dispose(); }
 });
 
+it('says an empty schema has no tables instead of leaving its name bare', async () => {
+  const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+    deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'app' } as const;
+  const connected: DatabaseDescriptorV1 = { ...descriptor, target, label: 'app' };
+  const daemon = daemonAnswers([connected]);
+  const executeAction = vi.fn<typeof daemon>(request => {
+    if (request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) {
+      return Promise.resolve({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
+    }
+    return daemon(request);
+  });
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'environment-empty-schema', mountNonce: 'environment-empty-schema' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath(undefined, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+      target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(connected), executeAction },
+  });
+  try {
+    await settle(20);
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1),
+    }));
+    expect(await page.queryByText('No tables in this schema')).toBeTruthy();
+  } finally { await page.dispose(); }
+});
+
 it('keeps the active Console page available when the next contributed SQL page fails', async () => {
   const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'contributed' } as const;
   const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'clickhouse',
