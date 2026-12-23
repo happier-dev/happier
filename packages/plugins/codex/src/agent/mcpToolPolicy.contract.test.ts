@@ -55,17 +55,18 @@ async function openSession(request: AgentSessionOpenRequest): Promise<AgentSessi
       const outcome = pending.get(call.id);
       if (!outcome) throw new Error('Native fixture invocation is missing');
       const key = assignInjectedServerKeys(Object.keys(request.mcpServers ?? {})).get(call.server);
-      const launch = observer.observeLaunch().argv;
-      const prefix = `mcp_servers.${key}.`;
-      const hidden = launch.find(value => value.startsWith(`${prefix}disabled_tools=`));
-      const disabled: unknown = hidden ? JSON.parse(hidden.slice(`${prefix}disabled_tools=`.length)) : [];
-      if (!key || !launch.some(value => value.startsWith(`${prefix}command=`)) || (Array.isArray(disabled) && disabled.includes(call.tool))) {
+      // Codex reads a Session's MCP servers from its thread request, never from the start command.
+      const started = observer.observeLaunch().appServerRequests.findLast(entry => entry.method === 'thread/start')?.params as
+        { config?: Readonly<Record<string, unknown>> } | undefined;
+      const config = started?.config ?? {};
+      const disabled = config[`mcp_servers.${key}.disabled_tools`];
+      if (!key || !config[`mcp_servers.${key}.command`] || (Array.isArray(disabled) && disabled.includes(call.tool))) {
         outcome.resolve({ outcome: 'hidden', permissions: [] });
         socket.send(JSON.stringify({ method: 'turn/completed', params: { threadId: 'fresh-thread', turn: { id: turnId, status: 'completed' } } }));
         return;
       }
       const nativeId = `native-approval-${call.id}`;
-      const correlatedApproval = launch.includes('features.tool_call_mcp_elicitation=false');
+      const correlatedApproval = config['features.tool_call_mcp_elicitation'] === false;
       const reply = (bytes: { toString(): string }) => {
         const result = JSON.parse(bytes.toString()) as { id?: string; result?: { action?: string; answers?: Record<string, { answers: string[] }> } };
         if (result.id !== nativeId) return;
