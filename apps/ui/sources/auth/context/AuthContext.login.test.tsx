@@ -602,7 +602,7 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('shares one cold currentness read for Project rows and recent paths used by New Session', async () => {
+    it('serves the boot currentness read to Project rows and recent paths used by New Session', async () => {
         // Home only launches Project rows on reader demand. The mounted paths
         // reader asks for Authoring Memory independently of that demand.
         stubBrowserEventWindowForTests('http://localhost/');
@@ -611,8 +611,6 @@ describe('AuthContext.login', () => {
         network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 });
         const memoryListStarted = createDeferred<void>();
         const releaseMemoryList = createDeferred<void>();
-        const projectCurrentnessStarted = createDeferred<void>();
-        const releaseCurrentness = createDeferred<void>();
         const recentPaths = [{ machineId: 'machine-for-new-session', path: '/recent-repo' }];
         installHomesNetwork({ readAuthoringMemory: async () => {
             memoryListStarted.resolve();
@@ -628,33 +626,19 @@ describe('AuthContext.login', () => {
             return null;
         }
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><RecentPathsReader /></AuthProvider>);
-        let projectRefresh: ReturnType<typeof sync.refreshProjectAccountRows> | undefined;
         try {
             await act(async () => {
                 await expect(getCurrentAuth()!.loginWithCredentials({ token: buildTokenWithSub('authoring-currentness') }))
                     .resolves.toEqual({ kind: 'completed' });
             });
             await memoryListStarted.promise;
-            const beforeOverlap = countCurrentnessReads(home);
-            network.beforeAccountMode = async () => {
-                projectCurrentnessStarted.resolve();
-                await releaseCurrentness.promise;
-            };
-            await act(async () => {
-                projectRefresh = sync.refreshProjectAccountRows();
-                await projectCurrentnessStarted.promise;
-            });
+            // The Account read that opened this sign-in still serves both readers while the first socket connects.
+            await act(async () => { await expect(sync.refreshProjectAccountRows()).resolves.toEqual({ status: 'ready' }); });
             await act(async () => { releaseMemoryList.resolve(); });
-            await act(async () => {
-                releaseCurrentness.resolve();
-                await expect(projectRefresh).resolves.toEqual({ status: 'ready' });
-            });
             await vi.waitFor(() => expect(visiblePaths).toEqual(recentPaths));
-            expect(countCurrentnessReads(home) - beforeOverlap).toBe(1);
+            expect(countCurrentnessReads(home)).toBe(1);
         } finally {
             releaseMemoryList.resolve();
-            releaseCurrentness.resolve();
-            await projectRefresh?.catch(() => undefined);
             await screen.unmount();
         }
     });
@@ -911,6 +895,7 @@ describe('AuthContext.login', () => {
     });
 
     it('awaits an authorized asynchronous pre-mutation callback immediately before deleting local credentials', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { home } = await prepareHomes('home');
         await focusHome(home);
         const token = buildTokenWithSub('server-test');
@@ -994,6 +979,7 @@ describe('AuthContext.login', () => {
     });
 
     it('keeps the newly focused Home and Account Service credentials when an earlier Home logout resumes', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         const homeACredentials = { token: buildTokenWithSub('home-a') };
         const homeBCredentials = { token: buildTokenWithSub('home-b') };
@@ -1154,6 +1140,7 @@ describe('AuthContext.login', () => {
     });
 
     it('scopes the first-key custody guard to the Homes a logout actually mutates', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         await focusHome(homeB);
         const homeACredentials = { token: buildTokenWithSub('home-a') };
