@@ -59,6 +59,30 @@ describe('machineFileBrowser domain', () => {
         expect(getCachedMachineFileBrowserEntries({ machineId: 'machine-1', serverId: 'server-1', directoryPath: '/Users/leeroy' })).not.toBeNull();
     });
 
+    it('preserves literal root and entry names and paths in the browser cache', async () => {
+        const ops = await import('@/sync/ops/machineFileBrowser');
+        const machineId = 'literal-path-machine';
+        const directoryPath = '/restricted ';
+        const roots = [{ id: directoryPath, label: directoryPath, path: directoryPath }];
+        const entries = [
+            { name: 'folder', path: '/restricted /folder', type: 'directory' as const },
+            { name: 'folder ', path: '/restricted /folder ', type: 'directory' as const },
+            { name: ' ', path: '/restricted / ', type: 'directory' as const },
+        ];
+        vi.mocked(ops.machineFilesystemListRoots).mockResolvedValueOnce({ ok: true, roots });
+        vi.mocked(ops.machineFilesystemListDirectory).mockResolvedValueOnce({
+            ok: true, path: directoryPath, entries, truncated: false,
+        });
+
+        const listedRoots = await listMachineFileBrowserRoots({ machineId });
+        const listedDirectory = await listMachineFileBrowserDirectoryEntries({ machineId, directoryPath, includeFiles: false });
+
+        expect(listedRoots).toEqual({ ok: true, roots });
+        expect(listedDirectory).toEqual({ ok: true, entries: expect.arrayContaining(entries), truncated: false });
+        expect(getCachedMachineFileBrowserRoots({ machineId })).toEqual(roots);
+        expect(getCachedMachineFileBrowserEntries({ machineId, directoryPath, includeFiles: false })).toEqual(expect.arrayContaining(entries));
+    });
+
     it('dedupes in-flight warm requests and clears machine-scoped caches independently', async () => {
         const ops = await import('@/sync/ops/machineFileBrowser');
         (ops.machineFilesystemListDirectory as any).mockReset();
