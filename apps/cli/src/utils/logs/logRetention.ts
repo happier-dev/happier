@@ -14,6 +14,9 @@
 
 import { DEFAULT_BUG_REPORTS_CAPABILITIES } from '@happier-dev/protocol';
 
+export const DAEMON_STDERR_LOG_PATH_ENV = 'HAPPIER_DAEMON_STDERR_LOG_PATH';
+export const DAEMON_STDERR_PID_PREFIX = 'Detached daemon PID: ';
+export const DAEMON_STDERR_LOG_SUFFIX = '-stderr-daemon.log';
 export const DAEMON_LOG_SUFFIX = '-daemon.log';
 export const LOG_FILE_SUFFIX = '.log';
 
