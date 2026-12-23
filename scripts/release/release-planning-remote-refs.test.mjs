@@ -122,6 +122,37 @@ test('remote release planning resolves and fetches immutable objects without cha
   }
 });
 
+test('asking for exact commits fetches those commits and no other remote branch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-planning-object-only-'));
+  const remote = join(root, 'remote.git');
+  const seed = join(root, 'seed');
+  const work = join(root, 'work');
+
+  try {
+    git(root, ['init', '--bare', remote]);
+    git(root, ['init', '-b', 'dev', seed]);
+    git(seed, ['config', 'user.email', 'test@example.com']);
+    git(seed, ['config', 'user.name', 'Test']);
+    git(seed, ['commit', '--allow-empty', '-m', 'dev']);
+    git(seed, ['checkout', '-b', 'baseline']);
+    git(seed, ['commit', '--allow-empty', '-m', 'baseline']);
+    git(seed, ['checkout', '-b', 'other-line']);
+    git(seed, ['commit', '--allow-empty', '-m', 'other line']);
+    git(seed, ['remote', 'add', 'origin', remote]);
+    git(seed, ['push', 'origin', 'dev', 'baseline', 'other-line']);
+    git(root, ['clone', '--no-local', '--no-tags', '--single-branch', '--branch', 'dev', remote, work]);
+
+    const baseline = git(seed, ['rev-parse', 'baseline']);
+    assert.deepEqual(resolveRemoteReleasePlanningRefs({
+      repoRoot: work, branchNames: [], tagPrefixes: [], objectIds: [baseline],
+    }), { branches: {}, tags: {} });
+    assert.equal(git(work, ['cat-file', '-t', baseline]), 'commit');
+    assert.throws(() => git(work, ['cat-file', '-e', git(seed, ['rev-parse', 'other-line'])]));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('public deploy-plan command resolves current remote objects without changing heads, remotes, or tags', () => {
   const sourceRepo = resolve(new URL('../..', import.meta.url).pathname);
   const root = mkdtempSync(join(tmpdir(), 'release-deploy-plan-refs-'));
