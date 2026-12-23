@@ -1271,12 +1271,9 @@ applies disjoint edits when the three-way merge adds exactly the missing
 landed hunks at their translated positions. It preserves staged changes,
 competing edits and unproven deletions. A landed commit with held
 paths emits a `checkout-reconciliation` publication segment with verdict
-`landed-with-checkout-holds` and the path and reason for each hold. The writer also
-directs follow-up to the landing lane with `HSTACK_COMMITTED_CHECKOUT_REVIEW`
-and a board HOLD for unresolved paths. Only missing additions trigger an urgent board post. The
-landing lane reconciles held hunks in the live checkout, preserves foreign edits
-and intentional origin-only reversals, and verifies the result against the landed
-commit. Escalate conflicts without an owner to P03 ORCH. `--sync-commit` realigns
+`landed-with-checkout-holds` and the path and reason for each hold. Nobody
+merges held files by hand: the checkout keeps its version, and a later landing of
+a held file is refused while it would undo the landed lines. `--sync-commit` realigns
 only the shared index.
 
 Source lands first; the rolling writer then derives every registered generated
@@ -2683,6 +2680,45 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 - After the change lands, cancel your own queued exact units for it. Keep a healthy pending request that still provides unique evidence.
 - Read test-unit logs one named unit at a time (`journalctl --user -u <unit> -n 200 -o cat`). Never run `journalctl` over a unit glob or with `-g` across units, and never poll journals in a loop. On 2026-12-22, about 290 concurrent scans overloaded the controller.
 - Do not run heavy test work on the controller. Release your App seat and scratch files as soon as you no longer need them, and your lane worktree when your work ends.
+
+## Work in the clean shared checkout
+
+`0.3-main` is an ordinary clone of `v0.3` that several people edit at once. Run every command from its root.
+
+**Test.** `./apps/stack/bin/hstack-exec -- pnpm --dir packages/protocol exec vitest run src/a.test.ts`. Named tests run there directly, from the files in the folder, without a queue or synchronization. A few run at once and the rest wait. Each run has a memory cap. Whole suites, browser runs, builds and type checks are refused there.
+
+**Land files that hold only your edits.** Check with `git diff -- <file>`, then name each file, new files included. Every named file lands completely.
+
+```bash
+node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- path/a.ts path/b.ts
+```
+
+**Land your hunks of a file somebody else edits too.** Write a patch, delete the hunks that are not yours and land the patch. The other edits stay in the folder.
+
+```bash
+git diff -- path/a.ts > /tmp/mine.patch
+node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt --patch-file /tmp/mine.patch
+```
+
+The message is a Conventional Commit with a `Lane:` line. The command pushes to origin, and `Committed <sha>` means the change is there. It refuses an import of something that has not landed. Leave generated files out.
+
+**Take the latest origin.** Every landing does it. Without landing: `node scripts/git/commitFromPrivateIndex.mjs --catch-up`. Open edits stay. If an open edit and a landed change touch the same lines, the file keeps the open edit and the output names it. Landing that file is refused while it would undo the landed lines. Put both changes in the file, then add `--merged <file>`. Never use `git pull`, `stash`, `reset`, `restore` or `checkout` there.
+
+**Type check your files before landing.** The check runs on a worker, so name the Stack that has the workers:
+
+```bash
+export GIT_INDEX_FILE=$(mktemp -u); git read-tree HEAD; git add -- <your files>; tree=$(git write-tree); unset GIT_INDEX_FILE
+HAPPIER_EXEC_CONFIG_PATH=<stack>/dev-targets.json node scripts/workspaces/checkCommitTypeCoherence.mjs --base=HEAD --tree=$tree
+```
+
+**Settings.** These are local Git settings of a checkout. Without `happier.directTests` a clone follows the ordinary routes.
+
+| Setting | Meaning |
+|---|---|
+| `happier.directTests` | Run named tests in this checkout on this host |
+| `happier.directTestSlots`, `happier.directTestMemory` | Runs at once (6) and the memory cap of each (`8G`) |
+| `happier.peerCheckout` | Another clone that follows origin after each landing here. Repeatable |
+| `happier.rolling` | `false` leaves the rolling checks and generated files to the other clone |
 
 ## Run tests against an exact tree
 

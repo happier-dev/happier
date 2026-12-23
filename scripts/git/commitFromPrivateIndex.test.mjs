@@ -8,7 +8,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { commitFromPrivateIndex, reconcileExactTreeCheckout } from './commitFromPrivateIndex.mjs';
-import { BOARD_PATH, readBoardHeadings } from '../board/postBoardEntry.mjs';
 import { finalizeFrozenCommit, runCommitGate } from '../workspaces/commitGate.mjs';
 
 
@@ -776,50 +775,8 @@ test('published Action help reaches a checkout with a different command draft an
   assert.equal(checkoutDrift(stderr).path, 'overlap.ts');
 });
 
-test('held daemon database changes reach the landing lane without replacing local declaration edits', async t => {
-  const { renderIndexedBundledDeclaration } = await import('../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
-  const f = fixture(t);
-  const boardPath = path.join(f.cwd, BOARD_PATH);
-  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
-  fs.writeFileSync(boardPath, '# Board\n');
-  const root = 'apps/cli/assets/bundled-plugin-manifests';
-  fs.mkdirSync(path.join(f.cwd, root), { recursive: true });
-  const asset = (title, migrations) => renderIndexedBundledDeclaration({
-    summary: { v: 1, declarationDigest: title, canonicalDeclarationDigest: title, inputHintsByActionId: {},
-      manifest: { title, contributes: { daemonDatabases: [{ id: 'capture', migrations }] } } },
-    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
-  });
-  const old = [{ version: 1, id: 'initial' }];
-  const next = [...old, { version: 2, id: 'member-indexes' }];
-  const write = (title, changed, current, other) => {
-    f.write(root + '/stale.json', asset(title, changed));
-    f.write(root + '/current.json', asset(title, current));
-    f.write(root + '/unrelated.json', asset(title, other));
-  };
-  write('base', old, old, old);
-  f.git('add', '--', root);
-  f.git('commit', '-qm', 'test: original declarations');
-  write('published', next, next, old);
-  f.git('add', '--', root);
-  f.git('commit', '-qm', 'test: publish migrations\n\nLane: FIXTURE-REPLAY');
-  write('local', old, next, next);
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
-    '--reconcile-commit', 'HEAD', path.join(f.cwd, '.git')], { cwd: f.cwd, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.readFileSync(path.join(f.cwd, root, 'stale.json'), 'utf8'), asset('local', old));
-  assert.equal(f.git('show', ':' + root + '/stale.json'), asset('published', next));
-  const board = fs.readFileSync(boardPath, 'utf8');
-  assert.equal(board, '# Board\n');
-  const notice = result.stderr.split('\n').find(line => line.includes('FIXTURE-REPLAY'));
-  assert.ok(notice?.includes(root + '/stale.json'), result.stderr);
-  assert.doesNotMatch(notice, /(?:current|unrelated)\.json/);
-});
-
 test('reconciliation holds a whole file when the checkout inserted its new block elsewhere', t => {
   const f = fixture(t);
-  const boardPath = path.join(f.cwd, BOARD_PATH);
-  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
-  fs.writeFileSync(boardPath, '# Board\n');
   const parent = 'top\na\nb\nc\nd\ne\nbottom\n';
   const first = 'export const value = 42;\n';
   const block = 'begin\n  detail\nend\n';
@@ -845,11 +802,6 @@ test('reconciliation holds a whole file when the checkout inserted its new block
   assert.equal(f.git('show', ':later'), 'foreign staging\n');
   const records = checkoutDrifts(child.stderr);
   assert.deepEqual(records.map(row => [row.path, row.reason]), [['earlier', 'unproven-preimage'], ['later', 'unproven-preimage']]);
-  const board = fs.readFileSync(boardPath, 'utf8');
-  assert.equal(board, '# Board\n');
-  const notice = child.stderr.split('\n').find(line => line.includes('FIXTURE-REPLAY'));
-  assert.match(notice, /"earlier"/);
-  assert.match(notice, /"later"/);
 });
 
 test('reconciliation still merges disjoint edits sharing punctuation, prior text, partial blocks or replacement lines', t => {
@@ -1172,8 +1124,6 @@ export const actions = ${JSON.stringify(actions)};
 
 function approvalProjection(t) {
   const f = fixture(t, { initialBranch: 'v0.3' });
-  fs.mkdirSync(path.join(f.cwd, path.dirname(BOARD_PATH)), { recursive: true });
-  f.write(BOARD_PATH, '# Board\n');
   f.write('message', 'fix: publish approval schema\n\nLane: FIXTURE-REPLAY\n');
   const source = 'packages/protocol/src/approvals/fixture.ts';
   const projection = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
@@ -1279,8 +1229,6 @@ test('an SDK projection blocked at apply reports the missing new shard, not its 
   const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
   const added = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
   fs.mkdirSync(path.join(f.cwd, path.dirname(added)), { recursive: true });
-  fs.mkdirSync(path.join(f.cwd, path.dirname(BOARD_PATH)), { recursive: true });
-  f.write(BOARD_PATH, '# Board\n');
   f.write(map, 'export {};\n');
   f.git('add', '--', map);
   f.git('commit', '-qm', 'test: original SDK map');
@@ -1297,9 +1245,6 @@ test('an SDK projection blocked at apply reports the missing new shard, not its 
   const commit = f.git('rev-parse', 'HEAD').trim();
   await reconcileExactTreeCheckout({ repo: f.cwd, commit });
 
-  const board = fs.readFileSync(path.join(f.cwd, BOARD_PATH), 'utf8');
-  assert.ok(board.includes(added), board);
-  assert.ok(!board.includes(map), board);
   const disposition = checkoutDisposition(log.mock.calls.map(call => String(call.arguments[0])));
   assert.equal(disposition.commit, commit);
   assert.equal(disposition.verdict, 'landed-with-checkout-holds');
@@ -1502,13 +1447,8 @@ test('the commit lock stays held across awaits and another writer in the same pr
   assert.deepEqual(order, ['holder', 'contender']);
 });
 
-test('logs benign unproven-deletion and unproven-preimage overlap locally without posting BOARD.md URGENT', async t => {
+test('logs unproven-deletion and unproven-preimage overlap locally', async t => {
   const f = fixture(t);
-  const boardPath = path.join(f.cwd, '.project/plans/2026-10-26-implementation/BOARD.md');
-  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
-  const initialBoard = '# Board\n';
-  fs.writeFileSync(boardPath, initialBoard);
-
   f.write('changed', 'selected\n');
   f.write('preimage.patch', f.git('diff', '--full-index', '--', 'changed'));
   f.write('changed', 'conflicting foreign edit\n');
@@ -1518,7 +1458,6 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
   ], { cwd: f.cwd, encoding: 'utf8' });
   assert.equal(preimageRun.status, 0, preimageRun.stderr);
   assert.equal(checkoutDrift(preimageRun.stderr).reason, 'unproven-preimage');
-  assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard, 'unproven-preimage must not spam BOARD.md URGENT');
 
   const common = 'a\nb\nc\nd\ne\nf\ng\nh\n';
   const earlier = 'lane A start\nlane B text\nlane A end\n' + common;
@@ -1533,7 +1472,6 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
   ], { cwd: f.cwd, encoding: 'utf8' });
   assert.equal(deletionRun.status, 0, deletionRun.stderr);
   assert.equal(checkoutDrift(deletionRun.stderr).reason, 'unproven-deletion');
-  assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard, 'unproven-deletion must not spam BOARD.md URGENT');
 
   assert.equal(fs.existsSync(path.join(f.cwd, '.git', 'checkout-drift.jsonl')), false);
 });
@@ -1541,9 +1479,6 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
 for (const lane of ['FIXTURE-REPLAY', undefined]) {
   test(`mixed patches advance exact preimages and report held paths ${lane ? 'with a lane' : 'without a lane'}`, async t => {
     const f = fixture(t);
-    const boardPath = path.join(f.cwd, BOARD_PATH);
-    fs.mkdirSync(path.dirname(boardPath), { recursive: true });
-    fs.writeFileSync(boardPath, '# Board\n');
     if (lane) f.write('message', `fix: selected packet\n\nLane: ${lane}\n`);
     const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal', 'competing', 'disjoint'];
     const parent = 'previous\nkeep\nforeign\nend\n';
@@ -1576,28 +1511,16 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     assert.equal(disposition.commit, commit);
     assert.equal(disposition.verdict, 'landed-with-checkout-holds');
     assert.deepEqual(disposition.paths.map(item => item.path).sort(), held);
-    const board = fs.readFileSync(boardPath, 'utf8');
-    if (lane) {
-      assert.ok(board.includes(lane) && board.includes('"competing"'), board);
-      assert.ok(!board.includes('"disjoint"'), board);
-    } else assert.equal(board, '# Board\n');
-    const notices = output.filter(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW '));
-    assert.equal(notices.length, lane ? 1 : 0);
-    if (lane) {
-      const notice = notices[0];
-      assert.ok(notice.includes(lane));
-      for (const name of held) assert.ok(notice.includes(JSON.stringify(name)), notice);
-      assert.doesNotMatch(notice, /"(?:first|second|removal)"/);
-    }
+    // The held draft can land later, but not over the lines this commit changed.
+    await assert.rejects(commitFromPrivateIndex({ ...f, paths: ['competing'] }), /would undo a landed change[\s\S]*--merged competing/);
+    assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
+    f.write('competing', 'updated\ndraft\nkeep\nforeign\nend\n');
+    assert.notEqual(await commitFromPrivateIndex({ ...f, paths: ['competing'] }), commit);
   });
 }
 
-test('still emits BOARD.md URGENT for genuine missing additions while excluding benign deletion overlap', async t => {
+test('a landed file that cannot be written to the checkout is reported and held', async t => {
   const f = fixture(t);
-  const boardPath = path.join(f.cwd, '.project/plans/2026-10-26-implementation/BOARD.md');
-  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
-  fs.writeFileSync(boardPath, '# Board\n');
-
   const index = path.join(f.cwd, '.git/packet-add-del');
   const git = (...args) => execFileSync('git', args, { cwd: f.cwd, encoding: 'utf8',
     env: { ...process.env, GIT_INDEX_FILE: index } });
@@ -1622,10 +1545,6 @@ test('still emits BOARD.md URGENT for genuine missing additions while excluding 
     '--message-file', f.messageFile, '--patch-file', path.join(f.cwd, 'mixed.patch'),
   ], { cwd: f.cwd, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
-  const board = fs.readFileSync(boardPath, 'utf8');
-  assert.match(board, /URGENT — Shared checkout needs landed hunks from/);
-  assert.match(board, /"brand-new-addition\.txt"/);
-  assert.deepEqual(readBoardHeadings(board).map(entry => entry.entries.map(item => item.base)), [['FIXTURE-REPLAY', 'P03 ORCH']]);
-  assert.match(board, /"changed"/);
-  assert.doesNotMatch(board, /"deleted"/, 'benign deletion overlap must stay out of BOARD.md URGENT');
+  assert.ok(checkoutDrifts(run.stderr).some(row => row.path === 'brand-new-addition.txt'), run.stderr);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'brand-new-addition.txt', 'occupant'), 'utf8'), 'block\n');
 });

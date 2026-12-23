@@ -3200,5 +3200,5 @@ test('two people land from two folders and nothing of either is lost', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(landed(text), /^ONE draft\n[\s\S]*NINE\n$/);
   assert.equal(landed(value), 'export const value = 3;\nexport const helper = 2;\n');
-  assert.equal(existsSync(join(old.at, '.git/p03-checkout-holds.json')), false);
+  assert.deepEqual(readdirSync(join(old.at, '.git/p03-checkout-holds')), []);
 });

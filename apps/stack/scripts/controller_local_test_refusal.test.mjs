@@ -169,6 +169,9 @@ test('a direct-test checkout runs its named test here and ignores an inherited S
     { HAPPIER_EXEC_CONFIG_PATH: join(root, 'stacks/repo-controller/dev-targets.json'), HAPPIER_HSTACK_EXECUTION: '1' });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(await readFile(join(root, 'ran'), 'utf8'), checkout);
+  // A command that is no test keeps its ordinary rules.
+  const other = direct(['--', 'printf', 'plain']);
+  assert.equal(other.stdout, 'plain', other.stderr);
 });
 
 test('a direct-test checkout refuses whole suites and type checks', { skip: process.platform !== 'linux' }, async t => {

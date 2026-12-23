@@ -1040,7 +1040,10 @@ function resolveCommandPolicyContext(commandArgs, {
     && !win32.isAbsolute(facts.config)) {
     // Resolve the config from Vitest's package cwd, including sibling config
     // files that travel with the checkout to the worker.
-    const configPath = posix.join(facts.component, facts.config);
+    let configPath = posix.join(facts.component, facts.config);
+    // Vitest itself continues to the root configuration when a package has none.
+    if (facts.config === 'vitest.config.ts' && facts.component.startsWith('packages/')
+      && !existsSync(join(repoRoot, configPath)) && !existsSync(join(repoRoot, facts.component, 'vitest.config.mts'))) configPath = facts.config;
     preparation = configPath === '..' || configPath.startsWith('../') ? null
       : readVitestSourcePreparation(repoRoot, join(repoRoot, configPath), { ...env, ...facts.commandEnvironment });
     const skipBuild = isCliTestBuildSkipped(env);

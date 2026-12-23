@@ -178,6 +178,8 @@ score_load_sample() {
 
 
 resolve_command_policy() {
+  # A direct test resolves its one command once.
+  [ "${direct_test-0}" != 1 ] || return 0
   policy_vitestConfig=
   policy_uiAssetPreparation=
   policy_admissionScript=
@@ -218,6 +220,7 @@ sibling_runs_dependency_reader() {
 }
 
 resolve_self_publisher_policy() {
+  if [ "${direct_test-0}" = 1 ]; then nested_worker_tool=$policy_workerTool; return 0; fi
   # The native probe already ran the manifest policy for this browser payload.
   if [ "${native_test_policy_resolved-0}" = 1 ] && [ "${policy_browserRunner-0}" = 1 ]; then
     nested_worker_tool=$policy_workerTool
@@ -609,14 +612,21 @@ run_direct_test() {
   [ "$command_repo_explicit" = 0 ] && [ -z "$explicit_target$runtime_build_target${CI-}" ] \
     && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -d "$repo_root/.git" ] \
     && [ "$(git -C "$repo_root" config --local --bool happier.directTests 2>/dev/null)" = true ] || return 0
-  case "${HSTACK_DIRECT_TEST-}" in
-    started)
-      # A launcher started by the test follows its ordinary rules inside this slot.
-      HSTACK_DIRECT_TEST=running
-      direct_test=1
-      run_local "$@" ;;
-    running) return 0 ;;
-  esac
+  if [ "${HSTACK_DIRECT_TEST-}" = '' ]; then
+    # Agents' shells often lack the user's own bin directory.
+    if ! command -v pnpm >/dev/null 2>&1 && [ -x "${HOME-}/.local/bin/pnpm" ]; then
+      PATH=$HOME/.local/bin:$PATH
+      export PATH
+    fi
+    HSTACK_DIRECT_TEST=started
+    export HSTACK_DIRECT_TEST
+    jobs_scope_memory_max=$(git -C "$repo_root" config --local happier.directTestMemory) || jobs_scope_memory_max=8G
+    if [ "$explicit_relative_cwd_set" = 1 ]; then set -- "--cwd=$explicit_relative_cwd" "$@"; fi
+    exec_in_new_jobs_scope /bin/sh "$launcher_path" "$@"
+  fi
+  # A launcher started by the command follows its ordinary rules inside this scope.
+  [ "$HSTACK_DIRECT_TEST" = started ] || return 0
+  HSTACK_DIRECT_TEST=running
   direct_test_command=$*
   if [ "${1-}" = -- ]; then shift; fi
   resolve_command_policy "$@"
@@ -648,13 +658,13 @@ run_direct_test() {
       direct_test_slot=1
     done
   fi
-  HSTACK_DIRECT_TEST=started
-  export HSTACK_DIRECT_TEST
   # A configuration inherited from the caller's Stack describes another checkout.
   unset HAPPIER_EXEC_CONFIG_PATH HAPPIER_HSTACK_EXECUTION HAPPIER_HSTACK_DISPATCH_CONTROL
-  jobs_scope_memory_max=$(git -C "$repo_root" config --local happier.directTestMemory) || jobs_scope_memory_max=8G
-  if [ "$explicit_relative_cwd_set" = 1 ]; then set -- "--cwd=$explicit_relative_cwd" -- "$@"; else set -- -- "$@"; fi
-  exec_in_new_jobs_scope /bin/sh "$launcher_path" "$@"
+  # Vitest's native transformers start a thread per CPU core in several pools. On a many-core
+  # host that is over 500 threads per run, which cost more system time than the test itself.
+  export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
+  direct_test=1
+  run_local "$@"
 }
 
 mark_public_typecheck_dispatch() {
@@ -739,6 +749,7 @@ run_local() {
   local_prepare_command=0
   local_test_lender=
   local_bootstrap_script=
+  local_bootstrap_stamp=
   local_preparation_script=
   if [ "${HAPPIER_HSTACK_EXECUTION-}" != 1 ] && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ]; then
     local_prepare_command=1
@@ -837,15 +848,38 @@ run_local() {
       local_preparation_script="$local_preparation_tools/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"
       [ -f "$local_preparation_script" ] || local_preparation_script="$script_dir/../scripts/utils/dev_targets/remote_validation_preparation.mjs"
     fi
+    # The lockfile and workspace manifests decide the installation. A direct
+    # test rechecks the installed tree only after one of them changed.
+    if [ "$direct_test" = 1 ]; then
+      local_bootstrap_stamp=$local_preparation_repo/.git/direct-tests/installed
+      if [ -f "$local_bootstrap_stamp" ] && [ -d "$local_preparation_repo/node_modules" ]; then
+        local_bootstrap_changed=0
+        for local_bootstrap_input in pnpm-lock.yaml pnpm-workspace.yaml package.json node_modules/.modules.yaml; do
+          [ "$local_bootstrap_stamp" -nt "$local_preparation_repo/$local_bootstrap_input" ] || local_bootstrap_changed=1
+        done
+        [ "$local_bootstrap_changed" = 1 ] || local_bootstrap_script=
+      fi
+      # Only UI, CLI and Server sources have files to prepare for a source test.
+      if [ "$policy_kind" = source-test ]; then
+        case "$local_preparation_component" in packages/tests|apps/*) ;; packages/*) local_preparation_script= ;; esac
+      fi
+    fi
     if [ -n "$local_bootstrap_script" ]; then
       local_bootstrap_followup=
+      # The preparation below builds what a named test needs; its Server clients come with the installation.
+      local_bootstrap_tools_only=
+      if [ -n "$local_bootstrap_stamp" ]; then : > "$local_bootstrap_stamp.$$" || exit 1; fi
+      [ "$direct_test" = 0 ] || local_bootstrap_tools_only=--tools-only
       if [ -n "$local_preparation_script" ] && [ -z "$command_repo_root" ]; then
         local_bootstrap_followup=--workspace-preparation-follows
       fi
       node "$local_bootstrap_script" \
         "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
         "--repo-dir=$local_preparation_repo" --execution-placement=local \
+        ${local_bootstrap_tools_only:+"$local_bootstrap_tools_only"} \
         ${local_bootstrap_followup:+"$local_bootstrap_followup"} || exit $?
+      # The stamp must not be newer than an input that changed during this check.
+      if [ -n "$local_bootstrap_stamp" ]; then mv -f "$local_bootstrap_stamp.$$" "$local_bootstrap_stamp"; fi
     fi
     if [ -z "$local_test_lender" ]; then
       if [ -n "$local_preparation_script" ]; then run_local_command prepare || exit $?; fi
