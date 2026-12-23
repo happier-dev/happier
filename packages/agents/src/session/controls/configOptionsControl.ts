@@ -359,7 +359,7 @@ function buildSessionConfigOptionControls(params: Readonly<{
     hideModeOption: boolean;
     hideModelOption: boolean;
     modelConfigOptionId?: string | null;
-    modelScoped?: boolean;
+    modelReasoningEffort?: Readonly<{ currentValue: SessionConfigOptionValueId | null; active: boolean }>;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }>): SessionConfigOptionControl[] | null {
     // Scope is a producer fact, not a category/name heuristic or the draft selection.
@@ -393,7 +393,8 @@ function buildSessionConfigOptionControls(params: Readonly<{
         }
         if (modelScopedIds.has(id)) continue;
 
-        const { currentValue } = entry;
+        const modelEffort = id === PROVIDER_REASONING_EFFORT_OPTION_ID ? params.modelReasoningEffort : undefined;
+        const currentValue = modelEffort ? modelEffort.currentValue : entry.currentValue;
 
         const options = entry.options ?? [];
         const groups = entry.groups ?? [];
@@ -422,15 +423,13 @@ function buildSessionConfigOptionControls(params: Readonly<{
         };
 
         const requestedValue = resolveRequestedValue(option, params.overrides?.[id]?.value);
-        // Model descriptors can supply a catalog default. It is not a chosen effort.
-        const projectedOption = params.modelScoped && id === PROVIDER_REASONING_EFFORT_OPTION_ID && requestedValue === undefined
-            ? { ...option, currentValue: null }
-            : option;
-        const effectiveValue = requestedValue ?? projectedOption.currentValue;
-        const isPending = requestedValue !== undefined && requestedValue !== currentValue;
+        // The picker keeps the intended value separately from the active model's observation.
+        const displayedCurrent = modelEffort && requestedValue === undefined ? null : currentValue;
+        const effectiveValue = requestedValue ?? displayedCurrent;
+        const isPending = requestedValue !== undefined && requestedValue !== currentValue && (modelEffort?.active ?? true);
 
         controls.push({
-            option: projectedOption,
+            option: displayedCurrent === currentValue ? option : { ...option, currentValue: displayedCurrent },
             ...(replacedSelectorId !== null && entry.category === 'model'
                 ? { modelPlacement: selectorPassed ? 'after' as const : 'before' as const }
                 : {}),
@@ -505,6 +504,20 @@ export function computeSessionConfigOptionControls(params: {
     });
 }
 
+type SessionModelConfigScope = Readonly<{
+    modelId: string;
+    /** Only supply metadata when these are the controls of a running Session. */
+    activeMetadata?: ComposerOptionsInputV1 | null;
+}>;
+
+function readSessionModelReasoningEffort(agentId: string, scope: SessionModelConfigScope): SessionConfigOptionValueId | null {
+    const state = parseSessionModelsState(readSessionModelsMetadata(scope.activeMetadata));
+    if (!state || !areSameAgentRoutingIdentity(state.agentId, agentId) || state.currentModelId !== scope.modelId) return null;
+    const model = findModelOptionForEffectiveModelId(state.availableModels, state.currentModelId, option => option.id);
+    const effort = model?.modelOptions.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
+    return typeof effort?.currentValue === 'string' ? effort.currentValue : null;
+}
+
 export function computeSessionConfigOptionControlsForProvider(params: Readonly<{
     providerId: string;
     configOptions: ReadonlyArray<SessionConfigOptionInput> | null | undefined;
@@ -512,7 +525,7 @@ export function computeSessionConfigOptionControlsForProvider(params: Readonly<{
     hideModeOption?: boolean;
     hideModelOption?: boolean;
     modelConfigOptionId?: string | null;
-    modelScoped?: boolean;
+    modelScope?: SessionModelConfigScope;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }>): SessionConfigOptionControl[] | null {
     if (!Array.isArray(params.configOptions) || params.configOptions.length === 0) return null;
@@ -522,7 +535,10 @@ export function computeSessionConfigOptionControlsForProvider(params: Readonly<{
         hideModeOption: params.hideModeOption ?? false,
         hideModelOption: params.hideModelOption ?? false,
         modelConfigOptionId: params.modelConfigOptionId,
-        modelScoped: params.modelScoped,
+        ...(params.modelScope ? { modelReasoningEffort: {
+            currentValue: readSessionModelReasoningEffort(params.providerId, params.modelScope),
+            active: params.modelScope.activeMetadata !== undefined,
+        } } : {}),
         modelDescriptors: params.modelDescriptors,
     });
 }
@@ -533,7 +549,7 @@ export function computeSessionConfigOptionControlsFromOverride(params: Readonly<
     overrides?: Readonly<Record<string, Readonly<{ value: unknown }>>> | null;
     hideModelOption?: boolean;
     modelConfigOptionId?: string | null;
-    modelScoped?: boolean;
+    modelScope?: SessionModelConfigScope;
     modelDescriptors?: ReadonlyArray<ModelDescriptorWithConfigOptions> | null;
 }>): SessionConfigOptionControl[] | null {
     return computeSessionConfigOptionControlsForProvider({
@@ -542,7 +558,7 @@ export function computeSessionConfigOptionControlsFromOverride(params: Readonly<
         overrides: params.overrides ?? null,
         hideModelOption: params.hideModelOption,
         modelConfigOptionId: params.modelConfigOptionId,
-        modelScoped: params.modelScoped,
+        modelScope: params.modelScope,
         modelDescriptors: params.modelDescriptors,
     });
 }

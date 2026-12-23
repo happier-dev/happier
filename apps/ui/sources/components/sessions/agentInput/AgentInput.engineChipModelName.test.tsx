@@ -46,15 +46,24 @@ describe('AgentInput engine chip model name', () => {
     });
 
     it.each([
-        [undefined, false, 'GPT-6-Luna'],
-        ['high', true, 'GPT-6-Luna · High'],
-        ['low', true, 'GPT-6-Luna'],
-        ['low', false, 'GPT-6-Luna · Low'],
-    ])('only names a chosen effort after the model (%s, active=%s)', async (chosenEffort, sessionActive, label) => {
-        const effort = { id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'high',
+        [undefined, 'high', false, 'GPT-6-Luna'],
+        [undefined, 'high', true, 'GPT-6-Luna'],
+        ['high', 'high', true, 'GPT-6-Luna · High'],
+        ['low', 'high', true, 'GPT-6-Luna · High'],
+        ['low', null, true, 'GPT-6-Luna'],
+        ['low', null, false, 'GPT-6-Luna · Low'],
+    ])('names the running effort for a chosen option (%s, applied=%s, active=%s)', async (chosenEffort, appliedEffort, sessionActive, label) => {
+        const effort = { id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'low',
             options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] };
         expect(await chipName({
             modelOptionsOverride: [{ value: 'gpt-6-luna', label: 'GPT-6-Luna', description: '', modelOptions: [effort] }],
+            metadata: {
+                flavor: 'codex',
+                sessionModelsV1: {
+                    v: 1, agentId: 'codex', updatedAt: 0, currentModelId: 'gpt-6-luna',
+                    availableModels: [{ id: 'gpt-6-luna', name: 'GPT-6-Luna', modelOptions: [{ ...effort, currentValue: appliedEffort }] }],
+                },
+            },
             onAcpConfigOptionChange: () => undefined,
             sessionActive,
             ...(chosenEffort === undefined ? {} : {

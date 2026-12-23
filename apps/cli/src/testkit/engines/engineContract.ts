@@ -30,7 +30,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Codex, background Run: asks only once': 'A5: the lasting answer reaches Codex as a refusal',
   'Claude, background Run: adds a message': 'A11: the message waits although Claude can take it now',
   'Codex, background Run: adds a message': 'A11: the message waits although Codex can take it now',
-  'Claude, Session: shows no effort': 'B1c: the App names the catalog\'s "Medium" although nobody chose or reported it',
   'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
   'Pi, background Run: adds a message': 'A11: the message waits although Pi can take it now',
   'Pi, Session: shows the model and effort': 'B1c: the host withholds Pi\'s unverified model list and with it the effort Pi reports',

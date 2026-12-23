@@ -563,7 +563,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ...(model.extendedContextModelId
           ? { extendedContextModelId: model.extendedContextModelId }
           : {}),
-        ...(model.modelOptions ? { modelOptions: model.modelOptions } : {}),
+        // The native query publishes the applied effort separately from the offered catalog values.
+        ...(model.modelOptions ? { modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
+          ? { ...option, currentValue: null } : option) } : {}),
         ...(model.capabilities ? { capabilities: model.capabilities } : {}),
       }));
   const modelListeners = new Set<(snapshot: ReturnType<typeof readModels>) => void>();

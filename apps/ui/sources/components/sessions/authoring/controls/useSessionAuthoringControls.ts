@@ -383,7 +383,10 @@ export function useSessionAuthoringControls(
             ? [...(computeAcpConfigOptionControlsFromOverride({
                 agentId,
                 configOptions: selectedModelForControls.modelOptions,
-                modelScoped: true,
+                modelScope: {
+                    modelId: effectiveModelPolicy.selectedModelId,
+                    activeMetadata: input.sessionActive === true ? composerOptionsInput : undefined,
+                },
                 overrides: acpConfigOptionOverridesOverride?.overrides ?? resolveSessionConfigOptionOverridesFromMetadata({
                     metadata: composerOptionsInput, configOptions: selectedModelForControls.modelOptions,
                 }),
@@ -403,6 +406,7 @@ export function useSessionAuthoringControls(
         canChangeConfigOption,
         canChangeModel,
         effectiveModelPolicy.selectedModelId,
+        input.sessionActive,
         selectedModelForControls,
         composerOptionsInput,
     ]);
@@ -411,9 +415,9 @@ export function useSessionAuthoringControls(
         const control = [...(selectedModelOptionControls ?? []), ...(acpConfigOptionControls ?? [])]
             .find(candidate => candidate.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
         if (control?.requestedValue === undefined || control.disabled === true) return null;
-        if (input.sessionActive === true && control.isPending) return null;
+        const shownValue = input.sessionActive === true ? control.option.currentValue : control.requestedValue;
         const choices = control.option.groups?.flatMap(group => group.options) ?? control.option.options ?? [];
-        return choices.find(choice => choice.value === control.effectiveValue)?.name ?? null;
+        return choices.find(choice => choice.value === shownValue)?.name ?? null;
     }, [acpConfigOptionControls, input.sessionActive, selectedModelOptionControls]);
 
     return {
