@@ -1274,10 +1274,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (transcriptSettled && controller !== transcriptSettled) return;
     const alreadyRetained = options && 'alreadyRetained' in options;
     const state = transcriptSettled || alreadyRetained ? null : this.captureRetainedState(runId);
-    if (state) {
-      void this.enqueueMarkerWrite(runId, () => retainExecutionRunState(state)).catch(() => {
+    const waiting = this.waitingCheckpoints.get(runId);
+    if (state && waiting) waiting.state = state;
+    else if (state) {
+      const checkpoint = { state };
+      void this.enqueueMarkerWrite(runId, () => {
+        if (this.waitingCheckpoints.get(runId) === checkpoint) this.waitingCheckpoints.delete(runId);
+        return retainExecutionRunState(checkpoint.state);
+      }).catch(() => {
         logger.warn('[EXECUTION RUN] Run checkpoint unavailable', { runId, code: 'execution_run_state_unavailable' });
       });
+      this.waitingCheckpoints.set(runId, checkpoint);
     }
     for (const waiter of this.runStateChangeWaiters) waiter(runId);
     const callback = this.onPublicStateUpdated;
@@ -1326,7 +1333,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
+  /** Checkpoints that are last in their Run's line of writes: a newer one takes their place instead of adding a write. */
+  private readonly waitingCheckpoints = new Map<string, { state: ExecutionRunState }>();
+
   private enqueueMarkerWrite(runId: string, write: () => Promise<void>): Promise<void> {
+    this.waitingCheckpoints.delete(runId);
     return enqueueExecutionRunMarkerWrite({ markerWriteChains: this.markerWriteChains, runId, write });
   }
 

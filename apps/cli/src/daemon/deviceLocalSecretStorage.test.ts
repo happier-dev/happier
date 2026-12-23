@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { readOrCreateDeviceLocalSecretStorage } from './deviceLocalSecretStorage';
 
@@ -20,6 +20,24 @@ describe('deviceLocalSecretStorage', () => {
       const sealed = storage.sealJson({ purpose: 'execution_run_state', value: { token: 'private' } });
       const restarted = await readOrCreateDeviceLocalSecretStorage({ path });
       expect(restarted.openJson({ purpose: 'execution_run_state', ciphertext: sealed })).toEqual({ token: 'private' });
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('uses the new key after another process deleted this computer’s data', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-device-key-removed-'));
+    const path = join(home, 'private', 'device-local-secret-key.json');
+    try {
+      const first = await readOrCreateDeviceLocalSecretStorage({ path });
+      const sealedBefore = first.sealJson({ purpose: 'execution_run_state', value: 'before' });
+      await rm(join(home, 'private'), { recursive: true });
+      const second = await readOrCreateDeviceLocalSecretStorage({ path });
+      const sealed = second.sealJson({ purpose: 'execution_run_state', value: 'after' });
+      expect(second.openJson({ purpose: 'execution_run_state', ciphertext: sealedBefore })).toBeNull();
+
+      // A process that starts later knows only the file.
+      vi.resetModules();
+      const later = await (await import('./deviceLocalSecretStorage')).readOrCreateDeviceLocalSecretStorage({ path });
+      expect(later.openJson({ purpose: 'execution_run_state', ciphertext: sealed })).toBe('after');
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 

@@ -319,11 +319,28 @@ function serializeRetainedStateWrite<T>(runId: string, write: () => Promise<T>):
   return next;
 }
 
+// What this process last wrote for each of its working Runs. It answers a read only while the file is
+// still that same write, so a write by another process is always read from disk.
+const writtenRetainedRecords = new Map<string, Readonly<{ observation: string; contents: string }>>();
+
+async function rememberWrittenRetainedRecord(path: string, record: RetainedExecutionRunRecord): Promise<void> {
+  const observation = record.state.status === 'running' ? await retainedEntryObservation(path) : null;
+  if (observation === null) writtenRetainedRecords.delete(path);
+  else writtenRetainedRecords.set(path, { observation, contents: JSON.stringify(record) });
+}
+
 async function readRetainedExecutionRunRecordWithStorage(
   runId: string,
   getStorage: () => Promise<DeviceLocalSecretStorage>,
 ): Promise<RetainedExecutionRunRecord | null> {
   const path = retainedStatePath(runId);
+  const written = writtenRetainedRecords.get(path);
+  if (written) {
+    if (written.observation === await retainedEntryObservation(path)) {
+      return createStoredReadSchema(RetainedExecutionRunRecordSchema).parse(JSON.parse(written.contents));
+    }
+    writtenRetainedRecords.delete(path);
+  }
   let ciphertext: string;
   try {
     ciphertext = await readProtectedLocalStateFile(path);
@@ -432,9 +449,12 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
   outputChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
   storage?: DeviceLocalSecretStorage): Promise<void> {
   const resolvedStorage = storage ?? await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
-  await writeProtectedLocalStateFileAtomic(retainedStatePath(record.state.runId), resolvedStorage.sealJson({
-    purpose: 'execution_run_state', value: RetainedExecutionRunRecordSchema.parse(record),
+  const path = retainedStatePath(record.state.runId);
+  const value = RetainedExecutionRunRecordSchema.parse(record);
+  await writeProtectedLocalStateFileAtomic(path, resolvedStorage.sealJson({
+    purpose: 'execution_run_state', value,
   }), { authority: 'owned' });
+  await rememberWrittenRetainedRecord(path, value);
   notifyExecutionRunLiveWorkChanged();
   // Keep the recovery marker durable before publishing the report. Follow sees
   // the terminal occurrence only after report custody is available to the parent.

@@ -3180,7 +3180,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       permissionCheckpoint.opens = 0;
       await expect(permissionStore.completeRequest(answer)).resolves.toBe(true);
       await writes.get(run.runId);
-      expect(permissionCheckpoint.opens).toBe(2);
+      // The process that wrote this state knows it; only another process has to read it.
+      expect(permissionCheckpoint.opens).toBe(0);
       expect(permissionStore.readOutstandingRequest(requestId)).toBeNull();
       expect(agentState.completedRequests?.[requestId]).toMatchObject({ status: 'approved' });
       expect(permissionStore.readCompletedResponseTarget(requestId)).toBeNull();

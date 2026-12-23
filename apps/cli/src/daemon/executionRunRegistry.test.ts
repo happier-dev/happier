@@ -450,6 +450,30 @@ describe('executionRunRegistry', () => {
     }
   });
 
+  it('reads a working Run again after another process wrote its state', async () => {
+    const state = { runId: 'written-elsewhere', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1,
+    } as const;
+    const path = join(happyHomeDir, 'tmp', 'daemon-execution-runs',
+      `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
+    await executionRunRegistry.retainExecutionRunState({ ...state, ownedVendorSessionId: 'vendor-elsewhere' });
+    const writtenElsewhere = readFileSync(path);
+    await executionRunRegistry.deleteRetainedExecutionRunHistory(state.runId);
+    await executionRunRegistry.retainExecutionRunState(state);
+    // Another process publishes its state the way every writer does: by rename.
+    writeFileSync(`${path}.elsewhere`, writtenElsewhere, { mode: 0o600 });
+    renameSync(`${path}.elsewhere`, path);
+
+    // A later checkpoint keeps what the other process added.
+    await executionRunRegistry.retainExecutionRunState({ ...state, summary: 'Next checkpoint' });
+    expect((await executionRunRegistry.readRetainedExecutionRunRecord(state.runId))?.state)
+      .toMatchObject({ ownedVendorSessionId: 'vendor-elsewhere', summary: 'Next checkpoint' });
+    unlinkSync(path);
+    expect(await executionRunRegistry.readRetainedExecutionRunRecord(state.runId)).toBeNull();
+  });
+
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {
     const registry = executionRunRegistry;
     const { SessionFollowOccurrenceNotificationSchema } = await import('./sessions/sessionActivityChangedContract');
@@ -786,9 +810,9 @@ describe('executionRunRegistry', () => {
       expect(bodyReads).toBe(0);
       await registry.retainExecutionRunState({ ...state, status: 'succeeded', finishedAtMs: 2 });
       await vi.waitFor(() => expect(notifications).toBeGreaterThan(beforeIgnored));
-      // One existing-body read by the writer, one changed-body admission by
-      // the observer. Unchanged files retain only compact lifecycle facts.
-      expect(bodyReads).toBe(2);
+      // One changed-body admission by the observer; the writer knows its own last
+      // write. Unchanged files retain only compact lifecycle facts.
+      expect(bodyReads).toBe(1);
       bodyReads = 0;
       const confirmed = await inventory.read();
       expect(confirmed.items.find(item => item.ownerRef === state.runId)?.state).toBe('settled');

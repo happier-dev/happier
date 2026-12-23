@@ -4,6 +4,7 @@ import {
   createHmac,
   randomBytes as nodeRandomBytes,
 } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
@@ -152,10 +153,46 @@ function createStorage(key: Buffer): DeviceLocalSecretStorage {
   });
 }
 
-export async function readOrCreateDeviceLocalSecretStorage(input: Readonly<{
+// One read of the key serves the process while its file stays the same. Signing out everywhere
+// deletes the file from another process, so every use looks at the file, which costs no protected read.
+const openedStorages = new Map<string, Promise<Readonly<{ storage: DeviceLocalSecretStorage; file: string | null }>>>();
+
+async function observeKeyFile(path: string): Promise<string | null> {
+  try {
+    const file = await lstat(path, { bigint: true });
+    return `${file.dev}:${file.ino}:${file.mtimeNs}`;
+  } catch (error) {
+    if (isMissingFileError(error)) return null;
+    throw error;
+  }
+}
+
+type DeviceLocalSecretStorageInput = Readonly<{
   path: string;
   randomBytes?: (length: number) => Uint8Array;
-}>): Promise<DeviceLocalSecretStorage> {
+}>;
+
+export async function readOrCreateDeviceLocalSecretStorage(input: DeviceLocalSecretStorageInput): Promise<DeviceLocalSecretStorage> {
+  const opened = openedStorages.get(input.path);
+  if (opened) {
+    const { storage, file } = await opened;
+    if (file !== null && file === await observeKeyFile(input.path)) return storage;
+    // Callers that find the same change share one new opening.
+    if (openedStorages.get(input.path) === opened) openedStorages.delete(input.path);
+    return await readOrCreateDeviceLocalSecretStorage(input);
+  }
+  const opening = openDeviceLocalSecretStorage(input).then(async storage => ({ storage, file: await observeKeyFile(input.path) }));
+  openedStorages.set(input.path, opening);
+  try {
+    return (await opening).storage;
+  } catch (error) {
+    // Only an opened key is kept; the next caller tries a failed one again.
+    if (openedStorages.get(input.path) === opening) openedStorages.delete(input.path);
+    throw error;
+  }
+}
+
+async function openDeviceLocalSecretStorage(input: DeviceLocalSecretStorageInput): Promise<DeviceLocalSecretStorage> {
   try {
     return createStorage(parseKeyFile(await readPrivateBearerFile(input.path), input.path));
   } catch (error) {
