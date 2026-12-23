@@ -596,7 +596,7 @@ describe('OnboardingWizardSurface', () => {
         try {
             for (const [window, scans, initialView] of [
                 [{ width: 390, height: 844, scale: 1, fontScale: 1 }, true, 'scanner'],
-                [{ width: 1440, height: 900, scale: 1, fontScale: 1 }, false, 'paste'],
+                [{ width: 1440, height: 900, scale: 1, fontScale: 1 }, false, 'qr'],
             ] as const) {
                 reactNativeMockState.window = window;
                 const welcome = await render('auth');
@@ -636,6 +636,30 @@ describe('OnboardingWizardSurface', () => {
             expect(restore.props.reverseTargetProfileId).toBe(selected.id);
         } finally {
             await screen.unmount();
+            reactNativeMockState.window = { width: 390, height: 844, scale: 1, fontScale: 1 };
+        }
+    });
+
+    it('shows a computer the approval code while the Home has not answered, and the link once it answers without a secure address', async () => {
+        await focusHomeAtAddress('http://busy-home.example.test');
+        const serverId = profiles.getActiveServerId();
+        reactNativeMockState.window = { width: 1440, height: 900, scale: 1, fontScale: 1 };
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const openLogin = async () => {
+            const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+                layout: 'portrait', isDesktopShell: false, initialStepId: 'auth_restore', authEntryOptions: baseAuthOptions,
+            }));
+            const { initialView, reverseTargetProfileId } = screen.findByType(RestoreIndexEmbedded as never).props;
+            await screen.unmount();
+            return { initialView, reverseTargetProfileId };
+        };
+        try {
+            expect(await openLogin()).toEqual({ initialView: 'qr', reverseTargetProfileId: serverId });
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
+            expect(await openLogin()).toEqual({ initialView: 'paste', reverseTargetProfileId: undefined });
+        } finally {
             reactNativeMockState.window = { width: 390, height: 844, scale: 1, fontScale: 1 };
         }
     });

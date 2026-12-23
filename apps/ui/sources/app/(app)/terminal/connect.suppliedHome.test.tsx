@@ -235,7 +235,7 @@ it('prepares the exact same-origin Home for sign-in from a bound web terminal li
     const { resolveReverseQrTargetProfileId } = await import('@/components/onboarding/restore/loginWays');
     const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
     expect(profiles.getActiveServerUrl()).toBe(address);
-    expect(resolveReverseQrTargetProfileId(profiles.getActiveServerId())).toBeNull();
+    expect(profiles.getServerProfileById(profiles.getActiveServerId())?.serverIdentityId).toBeFalsy();
 
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><TerminalConnectScreen /></InjectedAuthProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
