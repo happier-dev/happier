@@ -1,130 +1,94 @@
-export function parseTrailingJsonObject(text: string): unknown | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
+export type TrailingJsonObject = Readonly<{ startIndex: number; value: unknown }>;
 
-  const stripTrailingCommas = (candidate: string): string => {
-    let inString = false;
-    let escaped = false;
-    let result = '';
+function stripTrailingCommas(candidate: string): string {
+  let inString = false;
+  let escaped = false;
+  let result = '';
 
-    for (let i = 0; i < candidate.length; i += 1) {
-      const ch = candidate[i]!;
+  for (let i = 0; i < candidate.length; i += 1) {
+    const ch = candidate[i]!;
 
-      if (inString) {
-        result += ch;
-
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-
-        if (ch === '\\') {
-          escaped = true;
-          continue;
-        }
-
-        if (ch === '"') {
-          inString = false;
-        }
-        continue;
-      }
-
-      if (ch === '"') {
-        inString = true;
-        result += ch;
-        continue;
-      }
-
-      if (ch === ',') {
-        let nextIndex = i + 1;
-        while (nextIndex < candidate.length && /\s/.test(candidate[nextIndex]!)) {
-          nextIndex += 1;
-        }
-        const next = candidate[nextIndex];
-        if (next === '}' || next === ']') {
-          continue;
-        }
-      }
-
+    if (inString) {
       result += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
     }
 
-    return result;
-  };
-
-  const parse = (candidate: string): unknown | null => {
-    try {
-      return JSON.parse(candidate);
-    } catch {
-      // fallthrough
+    if (ch === '"') {
+      inString = true;
+      result += ch;
+      continue;
     }
 
-    if (!candidate.includes(',')) return null;
-
-    try {
-      return JSON.parse(stripTrailingCommas(candidate));
-    } catch {
-      return null;
-    }
-  };
-
-  const tryParseBalancedTailObject = (): unknown | null => {
-    const endIndex = trimmed.lastIndexOf('}');
-    if (endIndex < 0) return null;
-
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-
-    for (let i = endIndex; i >= 0; i -= 1) {
-      const ch = trimmed[i]!;
-
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-        if (ch === '\\') {
-          escaped = true;
-          continue;
-        }
-        if (ch === '\"') {
-          inString = false;
-        }
-        continue;
-      }
-
-      if (ch === '\"') {
-        inString = true;
-        continue;
-      }
-
-      if (ch === '}') {
-        depth += 1;
-        continue;
-      }
-
-      if (ch === '{') {
-        depth -= 1;
-        if (depth === 0) {
-          return parse(trimmed.slice(i, endIndex + 1));
-        }
-      }
+    if (ch === ',') {
+      let nextIndex = i + 1;
+      while (nextIndex < candidate.length && /\s/.test(candidate[nextIndex]!)) nextIndex += 1;
+      const next = candidate[nextIndex];
+      if (next === '}' || next === ']') continue;
     }
 
-    return null;
-  };
-
-  const balanced = tryParseBalancedTailObject();
-  if (balanced !== null) return balanced;
-
-  // Many models prepend prose (or wrap JSON in fences) before the final JSON. Prefer parsing the last JSON object.
-  for (let index = trimmed.length - 1; index >= 0; index -= 1) {
-    if (trimmed[index] !== '{') continue;
-    const candidate = trimmed.slice(index);
-    const parsed = parse(candidate);
-    if (parsed !== null) return parsed;
+    result += ch;
   }
 
-  return parse(trimmed);
+  return result;
+}
+
+function parseObject(candidate: string): unknown | null {
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    // Models often leave trailing commas.
+  }
+  if (!candidate.includes(',')) return null;
+  try {
+    return JSON.parse(stripTrailingCommas(candidate));
+  } catch {
+    return null;
+  }
+}
+
+/** Index after the brace that closes the object at `start`, or -1 when it never closes. */
+function findObjectEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The last JSON object in a model reply, which may surround it with prose or a code fence.
+ * It reads forwards because an escaped quote can't be recognised from its right-hand side.
+ */
+export function findTrailingJsonObject(text: string): TrailingJsonObject | null {
+  let last: TrailingJsonObject | null = null;
+  let start = text.indexOf('{');
+  while (start >= 0) {
+    const end = findObjectEnd(text, start);
+    // An unclosed brace is prose or a cut-off object; a closed one is read or skipped as a whole.
+    if (end < 0) {
+      start = text.indexOf('{', start + 1);
+      continue;
+    }
+    const value = parseObject(text.slice(start, end));
+    if (value !== null) last = { startIndex: start, value };
+    start = text.indexOf('{', end);
+  }
+  return last;
+}
+
+export function parseTrailingJsonObject(text: string): unknown | null {
+  return findTrailingJsonObject(text)?.value ?? null;
 }

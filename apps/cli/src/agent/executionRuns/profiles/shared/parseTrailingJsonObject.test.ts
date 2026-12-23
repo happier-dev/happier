@@ -68,4 +68,18 @@ describe('parseTrailingJsonObject', () => {
       ok: true,
     });
   });
+
+  it('parses a fenced answer whose strings quote code', () => {
+    const answer = {
+      summary: 'may_read says "Only the owner" but returns the opposite',
+      findings: [{ evidence: '"Only the owner may read." versus prices[:-1]', patch: '@@ -1,3 +1,3 @@\n     """Only the owner may read {this}."""\n-    return a != b\n+    return a == b' }],
+      path: 'C:\\temp\\',
+    };
+    expect(parseTrailingJsonObject(`Two defects.\n\n\`\`\`json\n${JSON.stringify(answer, null, 2)}\n\`\`\``)).toEqual(answer);
+  });
+
+  it('returns the last of several objects and never a fragment of a malformed one', () => {
+    expect(parseTrailingJsonObject('Use {"a":"\\"{"} or {b: {}}.\n{"ok":true}\nDone.')).toEqual({ ok: true });
+    expect(parseTrailingJsonObject('{"findings": [{"id":"one"}], oops}')).toBeNull();
+  });
 });

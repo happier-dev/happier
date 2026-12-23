@@ -32,4 +32,10 @@ describe('stripTrailingJsonObjectFromText', () => {
     const text = 'Plan prose only';
     expect(stripTrailingJsonObjectFromText(text)).toBe(text);
   });
+
+  it('removes trailing JSON whose strings quote code', () => {
+    const json = JSON.stringify({ patch: '"""Only {the} owner."""', note: 'an odd " quote' }, null, 2);
+    expect(stripTrailingJsonObjectFromText(`Prose\n${json}`)).toBe('Prose');
+    expect(stripTrailingJsonObjectFromText(`Prose\n\`\`\`json\n${json}\n\`\`\`\nDone.`)).toBe('Prose');
+  });
 });
