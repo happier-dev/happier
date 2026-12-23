@@ -41,7 +41,7 @@ export type ExecutionRunAppliedParentSelection = Readonly<
 >;
 
 export type ExecutionRunAppliedParentSelectionReader = (
-    options?: Readonly<{ waitForReady?: boolean }>,
+    options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>,
 ) => ExecutionRunAppliedParentSelection | Promise<ExecutionRunAppliedParentSelection>;
 
 export type ResolvedExecutionRunChildSelection = Readonly<{
@@ -118,6 +118,10 @@ function projectInheritedConnectedServices(
         profileId: undefined, connectedServices: undefined,
     }, { agentTarget: parseBackendTargetKeyV2(targetKey), connectedServices: { v: 2, bindingsByServiceId } }).connectedServices ?? null;
 }
+
+/** For a person and for a caller that can name a model: the friendly Run start has no option for one. */
+export const EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE =
+    'The Session can’t confirm which model it is running with, so the Run can’t use the same one. Send the Session a message, then start the Run again. A caller that can choose a model may name one instead.';
 
 /** Resolves child omissions once, before credential or Provider materialization. */
 export type ExecutionRunChildSelectionInput = Readonly<{
@@ -217,7 +221,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             }, { directParentCustody: true });
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
-            'The parent applied model and route are unavailable. Choose an explicit child model and route.',
+            EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE,
             parent?.failureCause);
     }
     const sameAgent = areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget);

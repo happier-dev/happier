@@ -648,8 +648,10 @@ async function startAdmittedExecutionRunInWorkspace(
       try {
         parent = await args.childSelectionContext?.readAppliedParentSelection?.({
           waitForReady: needsAppliedParent,
+          ...(originalParams.signal ? { signal: originalParams.signal } : {}),
         }) ?? { status: 'unavailable' };
       } catch {
+        originalParams.signal?.throwIfAborted();
         parent = { status: 'unavailable' };
       }
     }

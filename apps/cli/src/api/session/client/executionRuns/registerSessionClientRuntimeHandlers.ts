@@ -555,7 +555,7 @@ export function registerSessionClientRuntimeHandlers(
         })(input);
     };
     const readCodingPromptBehavior = () => disposed ? null : params.sessionRuntimeControls?.readCodingPromptBehavior?.() ?? null;
-    const readAppliedChildSelection = async (options?: Readonly<{ waitForReady?: boolean }>) => {
+    const readAppliedChildSelection = async (options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>) => {
         if (options?.waitForReady && !params.sessionRuntimeControls?.readAppliedChildSelection && !disposed) {
             await params.waitForAppliedChildSelectionReader?.(runtimeControlsLifetime.signal);
         }
@@ -568,7 +568,7 @@ export function registerSessionClientRuntimeHandlers(
             });
             return { status: 'unavailable' as const };
         }
-        const selection = await reader();
+        const selection = await reader(options);
         return disposed || params.sessionRuntimeControls?.readAppliedChildSelection !== reader
             ? { status: 'unavailable' as const } : selection ?? { status: 'unavailable' as const };
     };

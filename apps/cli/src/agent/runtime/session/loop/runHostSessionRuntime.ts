@@ -71,7 +71,7 @@ import { createWorkflowOriginContextInputPort, type WorkflowOriginDeliveryReader
 import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
-import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -943,6 +943,7 @@ export type HostSessionRuntimeConfig = {
   onAttachMetadataSnapshotError?: (error: unknown) => void;
   onSessionSwap?: (params: { session: ApiSessionClient }) => void | Promise<void>;
   onAfterStart?: (params: { session: ApiSessionClient; runtime: HostSessionRuntimeHookRuntime }) => void | Promise<void>;
+  onStartupSettled?: () => void;
   onAfterReset?: (params: { session: ApiSessionClient; runtime: HostSessionRuntimeHookRuntime }) => void | Promise<void>;
   onDispose?: (params: { session: ApiSessionClient; runtime: HostSessionRuntimeHookRuntime }) => void | Promise<void>;
   lifecycleHooks?: HostSessionRuntimeLifecycleHooks;
@@ -2504,7 +2505,7 @@ async function runHostedSessionRuntime(
       }
     },
     readDefaultEngine: () => ({ agentTargetKey: modelTargetKey }),
-    readAppliedChildSelection: () => readAppliedChildSelection(),
+    readAppliedChildSelection: options => readAppliedChildSelection(options),
     readAgentCatalogSnapshot: () => config.pluginRuntimeRegistryLease?.registry.contributes ?? readAgentCatalogSnapshot(),
     readOrganization: (signal) => session.readRolePromptOrganization(signal),
   });
@@ -4384,7 +4385,9 @@ async function runHostedSessionRuntime(
       metadata: { runtimeDescriptorV1: descriptor }, sessionRunning: true }),
   });
   runtimePublicationMetadata = unsubscribeRuntimePublication;
-  async function readAppliedChildSelection(): Promise<ExecutionRunAppliedParentSelection> {
+  async function readAppliedChildSelection(
+    options?: Parameters<ExecutionRunAppliedParentSelectionReader>[0],
+  ): Promise<ExecutionRunAppliedParentSelection> {
     const unavailable = (
       reason: 'model_coordinator_unavailable' | 'model_transition_unavailable'
         | 'native_applied_selection_unavailable' | 'team_model_mismatch' | 'team_route_mismatch'
@@ -4404,13 +4407,14 @@ async function runHostedSessionRuntime(
     };
     await initialParentSelectionRegistration;
     if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
-    const teamCredentialModel = hookRuntime.readAppliedTeamCredentialModel?.();
-    if (teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
-    const before = await modelTransitionCoordinator.readAppliedTarget();
+    if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+    const before = await modelTransitionCoordinator.readChildStartTarget(options);
     if (before.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'before_connected_services', reason: before.reason,
     }, { status: 'unavailable', ...(before.failureCause ? { failureCause: before.failureCause } : {}) });
     const appliedTarget = before.target;
+    const teamCredentialModel = hookRuntime.readAppliedTeamCredentialModel?.();
+    if (teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
     if (teamCredentialModel === undefined) return unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
     const modelSelection = appliedTarget.connectedAccountSelection ?? appliedTarget.selection;
@@ -4420,7 +4424,7 @@ async function runHostedSessionRuntime(
     }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
     if (startupRegistrationLifetime.signal.aborted) return unavailable('session_retired');
     if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
-    const after = await modelTransitionCoordinator.readAppliedTarget();
+    const after = await modelTransitionCoordinator.readChildStartTarget();
     if (connected === null) return unavailable('connected_services_read_failed');
     if (after.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'after_connected_services', reason: after.reason,
@@ -4635,6 +4639,10 @@ async function runHostedSessionRuntime(
       opts: runtimeOpts,
       config: {
         ...config,
+        onStartupSettled: () => {
+          config.onStartupSettled?.();
+          modelTransitionCoordinator?.markStartupSettled();
+        },
         ...(toolNormalizationSource ? { checkpointToolSource: toolNormalizationSource } : {}),
         mcpServerIdentities,
         readSkillDelivery: () => readAppliedSessionSkillDelivery({ current: runnerSkills,

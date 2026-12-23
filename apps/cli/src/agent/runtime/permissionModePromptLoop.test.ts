@@ -2056,6 +2056,40 @@ describe('runPermissionModePromptLoop', () => {
     expect(readySpy).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('settles startup before the first prompt, whether the runtime starts first or not (%s)', async (startRuntimeBeforeFirstPrompt) => {
+    const session = createPromptLoopSession();
+    const runtime = createRuntime();
+    const steps: string[] = [];
+
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider',
+      agentMessageType: 'qwen',
+      explicitPermissionMode: undefined,
+      session,
+      messageQueue: createModeQueue(),
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => steps.includes('settled'),
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {},
+      setThinking: () => {},
+      sendReady: () => {},
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      onAfterStart: () => { steps.push('started'); },
+      onStartupSettled: () => { steps.push('settled'); },
+      startRuntimeBeforeFirstPrompt,
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+      registerProviderAcceptedEffect: () => undefined,
+    });
+
+    expect(steps).toEqual(startRuntimeBeforeFirstPrompt ? ['started', 'settled'] : ['settled']);
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+  });
+
   it('reports a generic strict initial-resume failure from eager startup before rethrowing it', async () => {
     const session = createPromptLoopSession();
     const queue = createModeQueue();

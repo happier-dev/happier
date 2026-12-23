@@ -617,6 +617,68 @@ it.each([
   }
 });
 
+describe('the model a child Run starts with', () => {
+  const launched = provider('pc_work', 'launched-not-the-default');
+  function starting(target: AuthorizedSessionModelTransitionTarget = authorized(launched)) {
+    let reported: string | null = null;
+    let observe!: (modelId?: string | null) => void;
+    const harness = createHarness({ initialTarget: target, initialActiveTargetConfirmed: false,
+      readRuntimeModelId: () => reported,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; } });
+    return { ...harness, report: (modelId: string) => { reported = modelId; observe(modelId); } };
+  }
+  async function settled<T>(promise: Promise<T>): Promise<boolean> {
+    return await Promise.race([promise.then(() => true, () => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 20))]);
+  }
+
+  it('waits through startup for the model the runtime reports', async () => {
+    const { coordinator, report } = starting();
+    try {
+      const target = coordinator.readChildStartTarget({ waitForReady: true });
+      expect(await settled(target)).toBe(false);
+      report('launched-not-the-default');
+      await expect(target).resolves.toMatchObject({ status: 'applied', target: { selection: launched } });
+    } finally { await coordinator.dispose(); }
+  });
+
+  it('uses the launched model once startup settled without a report, and never publishes it as observed', async () => {
+    const { coordinator, publishActive } = starting();
+    try {
+      const target = coordinator.readChildStartTarget({ waitForReady: true });
+      expect(await settled(target)).toBe(false);
+      coordinator.markStartupSettled();
+      await expect(target).resolves.toMatchObject({ status: 'applied', target: { selection: launched } });
+      expect(publishActive).not.toHaveBeenCalled();
+      await expect(coordinator.readAppliedTarget()).resolves.toEqual({ status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+    } finally { await coordinator.dispose(); }
+  });
+
+  it.each(['the runner stops', 'the caller cancels'] as const)('stops waiting when %s', async (ending) => {
+    const { coordinator } = starting();
+    const caller = new AbortController();
+    const target = coordinator.readChildStartTarget({ waitForReady: true, signal: caller.signal });
+    try {
+      expect(await settled(target)).toBe(false);
+      if (ending === 'the caller cancels') {
+        caller.abort();
+        await expect(target).rejects.toMatchObject({ name: 'AbortError' });
+      } else {
+        await coordinator.dispose();
+        await expect(target).resolves.toMatchObject({ status: 'unavailable', reason: 'not_accepting' });
+      }
+    } finally { await coordinator.dispose(); }
+  });
+
+  it('refuses the launched model when it is no longer authorized', async () => {
+    const { coordinator } = starting({ ...authorized(launched), revalidateBeforeEffect: async () => false });
+    try {
+      coordinator.markStartupSettled();
+      await expect(coordinator.readChildStartTarget({ waitForReady: true })).resolves.toMatchObject({
+        status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+    } finally { await coordinator.dispose(); }
+  });
+});
+
 describe('createSessionModelTransitionCoordinator', () => {
   it('dispatches an exact Connected Account selection and refuses another endpoint for the same model', async () => {
     const selection = native('anthropic/claude-sonnet');

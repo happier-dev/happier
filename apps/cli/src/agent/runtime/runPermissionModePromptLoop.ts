@@ -615,6 +615,8 @@ export async function runPermissionModePromptLoop(opts: {
   }>) => void | Promise<void>;
   startRuntimeBeforeFirstPrompt?: boolean;
   onAfterStart?: (() => void | Promise<void>) | null;
+  /** Everything that runs before the first prompt has run. An Agent that starts with its first prompt has not started yet. */
+  onStartupSettled?: (() => void) | null;
   onBeforeReset?: ((params: { reason: PromptLoopResetReason }) => void | Promise<void>) | null;
   onAfterReset?: ((params: { reason: PromptLoopResetReason }) => void | Promise<void>) | null;
   onAfterLoopBoundary?: ((params: { reason: PromptLoopBoundaryReason }) => void | Promise<void>) | null;
@@ -1026,6 +1028,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       pendingFreshSessionSystemPrompt = eagerStart.startedFreshSessionForTurn;
     }
+    opts.onStartupSettled?.();
 
     // The pop path's wait for the next queued provider input: it materializes server-pending
     // rows into the queue and observes queue, metadata, and admission wakes.

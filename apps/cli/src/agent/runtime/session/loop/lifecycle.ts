@@ -1893,6 +1893,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       onBeforeReset: params.config.lifecycleHooks?.onBeforeReset
         ? (loopParams) => params.config.lifecycleHooks?.onBeforeReset?.({ ...loopParams, session: params.session, runtime: hookRuntimeForCallbacks })
         : undefined,
+      onStartupSettled: params.config.onStartupSettled,
       onAfterStart: params.config.onAfterStart ? () => params.config.onAfterStart?.({ session: params.session, runtime: hookRuntimeForCallbacks }) : undefined,
       onAfterReset:
         params.config.lifecycleHooks?.onAfterReset || params.config.onAfterReset

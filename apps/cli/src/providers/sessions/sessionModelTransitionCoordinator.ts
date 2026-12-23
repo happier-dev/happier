@@ -431,6 +431,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   /** Restore applied intent through this same command queue; callers never guess the active route. */
   unarm: (callerInputConstraints?: CallerInputConstraintsV1) => Promise<SessionModelTransitionResultV1>;
   readAppliedTarget: () => Promise<SessionAppliedModelTransitionTarget>;
+  /**
+   * The model a child Run inherits: the observed one, or the one this runner was launched with once startup settled
+   * without a report. The launched target feeds the child's start only; it is never published as observed.
+   */
+  readChildStartTarget: (options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>)
+    => Promise<SessionAppliedModelTransitionTarget>;
+  /** The runtime did everything it does before its first prompt, whether or not it reported a model. */
+  markStartupSettled: () => void;
   runWithStableActiveTarget: <T>(
     effect: (
       target: AuthorizedSessionModelTransitionTarget,
@@ -606,6 +614,58 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     });
     return result.status === 'completed' ? result.value
       : unavailableAppliedTarget(readAppliedTargetUnavailableReason() ?? 'publisher_authority_unavailable');
+  };
+
+  let startupSettled = false;
+  const stateChangeListeners = new Set<() => void>();
+  const notifyStateChange = (): void => { for (const listener of [...stateChangeListeners]) listener(); };
+  const waitForStateChange = (signal?: AbortSignal): Promise<void> => new Promise((resolve) => {
+    const finish = (): void => {
+      stateChangeListeners.delete(finish);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    stateChangeListeners.add(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+  /** Whether startup, or the readback of a reported model, can still settle the answer. */
+  const childStartTargetIsPending = (): boolean => {
+    const reason = readAppliedTargetUnavailableReason();
+    if (reason === 'runtime_model_unconfirmed') {
+      return confirmationRefusal?.target !== activeTarget && (!startupSettled || pumpPromise !== null);
+    }
+    return !startupSettled && (reason === 'runtime_effect_in_progress' || reason === 'prompt_admission_fenced');
+  };
+  const readChildStartTarget = async (options?: Readonly<{
+    waitForReady?: boolean; signal?: AbortSignal;
+  }>): Promise<SessionAppliedModelTransitionTarget> => {
+    while (options?.waitForReady && !options.signal?.aborted && childStartTargetIsPending()) {
+      await waitForStateChange(options.signal);
+    }
+    options?.signal?.throwIfAborted();
+    const applied = await readAppliedTarget();
+    if (applied.status === 'applied' || applied.reason !== 'runtime_model_unconfirmed' || applied.failureCause
+      || !startupSettled) return applied;
+    const target = activeTarget;
+    const reportsNoModel = (): boolean => latestRuntimeObservedModelId === null;
+    if (!reportsNoModel() || readNonBlankOpaqueIdentifier(await params.readRuntimeModelId?.()) !== null) return applied;
+    const authorization = await targetAuthorizationStillCurrent(target);
+    if (!authorization.current) {
+      if (activeTarget === target) recordConfirmationRefusal(target, authorization.failureCause);
+      return unavailableAppliedTarget(readAppliedTargetUnavailableReason() ?? 'active_target_changed');
+    }
+    const launched = await runWithCurrentPublisherPermit(async (): Promise<SessionAppliedModelTransitionTarget> => {
+      const reason = readAppliedTargetUnavailableReason();
+      return reason === 'runtime_model_unconfirmed' && reportsNoModel() && activeTarget === target
+        ? { status: 'applied', target }
+        : unavailableAppliedTarget(reason ?? 'active_target_changed');
+    });
+    return launched.status === 'completed' ? launched.value
+      : unavailableAppliedTarget(readAppliedTargetUnavailableReason() ?? 'publisher_authority_unavailable');
+  };
+  const markStartupSettled = (): void => {
+    startupSettled = true;
+    notifyStateChange();
   };
 
   const runWithCurrentPublisherPermit = async <T>(
@@ -2039,6 +2099,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       .finally(() => {
         pumpPromise = null;
         if (pending || readbackReconciliationRequested) ensurePump();
+        notifyStateChange();
       });
   };
 
@@ -2304,6 +2365,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const dispose = (): Promise<void> => {
     if (disposalPromise) return disposalPromise;
     accepting = false;
+    notifyStateChange();
     unsubscribeRuntimeModelChanges?.();
     unsubscribeRuntimeModelChanges = null;
     readbackReconciliationRequested = false;
@@ -2377,6 +2439,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         && sameTeamResourceBinding(intent.ref, readTeamRoute(activeTarget)) ? null : selection;
     },
     readAppliedTarget,
+    readChildStartTarget,
+    markStartupSettled,
     runWithStableActiveTarget,
     dispose,
   });

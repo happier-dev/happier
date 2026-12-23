@@ -40,7 +40,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerModelsV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
@@ -3054,7 +3054,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const lifecycle = params.startedCrewRow ? 'independent' : 'attached';
           const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle });
           const parent = needsAppliedParent
-            ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({ waitForReady: true }))
+            ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({
+              waitForReady: true, ...(params.signal ? { signal: params.signal } : {}),
+            }))
               .catch(() => ({ status: 'unavailable' as const })) ?? { status: 'unavailable' as const }
             : { status: 'unavailable' as const };
           if (parent.status === 'applied'
@@ -3066,7 +3068,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             // The SCM owner must admit another default Agent through the Action
             // gate; a profile input cannot change the already admitted target.
             throw createExecutionRunCodedError('execution_run_parent_selection_unavailable',
-              'The parent applied model and route are unavailable. Choose an explicit child model and route.');
+              EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE);
           }
           const needsDefaultRoute = params.childSelection === 'agentDefault';
           const accountSettings = params.accountSettings ?? (needsDefaultRoute ? await this.resolveAccountSettings?.() : undefined);

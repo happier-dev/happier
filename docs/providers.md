@@ -1616,7 +1616,13 @@ a concrete Provider selection.
 Attached Happier execution runs use one host-owned selection decision at launch
 admission, before Provider and Connected Service materialization. An omitted
 model/source choice inherits the parent Session's actually-applied selection;
-pending model changes and Account defaults do not replace it. Explicit native,
+pending model changes and Account defaults do not replace it. A Run started on a
+Session that was just created or resumed waits until the runtime reports its model
+or has done everything it does before its first prompt. If it reported none by then,
+the Run uses the selection this runner was launched with, provided it is still
+authorized. That selection feeds the child's start only and is never published as
+observed; the proof of an earlier runner does not count. A parent launched without a
+chosen model leaves a same-Agent child on the Agent's default. Explicit native,
 Provider, Team, Workflow and role choices retain precedence. An explicit native
 reset is distinct from omission.
 
