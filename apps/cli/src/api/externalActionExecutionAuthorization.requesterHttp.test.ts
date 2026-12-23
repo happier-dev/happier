@@ -2185,13 +2185,22 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     // An API-token root carries the token's own Account projection (c47512a4e60); it is a set of ports, never a credential.
     const account = captured?.externalActionExecutionAuthorization?.requesterAccountProjection as Record<string, unknown> | undefined;
     expect(account).toMatchObject({ accountId: 'bob', serverId: 'bob-profile', accountEncryptionMode: 'plain' });
-    const readable = Object.entries(account ?? {});
-    for (const [name, value] of readable) {
-      // Only plain facts and functions: no bytes (keys, content roots), no bearer or custodian token string.
-      expect(value instanceof Uint8Array, name).toBe(false);
-      if (typeof value === 'string') expect(['bob', 'bob-profile', 'plain'], name).toContain(value);
-      else expect(['function', 'object'], name).toContain(typeof value);
-    }
+    // Walk every readable value, nested objects and arrays included: only functions, scalars and the three known strings may appear.
+    // The only nested objects are two row-cipher port bundles, and their members must be functions.
+    const allowedObjects = ['authoringMemoryRowCipher', 'projectAccountRowCipher'];
+    const allowedStrings = ['bob', 'bob-profile', 'plain'];
+    const walk = (path: string, value: unknown): void => {
+      expect(value instanceof Uint8Array || ArrayBuffer.isView(value) || value instanceof ArrayBuffer, path).toBe(false);
+      if (typeof value === 'function' || value === undefined || value === null) return;
+      if (typeof value === 'string') { expect(allowedStrings, path).toContain(value); return; }
+      if (typeof value === 'boolean' || typeof value === 'number') return;
+      expect(typeof value, path).toBe('object');
+      // A nested object is allowed only as one of the named top-level port bundles, never deeper.
+      expect(allowedObjects, path).toContain(path);
+      if (Array.isArray(value)) value.forEach((item, index) => walk(`${path}.${index}`, item));
+      else for (const [key, item] of Object.entries(value as Record<string, unknown>)) walk(`${path}.${key}`, item);
+    };
+    for (const [name, value] of Object.entries(account ?? {})) walk(name, value);
     expect(Object.getOwnPropertySymbols(account ?? {}).map(symbol => Object.getOwnPropertyDescriptor(account, symbol)?.enumerable)).not.toContain(true);
     const serialized = JSON.stringify(captured?.externalActionExecutionAuthorization);
     expect(serialized).not.toContain('requesterAccountProjection');
