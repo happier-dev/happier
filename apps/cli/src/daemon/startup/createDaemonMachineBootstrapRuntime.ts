@@ -867,7 +867,7 @@ export function createDaemonMachineBootstrapRuntime(
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
                 invoke: (method, request, options) => {
-                  const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const };
+                  const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
                   return automationApiMachine.invokeLocalMachineAction(method, request, {
                     ...options,
                     rpcContext: options?.rpcContext ?? { machineAdmission: restrictedAdmission, callerAuthority: 'account_automation' as const, verifyMachineAdmissionCurrent: async () => await canStart() },
