@@ -237,6 +237,39 @@ describe('SessionItem real web touch responder', () => {
         expect(navigate).toHaveBeenCalledTimes(1);
     });
 
+    it('takes its actions away once the pointer went into its menu and the menu closed', async () => {
+        media.setCoarse(false);
+        // A browser gives focus back to the menu's button without a focus ring after a pointer click; the test DOM always rings.
+        const matches = Element.prototype.matches;
+        const rings = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+            return selector === ':focus-visible' ? false : matches.call(this, selector);
+        });
+        const row = await renderRow();
+        const actions = () => container.querySelector('[data-testid="session-item-pin-action"]');
+        // The browser reports a pointer that crosses from the row into the menu, which is drawn elsewhere in the page.
+        const cross = (from: Element | null, to: Element) => {
+            from?.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: to }));
+            to.dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: from }));
+        };
+        await act(async () => cross(document.body, row));
+        expect(actions()).not.toBeNull();
+        const more = container.querySelector('[data-testid="session-item-more-menu"]');
+        await act(async () => { more?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); });
+        const option = await vi.waitFor(() => {
+            const found = document.querySelector('[data-testid^="dropdown-option-"]:not([data-testid$="scroll-frame"])');
+            if (!found) throw new Error('Expected the row menu');
+            return found;
+        });
+        await act(async () => cross(row, option));
+        // The menu goes away under the pointer: a removed element reports no pointerout.
+        await act(async () => { option.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid^="dropdown-option-"]')).toBeNull());
+        expect(actions()).toBeNull();
+        await act(async () => cross(null, row));
+        expect(actions()).not.toBeNull();
+        rings.mockRestore();
+    });
+
     it('updates a mounted fine-pointer row when the primary pointer becomes coarse', async () => {
         media.setCoarse(false);
         expect(isHappierTouchPrimaryPointer('web')).toBe(false);

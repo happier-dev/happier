@@ -20,6 +20,7 @@ import {
     Pressable,
     View,
     type BlurEvent,
+    type PointerEvent,
     type GestureResponderEvent,
     type LayoutChangeEvent,
 } from 'react-native';
@@ -910,6 +911,14 @@ const SessionItemContent = React.memo(
             setIsRowHovered(false);
             setIsActionsHovered(false);
         }, []);
+
+        // The row's menus are its React children but are drawn elsewhere in the page, so moving into one is no
+        // "leave" for React, and a menu that closes under the pointer never reports one.
+        const handleRowPointerOver = React.useCallback((event: PointerEvent) => {
+            const row: object = event.currentTarget;
+            if ('contains' in row && typeof row.contains === 'function' && row.contains(event.target) !== true) handleRowPointerLeave();
+            else setIsRowHovered(true);
+        }, [handleRowPointerLeave]);
 
         // Keyboard focus inside the row engages it as hover does; a pointer click's focus (not :focus-visible) does not,
         // so a clicked row leaves no actions behind. Moving focus onto the row's own actions keeps it engaged.
@@ -2150,6 +2159,7 @@ const SessionItemContent = React.memo(
                     style={containerStyles}
                     onPointerEnter={isWeb ? handleRowPointerEnter : undefined}
                     onPointerLeave={isWeb ? handleRowPointerLeave : undefined}
+                    onPointerOver={isWeb ? handleRowPointerOver : undefined}
                     onFocus={isWeb ? handleRowFocus : undefined}
                     onBlur={isWeb ? handleRowBlur : undefined}
                 >
@@ -2189,6 +2199,7 @@ const SessionItemContent = React.memo(
                 style={containerStyles}
                 onPointerEnter={isWeb ? handleRowPointerEnter : undefined}
                 onPointerLeave={isWeb ? handleRowPointerLeave : undefined}
+                onPointerOver={isWeb ? handleRowPointerOver : undefined}
                 onFocus={isWeb ? handleRowFocus : undefined}
                 onBlur={isWeb ? handleRowBlur : undefined}
             >

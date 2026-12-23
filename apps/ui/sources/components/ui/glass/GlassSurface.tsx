@@ -97,7 +97,7 @@ function isContentOverWallpaper(plane: Readonly<{ group: GlassSurfaceGroup; clea
     return plane.group === 'content' && plane.cleared && environment.atmosphereBehind === 'wallpaper';
 }
 
-export type GlassSurfaceProps = Pick<ViewProps, 'accessibilityRole' | 'accessibilityLabel' | 'role' | 'aria-label' | 'onLayout' | 'collapsable' | 'onPointerEnter' | 'onPointerLeave' | 'onFocus' | 'onBlur'> & Readonly<{
+export type GlassSurfaceProps = Pick<ViewProps, 'accessibilityRole' | 'accessibilityLabel' | 'role' | 'aria-label' | 'onLayout' | 'collapsable' | 'onPointerEnter' | 'onPointerLeave' | 'onPointerOver' | 'onFocus' | 'onBlur'> & Readonly<{
     ref?: React.Ref<React.ComponentRef<typeof View>>;
     children: React.ReactNode;
     style?: StyleProp<ViewStyle>;
@@ -232,6 +232,7 @@ export const GlassSurface = React.memo(function GlassSurface(props: GlassSurface
     const solidColor = solidPaint.color;
     const viewProps = { ...inspection, ref: inspection ? inspectionRef : props.ref, testID: props.testID, accessibilityRole: props.accessibilityRole, accessibilityLabel: props.accessibilityLabel, role: props.role, 'aria-label': props['aria-label'], onLayout: props.onLayout,
         collapsable: inspection ? false : props.collapsable, onPointerEnter: props.onPointerEnter, onPointerLeave: props.onPointerLeave,
+        onPointerOver: props.onPointerOver,
         onFocus: props.onFocus, onBlur: props.onBlur,
         ...(props.themeSurface ? { dataSet: { ...props.themeSurface, state: props.themeSurface.state ?? 'default' } } : null) };
     const effectiveEnvironment = {
