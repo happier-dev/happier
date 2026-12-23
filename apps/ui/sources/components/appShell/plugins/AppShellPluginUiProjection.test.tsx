@@ -3942,6 +3942,29 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(passiveMachines.size).toBe(0);
     });
 
+    it('keeps a remembered plugin loading, never refused, until its online Machine is read', async () => {
+        const { serverId } = storageState.activeServer;
+        const scope = { serverId, accountId: APP_SCOPE_FIXTURE.accountId };
+        const machineId = 'machine-remembered';
+        const pluginId = 'acme.remembered';
+        const placementId = `surfacePlacement:${pluginId}:panel`;
+        const origin = installSelectedAppScopePluginFixture({ machineId, pluginId, contributes: appTabContributes() });
+        await prepareWarmCacheEncryptionKey();
+        onTestFinished(() => forgetPluginUiProjectionAdmissionSnapshots(scope));
+        savePluginUiProjectionAdmissionSnapshot({ scope, machineId,
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }),
+            projection: pluginUiProjectionWithAppTab({ generation: 7, pluginId, origin }) });
+        storageState.machines = [{ id: machineId, active: true, activeAt: Date.now(), metadata: { host: 'remembered' } }];
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+
+        const value = screen.findByType('ProjectionProbe' as never).props.value;
+        expect(projectionDescribeSpy).not.toHaveBeenCalled();
+        expect(value.pluginUiProjection.surfacePlacementsById[placementId]).toMatchObject({ display: { title: 'Panel' } });
+        expect(value).toMatchObject({ phase: 'establishing', interactionEnabled: false });
+    });
+
     it('does not render unchanged machine owners when the app shell rerenders, but still refreshes invalidated projections', async () => {
         storageState.machines = [
             { id: 'machine-a', active: true, activeAt: Date.now(), metadata: { host: 'a' } },

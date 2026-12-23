@@ -308,7 +308,8 @@ function resolvePluginUiProjectionPhase(
     }
     if (awaitingFocusedEndpoint) return 'establishing';
     if (!hasAuthority) return loadedPhase === 'current' ? 'retainedOffline' : 'unavailable';
-    return loadedPhase === 'current'
+    // Bytes remembered from an earlier visit were read under no authority: they stay establishing until this one answers.
+    return loadedPhase === 'current' && authorityKey != null
         && (loadedProjection?.authorityKey === authorityKey || loadedProjection?.failedRefreshAuthorityKey === authorityKey)
         ? 'current' : 'establishing';
 }

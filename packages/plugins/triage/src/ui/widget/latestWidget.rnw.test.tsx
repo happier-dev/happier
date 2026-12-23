@@ -451,6 +451,19 @@ describe('the New for you widget', () => {
             { machine: { machineExecutionReady: false, machineConnectionPending: true } });
         await vi.waitFor(() => connecting.getByRole('progressbar', { name: 'Loading the latest entries' }));
     });
+    it.each(['no source set up', 'a failed read'] as const)('says neither a failure nor a first step while the host is still connecting (%s)', async fixture => {
+        const harness = fixture === 'a failed read' ? createListHarness(false, {}, false, { now: true })
+            : createListHarness(false, {}, false, { now: false }, 0, {}, true);
+        let settled = 0;
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(),
+            async input => { try { return await harness.executeAction(input); } finally { settled += 1; } }, undefined,
+            { targetedContributions: harness.targetedContributions, machine: { machineExecutionReady: false, machineConnectionPending: true } });
+        await vi.waitFor(() => expect(settled).toBeGreaterThan(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        await expect(widget.getByRole('progressbar', { name: 'Loading the latest entries' })).resolves.toBeDefined();
+        await expect(widget.queryByText('The latest entries could not be read')).resolves.toBeUndefined();
+        await expect(widget.queryByText('No sources connected yet')).resolves.toBeUndefined();
+    });
     it.each(['small', 'medium', 'full'] as const)('uses the frame size to present shared rows at %s', async (size) => {
         // Give Collection the same roomy box in all cases: the frame's footprint must choose the rail on small and medium.
         const measure = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1100);

@@ -298,9 +298,11 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
 
   if (hostOutage.settled && shellState.kind === 'unavailable' && rows?.length === 0) return <>{header}{offlineNothingCached}</>;
 
+  // While the host is still connecting to its Machine an empty answer is not one yet: neither a failure nor a first step.
+  const connecting = hostOutage.speaks && !hostOutage.settled && !tasksOnly && !rows?.length;
   // A window that holds no row while a source is still being read has not answered yet.
-  if (rows === undefined || shellState.kind === 'initial') {
-    if (snapshot.error !== undefined) {
+  if (rows === undefined || connecting || shellState.kind === 'initial') {
+    if (snapshot.error !== undefined && !connecting) {
       return (
         <>{header}<ErrorState
           testID="triage-latest-widget.error"
