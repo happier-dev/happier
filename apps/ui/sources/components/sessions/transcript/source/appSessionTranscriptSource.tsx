@@ -5,7 +5,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { AgentEvent } from '@happier-dev/session-core/raw';
-import { shouldReadTranscriptForPendingRequestList } from '@happier-dev/session-core/pending';
+import { shouldReadTranscriptForPendingRequestList, type SessionPendingRequestLists } from '@happier-dev/session-core/pending';
 import { listPendingRequestListsFromSession, readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -499,11 +499,14 @@ type AppSourceProviderProps = Readonly<{
     /** A Run's transcript: nobody restarts the Session it runs in, whatever that Session is. */
     sessionRestart?: 'unavailable';
     answerSurface?: PendingAnswerSurface;
+    /** Already scoped request facts from the Inbox's transient read. These do not replace transcript history. */
+    pendingPrompt?: Readonly<{ session: Session; requests: SessionPendingRequestLists }>;
     children: React.ReactNode;
 }>;
 
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}`} {...props} />;
+    const promptSource = props.pendingPrompt === undefined ? 'storage' : 'snapshot';
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -570,6 +573,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
     React.useLayoutEffect(() => { routerRef.current = router; }, [router]);
     const [cell] = React.useState(() => {
         let interaction = props.interaction;
+        let pendingPrompt = props.pendingPrompt;
         let loadOlderOverride = props.loadOlder;
         let olderLoadCount = 0;
         let newerLoadCount = 0;
@@ -577,11 +581,27 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         const listeners = new Set<() => void>();
         const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
         const notify = () => { for (const listener of listeners) listener(); };
+        const readPendingPrompt = () => pendingPrompt;
+        const usePendingPrompt = () => React.useSyncExternalStore(subscribe, readPendingPrompt, readPendingPrompt);
         const sessionId = props.sessionId;
         const serverId = props.serverId ?? null;
         const source: SessionTranscriptSource = {
             kind: 'app', sessionId, serverId,
             ...createAppSessionTranscriptReads(sessionId, serverId),
+            ...(pendingPrompt ? {
+                useMetadata: () => {
+                    const session = usePendingPrompt()?.session;
+                    return session ? readSessionOwnerMetadataView(session) : null;
+                },
+                useAgentState: () => usePendingPrompt()?.session.agentState ?? null,
+                useAgentStateSelection: <T,>(select: (state: Session['agentState']) => T) =>
+                    select(usePendingPrompt()?.session.agentState ?? null),
+                useArchivedAt: () => usePendingPrompt()?.session.archivedAt ?? null,
+                usePendingRequests: () => usePendingPrompt()?.requests ?? EMPTY_PENDING,
+                usePendingPermissionRequest: (id) => usePendingPrompt()?.requests.permissionRequests.find(request => request.id === id) ?? null,
+                usePendingUserActionRequest: (id) => usePendingPrompt()?.requests.userActionRequests.find(request => request.id === id) ?? null,
+            } satisfies Pick<SessionTranscriptSource, 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useArchivedAt'
+                | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest'> : {}),
             ...(props.sessionRestart ? { useSessionRestart: () => props.sessionRestart } : {}),
             ...(props.answerSurface ? { answerSurface: props.answerSurface } : {}),
             useInteraction: () => {
@@ -668,10 +688,13 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
         };
         return { source, update(next: AppSourceProviderProps) {
             loadOlderOverride = next.loadOlder;
-            if (interaction !== next.interaction) { interaction = next.interaction; notify(); }
+            if (interaction === next.interaction && pendingPrompt === next.pendingPrompt) return;
+            interaction = next.interaction;
+            pendingPrompt = next.pendingPrompt;
+            notify();
         } };
     });
-    React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder]);
+    React.useLayoutEffect(() => { cell.update(props); }, [cell, props.interaction, props.loadOlder, props.pendingPrompt]);
     const readReactionHome = React.useCallback(() =>
         resolveTranscriptMessageServerId(props.sessionId, props.serverId, getAppliedActiveServerId()),
     [props.serverId, props.sessionId]);

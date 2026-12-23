@@ -9,7 +9,7 @@ import { readSessionPresentationControl, type SessionPresentationRecord,
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
-import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
@@ -45,6 +45,7 @@ function selectMachineDisplayName(machine: Machine | null): string | null {
 export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAttentionGroupCard(props: Readonly<{
     session: SessionPresentationRecord;
     presentationSource?: SessionListPresentationSource;
+    requestSession?: Session;
     serverId: string | null;
     identityDisplay: SessionListIdentityDisplay;
     connected: boolean;
@@ -61,7 +62,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     row?: React.ComponentProps<typeof InboxSessionAttentionHeader>['row'];
 }>) {
     // A displayed request card is a full control demand; overview/closed rows never enter here.
-    const session = readSessionPresentationControl({ record: props.session,
+    const session = props.requestSession ?? readSessionPresentationControl({ record: props.session,
         serverId: props.serverId ?? props.presentationSource?.serverId,
         baseSession: props.presentationSource?.baseSession });
     const router = useRouter();
@@ -72,6 +73,10 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     const isRecordingVisible = useSessionRecordingVisibility();
     const recordingVisible = isRecordingVisible({ sessionId: session.id, serverId: props.serverId });
     const statusOnly = !recordingVisible || isInboxSessionStatusOnly(session, props.serverId);
+    const pendingPrompt = React.useMemo(() => !statusOnly && props.requestSession ? {
+        session: props.requestSession,
+        requests: { permissionRequests: props.permissionRequests, userActionRequests: props.userActionRequests },
+    } : undefined, [statusOnly, props.requestSession, props.permissionRequests, props.userActionRequests]);
     const ownerMetadata = statusOnly ? null : readSessionOwnerMetadataView(session);
     const machineId = statusOnly ? '' : readDisplayMachineIdForSession({
         // Qualified cards already carry their exact Home metadata. A bare-id store lookup
@@ -161,7 +166,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
 
     return (
         // Its requests are answered in Inbox → Needs you, which then moves on to the next item.
-        <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction} answerSurface="needs_you">
+        <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={props.serverId} interaction={transcriptInteraction}
+            answerSurface="needs_you" pendingPrompt={pendingPrompt}>
         <View testID={`inbox.session_attention.${session.id}`}>
             <InboxSessionAttentionHeader
                 session={session}

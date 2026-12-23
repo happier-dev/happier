@@ -278,6 +278,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     <InboxSessionAttentionGroupCard
                         session={candidate.session}
                         presentationSource={source}
+                        requestSession={entry.requestSession}
                         serverId={serverId}
                         identityDisplay={props.identityDisplay}
                         connected={connected}

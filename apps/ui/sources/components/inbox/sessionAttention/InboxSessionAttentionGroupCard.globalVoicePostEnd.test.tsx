@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
 import {
     createSessionFixture,
@@ -16,6 +18,7 @@ import {
     standardCleanup,
 } from '@/dev/testkit';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -37,10 +40,10 @@ import { InboxModelProvider, useInboxModel } from '@/hooks/inbox/useInboxModel';
 import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { Socket } from 'socket.io-client';
-import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
@@ -60,9 +63,9 @@ let serverIdB: string;
 let retrySessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary> | null = null;
 let retrySessionReadCount = 0;
 let externalQuestionSession: Session | null = null;
-let externalQuestionFeatures: ReturnType<typeof createRootLayoutFeaturesResponse> | null = null;
 let resumeMachineAvailable = false;
-const connectedSockets = new Set<Socket>();
+const connectedSockets = new Map<Socket, string | undefined>();
+const { emitWithAck } = createSocketIoBoundaryStub();
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -96,10 +99,10 @@ vi.mock('expo-router', async () => {
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary((socket, serverUrl) => {
-    connectedSockets.add(socket);
+    connectedSockets.set(socket, serverUrl);
     configureConnectedServerSocketBoundary(socket);
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload) => {
-        if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
+        if (event !== SOCKET_RPC_EVENTS.CALL) return emitWithAck(event, payload);
         if (!payload || typeof payload !== 'object' || !('method' in payload)
             || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Expected Socket RPC request');
         const method = payload.method;
@@ -193,9 +196,11 @@ describe('global Voice post-End permission custody', () => {
         retrySessionHttp = null;
         retrySessionReadCount = 0;
         externalQuestionSession = null;
-        externalQuestionFeatures = null;
+        const homeAFeatures = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true } } });
+        expect(tryWriteServerEnabledBitInPlace(homeAFeatures, 'sessions.filteredListing', true)).toBe(true);
         resumeMachineAvailable = false;
         connectedSockets.clear();
+        const questionMachine = createPlainMachineRowFixture({ id: 'shared-machine', accountId: 'account-a' });
         const sessionHttp = createSessionMetadataHttpBoundary(() => externalQuestionSession
             ? { ...storage.getState().sessions, [externalQuestionSession.id]: externalQuestionSession } : storage.getState().sessions);
         const sessionReads = createSessionReadBatchHttpBoundary(request => {
@@ -222,17 +227,20 @@ describe('global Voice post-End permission custody', () => {
                 { key: 'a', serverUrl: 'https://a.example.test', accountId: 'account-a', currentAccount: true },
             ],
             route: request => {
-                if (resumeMachineAvailable && request.path === '/v1/machines/read-batch') {
+                if (request.home === 'a' && request.path === '/v1/machines/shared-machine') {
+                    return Response.json({ machine: questionMachine });
+                }
+                if (request.home === 'a' && request.path === '/v1/machines') return Response.json([questionMachine]);
+                if ((resumeMachineAvailable || request.home === 'a') && request.path === '/v1/machines/read-batch') {
                     return createMachineReadBatchResponseFixture(request.body, id => id === 'shared-machine'
                         ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
                 }
-                if (externalQuestionFeatures && ['/v1/features', '/v1/features/authenticated'].includes(request.path)) {
-                    return Response.json(externalQuestionFeatures);
+                if (request.home === 'a' && ['/v1/features', '/v1/features/authenticated'].includes(request.path)) {
+                    return Response.json(homeAFeatures);
                 }
-                if (externalQuestionSession && request.path === '/v2/sessions/query') {
-                    // The public list carries attention, not the owner's private Agent state.
-                    const header = createSessionFixture({ ...externalQuestionSession, active: false, agentStateVersion: 0,
-                        agentState: null, pendingUserActionRequestCount: 0 });
+                if (request.home === 'a' && externalQuestionSession && request.path === '/v2/sessions/query') {
+                    // The Home publishes current pending counts with the list. Only the exact read carries the Agent document.
+                    const header = createSessionFixture({ ...externalQuestionSession, agentState: null });
                     return Response.json(createSessionListSourceFixture({ sessions: [{ ...createPlainSessionByIdResponseFixture(header).session,
                         ownerAccountId: 'account-a', viewer: header.viewer }], hasNext: false, nextCursor: null,
                         attentionHasNext: false, attentionNextCursor: null }));
@@ -333,7 +341,8 @@ describe('global Voice post-End permission custody', () => {
     it('answers every required field of a collection question through the existing question owner', async () => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const base = createPendingPostEndSession();
-        const session = createSessionFixture({ ...base, agentState: { controlledByUser: null, requests: {
+        const session = createSessionFixture({ ...base, metadata: { ...base.metadata!, machineId: 'shared-machine' },
+            agentState: { controlledByUser: null, requests: {
             [REQUEST_ID]: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: NOW_MS - 10,
                 arguments: { questions: [
                     { question: 'Pick one', header: 'Choice', options: [{ label: 'A', description: 'First choice' }], multiSelect: false },
@@ -347,10 +356,11 @@ describe('global Voice post-End permission custody', () => {
         await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.option:0:0')).not.toBeNull());
         expect(permissionRpc).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('ask-user-question.option:0:0');
+        expect(screen.findHostByTestId('ask-user-question.submit')?.props.accessibilityState?.disabled).toBe(true);
         await act(async () => { screen.changeTextByTestId('ask-user-question.freeform:1', 'Ready now'); });
         await screen.pressByTestIdAsync('ask-user-question.submit');
-        expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://a.example.test',
-            params: expect.objectContaining({ id: REQUEST_ID, answers: { 'Pick one': ['A'], details: ['Ready now'] } }) }));
+        await waitForHomeGovernance(() => expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://a.example.test',
+            params: expect.objectContaining({ id: REQUEST_ID, answers: { 'Pick one': ['A'], details: ['Ready now'] } }) })));
         expect(routerPush).not.toHaveBeenCalled();
     });
 
@@ -361,63 +371,97 @@ describe('global Voice post-End permission custody', () => {
         const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, createdAt: questionNow - 10,
             questionV1: { mode: 'wait' as const, type: 'decision' as const, lasting: false }, currentHandler: { kind: 'person' as const },
             arguments: { questions: [{ question: 'Pick a region', options: [{ label: 'Europe', description: 'Primary region' }] }] } };
-        const session = createSessionFixture({ ...base, metadata: { name: 'Payments worker', path: '/work/payments', host: 'worker' },
+        const session = createSessionFixture({ ...base, metadata: { name: 'Payments worker', path: '/work/payments', host: 'worker', machineId: 'shared-machine' },
             activeAt: questionNow - 100, updatedAt: questionNow - 10, pendingRequestObservedAt: questionNow - 10,
             agentStateVersion: 16, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
             agentState: { requests: { [REQUEST_ID]: request }, completedRequests: {} },
             viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
                 attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' } }) });
         externalQuestionSession = session;
-        externalQuestionFeatures = createRootLayoutFeaturesResponse();
-        expect(tryWriteServerEnabledBitInPlace(externalQuestionFeatures, 'sessions.filteredListing', true)).toBe(true);
-        primeServerFeaturesSnapshot({ serverId: serverIdA, snapshot: { status: 'ready', features: externalQuestionFeatures } });
-        const row = { ...buildSessionListRenderableFromSession(session), active: false, activeAt: session.activeAt - 1,
-            agentStateVersion: 0, hasPendingUserActionRequests: false };
-        storage.setState({ sessions: {}, sessionMessages: {},
-            sessionListRowsByServerId: { [serverIdA]: { [session.id]: row } },
-            ordinarySessionListMembershipByServerId: { [serverIdA]: [session.id] } });
+        const features = await getServerFeaturesSnapshot({ serverId: serverIdA, force: true });
+        const featureRequests = home.httpRequests.filter(entry => entry.path === '/v1/features' || entry.path === '/v1/features/authenticated');
+        expect(features.status, JSON.stringify({ outcome: features.status === 'ready' ? features.status : features,
+            requests: featureRequests.map(({ home, path }) => ({ home, path })) })).toBe('ready');
+        expect(storage.getState().sessions[session.id]).toBeUndefined();
+        expect(storage.getState().sessionListRowsByServerId[serverIdA]?.[session.id]).toBeUndefined();
         let needsYou = 0;
+        let promptObservation: unknown = null;
         function InboxRow() {
             const model = useInboxModel();
             needsYou = model.items.filter(item => item.focus.id === session.id && item.view === 'needs_you').length;
             const items = model.workGroups.flatMap(group => group.items).filter(item => item.kind === 'session' && item.entry.candidate.sessionId === session.id);
+            promptObservation = items.map(item => {
+                if (item.kind !== 'session') throw new Error('Inbox fixture expected its Session item');
+                const { candidate, pendingUserActions, requestDetails } = item.entry;
+                return { originalHome: candidate.serverId === serverIdA, reasons: candidate.personalAttention.reasons,
+                    listedActive: candidate.session.active, snapshotActive: candidate.presentationSource?.baseSession?.active,
+                    requestReadable: requestDetails?.userActions.some(action => action.id === REQUEST_ID),
+                    requestAnswerable: pendingUserActions.some(action => action.id === REQUEST_ID) };
+            });
             return <>{items.map(item => <InboxWorkItemRow key={item.key} item={item} spansHomes={false} workflowServerId={serverIdA}
                 identityDisplay="none" presentation="screen" navigate={routerPush} settle={async () => {}} setReminder={async () => {}} />)}</>;
         }
         const screen = await renderScreen(<AppPaneProvider><ActivityPersonalSessionMembershipProvider enabled>
             <InboxModelProvider><InboxRow /></InboxModelProvider></ActivityPersonalSessionMembershipProvider></AppPaneProvider>);
-        await vi.waitFor(() => expect(needsYou).toBe(1));
-        await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.submit')).not.toBeNull());
-        expect(storage.getState().sessions[session.id]?.agentState?.requests).toHaveProperty(REQUEST_ID);
+        await waitForHomeGovernance(() => {
+            expect(home.httpRequests.some(entry => entry.home === 'a' && entry.path === '/v2/sessions/query')).toBe(true);
+            expect(storage.getState().sessionListRowsByServerId[serverIdA]?.[session.id]?.hasPendingUserActionRequests).toBe(true);
+            expect(needsYou).toBe(1);
+        });
+        const readsQuestionSnapshot = (entry: (typeof home.httpRequests)[number]) => {
+            if (entry.home !== 'a' || entry.accountId !== 'account-a' || entry.path !== '/v2/sessions/read-batch') return false;
+            const batch = SessionReadBatchRequestV1Schema.parse(entry.body);
+            return batch.includeSnapshot && batch.sessionIds.includes(session.id);
+        };
+        await waitForHomeGovernance(() => {
+            const listIndex = home.httpRequests.findIndex(entry => entry.home === 'a' && entry.path === '/v2/sessions/query');
+            const readIndex = home.httpRequests.findIndex(readsQuestionSnapshot);
+            expect(readIndex, 'The question snapshot follows the listed Session on its own Home').toBeGreaterThan(listIndex);
+        });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('ask-user-question.submit'), JSON.stringify({ projection: promptObservation,
+                mountedPrompt: screen.findByTestId('user-action-prompt-card') !== null,
+                mountedOption: screen.findByTestId('ask-user-question.option:0:0') !== null,
+                text: screen.getTextContent(),
+            })).not.toBeNull();
+        });
+        // The form consumes the Inbox's exact snapshot while the Session still has only a shared list row.
+        expect(storage.getState().sessions[session.id]?.agentState?.requests?.[REQUEST_ID]).toBeUndefined();
         expect(permissionRpc).not.toHaveBeenCalled();
-        const sessionReads = () => home.httpRequests.filter(request => request.path === '/v2/sessions/read-batch').length;
+        const sessionReads = () => home.httpRequests.filter(readsQuestionSnapshot).length;
         const acquiredReads = sessionReads();
-        expect(acquiredReads).toBeGreaterThan(0);
         await act(async () => {
             // Even rebuilt arrays from unrelated Account arrivals must not reacquire a held request.
             for (let index = 0; index < 100; index++) storage.setState({ friends: {} });
         });
         expect(sessionReads()).toBe(acquiredReads);
-        permissionRpc.mockImplementationOnce(async () => {
-            const answeredAt = questionNow + 1;
-            const answered = createSessionFixture({ ...session, updatedAt: answeredAt, seq: session.seq + 1,
-                agentStateVersion: session.agentStateVersion + 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: answeredAt,
-                agentState: { requests: {}, completedRequests: { [REQUEST_ID]: { ...request, status: 'approved', completedAt: answeredAt } } },
-                viewer: createSessionViewerFixture({ relevance: session.viewer!.relevance }) });
-            externalQuestionSession = answered;
-            const update = { id: 'original-question-answered', seq: answered.seq, createdAt: answeredAt, body: {
-                t: 'update-session', id: session.id, agentState: { version: answered.agentStateVersion, value: JSON.stringify(answered.agentState) },
-                pendingUserActionRequestCount: 0, pendingRequestObservedAt: answeredAt, viewer: answered.viewer,
-            } } satisfies ApiUpdateContainer;
-            for (const socket of connectedSockets) for (const listener of socket.listeners('update')) listener(update);
-        });
         await screen.pressByTestIdAsync('ask-user-question.option:0:0');
         await screen.pressByTestIdAsync('ask-user-question.submit');
-        expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://a.example.test',
+        await waitForHomeGovernance(() => expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://a.example.test',
             method: `${session.id}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
-            params: expect.objectContaining({ id: REQUEST_ID, answers: { 'Pick a region': ['Europe'] } }) }));
-        await vi.waitFor(() => expect(storage.getState().sessions[session.id]?.agentState?.completedRequests).toHaveProperty(REQUEST_ID));
-        await vi.waitFor(() => expect(needsYou).toBe(0));
+            params: expect.objectContaining({ id: REQUEST_ID, requestCreatedAt: request.createdAt, answers: { 'Pick a region': ['Europe'] } }) })));
+        const answeredAt = Date.now();
+        const answered = createSessionFixture({ ...session, updatedAt: answeredAt, seq: session.seq + 1,
+            agentStateVersion: session.agentStateVersion + 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: answeredAt,
+            agentState: { requests: {}, completedRequests: { [REQUEST_ID]: { ...request, status: 'approved', completedAt: answeredAt } } },
+            viewer: createSessionViewerFixture({ relevance: session.viewer!.relevance }) });
+        externalQuestionSession = answered;
+        const update = UpdateContainerSchema.parse({ id: 'original-question-answered', seq: answered.seq, createdAt: answeredAt, body: {
+            t: 'update-session', id: session.id, agentState: { version: answered.agentStateVersion, value: JSON.stringify(answered.agentState) },
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, pendingRequestObservedAt: answeredAt, viewer: answered.viewer,
+        } });
+        const syncSocket = [...connectedSockets].find(([socket, url]) => url === home.homes.a?.serverUrl && socket.connected
+            && typeof socket.auth === 'object' && socket.auth.clientType === 'user-scoped' && socket.auth.clientPurpose === 'sync')?.[0];
+        const receiveUpdate = syncSocket?.listenersAny() ?? [];
+        expect(receiveUpdate.length, 'Home A must have an active Sync receive path').toBeGreaterThan(0);
+        await act(async () => {
+            for (const receive of receiveUpdate) receive('update', update);
+        });
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().sessionListRowsByServerId[serverIdA]?.[session.id]?.hasPendingUserActionRequests).toBe(false);
+            expect(needsYou).toBe(0);
+            expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
+        });
         expect(routerPush).not.toHaveBeenCalled();
     });
 
@@ -466,7 +510,7 @@ describe('global Voice post-End permission custody', () => {
         await screen.pressByTestIdAsync('inbox.session_attention.resume');
         await vi.waitFor(() => expect(resumeRpc, JSON.stringify({
             http: home.httpRequests.map(request => request.path),
-            rpc: [...connectedSockets].flatMap(socket => vi.mocked(socket.emitWithAck).mock.calls),
+            rpc: [...connectedSockets.keys()].flatMap(socket => vi.mocked(socket.emitWithAck).mock.calls),
         })).toHaveBeenCalled());
         await vi.waitFor(() => expect(screen.findByTestId('inbox.session_attention.resume_error')?.props.children)
             .toContain(t('session.startFailure.cause.plugin_disabled')));

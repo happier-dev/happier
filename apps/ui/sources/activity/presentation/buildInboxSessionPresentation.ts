@@ -14,6 +14,7 @@ import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/s
 import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { listSessionListPresentationPermissionRequests, listSessionListPresentationUserActionRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { PendingNavigationDetailsResult } from '@/sync/ops/sessionPendingNavigationDetails';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import {
     listPendingPermissionRequests,
     listPendingUserActionRequests,
@@ -25,6 +26,8 @@ export type InboxSessionAttentionEntry = Readonly<{
     candidate: SessionActivityAttention;
     pendingPermissions: readonly PendingPermissionRequest[];
     pendingUserActions: readonly PendingPermissionRequest[];
+    /** The transient Session already admitted with these requests on their own Home. */
+    requestSession?: Session;
     /** Readable current requests can explain attention even when this client cannot answer them. */
     requestDetails?: Readonly<{
         permissions: readonly PendingPermissionRequest[];
@@ -42,7 +45,7 @@ export type InboxSessionPresentation = Readonly<{
 export type InboxSessionCandidateClassification = SessionInboxAttentionClassificationV1;
 
 function buildInboxSessionRequestDetails(
-    entry: Pick<InboxSessionAttentionEntry, 'candidate' | 'appearanceColor'>,
+    entry: Pick<InboxSessionAttentionEntry, 'candidate' | 'appearanceColor' | 'requestSession'>,
     requests: NonNullable<InboxSessionAttentionEntry['requestDetails']>,
     interaction: Parameters<typeof isTranscriptPendingRequestAnswerable>[0],
 ): InboxSessionAttentionEntry {
@@ -55,7 +58,7 @@ export function applyInboxPendingRequestRead(entry: InboxSessionAttentionEntry,
     details: Extract<PendingNavigationDetailsResult, { kind: 'available' }>,
 ): InboxSessionAttentionEntry {
     const reasons = entry.candidate.personalAttention.reasons;
-    return buildInboxSessionRequestDetails(entry, {
+    return buildInboxSessionRequestDetails({ ...entry, requestSession: details.session }, {
         permissions: reasons.includes('permission_required') ? details.requests.filter(request => request.kind === 'permission').sort(comparePendingRequestsByAge) : [],
         userActions: reasons.includes('user_action_required') ? details.requests.filter(request => request.kind === 'user_action').sort(comparePendingRequestsByAge) : [],
     }, details.session);
