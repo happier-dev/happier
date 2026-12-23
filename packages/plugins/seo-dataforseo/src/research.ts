@@ -138,3 +138,27 @@ export async function measureMentions(input: Locale & { domain: string; queries:
     return { domain, platform: input.platform, locationCode: input.locationCode, languageCode: input.languageCode, runs, successfulRuns,
         mentionRate: successfulRuns ? runsWithMentions / successfulRuns : null, range: successfulRuns ? { min, max } : null };
 }
+
+const markdown = (value: string) => value.replace(/[\r\n]/g, ' ').replace(/[\\*_[\]()#<>&|]/g, '\\$&');
+
+/** The lookup is paid for before this runs, so a refused save is reported beside the result. */
+export async function saveMentions(result: Awaited<ReturnType<typeof measureMentions>>,
+    { services, signal, invokedAtMs }: Pick<PluginAccountActionContext, 'services' | 'signal' | 'invokedAtMs'>) {
+    const { domain, platform, locationCode, languageCode, runs, successfulRuns, mentionRate } = result;
+    const body = `# AI mentions · ${markdown(domain)}
+
+Measured ${new Date(invokedAtMs).toISOString().slice(0, 10)} on ${platform === 'google' ? 'Google' : 'ChatGPT'} (location ${locationCode}, language ${markdown(languageCode)}).
+
+${mentionRate === null ? 'No question could be measured.'
+        : `${markdown(domain)} was mentioned for ${Math.round(mentionRate * successfulRuns)} of ${successfulRuns} measured questions (${Math.round(mentionRate * 100)}%).`}
+
+${runs.map(run => `- ${markdown(run.query)}: ${run.status === 'measured' ? `${run.mentions} mentions` : `not measured (${run.code})`}`).join('\n')}
+`;
+    try {
+        return await services.actions.execute('artifact.create', {
+            header: { kind: 'markdown', title: `AI mentions · ${domain}` }, body,
+        }, { signal });
+    } catch (error) {
+        return { error: isPluginError(error) ? error.code : 'artifact_not_saved' };
+    }
+}

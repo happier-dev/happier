@@ -14,3 +14,5 @@ Live requests can consume the connected account's DataForSEO balance. Batch keyw
 For a competitor keyword gap, use the selected Site's domain and the competitor's domain with the audience's location and language. The Site's Keywords tab asks for approval before comparing domains. Its Add button saves the selected term to an attached keyword list without another paid request and preserves the list's existing Site target pages.
 
 Use Broken backlinks on the Site's Keywords tab to review missing destination URLs after approving one paid result page. Keep referring pages distinct from the broken destination. A proposed 301 uses the Site's retained crawl evidence. If that evidence has no suitable live page, leave the destination unresolved. Review the suggestions before requesting any separate Site or deployment change.
+
+Measure AI mentions sends one paid request per question. It saves its result as an Artifact, so read that Artifact before paying for the same questions again.

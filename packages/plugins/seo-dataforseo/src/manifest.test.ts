@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import { createSeoAuditInputFixture } from '@happier-dev/seo-protocol/testing/v1';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
@@ -118,6 +118,34 @@ it('requires paid approval and returns gap, broken destinations and independentl
         await host.dispose();
         await seo.dispose();
     }
+});
+
+it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact and in the answer when saving is %s', async (saving) => {
+    const { services, request } = boundaries([[{ total_count: 0 }], [{ total_count: 2 }], []]);
+    const documents: unknown[] = [];
+    const execute = vi.fn(async (action: unknown, input: unknown) => {
+        expect(action).toBe('artifact.create');
+        if (saving === 'refused') throw new PluginError({ code: 'artifact_unavailable' });
+        documents.push(input);
+        return { artifactId: 'ai-mentions' };
+    });
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
+        services: { ...services, actions: { execute } as never } });
+    try {
+        await expect(host.invokeAction('ai/visibility', { credentialRef, ...locale, domain: 'example.test',
+            queries: ['best tool', 'which tool', 'any tool'], platform: 'google' })).resolves.toMatchObject({
+            successfulRuns: 2, mentionRate: 0.5,
+            saved: saving === 'saved' ? { artifactId: 'ai-mentions' } : { error: 'artifact_unavailable' },
+        });
+        expect(request).toHaveBeenCalledTimes(3);
+        if (saving === 'refused') return;
+        expect(documents).toEqual([{ header: { kind: 'markdown', title: 'AI mentions · example.test' }, body: expect.any(String) }]);
+        const { body } = documents[0] as { body: string };
+        expect(body).toContain('1 of 2 measured questions (50%)');
+        expect(body).toContain('- best tool: 0 mentions');
+        expect(body).toContain('- which tool: 2 mentions');
+        expect(body).toContain('- any tool: not measured (invalid_provider_response)');
+    } finally { await host.dispose(); }
 });
 
 it.each([[], ['dataforseo-read'], ['dataforseo-audit']].map(selected => ({ selected })))(

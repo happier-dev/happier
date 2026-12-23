@@ -9,7 +9,7 @@ import { DATAFORSEO_ACTION_IDS as ids } from './dataForSeoActionIds.js';
 import { DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';
 import { createDataForSeoClient, readBacklinks, readIdeas, readKeywordMetrics, readSerp } from './reads.js';
 
-import { brokenBacklinks, keywordGap, measureMentions } from './research.js';
+import { brokenBacklinks, keywordGap, measureMentions, saveMentions } from './research.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const count = defineProtocolNumber({ integer: true, minimum: 0 });
@@ -97,10 +97,11 @@ export const dataForSeoActions = {
     },
     [ids.aiVisibility]: {
         ...paid, title: 'Measure AI mentions',
-        confirmation: { title: 'Run paid AI mention research', body: 'Each selected query incurs one billable request on the selected account.' },
+        confirmation: { title: 'Run paid AI mention research', body: 'Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.' },
         inputSchema: aiVisibilityInput,
-        run(input: ReturnType<typeof aiVisibilityInput.parse>, context: ReadContext) {
-            return measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);
+        async run(input: ReturnType<typeof aiVisibilityInput.parse>, context: PluginAccountActionContext) {
+            const result = await measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);
+            return { ...result, saved: await saveMentions(result, context) };
         },
     },
     [ids.audit]: {
