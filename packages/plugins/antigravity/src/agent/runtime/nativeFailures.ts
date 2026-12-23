@@ -1,3 +1,4 @@
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -152,7 +153,7 @@ function modelAnsweredBeforeFailure(turnText: string | undefined, line: string):
  */
 export function projectAntigravityNativeFailure(input: Readonly<{
   text?: string; turnText?: string; refusal?: boolean; readRecord?: () => string | null; connectedServiceId?: string;
-}>) {
+}>): PluginDiagnosticData | null {
   const chunk = input.text ? NATIVE_FAILURE_RECORD.exec(input.text)?.[1] ?? null : null;
   const line = chunk && !NOTICE_RECORD.test(chunk.trim()) ? chunk : null;
   if (!line && !input.refusal) return null;
