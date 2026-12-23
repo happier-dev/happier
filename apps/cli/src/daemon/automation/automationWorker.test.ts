@@ -33,7 +33,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { startAutomationWorker } from './automationWorker';
-import { acquireWorkflowRequesterCredentials, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
+import { listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
   retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../workflows/requesterCustody';
 import { createMachineAccessReadFixture } from '../workflows/machineAccessRead.testkit';
 import { writePrivateOwnerFile } from '../privateBearerFile';
@@ -449,7 +449,7 @@ describe('automationWorker', () => {
     } finally { worker.stop(); }
   });
 
-  it('claims fresh requester work on catch-up when a different retained Workflow has a recovery secret', async () => {
+  it('claims with an old retained sign-in and drops the recovery key stored beside it', async () => {
     const happyHomeDir = join(os.tmpdir(), `happier-requester-skew-${Date.now()}-${Math.random()}`);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
     reloadCapacityConfiguration();
@@ -457,7 +457,8 @@ describe('automationWorker', () => {
     const machineId = 'machine-1';
     const homeServerIdentityId = 'srv_guest_home';
     const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
-    const legacy = { happyHomeDir, sessionId: 'legacy-run', attribution, scope: 'workflow_trigger' as const };
+    const runId = '00000000-0000-4000-8000-000000000062';
+    const legacy = { happyHomeDir, sessionId: runId, attribution, scope: 'workflow_trigger' as const };
     await writePrivateOwnerFile({ path: requesterSessionCredentialPath(legacy), contents: JSON.stringify({
       v: 1, sessionId: legacy.sessionId, scope: legacy.scope, attribution, homeServerIdentityId,
       credentials: encodeStoredCredentials({ token: 'legacy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } }),
@@ -467,19 +468,37 @@ describe('automationWorker', () => {
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
       : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
       : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
-    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/workflow-storage')
-      ? { runs: [] }
-      : { run: null, automation: null, accountCurrentness: null } }));
+    let claimed = false;
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (!url.endsWith('/runs/claim') || claimed || options.headers.Authorization !== 'Bearer legacy-token') {
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      }
+      claimed = true;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt: Date.now() + 30_000, attempt: 1, revision: 1,
+        recipeKind: 'workflow-v2', origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    const stepCredentials: StoredCredentials[] = [];
     const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
       machineId, requesterHomeServerIdentityId: homeServerIdentityId,
-      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' },
+      coordinateWorkflowRun: async (_claim, runCredentials) => {
+        stepCredentials.push(runCredentials.credentials);
+        throw new Error('step_boundary');
+      } });
     try {
       await worker.catchUp();
       await waitForCondition(() => mockPost.mock.calls.some(([url, body, options]) => String(url).endsWith('/runs/claim')
         && body.scope === 'workflow' && options.headers.Authorization === 'Bearer guest-token'));
-      expect(await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId: legacy.sessionId,
-        homeServerIdentityId, serverHttpBaseUrl: 'https://api.example.test' })).toBeNull();
-      expect(mockPost.mock.calls.some(([, , options]) => options.headers.Authorization === 'Bearer legacy-token')).toBe(false);
+      const now = Date.now();
+      worker.handleServerUpdate({ id: runId, seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: null, requesterScope: { kind: 'workflow_trigger', id: runId },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId,
+      } } satisfies Update);
+      // The sign-in still claims this person's Run; the key beside it never reaches the step.
+      await expect.poll(() => stepCredentials.map(({ token, encryption }) => ({ token, encryption })))
+        .toEqual([{ token: 'legacy-token', encryption: null }]);
     } finally { worker.stop(); }
   });
 
