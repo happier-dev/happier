@@ -3,7 +3,7 @@ import { eraseProjectSourceAccountReferencesInTx } from '@/app/projects/sources/
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, type TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { readTeamArtifactCustodyRefusalInTx } from '@/app/artifacts/artifactTeamCustody';
 import { z } from 'zod';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
@@ -529,6 +529,7 @@ export type DeleteAccountForErasureResult =
     | Readonly<{ status: "already-deleted" }>
     | Readonly<{ status: "failed"; code: "account_erasure_managed_resources_review_required"; resources: readonly ManagedResourceDependencyV1[] }>
     | Readonly<{ status: "failed"; code: "account_erasure_deployment_cleanup_required"; blocker: AccountErasureDeploymentBlockerV1 }>
+    | Readonly<{ status: "failed"; code: typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1; items: TeamArtifactCustodyLossV1[] }>
     | Readonly<{
         status: "failed";
         code:
@@ -543,7 +544,6 @@ export type DeleteAccountForErasureResult =
             // A live, staffed Team would lose its last owner. Team ownership is
             // decided by its own owner; this composition only refuses to erase.
             | "team_owner_transfer_required"
-            | typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1
             | "home_governance_forbidden"
             | "home_account_not_found";
     }>;
@@ -555,6 +555,8 @@ export function accountErasureFailureResponse(result: Extract<DeleteAccountForEr
             return { error: result.code, resources: [...result.resources] };
         case "account_erasure_deployment_cleanup_required":
             return { error: result.code, blocker: includeDeploymentReferences ? result.blocker : { reason: result.blocker.reason } };
+        case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
+            return { error: result.code, items: result.items };
         default:
             return { error: result.code };
     }
@@ -846,7 +848,7 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
     });
     if (teamOwnership.status === "rejected") return { status: "rejected" as const, code: teamOwnership.code };
     const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence });
-    if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal };
+    if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal.error, items: custodyRefusal.items };
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
         accountId, preflight: true,
     });
@@ -1037,6 +1039,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     if (preflight.status === "rejected") {
         if (preflight.code === "account_erasure_managed_resources_review_required") return { status: "failed", code: preflight.code, resources: preflight.resources };
         if (preflight.code === "account_erasure_deployment_cleanup_required") return { status: "failed", code: preflight.code, blocker: preflight.blocker };
+        if (preflight.code === ARTIFACT_KEY_HANDOFF_REQUIRED_V1) return { status: "failed", code: preflight.code, items: preflight.items };
         return { status: "failed", code: preflight.code };
     }
     // The actor was admitted above; Phase C finishes this admitted invocation.

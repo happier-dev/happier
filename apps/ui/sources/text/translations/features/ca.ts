@@ -8476,6 +8476,9 @@ const ca: typeof en = {
     errorErasureUploadPending: 'Encara hi ha una pujada en curs. Espera que acabi i torna a provar de suprimir el compte.',
     errorErasureNotStarted: 'No s’ha suprimit res. Torna-ho a provar.',
     errorErasureDeploymentCleanupRequired: 'Un desplegament encara necessita neteja o té dependències compartides. Completa el desmantellament i resol aquestes dependències; després, torna a provar de suprimir el compte.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `Després d’això, ningú que gestioni ${team ?? 'l’equip'} podrà obrir ${count} ${count === 1 ? 'dels seus elements xifrats' : 'dels seus elements xifrats'}${names ? ` (${names})` : ''}. Es tornaran a obrir quan torni la persona que en té la clau.`,
+    teamItemsLockUnknown: 'No s’ha pogut comprovar si quedaran elements xifrats de l’equip bloquejats.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} se suprimirà. ${memberCount} ${memberCount === 1 ? 'altre membre hi perdrà' : 'altres membres hi perdran'} l’accés.`,
     errorGeneric: 'Aquest Home no ha pogut completar el canvi. No s’ha canviat res.',
@@ -19847,6 +19850,8 @@ const catalan: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `Vols reactivar ${name}?`,
             reactivateBody: 'L’accés es reprèn allà on les afiliacions, els grups i l’estat del compte encara ho permetin.',
             remove: 'Treu de l’equip',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Només una persona que gestiona l’equip pot obrir ${count} ${count === 1 ? 'element xifrat' : 'elements xifrats'} de l’equip${names ? ` (${names})` : ''}. Passa la clau obrint ${count === 1 ? 'l’element' : 'cada element'} a Happier mentre hi ha una altra persona gestora a l’equip. També es pot eliminar. Després, torna-ho a provar.`,
             lastOwnerBlocked: 'Un equip manté com a mínim un propietari actiu. Tria abans un altre propietari.',
             memberUnavailable: 'Aquesta pertinença a l’equip no està disponible.',
             accountInactive: 'El compte d’aquesta persona no està actiu, així que no es pot afegir ni fer propietària.',

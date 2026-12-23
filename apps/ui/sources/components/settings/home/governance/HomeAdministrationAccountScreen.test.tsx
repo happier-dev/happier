@@ -512,6 +512,26 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(request?.input).toEqual({ accountId: 'ada' });
     });
 
+    it('says which encrypted Team items lock before disabling their last managing keyholder, and waits for the answer', async () => {
+        const home = await addAdministeredHome();
+        harness.answer(home, DISABLE_PATH, { body: disabledAccountRow() });
+        const screen = await renderAccount(home);
+        const team = { teamId: 'team-1', name: 'Studio', role: 'admin' as const, status: 'active' as const, archived: false };
+        const items = [{ artifactId: 'artifact-1', teamId: 'team-1', kind: null }];
+        // Home adds the items only to a read that asks what disabling would lock.
+        harness.answer(home, GET_PATH, { select: input => ({ body: { ...homeAccountDetailFixture('ada'), teams: [team],
+            ...((input as { includeDisableImpact?: boolean }).includeDisableImpact ? { teamArtifactCustodyLoss: items } : {}) } }) });
+
+        for (const confirmed of [false, true]) {
+            modalState.confirms = [];
+            modalState.confirmResult = confirmed;
+            await screen.pressByTestIdAsync('home-account-disable');
+            await waitForHomeGovernance(() => expect(modalState.confirms).toHaveLength(1));
+            expect(modalState.confirms[0]?.body).toContain('homeGovernance.teamItemsLockAfter(count=1,team=Studio');
+            await waitForHomeGovernance(() => expect(harness.requestsFor(DISABLE_PATH)).toHaveLength(confirmed ? 1 : 0));
+        }
+    });
+
     it('exposes the exact pending lifecycle action as busy and prevents a duplicate submission', async () => {
         const home = await addAdministeredHome();
         let finishDisable: (() => void) | null = null;
@@ -798,7 +818,8 @@ describe('HomeAdministrationAccountScreen', () => {
 
         await waitForHomeGovernance(() => {
             expect(modalState.alerts).toHaveLength(1);
-            expect(harness.requestsFor(GET_PATH)).toHaveLength(2);
+            // The refusal reads the person again. The read of what disabling would lock is separate.
+            expect(harness.requestsFor(GET_PATH).filter(({ input }) => !(input as { includeDisableImpact?: boolean }).includeDisableImpact)).toHaveLength(2);
         });
         expect(modalState.alerts[0]?.body).toContain('errorOwnerTransferRequired');
     });

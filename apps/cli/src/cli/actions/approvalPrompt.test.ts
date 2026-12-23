@@ -212,6 +212,22 @@ describe('CLI Action approval presenter', () => {
     expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
   });
 
+  it('prints the encrypted Team items that lock before a CLI approval disables their keyholder', async () => {
+    const logs: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(message => { logs.push(String(message)); });
+    const decide = vi.fn(async () => {
+      expect(logs).toContain('After this, nobody who manages Studio can open 1 encrypted item. It opens again when the person who holds the key is back.');
+      expect(logs).toContain('  item artifact-1');
+      return { ok: true as const, result: {} };
+    });
+    const present = createCliActionApprovalPresenter({ actionId: 'home.accounts.disable', json: false,
+      envelopeKind: 'actions_invoke', approve: true });
+    await expect(present('disable', new AbortController().signal, decide, async () => ({ teamArtifactCustody: {
+      status: 'known', items: [{ artifactId: 'artifact-1', teamId: 'team-1', kind: null }], teamNames: { 'team-1': 'Studio' } },
+    }))).resolves.toMatchObject({ ok: true });
+    expect(decide).toHaveBeenCalledExactlyOnceWith('approve');
+  });
+
   it('cancels the originating wait on terminal Ctrl+C without deciding the durable approval', async () => {
     // Exercise the real readline/confirmation path over the stdio boundary.
     const input = Object.assign(new PassThrough(), { isTTY: true });

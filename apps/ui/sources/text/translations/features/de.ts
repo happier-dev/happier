@@ -8487,6 +8487,9 @@ const de: typeof en = {
     errorErasureUploadPending: 'Ein Upload läuft noch. Warte, bis er abgeschlossen ist, und versuche dann erneut, das Konto zu löschen.',
     errorErasureNotStarted: 'Es wurde nichts gelöscht. Versuche es erneut.',
     errorErasureDeploymentCleanupRequired: 'Ein Deployment muss noch bereinigt werden oder hat gemeinsam genutzte Abhängigkeiten. Schließe den Abbau ab und löse diese Abhängigkeiten auf. Versuche dann erneut, das Konto zu löschen.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `Danach kann niemand, der ${team ?? 'das Team'} verwaltet, ${count} ${count === 1 ? 'verschlüsseltes Element' : 'verschlüsselte Elemente'} des Teams öffnen${names ? ` (${names})` : ''}. Das geht wieder, sobald die Person mit dem Schlüssel zurück ist.`,
+    teamItemsLockUnknown: 'Es ließ sich nicht prüfen, ob danach verschlüsselte Team-Elemente gesperrt bleiben.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} wird gelöscht. ${memberCount} ${memberCount === 1 ? 'weiteres Mitglied verliert' : 'weitere Mitglieder verlieren'} den Zugriff.`,
     errorGeneric: 'Dieses Home konnte die Änderung nicht abschließen. Es wurde nichts geändert.',
@@ -19643,6 +19646,8 @@ const german: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `${name} entsperren?`,
             reactivateBody: 'Der Zugriff wird dort fortgesetzt, wo Mitgliedschaften, Gruppen und Account-Status ihn weiterhin zulassen.',
             remove: 'Aus dem Team entfernen',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Nur eine Person, die das Team verwaltet, kann ${count} ${count === 1 ? 'verschlüsseltes Team-Element' : 'verschlüsselte Team-Elemente'} öffnen${names ? ` (${names})` : ''}. Sie gibt den Schlüssel weiter, indem sie ${count === 1 ? 'es' : 'jedes davon'} in Happier öffnet, während eine weitere verwaltende Person im Team ist. Löschen geht auch. Versuche es danach noch einmal.`,
             lastOwnerBlocked: 'Ein Team behält mindestens eine aktive Eigentümerrolle. Wähle zuerst eine andere.',
             memberUnavailable: 'Diese Teammitgliedschaft ist nicht verfügbar.',
             accountInactive: 'Der Account dieser Person ist nicht aktiv, daher kann sie weder hinzugefügt noch zur Eigentümerin gemacht werden.',

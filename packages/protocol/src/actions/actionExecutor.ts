@@ -110,6 +110,7 @@ export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApproval
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
 import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
+import { readTeamArtifactCustodyReview } from './executor/teamArtifactCustodyReview.js';
 import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, resolveApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
 import { isPresentUserApprovalDecisionForOrigin, resolveMachineServiceLogsApprovalLifetime } from './executor/approvalOrigins.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
@@ -5228,8 +5229,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId, input: admittedInput, context: ctx,
       artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
     if ('ok' in typedArtifactWrite) return typedArtifactWrite;
+    const teamArtifactCustody = existingAdmission || options?.approvalReplay === true ? null
+      : await readTeamArtifactCustodyReview(deps, actionId, admittedInput, ctx);
     const preparedReviewRequired = discussionDraftReviewRequired || requiredHandoffTargetApproval !== null
       || typedArtifactWrite.personReviewRequired
+      // The App runs these on the press; other surfaces already ask and show the same review.
+      || teamArtifactCustody !== null && ctx.surface === 'ui'
       || ctx.requesterReviewRequired === true
       || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && options?.approvalReplay !== true
         && readRecord(readRecord(deploymentReview).removal).volumeRemoval !== undefined;
@@ -5412,6 +5417,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
       ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
       ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),
+      teamArtifactCustody,
       executeCanonicalAction: (id, input, childContext) => childContext ? executeHostChild(id, input, childContext) : executeInvocation(id, input, ctx),
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
       ...(computerSelection ? { computerApprovalDisplay: computerSelection.approvalDisplay } : {}),

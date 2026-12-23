@@ -954,7 +954,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     updatedAt: result.updatedAt,
                 });
             } catch (error) {
-                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code });
+                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 if (error instanceof InactiveAccountError) throw error;
                 return reply.code(500).send({ error: "internal" });
             }
@@ -2258,7 +2258,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     : {}),
             }));
         } catch (error) {
-            if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code });
+            if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
             if (error instanceof MigrationAccountProofRejected) {
                 return reply.code(400).send({ error: "invalid-params", ...(error.reason ? { reason: error.reason } : {}) });
             }

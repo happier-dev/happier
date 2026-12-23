@@ -31,6 +31,14 @@ it('guides only unfinished recipient enrollment to the existing recovery sign-in
 });
 
 describe('CLI Action failure presentation', () => {
+  it('says how to pass the key on when a member change would lock encrypted Team items', () => {
+    const items = [{ artifactId: 'artifact-1', teamId: 'team', kind: null }];
+    const failure = normalizeActionExecuteResult({ ok: false, errorCode: 'artifact_key_handoff_required', error: 'artifact_key_handoff_required',
+      details: { error: 'artifact_key_handoff_required', details: { items } } });
+    if (failure.ok) throw new Error('Expected the refusal');
+    expect(formatCliActionFailureText(undefined, failure)).toMatch(/1 encrypted item\. .*another manager is in the Team[\s\S]*artifact-1/);
+  });
+
   it('tells a token Send to a stopped Session on someone else’s computer how to continue', () => {
     const failure = normalizeActionExecuteResult(refuseActionOnSessionWithoutRequesterSignInV1());
     if (failure.ok) throw new Error('Expected the refusal');

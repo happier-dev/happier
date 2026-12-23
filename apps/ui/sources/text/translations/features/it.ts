@@ -8483,6 +8483,9 @@ const it: typeof en = {
     errorErasureUploadPending: 'È ancora in corso un caricamento. Attendi che finisca, poi prova di nuovo a eliminare l’account.',
     errorErasureNotStarted: 'Non è stato eliminato nulla. Riprova.',
     errorErasureDeploymentCleanupRequired: 'Un deployment richiede ancora una pulizia o ha dipendenze condivise. Completa lo smantellamento e risolvi queste dipendenze, poi prova di nuovo a eliminare l’account.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `Dopo questa operazione, nessuno che gestisce ${team ?? 'il team'} potrà aprire ${count} dei suoi elementi cifrati${names ? ` (${names})` : ''}. Si apriranno di nuovo quando tornerà la persona che ha la chiave.`,
+    teamItemsLockUnknown: 'Impossibile verificare se elementi cifrati del team resteranno bloccati.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} verrà eliminato. ${memberCount} ${memberCount === 1 ? 'altro membro perderà' : 'altri membri perderanno'} l’accesso.`,
     errorGeneric: 'Questo Home non ha potuto completare la modifica. Non è stato cambiato nulla.',
@@ -19833,6 +19836,8 @@ const italian: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `Riattivare ${name}?`,
             reactivateBody: 'L’accesso riprende dove iscrizioni, gruppi e stato dell’account lo consentono ancora.',
             remove: 'Rimuovi dal team',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Solo una persona che gestisce il team può aprire ${count} ${count === 1 ? 'elemento cifrato' : 'elementi cifrati'} del team${names ? ` (${names})` : ''}. Passa la chiave aprendo ${count === 1 ? 'l’elemento' : 'ogni elemento'} in Happier mentre nel team c’è un’altra persona che lo gestisce. Si può anche eliminare. Poi riprova.`,
             lastOwnerBlocked: 'Un team mantiene almeno un proprietario attivo. Scegline prima un altro.',
             memberUnavailable: 'Questa appartenenza al team non è disponibile.',
             accountInactive: 'L’account di questa persona non è attivo, quindi non può essere aggiunta né nominata proprietaria.',

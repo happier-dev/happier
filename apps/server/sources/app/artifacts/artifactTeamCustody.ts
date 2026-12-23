@@ -19,6 +19,9 @@ type AccountCustodyTransition = Readonly<{
 
 type CustodyTransition = AccountCustodyTransition | Readonly<{ teamId: string; directorySourceId: string }>;
 
+/** The refused transition and the items it would strand. Every caller manages those Teams or is the departing keyholder. */
+export type TeamArtifactKeyHandoffRefusal = Readonly<{ error: typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1; items: TeamArtifactCustodyLossV1[] }>;
+
 /** Project the encrypted Team items whose last usable managing wrap this transition withdraws. */
 export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTransition): Promise<TeamArtifactCustodyLossV1[]> {
     // Candidate departure wraps enter through the recipient index for Account
@@ -117,13 +120,15 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
     return loss;
 }
 
-export async function readTeamArtifactCustodyRefusalInTx(tx: Tx, input: AccountCustodyTransition): Promise<typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1 | null> {
-    return (await readTeamArtifactCustodyLossInTx(tx, input)).length > 0 ? ARTIFACT_KEY_HANDOFF_REQUIRED_V1 : null;
+export async function readTeamArtifactCustodyRefusalInTx(tx: Tx, input: AccountCustodyTransition): Promise<TeamArtifactKeyHandoffRefusal | null> {
+    const items = await readTeamArtifactCustodyLossInTx(tx, input);
+    return items.length > 0 ? { error: ARTIFACT_KEY_HANDOFF_REQUIRED_V1, items } : null;
 }
+
 export class TeamArtifactKeyHandoffRequiredError extends Error {
     readonly code = ARTIFACT_KEY_HANDOFF_REQUIRED_V1;
 
-    constructor() {
+    constructor(readonly items: TeamArtifactCustodyLossV1[]) {
         super(ARTIFACT_KEY_HANDOFF_REQUIRED_V1);
         this.name = 'TeamArtifactKeyHandoffRequiredError';
     }
@@ -131,8 +136,7 @@ export class TeamArtifactKeyHandoffRequiredError extends Error {
 
 /** Withdraw only the transitioning Account's wraps in the admitted Account mutation. */
 export async function withdrawAccountTeamArtifactRecipientsInTx(tx: Tx, accountId: string): Promise<void> {
-    if (await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' })) {
-        throw new TeamArtifactKeyHandoffRequiredError();
-    }
+    const refusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' });
+    if (refusal) throw new TeamArtifactKeyHandoffRequiredError(refusal.items);
     await tx.artifactKeyEnvelope.deleteMany({ where: { recipientAccountId: accountId, artifact: { ownerTeamId: { not: null } } } });
 }

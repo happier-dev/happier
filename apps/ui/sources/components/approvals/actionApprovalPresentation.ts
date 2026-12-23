@@ -12,6 +12,7 @@ import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_AC
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
@@ -419,6 +420,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
                 : english ? summarySource : resolveActionSummary(spec.id, summarySource), subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
+    const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
     const storeBilling = erasure.success && erasure.data.storeCancellations?.length
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
@@ -457,7 +459,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
             readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
-                ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss].filter(Boolean).join('\n\n') || null,
+                ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone.

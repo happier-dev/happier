@@ -1,3 +1,5 @@
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { AccountErasureDeploymentBlockerV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '@happier-dev/protocol/home/governance';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE } from '@happier-dev/protocol/auth/accountErasureReview';
 import type {
@@ -235,7 +237,8 @@ export function accountErasureFailureNotice(error: unknown, deployment?: Erasure
     }
     if (error instanceof HappyError && (error.code === 'account_erasure_transition_cleanup_pending'
         || error.code === 'account_erasure_upload_pending'
-        || error.code === 'account_erasure_not_started')) {
+        || error.code === 'account_erasure_not_started'
+        || error.code === ARTIFACT_KEY_HANDOFF_REQUIRED_V1)) {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code, details: error.details });
     }
     if (error instanceof HappyError && error.code === 'team_owner_transfer_required') {
@@ -299,6 +302,8 @@ function homeGovernanceFailureBody(
     effect: 'read' | 'write',
     accountAction?: 'signOutEverywhere' | 'disable' | 'enable',
 ): string {
+    const handoff = describeKeyHandoffRefusal(failure.code, failure.details);
+    if (handoff) return handoff;
     switch (failure.code) {
         case 'invalid_home_input':
             return t('homeGovernance.invalidRead');

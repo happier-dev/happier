@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 // wording of one locale, which is not this owner's contract.
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params?: unknown) =>
+        key === 'teams.members.keyHandoffRequired' ? `${key} ${JSON.stringify(params)}` : key });
 });
 
 import { teamMutationFailureLabel, teamReadFailureAction, teamReadFailureLabel } from './teamMutationPresentation';
@@ -98,6 +99,17 @@ describe('teamMutationFailureLabel', () => {
             .toBe('teams.errors.forbidden');
         expect(teamMutationFailureLabel({ kind: 'conflict', retryable: false, code: null }))
             .toBe('teams.errors.conflict');
+    });
+
+    it('counts the encrypted items a refused member change would lock and names those this App can open', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applyArtifacts([{ id: 'readable', title: 'Launch notes', isDecrypted: true, header: { title: 'Launch notes' },
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]);
+        const items = ['readable', 'keyless'].map(artifactId => ({ artifactId, teamId: 'team', kind: null }));
+        const failure = { kind: 'conflict', retryable: false, code: 'artifact_key_handoff_required' } as const;
+        expect(teamMutationFailureLabel({ ...failure, details: { error: failure.code, details: { items } } }))
+            .toBe('teams.members.keyHandoffRequired {"count":2,"names":"Launch notes"}');
+        expect(teamMutationFailureLabel(failure)).toBe('teams.members.keyHandoffRequired {"count":1,"names":null}');
     });
 
     it('explains a refusal over an inactive Account instead of a generic conflict', () => {

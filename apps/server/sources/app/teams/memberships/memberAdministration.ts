@@ -15,7 +15,8 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
-import { readTeamArtifactCustodyRefusalInTx } from "@/app/artifacts/artifactTeamCustody";
+import { readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
+import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -99,12 +100,16 @@ export type TeamMemberServiceError = Extract<TeamErrorCodeV1,
 
 export type TeamMemberServiceResult<T> =
     | Readonly<{ ok: true; value: T }>
-    | Readonly<{ ok: false; error: TeamMemberServiceError }>;
+    | Readonly<{ ok: false; error: TeamMemberServiceError; details?: Readonly<{ items: TeamArtifactCustodyLossV1[] }> }>;
 
 export type TeamMemberSeatPending = Readonly<{ ok: true; outcome: "seat_pending"; requestId: string }>;
 
 function denied(error: TeamMemberServiceError): Readonly<{ ok: false; error: TeamMemberServiceError }> {
     return { ok: false, error };
+}
+
+function handoffRequired(refusal: TeamArtifactKeyHandoffRefusal) {
+    return { ok: false, error: refusal.error, details: { items: refusal.items } } as const;
 }
 
 function actorFacts(context: TeamActorContext): TeamMemberActorFacts {
@@ -685,7 +690,7 @@ export async function setTeamMemberRoleForActorInTx(
         const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
             teamId: input.teamId, accountId: target.accountId, nextRole: input.role,
         });
-        if (custodyRefusal) return denied(custodyRefusal);
+        if (custodyRefusal) return handoffRequired(custodyRefusal);
         if (target.role === TeamRole.guest && target.status === TeamMembershipStatus.active
             && isSeatedTeamRole(input.role)
             && hasActiveTeamPlan(context.team, await readTransactionDatabaseTime(tx))) {
@@ -807,7 +812,7 @@ async function setTeamMemberStatusForActorInTx(
             const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
                 teamId: input.teamId, accountId: target.accountId,
             });
-            if (custodyRefusal) return denied(custodyRefusal);
+            if (custodyRefusal) return handoffRequired(custodyRefusal);
         }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,
@@ -901,7 +906,7 @@ export async function removeTeamMemberForActorInTx(
     const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
         teamId: input.teamId, accountId: target.accountId,
     });
-    if (custodyRefusal) return denied(custodyRefusal);
+    if (custodyRefusal) return handoffRequired(custodyRefusal);
 
     await withTeamSessionAccessEffectsInTx(tx, {
         teamId: input.teamId, accountIds: [target.accountId],

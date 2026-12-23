@@ -8392,6 +8392,9 @@ const zhHant: typeof en = {
     errorErasureUploadPending: '仍有上傳正在進行。請等待上傳完成後，再嘗試刪除帳戶。',
     errorErasureNotStarted: '未刪除任何內容。請再試一次。',
     errorErasureDeploymentCleanupRequired: '某個部署仍需清理或存在共用相依項目。請完成拆除並解決這些相依項目後，再嘗試刪除帳戶。',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `此操作後，${team ?? '團隊'}的管理者都無法開啟其中 ${count} 個加密項目${names ? `（${names}）` : ''}。持有金鑰的人回來後即可再次開啟。`,
+    teamItemsLockUnknown: '無法檢查此操作後加密的團隊項目是否會保持鎖定。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}將被刪除，另有${memberCount}位成員將失去存取權限。`,
     errorGeneric: '這個 Home 無法完成變更。未做任何變更。',
@@ -19729,6 +19732,8 @@ const traditionalChinese: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `要恢復 ${name} 嗎？`,
             reactivateBody: '在成員資格、群組與帳戶狀態仍然允許的範圍內，存取會恢復。',
             remove: '移出團隊',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `只有一位團隊管理者能開啟 ${count} 個加密的團隊項目${names ? `（${names}）` : ''}。在團隊中還有其他管理者時，由其在 Happier 中逐個開啟即可傳遞金鑰，也可以刪除這些項目。然後重試。`,
             lastOwnerBlocked: '團隊至少要保留一位使用中的擁有者。請先指定另一位擁有者。',
             memberUnavailable: '此團隊成員資格無法使用。',
             accountInactive: '此人的帳戶並非使用中，無法新增或設為擁有者。',

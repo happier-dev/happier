@@ -8432,6 +8432,9 @@ const ja: typeof en = {
     errorErasureUploadPending: 'アップロードがまだ進行中です。完了するまで待ってから、アカウントの削除を再試行してください。',
     errorErasureNotStarted: '何も削除されていません。もう一度お試しください。',
     errorErasureDeploymentCleanupRequired: 'デプロイにまだクリーンアップが必要か、共有の依存関係があります。撤去を完了してこれらの依存関係を解消してから、アカウントの削除を再試行してください。',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `この操作の後、${team ?? 'チーム'}を管理する人は誰も、暗号化された項目${count}件${names ? `（${names}）` : ''}を開けなくなります。鍵を持つ人が戻ると、また開けるようになります。`,
+    teamItemsLockUnknown: '暗号化されたチームの項目がロックされたままになるか確認できませんでした。',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name}が削除されます。他のメンバー${memberCount}人がアクセスできなくなります。`,
     errorGeneric: 'この Home は変更を完了できませんでした。何も変更されていません。',
@@ -19769,6 +19772,8 @@ const japanese: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `${name} を再開しますか？`,
             reactivateBody: 'メンバーシップ、グループ、アカウントの状態が引き続き許可する範囲でアクセスが再開されます。',
             remove: 'チームから削除',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `暗号化されたチームの項目${count}件${names ? `（${names}）` : ''}を開けるのは、チームを管理する1人だけです。別の管理者がチームにいる間に、その人がHappierで各項目を開くと鍵が渡ります。項目を削除することもできます。その後、もう一度お試しください。`,
             lastOwnerBlocked: 'チームには有効なオーナーが少なくとも 1 人必要です。先に別のオーナーを選んでください。',
             memberUnavailable: 'このチームのメンバーシップは利用できません。',
             accountInactive: 'この人のアカウントは有効ではないため、追加することもオーナーにすることもできません。',

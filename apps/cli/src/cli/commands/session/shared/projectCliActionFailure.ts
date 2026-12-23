@@ -10,6 +10,7 @@ import {
 import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 export type CliActionFailure = Readonly<{
@@ -54,6 +55,8 @@ export function resolveActionFailureMessage(
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
     return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';
   }
+  const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
+  if (handoff) return handoff;
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }

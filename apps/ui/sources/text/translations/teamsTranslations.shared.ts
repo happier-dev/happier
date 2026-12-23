@@ -864,6 +864,8 @@ export const english = {
             reactivateTitle: ({ name }: { name: string }) => `Reactivate ${name}?`,
             reactivateBody: 'Access resumes where memberships, Groups, and Account state still allow it.',
             remove: 'Remove from Team',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Only one Team manager can open ${count} encrypted Team ${count === 1 ? 'item' : 'items'}${names ? ` (${names})` : ''}. That person passes the key on by opening ${count === 1 ? 'it' : 'each one'} in Happier while another manager is in the Team. Deleting ${count === 1 ? 'the item' : 'the items'} works too. Then try again.`,
             lastOwnerBlocked: 'A Team keeps at least one active owner. Choose another owner first.',
             memberUnavailable: 'This Team membership is unavailable.',
             accountInactive: 'This person\'s Account is not active, so they cannot be added or made an owner.',

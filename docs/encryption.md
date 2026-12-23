@@ -1779,10 +1779,11 @@ usable key. Leaving, removal, suspension within the Team, demotion, Account
 erasure, Account replacement, and an Account key or mode change are refused with
 `artifact_key_handoff_required` in that case. The person first opens the item
 while another manager is in the Team, so that manager receives a key, or deletes
-the item, and then tries again. Suspending an Account from Home administration
-and removing a directory source are not refused. Home can list the items that
-will have no managing keyholder, and they stay locked for anyone without a key
-until that person returns.
+the item, and then tries again. The refusal names the affected items.
+Suspending an Account from Home administration and removing a directory source
+are not refused. The App, the CLI and an agent's approval request first show the
+items that will have no managing keyholder (`readTeamArtifactCustodyReview`).
+Those items stay locked for anyone without a key until that person returns.
 
 Keys already received cannot be taken back. Removing someone ends their access on
 Home; it does not re-encrypt content they could already read.

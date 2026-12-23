@@ -1,5 +1,7 @@
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
+import type { TeamArtifactCustodyReviewV1 } from '../../artifacts/artifactOwnerV1.js';
+import { readTeamArtifactCustodyReview } from './teamArtifactCustodyReview.js';
 import { PetImportInputV1Schema } from '../../pets/importActionV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './types.js';
@@ -385,6 +387,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   forCarriedReview?: boolean;
   carriedContributedSecretInputPaths?: readonly string[];
   handoffTargetReplacementApproval?: NonNullable<ActionExecutorContext['handoffTargetReplacementApproval']>;
+  /** Already read by the caller; null when the step strands nothing. */
+  teamArtifactCustody?: TeamArtifactCustodyReviewV1 | null;
   executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
   const spec = getActionSpec(params.actionId);
@@ -709,7 +713,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
-  const { accountErasure: _untrustedErasure, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
+  const { accountErasure: _untrustedErasure, teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
   let sessionStateFieldBasis;
   if (params.context.surface === 'agent' && params.context.actionCaller?.kind === 'session'
     && isSessionStateFieldActionId(params.actionId)) {
@@ -731,6 +735,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     && typeof erasureAccountId === 'string'
     ? await params.deps.readAccountErasureReview?.({ accountId: erasureAccountId, context: params.context }) : null;
   if (accountErasure && 'ok' in accountErasure) return accountErasure;
+  const teamArtifactCustody = params.teamArtifactCustody !== undefined ? params.teamArtifactCustody
+    : await readTeamArtifactCustodyReview(params.deps, params.actionId, params.input, params.context);
   // The target's passive inspection owns setup review. Caller-provided preview
   // fields cannot become commands, consent, or an independent effect calculator.
   const setupInput = params.actionId === 'projects.prepare' ? ProjectPrepareInputV1Schema.safeParse(params.input) : null;
@@ -790,6 +796,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(setupReview ? { setupReview } : {}),
     ...(accountErasure ? { accountErasure } : {}),
+    ...(teamArtifactCustody ? { teamArtifactCustody } : {}),
     ...(usageCoachRemedy ? { usageCoachRemedy } : {}),
     ...(machineAccessApprovalDisclosure(params.actionId, params.input)
       ? { machineAccessDisclosure: machineAccessApprovalDisclosure(params.actionId, params.input) } : {}),

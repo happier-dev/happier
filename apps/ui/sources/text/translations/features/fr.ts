@@ -8511,6 +8511,9 @@ const fr: typeof en = {
     errorErasureUploadPending: 'Un téléversement est toujours en cours. Attends sa fin, puis réessaie de supprimer le compte.',
     errorErasureNotStarted: 'Rien n’a été supprimé. Réessaie.',
     errorErasureDeploymentCleanupRequired: 'Un déploiement nécessite encore un nettoyage ou possède des dépendances partagées. Termine le démantèlement et résous ces dépendances, puis réessaie de supprimer le compte.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `Après cela, aucune personne qui gère ${team ?? 'l’équipe'} ne pourra ouvrir ${count} de ses éléments chiffrés${names ? ` (${names})` : ''}. Ils s’ouvriront à nouveau quand la personne qui détient la clé reviendra.`,
+    teamItemsLockUnknown: 'Impossible de vérifier si des éléments chiffrés de l’équipe resteront verrouillés.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} sera supprimé. ${memberCount} ${memberCount === 1 ? 'autre membre perdra' : 'autres membres perdront'} l’accès.`,
     errorGeneric: 'Ce Home n’a pas pu appliquer la modification. Rien n’a été changé.',
@@ -19909,6 +19912,8 @@ const french: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `Réactiver ${name} ?`,
             reactivateBody: 'L’accès reprend là où les adhésions, les groupes et l’état du compte le permettent encore.',
             remove: 'Retirer de l’équipe',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Une seule personne qui gère l’équipe peut ouvrir ${count} ${count === 1 ? 'élément chiffré' : 'éléments chiffrés'} de l’équipe${names ? ` (${names})` : ''}. Elle transmet la clé en ouvrant ${count === 1 ? 'l’élément' : 'chaque élément'} dans Happier pendant qu’une autre personne qui gère l’équipe en fait partie. La suppression fonctionne aussi. Réessaie ensuite.`,
             lastOwnerBlocked: 'Une équipe conserve au moins un propriétaire actif. Choisis d’abord un autre propriétaire.',
             memberUnavailable: 'Cette adhésion à l’équipe est indisponible.',
             accountInactive: 'Le compte de cette personne n’est pas actif : elle ne peut être ni ajoutée ni nommée propriétaire.',

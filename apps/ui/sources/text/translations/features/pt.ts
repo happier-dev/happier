@@ -8470,6 +8470,9 @@ const pt: typeof en = {
     errorErasureUploadPending: 'Ainda está em curso um carregamento. Espera que termine e tenta eliminar a conta novamente.',
     errorErasureNotStarted: 'Nada foi eliminado. Tenta novamente.',
     errorErasureDeploymentCleanupRequired: 'Um deployment ainda precisa de limpeza ou tem dependências partilhadas. Conclui o desmantelamento e resolve essas dependências; depois, tenta eliminar a conta novamente.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `Depois disto, ninguém que gere ${team ?? 'a equipa'} poderá abrir ${count} dos seus itens cifrados${names ? ` (${names})` : ''}. Voltam a abrir quando a pessoa que tem a chave regressar.`,
+    teamItemsLockUnknown: 'Não foi possível verificar se itens cifrados da equipa ficarão bloqueados.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} será eliminado. ${memberCount} ${memberCount === 1 ? 'outro membro perderá' : 'outros membros perderão'} o acesso.`,
     errorGeneric: 'Este Home não conseguiu concluir a alteração. Nada foi alterado.',
@@ -19819,6 +19822,8 @@ const portuguese: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `Reativar ${name}?`,
             reactivateBody: 'O acesso é retomado onde as adesões, os grupos e o estado da conta ainda o permitirem.',
             remove: 'Remover da equipa',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Só uma pessoa que gere a equipa pode abrir ${count} ${count === 1 ? 'item cifrado' : 'itens cifrados'} da equipa${names ? ` (${names})` : ''}. Passa a chave ao abrir ${count === 1 ? 'o item' : 'cada item'} no Happier enquanto outra pessoa gestora estiver na equipa. Também pode eliminar. Depois, tenta novamente.`,
             lastOwnerBlocked: 'Uma equipa mantém pelo menos um proprietário ativo. Escolha primeiro outro proprietário.',
             memberUnavailable: 'Esta participação na equipe está indisponível.',
             accountInactive: 'A conta desta pessoa não está ativa, por isso não pode ser adicionada nem tornada proprietária.',

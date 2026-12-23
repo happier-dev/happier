@@ -154,7 +154,7 @@ export async function replaceAccountForProviderResetInTx(
     const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
         accountId: replaced.id, fence: "account-mutation",
     });
-    if (custodyRefusal) return { status: "rejected", code: custodyRefusal };
+    if (custodyRefusal) return { status: "rejected", code: custodyRefusal.error };
 
     await tx.account.create({
         data: {

@@ -336,7 +336,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 });
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
-                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code });
+                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 return reply.code(500).send({ error: "internal" });
             }
         },

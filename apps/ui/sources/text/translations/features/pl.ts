@@ -8499,6 +8499,9 @@ const pl: typeof en = {
     errorErasureUploadPending: 'Przesyłanie nadal trwa. Poczekaj na jego zakończenie, a następnie spróbuj ponownie usunąć konto.',
     errorErasureNotStarted: 'Nic nie zostało usunięte. Spróbuj ponownie.',
     errorErasureDeploymentCleanupRequired: 'Wdrożenie nadal wymaga uporządkowania lub ma współdzielone zależności. Zakończ demontaż i rozwiąż te zależności, a następnie spróbuj ponownie usunąć konto.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `Potem nikt, kto zarządza ${team ? `zespołem ${team}` : 'zespołem'}, nie otworzy zaszyfrowanych elementów zespołu (${count})${names ? `: ${names}` : ''}. Otworzą się ponownie, gdy wróci osoba mająca klucz.`,
+    teamItemsLockUnknown: 'Nie udało się sprawdzić, czy zaszyfrowane elementy zespołu pozostaną zablokowane.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) => {
         const ending = memberCount % 10;
         const teens = memberCount % 100 >= 12 && memberCount % 100 <= 14;
@@ -19861,6 +19864,8 @@ const polish: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `Reaktywować ${name}?`,
             reactivateBody: 'Dostęp wraca tam, gdzie nadal pozwalają na to członkostwa, grupy i stan konta.',
             remove: 'Usuń z zespołu',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Tylko jedna osoba zarządzająca zespołem może otworzyć zaszyfrowane elementy zespołu (${count})${names ? `: ${names}` : ''}. Przekaże klucz, otwierając każdy z nich w Happier, gdy w zespole jest inna osoba zarządzająca. Można je też usunąć. Potem spróbuj ponownie.`,
             lastOwnerBlocked: 'Zespół zachowuje co najmniej jednego aktywnego właściciela. Najpierw wskaż innego właściciela.',
             memberUnavailable: 'To członkostwo w zespole jest niedostępne.',
             accountInactive: 'Konto tej osoby nie jest aktywne, więc nie można jej dodać ani uczynić właścicielem.',

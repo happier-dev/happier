@@ -221,7 +221,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             membershipId: request.body.membershipId,
             role: request.body.role,
         }), { isolationLevel: "ReadCommitted" /* The canonical Team row lock precedes fresh authority and surviving-owner census reads. */ });
-        if (!result.ok) return fail(reply, result.error);
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         if ("outcome" in result && result.outcome === "seat_pending") {
             return reply.send({ outcome: result.outcome, requestId: result.requestId });
         }
@@ -246,7 +246,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             supporterEnabled,
             membershipId: request.body.membershipId,
         }), { isolationLevel: "ReadCommitted" /* Team admission precedes fresh authority and surviving-owner reads under the canonical Team guard. */ });
-        if (!result.ok) return fail(reply, result.error);
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });
 
@@ -293,7 +293,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             authentication: readTeamOperationAuthenticationFromRequest(request),
             membershipId: request.body.membershipId,
         }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh surviving-owner and membership-lifetime credential withdrawal. */ });
-        if (!result.ok) return fail(reply, result.error);
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });
 
@@ -308,7 +308,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }), { isolationLevel: "ReadCommitted" /* The canonical Team guard precedes fresh leave authority and membership-lifetime credential withdrawal. */ });
-        if (!result.ok) return fail(reply, result.error);
+        if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         return reply.send(result.value);
     });
 

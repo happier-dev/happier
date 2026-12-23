@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '../artifacts/artifactOwnerV1.js';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffDetailsV1Schema } from '../artifacts/artifactOwnerV1.js';
 
 /**
  * The typed Team domain results a route may map to HTTP.
@@ -147,6 +147,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     TeamCreationPolicyRefusalDetailsV1Schema,
     TeamLegacyCredentialRefusalDetailsV1Schema,
     TeamSeatsRequiredDetailsV1Schema,
+    ArtifactKeyHandoffDetailsV1Schema,
   ])),
 }).check(z.superRefine((value, context) => {
   if (value.details !== undefined && !(
@@ -156,6 +157,7 @@ export const TeamErrorV1Schema = lazyZodSchema(() => z.strictObject({
     || (value.error === 'team_forbidden' && (TeamCreationPolicyRefusalDetailsV1Schema.safeParse(value.details).success
       || TeamLegacyCredentialRefusalDetailsV1Schema.safeParse(value.details).success))
     || (value.error === 'team_seats_required' && TeamSeatsRequiredDetailsV1Schema.safeParse(value.details).success)
+    || (value.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 && ArtifactKeyHandoffDetailsV1Schema.safeParse(value.details).success)
   )) {
     context.addIssue({
       code: "custom",

@@ -202,6 +202,9 @@ export const en = {
     errorErasureUploadPending: 'An upload is still in progress. Wait for the upload to finish, then try deleting the account again.',
     errorErasureNotStarted: 'Nothing was deleted. Try again.',
     errorErasureDeploymentCleanupRequired: 'Ask a Home administrator to identify the deployment blocker before deleting the account.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `After this, nobody who manages ${team ?? 'the Team'} can open ${count} of its encrypted ${count === 1 ? 'item' : 'items'}${names ? ` (${names})` : ''}. ${count === 1 ? 'It opens' : 'They open'} again when the person who holds the key is back.`,
+    teamItemsLockUnknown: 'Could not check whether encrypted Team items will stay locked after this.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) =>
         `${name} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`,
     erasureReviewUnavailableTitle: 'Could not check what will be deleted',

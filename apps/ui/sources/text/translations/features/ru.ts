@@ -8507,6 +8507,9 @@ const ru: typeof en = {
     errorErasureUploadPending: 'Загрузка ещё не завершена. Дождитесь её окончания, затем повторите попытку удаления аккаунта.',
     errorErasureNotStarted: 'Ничего не было удалено. Попробуйте ещё раз.',
     errorErasureDeploymentCleanupRequired: 'Развёртывание ещё требует очистки или имеет общие зависимости. Завершите демонтаж и устраните эти зависимости, затем повторите попытку удаления аккаунта.',
+    teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
+        `После этого никто из управляющих ${team ? `командой ${team}` : 'командой'} не сможет открыть зашифрованные элементы команды (${count})${names ? `: ${names}` : ''}. Они снова откроются, когда вернётся человек, у которого есть ключ.`,
+    teamItemsLockUnknown: 'Не удалось проверить, останутся ли заблокированными зашифрованные элементы команды.',
     erasureSharedEnvironment: ({ name, memberCount }: { name: string; memberCount: number }) => {
         const ending = memberCount % 10;
         const lastTwo = memberCount % 100;
@@ -19872,6 +19875,8 @@ const russian: TeamsTranslationRoot = {
             reactivateTitle: ({ name }: { name: string }) => `Возобновить участие ${name}?`,
             reactivateBody: 'Доступ возвращается там, где это по-прежнему допускают членства, группы и состояние аккаунта.',
             remove: 'Удалить из команды',
+            keyHandoffRequired: ({ count, names }: { count: number; names: string | null }) =>
+                `Только один управляющий командой может открыть зашифрованные элементы команды (${count})${names ? `: ${names}` : ''}. Он передаст ключ, открыв каждый из них в Happier, пока в команде есть другой управляющий. Элементы можно и удалить. Затем повторите попытку.`,
             lastOwnerBlocked: 'В команде остаётся хотя бы один активный владелец. Сначала назначьте другого владельца.',
             memberUnavailable: 'Это членство в команде недоступно.',
             accountInactive: 'Аккаунт этого человека неактивен, поэтому его нельзя добавить или назначить владельцем.',

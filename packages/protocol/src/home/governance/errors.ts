@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema } from '../../machines/managed/managedDependencyV1.js';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '../../artifacts/artifactOwnerV1.js';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffItemsV1Schema } from '../../artifacts/artifactOwnerV1.js';
 
 /**
  * Typed Home-governance denials and conflicts.
@@ -145,6 +145,9 @@ export const HomeGovernanceErrorV1Schema = lazyZodSchema(() => z.union([z.strict
 }), z.strictObject({
   error: z.literal('account_erasure_deployment_cleanup_required'),
   blocker: AccountErasureDeploymentBlockerV1Schema,
+}), z.strictObject({
+  error: z.literal(ARTIFACT_KEY_HANDOFF_REQUIRED_V1),
+  items: ArtifactKeyHandoffItemsV1Schema,
 })]));
 
 export type HomeGovernanceErrorV1 = z.infer<typeof HomeGovernanceErrorV1Schema>;
