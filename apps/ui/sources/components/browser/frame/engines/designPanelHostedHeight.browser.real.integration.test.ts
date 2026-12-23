@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
+import { DESIGN_COLLABORATION_CSS } from '../../../../../../../packages/plugins/design/src/ui/editor/designCollaboration';
+import { DESIGN_EDITOR_CSS } from '../../../../../../../packages/plugins/design/src/ui/editor/designEditorCss';
+import { DESIGN_EDITOR_PARTS_CSS } from '../../../../../../../packages/plugins/design/src/ui/editor/designEditorParts';
 
 it('lets the Design Panel shell shrink below its installed iframe viewport', async () => {
     const shell = await readFile(new URL('../../../../../../../packages/plugins/design/src/ui/hosted-web/design-page/index.html', import.meta.url), 'utf8');
@@ -53,4 +56,22 @@ it('lets the Design Panel shell shrink below its installed iframe viewport', asy
     } finally {
         await browser.close();
     }
+});
+
+it.each([[541, 584], [390, 760]])('keeps an agent’s proposal within reach below the title bar at %i×%i', async (width, height) => {
+    const browser = await chromium.launch();
+    try {
+        const page = await browser.newPage({ viewport: { width, height } });
+        // The shipped CSS lays out the compact editor's own elements in their order in the editor.
+        await page.setContent(`<style>body{margin:0}${DESIGN_EDITOR_CSS}${DESIGN_EDITOR_PARTS_CSS}${DESIGN_COLLABORATION_CSS}</style>
+            <div class="dce dce-touch" style="height:100vh">
+                <div class="dce-ttop"><button class="dce-flt dce-tcirc">Back</button><div class="dce-flt dce-ttitle"><b>Welcome</b></div></div>
+                <div class="dce-canvas"></div>
+                <button class="dce-propchip"><i></i>Agent proposed a change · Review</button>
+            </div>`);
+        await page.getByRole('button', { name: /Review/ }).click({ timeout: 5_000 });
+        const box = await page.getByRole('button', { name: /Review/ }).boundingBox();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    } finally { await browser.close(); }
 });

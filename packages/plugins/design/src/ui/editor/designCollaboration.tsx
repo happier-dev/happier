@@ -1072,6 +1072,7 @@ export const DESIGN_COLLABORATION_CSS = `
 @media (pointer:coarse){.dce-propframe .knob::after{content:'';position:absolute;inset:-8px}}
 @media (prefers-reduced-motion:reduce){.dce-propview{animation:none}}
 .dce-propchip{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);background:color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent);color:var(--dce-text)}
+.dce-touch > .dce-propchip{position:absolute;z-index:20;top:calc(env(safe-area-inset-top,0px) + 68px);left:50%;transform:translateX(-50%);max-width:calc(100% - 24px);box-shadow:var(--dce-rim);background:linear-gradient(color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent) 0 0),var(--dce-float)}
 .dce-propchip i{width:7px;height:7px;border-radius:4px;background:var(--happier-plugin-color-attention,#C77700)}
 .dce-frozen{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:var(--dce-field);font-size:var(--dce-meta-size);color:var(--dce-text2)}
 `;
