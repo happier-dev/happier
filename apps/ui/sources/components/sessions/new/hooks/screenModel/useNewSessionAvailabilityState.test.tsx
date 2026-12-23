@@ -223,6 +223,12 @@ describe('machine launch readiness', () => {
             machineAgents = inventory.read(machine.id);
             await hook.rerender();
             expect(hook.getCurrent().getBackendEntryPlacementAvailability(cursor).preferred).toBe('machine');
+
+            // One missed answer keeps the last-known installed Agent here instead of moving it to Cloud.
+            machineAgents = { ...machineAgents, agents: machineAgents.agents.map(agent => ({ ...agent, stale: true, staleReason: 'error',
+                unavailableReason: { reason: 'probe_failed', errorCode: 'transport-unavailable' } })) };
+            await hook.rerender();
+            expect(hook.getCurrent().getBackendEntryPlacementAvailability(cursor).preferred).toBe('machine');
         } finally {
             await hook.unmount();
         }

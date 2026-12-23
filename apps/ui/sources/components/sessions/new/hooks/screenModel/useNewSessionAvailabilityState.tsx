@@ -224,8 +224,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
             && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
         if (cloudPlacementAllowed) {
             // An unanswered native probe should not send a Cloud-capable Agent into local setup.
-            const knownLocal = entry.kind === 'configuredBackend'
-                || (machineAgent?.installed && !machineAgent.stale && !machineAgent.unavailableReason);
+            // An Agent last seen installed stays here when one later answer is missed.
+            const knownLocal = entry.kind === 'configuredBackend' || machineAgent?.installed;
             if (machineRefusal !== null || !knownLocal) return { preferred: 'cloud', reason: null } as const;
         }
         if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
