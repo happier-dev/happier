@@ -287,7 +287,7 @@ describe('Cloud Automation occurrence', () => {
         });
     });
 
-    it('refuses a stale Cloud GSC occurrence when its saved target changes before claim', async () => {
+    it('runs an admitted Cloud GSC occurrence with its own target after the schedule is changed and paused', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
         await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
@@ -299,17 +299,22 @@ describe('Cloud Automation occurrence', () => {
             cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGrowthTarget: target,
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: due, nextRunAt: due } },
-        } });
+        }, include: { triggers: true } });
         await runAutomationScheduleWorkerPass({ now: new Date() });
-        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
-            select: { id: true, cloudGrowthTarget: true } });
-        expect(run.cloudGrowthTarget).toMatchObject(target);
-        await db.automation.update({ where: { id: automation.id }, data: {
-            cloudGrowthTarget: { ...target, secret: { ...target.secret, revision: 2 } },
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+        const [trigger] = automation.triggers;
+        await reconcileAutomationDefinition({ accountId: account.id, automationId: automation.id, input: {
+            expectedTemplateVersion: 1, name: automation.name, description: null, enabled: false, assignments: [],
+            cloudGrowth: { ...target, jobKind: 'gsc_sync', gscProperty: 'sc-domain:changed.example' },
+            triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(trigger!.id),
+                expectedRevision: trigger!.revision,
+                trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
+            removedTriggers: [],
         } });
-        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
-        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
-            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() }))
+            .toMatchObject({ runId: run.id, siteId, gscTarget: { gscProperty: 'sc-domain:example.com' } });
+        await runAutomationScheduleWorkerPass({ now: new Date() });
+        expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
     });
 
     it('reclaims only the expired Cloud Growth attempt reservation', async () => {

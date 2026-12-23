@@ -7099,7 +7099,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 ...(presetPoolSelections ? { presetPoolSelections } : {}) });
             if (currentDefinition?.changed) wakeDueScheduleAfterTemplateWriteTx(tx, existing, now);
         }
-        if (hasSavedCloudExecutionTarget(existing)) {
+        // An admitted Growth Run finishes with its own target; a data view Run reads the edited view.
+        if (existing.cloudJobKind === 'data_view_run') {
             await invalidateCloudAutomationRunsInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, now,
             });

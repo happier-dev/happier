@@ -484,11 +484,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     return { kind: 'skip' as const };
                 }
             }
-            // Social consumes its frozen admitted Run even after the future schedule is edited or disabled.
-            const frozenCloud = run.cloudJobKind === 'social_publish' || run.cloudJobKind === 'workflow_template';
+            // Growth consumes its frozen admitted Run even after the future schedule is edited or disabled.
+            const frozenCloud = run.cloudJobKind !== 'data_view_run';
             const automation = frozenCloud ? null : await tx.automation.findFirst({ where: { id: run.automationId, accountId: run.accountId },
-                select: { enabled: true, deletedAt: true, cloudSiteId: true, cloudJobKind: true,
-                    cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true,
+                select: { enabled: true, deletedAt: true, cloudJobKind: true,
                     cloudDataViewId: true, cloudDataViewRevision: true } });
             const trigger = !frozenCloud && scheduledCause
                 ? await tx.automationTrigger.findFirst({ where: { id: scheduledCause.triggerId,
@@ -505,23 +504,16 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     ? learning?.success === true && scheduledCause !== null && handoffs.data.length === 0
                         && learning.data.target.siteId === run.cloudSiteId
                         && learning.data.accepted.source.automationId === run.automationId
+                : run.cloudJobKind === 'gsc_sync'
+                    ? gscTarget?.success === true && gscTarget.data.siteId === run.cloudSiteId
+                : run.cloudJobKind === 'seo_crawl'
+                    ? seoTarget?.siteId === run.cloudSiteId && seoPlacement?.placement.kind === 'cloud'
                 : automation?.enabled === true && automation.deletedAt === null
-                && automation.cloudSiteId === run.cloudSiteId && automation.cloudJobKind === run.cloudJobKind
-                && automation.cloudScheduledPostId === run.cloudScheduledPostId
-                && automation.cloudTeamId === run.cloudTeamId
+                && automation.cloudJobKind === run.cloudJobKind
                 && automation.cloudDataViewId === run.cloudDataViewId
                 && automation.cloudDataViewRevision === run.cloudDataViewRevision
-                && JSON.stringify(automation.cloudMediaHandoffs ?? []) === JSON.stringify(run.cloudMediaHandoffs ?? [])
-                && JSON.stringify(automation.cloudGrowthTarget) === JSON.stringify(run.cloudGrowthTarget)
-                && (run.cloudJobKind === 'gsc_sync'
-                        ? gscTarget?.success === true && gscTarget.data.siteId === run.cloudSiteId
-                            && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0
-                        : run.cloudJobKind === 'seo_crawl'
-                            ? seoTarget?.siteId === run.cloudSiteId && seoPlacement?.placement.kind === 'cloud'
-                                && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0
-                            : run.cloudSiteId === null && run.cloudGrowthTarget === null)
-                && (manualSeo || deployedSeo !== null || (trigger?.enabled === true && trigger.deletedAt === null
-                    && trigger.revision === scheduledCause?.causeTriggerRevision)));
+                && trigger?.enabled === true && trigger.deletedAt === null
+                && trigger.revision === scheduledCause?.causeTriggerRevision);
             const socialCurrent = run.cloudJobKind !== 'social_publish' || (socialCause !== null
                 && (!manualSocial || (manualSocialRow?.value.automationId === run.automationId
                     && manualSocialRow.value.siteId === run.cloudSiteId
