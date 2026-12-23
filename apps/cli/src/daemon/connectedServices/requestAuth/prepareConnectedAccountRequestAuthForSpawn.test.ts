@@ -141,6 +141,7 @@ describe('ordinary Agent request-auth spawn preparation', () => {
                 purpose: 'realtime_upstream',
             }],
             authorizedPurposes: [{
+                materializationKinds: ['httpHeaders', 'files', 'environment'],
                 purpose: {
                     consumer: {
                         pluginId: 'happier.agent.codex',
@@ -217,6 +218,7 @@ describe('ordinary Agent request-auth spawn preparation', () => {
                 environmentKey: 'CODEX_AUTH_FILE',
             }],
             fileMaterializationPurposes: [{
+                materializationKinds: ['httpHeaders', 'files', 'environment'],
                 purpose: {
                     consumer: {
                         pluginId: 'happier.agent.codex',

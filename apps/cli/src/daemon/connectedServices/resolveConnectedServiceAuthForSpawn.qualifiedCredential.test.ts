@@ -385,7 +385,10 @@ fi
       expect(exchanges).toHaveLength(state === 'expired' ? 1 : 0);
       if (state !== 'expired') {
         expect(writes).not.toHaveBeenCalled();
-        expect(healthWrites).not.toHaveBeenCalled();
+        // Preparing a launch may publish what the credential can export; its health stays as stored.
+        for (const [, body] of healthWrites.mock.calls) {
+          expect(body).toMatchObject({ health: snapshot.health, exportProjection: expect.any(Object) });
+        }
       }
     } finally {
       await result?.cleanupOnExit?.();
