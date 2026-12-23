@@ -13,7 +13,7 @@ import type { ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import { describeUnnamedApprovalSession } from './approvalRequesterLabels';
 import { describeApprovalActionFields, describeApprovalRequestFields } from './approvalFieldValues';
 import { builtInSettingUiDeclaration } from '@/components/settings/catalog/settingDeclarations';
-import { t } from '@/text';
+import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { HappierApprovalPromptChrome } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1516,6 +1516,22 @@ it('says nothing about defaults a Home or Team policy request leaves alone', asy
 
 it('does not take a profile left out of Home defaults for the thing the request acts on', () => {
     expect(readActionApprovalSubject(homeDefaults({}))).toBeUndefined();
+});
+
+it('names a placement\'s Home by the product word in German, not the start page (VC p384)', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+            presentation={describeApprovalActionFields({ actionId: 'projects.organization.update', actionArgs: {
+                projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
+                sessionDefaults: { expectedRevision: 2, defaults: { placement: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-1' } } } } } })} />);
+        const text = screen.getTextContent();
+        expect(t('common.home')).not.toBe(t('common.homeProductName'));
+        expect(text).toContain(t('common.homeProductName'));
+        expect(text).not.toContain(t('common.home'));
+        await screen.unmount();
+    } finally { setPreferredLanguageFromSettings('en'); }
 });
 
 it('labels a grouped value by its declared words, never its translation key (VC p73)', async () => {

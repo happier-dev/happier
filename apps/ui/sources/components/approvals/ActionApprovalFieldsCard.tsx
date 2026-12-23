@@ -354,7 +354,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                 ...(props.failureCode ? [{ key: 'failure-code', label: t('common.error'), value: props.failureCode }] : []),
             ]),
             ...(props.outputText ? [{ key: 'tool-output', label: t('toolView.output'), value: props.outputText }] : []),
-            ...(props.homeIdentity && !diagnosticsOnly ? [{ key: 'home-identity', label: t('common.home'), value: props.homeIdentity }] : [])],
+            ...(props.homeIdentity && !diagnosticsOnly ? [{ key: 'home-identity', label: t('common.homeProductName'), value: props.homeIdentity }] : [])],
         [allRows, diagnosticsOnly, props.failureCode, props.failureTechnicalDetails, props.failureMessage, props.homeIdentity, props.outputText, props.request],
     );
     const serverId = props.serverId ?? null;
@@ -843,7 +843,8 @@ function nameApprovalReferenceLabel(label: string, reference: ApprovalReference 
     if (!stem) return label;
     // The Account a person's page is about reads in the App's own word for it, not the Action's English title.
     if ((reference.kind === 'homeAccount' || reference.kind === 'account') && /^account$/i.test(stem)) return t('homeGovernance.accountSection');
-    return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.home') : stem;
+    // A Home is the product word, never the start-page word ("Start dieses Home", VC p384).
+    return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.homeProductName') : stem;
 }
 
 function readApprovalFieldLabel(label: string): string {
