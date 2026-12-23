@@ -393,17 +393,15 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       expect(creds?.token).toBe('tok');
 
       const out = output.logs.join('\n');
-      expect(out.toLowerCase()).toContain('terminal is connected to: https://server.example.test');
-      expect(out).toContain('Web app URL: https://webapp.example.test');
+      expect(out).toContain('Home: https://server.example.test');
       expect(out.toLowerCase()).toContain('recommended: use the mobile app first');
       if (requestExpiresAt === null) {
         expect(out).toMatch(/link expires soon/i);
-        expect(out).toMatch(/rerun.*approval fails/i);
       } else {
-        expect(out).toContain(new Date(requestExpiresAt).toISOString());
+        expect(out).toContain('This link works for 4 minutes');
         expect(out).toContain(`expiresAt=${requestExpiresAt}`);
       }
-      expect(out).toContain('Authenticated pairing v3 is required.');
+      expect(out).toContain('If someone else runs this Home');
       expect(out.toLowerCase()).toContain('already have a happier account on another device');
       expect(out).toContain('webapp.example.test/terminal/connect#key=');
       expect(out).toMatch(/https:\/\/happier\.dev\/appstore[^]*https:\/\/happier\.dev\/playstore[^]*\[pairing QR\]/u);

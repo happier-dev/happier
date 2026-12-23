@@ -101,8 +101,7 @@ describe('terminal auth wait bound', () => {
             expect(elapsedMs).toBeLessThan(2_000);
             const logs = output.text().toLowerCase();
             expect(logs).not.toContain('\r');
-            expect(logs).toContain(`approval link expires at ${new Date(expiresAt).toISOString().toLowerCase()}`);
-            expect(logs).toMatch(/approval wait timeout.*0\.2 seconds/u);
+            expect(logs).toContain('this link works for 1 minute.');
             expect(logs).toContain('happier auth login');
             expect(logs).toContain('create a new sign-in request');
             expect(logs).not.toContain('approve it on your phone');

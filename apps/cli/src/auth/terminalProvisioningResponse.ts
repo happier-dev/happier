@@ -42,10 +42,16 @@ export function applyTerminalAuthRequestExpiry(
   return { ...pairing, expiresAtMs, requestExpiresAtMs: expiresAtMs };
 }
 
-export function formatTerminalPairingExpiryNotice(pairing: TerminalPairingAuthentication): string {
-  return pairing.requestExpiresAtMs == null
-    ? 'This approval link expires soon. Rerun the command if approval fails.'
-    : `This approval link expires at ${new Date(pairing.requestExpiresAtMs).toISOString()}. Rerun the command if approval fails.`;
+function formatMinutes(durationMs: number): string {
+  const minutes = Math.max(1, Math.round(durationMs / 60_000));
+  return minutes === 1 ? '1 minute' : `${minutes} minutes`;
+}
+
+/** `waitTimeoutMs`: how long this terminal itself keeps waiting, when that ends before the link does. */
+export function formatTerminalPairingExpiryNotice(pairing: TerminalPairingAuthentication, waitTimeoutMs: number | null = null): string {
+  const linkMs = pairing.requestExpiresAtMs == null ? null : pairing.requestExpiresAtMs - Date.now();
+  const usableMs = waitTimeoutMs === null ? linkMs : Math.min(linkMs ?? waitTimeoutMs, waitTimeoutMs);
+  return `${usableMs === null ? 'This link expires soon.' : `This link works for ${formatMinutes(usableMs)}.`} If it stops working, run the command again.`;
 }
 
 const TERMINAL_PAIRING_FAILURES = {

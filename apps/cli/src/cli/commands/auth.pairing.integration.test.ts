@@ -146,7 +146,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
           expect(request.expiryNotice).toMatch(/expires soon/i);
           expect(request.expiryNotice).not.toMatch(/hour|minute|\d/);
         } else {
-          expect(request.expiryNotice).toContain(new Date(expectedDeadline).toISOString());
+          expect(request.expiryNotice).toMatch(/works for \d+ minutes?/);
         }
         const pairingDeadline = expectedDeadline ?? cryptoExpiresAt;
         expect(request.pairing.expiresAtMs).toBe(pairingDeadline);

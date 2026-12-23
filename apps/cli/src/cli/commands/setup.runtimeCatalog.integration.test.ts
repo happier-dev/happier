@@ -161,6 +161,7 @@ function withoutAgentCliPathOverrides(): () => void {
             readCredentialsFn: async () => ({ token: 'personal-home-token', encryption: null }),
             readMachineRegistrationFn: async () => ({ machineId: 'machine-local', confirmedByServer: true }),
             isInteractiveTerminalFn: () => false,
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
             runHappyCliStepFn: async (argv) => {
               serviceSteps.push([...argv]);
@@ -225,6 +226,7 @@ function withoutAgentCliPathOverrides(): () => void {
             readCredentialsFn: async () => ({ token: 'personal-home-token', encryption: null }),
             readMachineRegistrationFn: async () => ({ machineId: 'machine-local', confirmedByServer: true }),
             isInteractiveTerminalFn: () => false,
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
             runHappyCliStepFn: async (argv) => {
               serviceSteps.push([...argv]);
@@ -260,6 +262,34 @@ function withoutAgentCliPathOverrides(): () => void {
     expect(pairDevice).not.toHaveBeenCalled();
     expect(linkAccount).not.toHaveBeenCalled();
     expect(output.logs.some((line) => line.includes('Personal Home ready'))).toBe(false);
+  });
+
+  it('starts Happier directly where the computer has no service manager, and says so', async () => {
+    await withTempDir('happier-setup-no-service-manager-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      const steps: string[][] = [];
+
+      await handleSetupCommand(['--skip-providers'], {
+        readCredentialsFn: async () => null,
+        readMachineRegistrationFn: async () => ({}),
+        isInteractiveTerminalFn: () => true,
+        promptInputFn: async (prompt) => prompt.includes('How would you like to set up this computer?') ? 'f' : '',
+        runAccountServiceHomeEntryFn: async (input) => await completeAccountServiceHomeEntry(input),
+        isUserServiceManagerAvailableFn: () => false,
+        readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
+        runHappyCliStepFn: async (argv) => {
+          steps.push([...argv]);
+          return 0;
+        },
+        listInstalledAgentIdsFn: async () => ['codex'],
+      });
+
+      expect(steps).toEqual([['daemon', 'start']]);
+      const text = stripAnsi(output.logs.join('\n'));
+      expect(text).toContain('Setup complete');
+      expect(text).toContain('daemon start');
+    });
   });
 
   it('prints a setup_plan JSON envelope', async () => {
@@ -341,6 +371,7 @@ function withoutAgentCliPathOverrides(): () => void {
           {
             applyServerSelectionFromArgs,
             readCredentialsFn: async () => null,
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
             isInteractiveTerminalFn: () => false,
             promptInputFn: async () => {
@@ -769,6 +800,7 @@ function withoutAgentCliPathOverrides(): () => void {
         isInteractiveTerminalFn: () => true,
         promptInputFn: async () => 'y',
         runAccountServiceHomeEntryFn: async () => ({ kind: 'direct_home_selected' }),
+        isUserServiceManagerAvailableFn: () => true,
         readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
           targetReleaseChannel: 'preview',
           currentDefaultReleaseChannel: 'stable',
@@ -830,6 +862,7 @@ function withoutAgentCliPathOverrides(): () => void {
         isInteractiveTerminalFn: () => true,
         promptInputFn: async () => 'y',
         runAccountServiceHomeEntryFn: async () => ({ kind: 'direct_home_selected' }),
+        isUserServiceManagerAvailableFn: () => true,
         readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
           targetReleaseChannel: 'preview',
           currentDefaultReleaseChannel: 'stable',
@@ -1196,6 +1229,7 @@ function withoutAgentCliPathOverrides(): () => void {
               }
             : result;
         },
+        isUserServiceManagerAvailableFn: () => true,
         readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
         runHappyCliStepFn: async () => 0,
         listInstalledAgentIdsFn: async () => ['claude'],
@@ -1484,6 +1518,7 @@ function withoutAgentCliPathOverrides(): () => void {
           readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
           isInteractiveTerminalFn: () => true,
           promptInputFn,
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             targetReleaseChannel: 'preview',
             currentDefaultReleaseChannel: 'stable',
@@ -1585,6 +1620,7 @@ function withoutAgentCliPathOverrides(): () => void {
           readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
           isInteractiveTerminalFn: () => true,
           promptInputFn,
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             exactDefaultServiceExists: true,
             manualRelayOwner: {
@@ -1640,6 +1676,7 @@ function withoutAgentCliPathOverrides(): () => void {
           promptInputFn: async () => {
             throw new Error('prompt should not be used');
           },
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             exactDefaultServiceExists: true,
             exactDefaultServiceRunning: true,
@@ -1687,6 +1724,7 @@ function withoutAgentCliPathOverrides(): () => void {
           promptInputFn: async () => {
             throw new Error('prompt should not be used');
           },
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             exactDefaultServiceExists: true,
             exactDefaultServiceRunning: false,
@@ -1723,6 +1761,7 @@ function withoutAgentCliPathOverrides(): () => void {
           promptInputFn: async () => {
             throw new Error('prompt should not be used');
           },
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             targetServerUrl: 'https://new-relay.example.test',
             exactDefaultServiceExists: true,
@@ -1782,6 +1821,7 @@ function withoutAgentCliPathOverrides(): () => void {
           readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
           isInteractiveTerminalFn: () => true,
           promptInputFn,
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             targetReleaseChannel: 'preview',
             currentDefaultReleaseChannel: 'stable',
@@ -1858,6 +1898,7 @@ function withoutAgentCliPathOverrides(): () => void {
         readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
         isInteractiveTerminalFn: () => true,
         promptInputFn,
+        isUserServiceManagerAvailableFn: () => true,
         readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
           exactDefaultServiceExists: false,
           conflictingServices: [{
@@ -1903,6 +1944,7 @@ function withoutAgentCliPathOverrides(): () => void {
         readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
         isInteractiveTerminalFn: () => true,
         promptInputFn: async () => 'n',
+        isUserServiceManagerAvailableFn: () => true,
         readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
           targetReleaseChannel: 'preview',
           currentDefaultReleaseChannel: 'stable',
@@ -1947,6 +1989,7 @@ function withoutAgentCliPathOverrides(): () => void {
           promptInputFn: async () => {
             throw new Error('prompt should not be used');
           },
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             targetReleaseChannel: 'preview',
             currentDefaultReleaseChannel: 'stable',
@@ -2011,6 +2054,7 @@ function withoutAgentCliPathOverrides(): () => void {
           readMachineRegistrationFn: async () => ({ machineId: 'mid_123', confirmedByServer: true }),
           isInteractiveTerminalFn: () => false,
           promptInputFn: async () => { throw new Error('prompt should not be used'); },
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             targetReleaseChannel: 'preview',
             currentDefaultReleaseChannel: 'stable',
@@ -2161,6 +2205,7 @@ function withoutAgentCliPathOverrides(): () => void {
             readCredentialsFn: async () => null,
             isInteractiveTerminalFn: () => true,
             promptInputFn: async () => '',
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
             runHappyCliStepFn: async (argv) => {
               calls.push([...argv]);
@@ -2445,6 +2490,7 @@ function withoutAgentCliPathOverrides(): () => void {
               return prompt.includes('How would you like to set up this computer?') ? 'f' : '';
             },
             runAccountServiceHomeEntryFn: async (input) => await completeAccountServiceHomeEntry(input),
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
               targetServerUrl: 'http://127.0.0.1:3005',
             }),
@@ -2485,6 +2531,7 @@ function withoutAgentCliPathOverrides(): () => void {
           isInteractiveTerminalFn: () => true,
           promptInputFn: async (prompt) => prompt.includes('How would you like to set up this computer?') ? 'f' : '',
           runAccountServiceHomeEntryFn: accountServiceEntry,
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance({
             targetServerUrl: 'https://new-home.example.test',
           }),
@@ -2530,6 +2577,7 @@ function withoutAgentCliPathOverrides(): () => void {
             focusedProfiles.push(profileId);
             return { id: profileId } as never;
           },
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
           runHappyCliStepFn: async (argv) => {
             childCalls.push([...argv]);
@@ -2566,6 +2614,7 @@ function withoutAgentCliPathOverrides(): () => void {
             profileId: 'new-home',
             selection: 'sole',
           }),
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
           runHappyCliStepFn: childSteps,
         });
@@ -2601,6 +2650,7 @@ function withoutAgentCliPathOverrides(): () => void {
             isInteractiveTerminalFn: () => true,
             promptInputFn: async (prompt: string) => (prompt.includes('How would you like to set up this computer?') ? 'f' : ''),
             runAccountServiceHomeEntryFn: accountServiceEntry,
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
             runHappyCliStepFn: async (argv) => {
               calls.push([...argv]);
@@ -2640,6 +2690,7 @@ function withoutAgentCliPathOverrides(): () => void {
           isInteractiveTerminalFn: () => true,
           promptInputFn: async (prompt) => prompt.includes('How would you like to set up this computer?') ? 'f' : '',
           runAccountServiceHomeEntryFn: accountServiceEntry,
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
           runHappyCliStepFn: async () => 0,
         });
@@ -2670,6 +2721,7 @@ function withoutAgentCliPathOverrides(): () => void {
           isInteractiveTerminalFn: () => true,
           promptInputFn: async (prompt) => prompt.includes('How would you like to set up this computer?') ? 'f' : '',
           runAccountServiceHomeEntryFn: accountServiceEntry,
+          isUserServiceManagerAvailableFn: () => true,
           readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
           runHappyCliStepFn: childSteps,
         }, controller.signal);
@@ -2699,6 +2751,7 @@ function withoutAgentCliPathOverrides(): () => void {
               return '';
             },
             runAccountServiceHomeEntryFn: async (input) => await completeAccountServiceHomeEntry(input),
+            isUserServiceManagerAvailableFn: () => true,
             readBackgroundServiceSetupGuidanceFn: async () => createBackgroundServiceSetupGuidance(),
             runHappyCliStepFn: async (argv) => {
               calls.push([...argv]);

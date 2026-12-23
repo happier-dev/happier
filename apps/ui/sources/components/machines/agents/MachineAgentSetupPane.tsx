@@ -5,6 +5,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities';
 
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -63,9 +64,12 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
     onLeave?: () => void;
     onInstallationChecked?: () => void;
 }>) {
+    // A sheet opened from the composer keeps the Agent it was opened with; the head follows the live one, like the form.
+    const agent = useMachineAgent({ serverId: props.serverId, machineId: props.machineId,
+        agentId: props.agent.agentId, definitionId: props.agent.definitionId }) ?? props.agent;
     return (
         <MachineAgentSetupPaneView
-            agent={props.agent}
+            agent={agent}
             machineName={props.machineName}
             form={(
                 <AgentSetupForm

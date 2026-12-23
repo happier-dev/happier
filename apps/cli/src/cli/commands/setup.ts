@@ -4,6 +4,7 @@ import { buildSetupHelpPage } from './setupHelp';
 import { hostname } from 'node:os';
 
 import type { CommandContext } from '@/cli/commandRegistry';
+import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import {
     cmd,
@@ -350,6 +351,7 @@ type SetupCommandDeps = Readonly<{
     applyResolvedServerSelectionNonFocusingFn?: typeof applyResolvedServerSelectionNonFocusing;
     resolveServerSelectionFromArgs?: typeof resolveServerSelectionFromArgs;
     readBackgroundServiceSetupGuidanceFn?: typeof readBackgroundServiceSetupGuidance;
+    isUserServiceManagerAvailableFn?: () => boolean | Promise<boolean>;
     writeDefaultManagedReleaseChannelFn?: typeof writeDefaultManagedReleaseChannel;
     syncInstalledFirstPartyShimsFn?: typeof syncInstalledFirstPartyShims;
     listInstalledAgentIdsFn?: () => Promise<readonly string[]>;
@@ -396,6 +398,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     promptInputFn: typeof promptInput;
     runHappyCliStepFn: typeof runHappyCliStep;
     readBackgroundServiceSetupGuidanceFn: typeof readBackgroundServiceSetupGuidance;
+    isUserServiceManagerAvailableFn: () => boolean | Promise<boolean>;
     writeDefaultManagedReleaseChannelFn: typeof writeDefaultManagedReleaseChannel;
     syncInstalledFirstPartyShimsFn: typeof syncInstalledFirstPartyShims;
     listInstalledAgentIdsFn: () => Promise<readonly string[]>;
@@ -418,6 +421,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     });
 
     let daemonSteps: readonly Readonly<{ argv: readonly string[]; display: string }>[] = [];
+    let startsWithoutService = false;
     let applyAcceptedBackgroundServiceGuidance = async (): Promise<void> => undefined;
     if (!input.execution.skipDaemon) {
         const guidance = await input.readBackgroundServiceSetupGuidanceFn({
@@ -492,6 +496,11 @@ async function continueSetupForSelectedHome(input: Readonly<{
             ];
             return { argv, display: `happier ${argv.join(' ')}` };
         });
+        // A container or a Linux without systemd still runs Happier; it only can't start it again by itself.
+        if (!await input.isUserServiceManagerAvailableFn()) {
+            startsWithoutService = true;
+            daemonSteps = [{ argv: ['daemon', 'start'], display: 'happier daemon start' }];
+        }
     }
 
     const runSetupStep = async (step: Readonly<{
@@ -536,6 +545,9 @@ async function continueSetupForSelectedHome(input: Readonly<{
 
     const out = createOutputBuilder();
     out.line(ok('Setup complete.'));
+    if (startsWithoutService) {
+        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${cmd(`${resolveInvokerName() ?? 'happier'} daemon start`)} then.`));
+    }
     if (!input.quiet) console.log(out.render());
     if (!input.quiet) {
         await printSetupAgentReadiness(
@@ -610,6 +622,8 @@ export async function handleSetupCommand(
     const resolveServerSelectionFromArgsFn = deps.resolveServerSelectionFromArgs ?? resolveServerSelectionFromArgs;
     const readBackgroundServiceSetupGuidanceFn: typeof readBackgroundServiceSetupGuidance = deps.readBackgroundServiceSetupGuidanceFn
         ?? (async (params) => await (await import('@happier-dev/cli-common/systemTasks')).readBackgroundServiceSetupGuidance(params));
+    const isUserServiceManagerAvailableFn = deps.isUserServiceManagerAvailableFn
+        ?? (async () => (await import('@/daemon/service/apply')).isUserServiceManagerAvailable());
     const writeDefaultManagedReleaseChannelFn = deps.writeDefaultManagedReleaseChannelFn ?? writeDefaultManagedReleaseChannel;
     const syncInstalledFirstPartyShimsFn = deps.syncInstalledFirstPartyShimsFn ?? syncInstalledFirstPartyShims;
     const listInstalledAgentIdsFn = deps.listInstalledAgentIdsFn ?? listInstalledAgentIds;
@@ -918,6 +932,7 @@ export async function handleSetupCommand(
                     promptInputFn,
                     runHappyCliStepFn,
                     readBackgroundServiceSetupGuidanceFn,
+                    isUserServiceManagerAvailableFn,
                     writeDefaultManagedReleaseChannelFn,
                     syncInstalledFirstPartyShimsFn,
                     listInstalledAgentIdsFn,
@@ -1370,6 +1385,7 @@ export async function handleSetupCommand(
         promptInputFn,
         runHappyCliStepFn,
         readBackgroundServiceSetupGuidanceFn,
+        isUserServiceManagerAvailableFn,
         writeDefaultManagedReleaseChannelFn,
         syncInstalledFirstPartyShimsFn,
         listInstalledAgentIdsFn,

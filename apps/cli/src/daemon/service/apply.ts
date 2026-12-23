@@ -55,6 +55,20 @@ export function assertDaemonServiceManagerAvailable(commands: readonly DaemonSer
   if (!result.ok) throw unavailableServiceCommand(probe, true, result);
 }
 
+/** Whether this computer can run Happier as a background service of the signed-in user. */
+export function isUserServiceManagerAvailable(): boolean {
+  if (process.platform !== 'linux') return true;
+  const commands = [{ cmd: 'systemctl', args: ['--user', 'daemon-reload'] }];
+  try {
+    assertDaemonServiceCommandsAvailable(commands);
+    assertDaemonServiceManagerAvailable(commands);
+    return true;
+  } catch (error) {
+    if (error instanceof DaemonServiceError && error.code === 'service_manager_unavailable') return false;
+    throw error;
+  }
+}
+
 type CommandResult = Readonly<{
   ok: boolean;
   out: string | null;

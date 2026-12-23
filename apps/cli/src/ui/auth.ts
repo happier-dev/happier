@@ -129,6 +129,9 @@ function resolveTerminalAuthWaitTimeoutMs(): number | null {
     return Number.isFinite(raw) && raw > 0 ? raw : null;
 }
 
+// A browser gets its approval code from the Home itself; the installed app doesn't.
+const PHONE_APPROVAL_NOTE = 'If someone else runs this Home, approve from the Happier app on your phone. A browser has to trust the Home it loads from.';
+
 function printServerUrlReachabilityHint(serverUrl: string): void {
     const lines = buildServerUrlReachabilityHintLines(serverUrl);
     if (lines.length === 0) return;
@@ -442,7 +445,7 @@ export async function doAuth(options: Readonly<{
         return null;
     }
 
-    console.log(formatTerminalPairingExpiryNotice(pairing));
+    console.log(formatTerminalPairingExpiryNotice(pairing, resolveTerminalAuthWaitTimeoutMs()));
 
     const authContext: InteractiveTerminalAuthContext = {
         callerIntent: options.callerIntent ?? 'standalone',
@@ -508,15 +511,10 @@ async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<Termi
     const terminalMobileEmbedsServerUrl = terminalLinks.mobileUrl.includes('server=');
 
     console.log('\nAuthenticate this machine\n');
-    console.log(`This terminal is connected to: ${configuration.serverUrl}`);
-    if (configuration.apiServerUrl !== configuration.serverUrl) {
-        console.log(`API URL: ${configuration.apiServerUrl}`);
-    }
-    console.log(`Web app URL: ${configuration.webappUrl}`);
-    console.log('');
+    console.log(`Home: ${configuration.serverUrl}\n`);
     printServerUrlReachabilityHint(configuration.serverUrl);
     console.log('Recommended: use the mobile app first. It makes linking additional devices easier.');
-    console.log('Authenticated pairing v3 is required. For protection from an untrusted relay, approve with the native mobile app; web pairing trusts the web app origin.');
+    console.log(PHONE_APPROVAL_NOTE);
     console.log('');
     console.log('Before you continue:');
     if (terminalMobileEmbedsServerUrl) {
@@ -632,14 +630,10 @@ async function printTerminalMobilePairing(mobileUrl: string): Promise<void> {
  */
 async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
-    console.log(`This terminal is connected to: ${configuration.serverUrl}`);
-    if (configuration.apiServerUrl !== configuration.serverUrl) {
-        console.log(`API URL: ${configuration.apiServerUrl}`);
-    }
-    console.log(`Web app URL: ${configuration.webappUrl}\n`);
+    console.log(`Home: ${configuration.serverUrl}\n`);
     printServerUrlReachabilityHint(configuration.serverUrl);
     console.log('Approve this computer with Happier on your phone.');
-    console.log('Authenticated pairing v3 is required. For protection from an untrusted relay, approve with the native mobile app; web pairing trusts the web app origin.');
+    console.log(PHONE_APPROVAL_NOTE);
     console.log('If you already have a Happier account on another device, sign in with that same account.\n');
 
     const terminalLinks = buildInteractiveTerminalConnectLinks(params);
@@ -678,13 +672,9 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Ter
  */
 async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
-    console.log(`This terminal is connected to: ${configuration.serverUrl}`);
-    if (configuration.apiServerUrl !== configuration.serverUrl) {
-        console.log(`API URL: ${configuration.apiServerUrl}`);
-    }
-    console.log(`Web app URL: ${configuration.webappUrl}\n`);
+    console.log(`Home: ${configuration.serverUrl}\n`);
     printServerUrlReachabilityHint(configuration.serverUrl);
-    console.log('Authenticated pairing v3 is required, but web pairing still trusts the web app origin. Use the native mobile app for protection from an untrusted relay.\n');
+    console.log(`${PHONE_APPROVAL_NOTE}\n`);
     console.log('If you already have a Happier account on another device, sign in with that same account.\n');
 
     const terminalLinks = buildInteractiveTerminalConnectLinks(params);
@@ -726,9 +716,6 @@ async function waitForAuthentication(
     appearance: 'compact' | 'planet' = 'compact',
 ): Promise<TerminalClaim | null> {
     const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
-    if (waitTimeoutMs !== null) {
-        console.log(`This terminal's approval wait timeout is set to ${waitTimeoutMs / 1000} seconds.`);
-    }
     const steps = createStepPrinter({ appearance });
     const print = (...args: unknown[]): void => {
         steps.pause();
@@ -882,7 +869,7 @@ async function waitForAuthentication(
                     } catch (e: any) {
                         const code = e?.response?.status;
                         if (code === 404) {
-                            print('\n\nAuthenticated terminal pairing v3 is required. Update Happier on the selected Home and try again.');
+                            print('\n\nThis Home runs an older Happier that can\'t connect this computer. Update the Home and try again.');
                             return null;
                         }
                         throw e;
@@ -947,7 +934,7 @@ async function waitForAuthentication(
                                 return null;
                             }
                             if (code === 404 || (code === 400 && err === 'claim_not_supported') || (code === 409 && err === 'claim_not_supported')) {
-                                print('\n\nAuthenticated terminal pairing v3 is required. Update Happier on the selected Home and try again.');
+                                print('\n\nThis Home runs an older Happier that can\'t connect this computer. Update the Home and try again.');
                                 return null;
                             }
                             throw e;

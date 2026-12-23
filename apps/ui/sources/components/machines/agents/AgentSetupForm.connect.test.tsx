@@ -20,8 +20,10 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+const { useMachineAgent } = await import('@/agents/machineAgents/useMachineAgents');
 const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { AgentSetupForm } = await import('./AgentSetupForm');
+const { MachineAgentSetupPane } = await import('./MachineAgentSetupPane');
 const connections: Awaited<ReturnType<typeof restoreServerAccountForTest>>[] = [];
 const before = storage.getState();
 const installed: MachineAgentInventoryItem = {
@@ -31,6 +33,37 @@ const installed: MachineAgentInventoryItem = {
 };
 
 afterEach(async () => { standardCleanup(); for (const connection of connections.splice(0).reverse()) await connection.dispose(); storage.setState(before, true); });
+
+describe('Machine agent setup pane', () => {
+    it('says the Agent is on the computer once the install finished, whatever it was opened with', async () => {
+        await homes.reset();
+        const home = await homes.addHome({ name: 'Home', serverUrl: 'https://agent-pane.test', accountId: 'pane-account', currentAccount: true });
+        await setActiveServerId(home);
+        connections.push(await restoreServerAccountForTest({ serverUrl: 'https://agent-pane.test',
+            accountId: 'pane-account', configureSocket: configureConnectedServerSocketBoundary, request: homes.request }));
+        const scope = { serverId: home, accountId: 'pane-account' };
+        const machine = createMachineFixture({ id: 'pane-machine', active: false, activeAt: 1 });
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [home]: [machine] } });
+        const binding = await renderHook(() => useServerCredentialAccountScopeBinding(home));
+        await vi.waitFor(() => expect(binding.getCurrent().binding?.scope).toEqual(scope));
+        const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        const publish = (item: MachineAgentInventoryItem) => act(async () => { machineAgentInventoryStore.publish(key, {
+            status: 'ready', items: [item], lastCheckedAt: 1, connectedServicesByAgentId: {} }); });
+        await publish({ ...installed, installed: false, version: null });
+        const opened = await renderHook(() => useMachineAgent({ serverId: home, machineId: machine.id, agentId: 'codex' }));
+        await vi.waitFor(() => expect(opened.getCurrent()).not.toBeNull());
+        const openedWith = opened.getCurrent()!;
+        await opened.unmount();
+        const pane = await renderScreen(<MachineAgentSetupPane agent={openedWith} serverId={home} machineId={machine.id} machineName="Chosen" />);
+        expect(pane.getTextContent()).toContain(t('machineAgents.notOnMachineYet', { machine: 'Chosen' }));
+
+        await publish(installed);
+
+        await vi.waitFor(() => expect(pane.getTextContent()).not.toContain(t('machineAgents.notOnMachineYet', { machine: 'Chosen' })));
+        await pane.unmount();
+        await binding.unmount();
+    });
+});
 
 describe('Machine agent Connect handoff', () => {
     it.each(['connect', 'connect after focusing another Home', 'refused native sign-in selection'] as const)('%s on the originating Home and Machine', async (path) => {
