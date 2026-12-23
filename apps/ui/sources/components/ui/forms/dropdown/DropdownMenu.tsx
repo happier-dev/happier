@@ -443,6 +443,15 @@ const EnclosingMenuCloseContext = React.createContext<(() => void) | null>(null)
 const TRIGGER_WRAPPER_STYLE: ViewStyle = { position: 'relative' };
 
 /**
+ * Names the Back a menu's surface leads with: its content submenu's while one stands in place, else the one of the
+ * phone view this menu is pushed in. It reads that view here, inside the popover: the menu itself mounts outside it.
+ */
+function MenuPushedView(props: Readonly<{ view: PhonePushedView | null; children: React.ReactNode }>) {
+    const pushed = React.useContext(PhonePushedViewContext);
+    return <PhonePushedViewContext.Provider value={props.view ?? pushed}>{props.children}</PhonePushedViewContext.Provider>;
+}
+
+/**
  * A content submenu's body (a form or a picker), on its menu's padding. Left from inside it returns to its row
  * (`handleSubmenuBackKey`). A phone pushes it; elsewhere it stands in place of the level it came from
  * (`inPlace`): it opens on its first field, and Escape goes back one level before the menu closes.
@@ -871,7 +880,6 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         () => ({ ...(contentTitle === undefined ? {} : { title: contentTitle }), back: backFromContent }),
         [backFromContent, contentTitle],
     );
-    const outerPushedView = React.useContext(PhonePushedViewContext);
     const searchable = props.search === true;
     // A searched menu keeps the height it opened at: narrowing to a few rows (or none) never shrinks the
     // overlay, so it neither jumps away from its trigger nor re-places itself while the person types.
@@ -1194,7 +1202,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             } : undefined}
         >
         <EnclosingMenuCloseContext.Provider value={closeForChoice}>
-        <PhonePushedViewContext.Provider value={contentInPlace ? contentView : outerPushedView}>
+        <MenuPushedView view={contentInPlace ? contentView : null}>
         {contentInPlace?.inPlace && !contentInPlace.renderContent ? <SubmenuContent
             layout={{ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose: backFromContent }}
             render={renderSubmenu}
@@ -1280,7 +1288,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 />
             </View>}
         </FloatingOverlay>}
-        </PhonePushedViewContext.Provider>
+        </MenuPushedView>
         </EnclosingMenuCloseContext.Provider>
         </View>
         {/* This menu closes itself and its enclosing menu for a submenu's choice (`handleSubmenuSelect`). */}
