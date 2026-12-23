@@ -1,6 +1,8 @@
 import type { ConnectedServicesIndexModel, ConnectedServicesIndexSheet } from '../model/buildConnectedServicesIndexModel';
 import type { ConnectedServiceSetupCatalogEntry } from './ConnectedServiceSetupPanel';
 import { getConnectedServiceSetupPresentation } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { chooseProviderGatewayContributionV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { t } from '@/text';
 
 export type ConnectedServiceSetupCategory = 'agent-sign-in' | 'code-tools' | 'cloud-machines' | 'plugins' | 'unknown';
@@ -28,8 +30,10 @@ export function connectedServiceSetupCategoryTitle(category: ConnectedServiceSet
 
 /** One pool eligibility projection for the existing Pools menu and grouped Add adapter. */
 export function selectNewPoolServices(model: ConnectedServicesIndexModel): readonly ConnectedServicesIndexSheet[] {
-    return model.sheets.filter(sheet => sheet.section === 'agents' && sheet.canAdd
-        && sheet.accounts.some(account => account.kind === 'qualified'));
+    return model.sheets.filter(sheet => sheet.canAdd && sheet.accounts.some(account => account.kind === 'qualified')
+        // A pool serves an Agent's own sign-in, or the models a gateway takes from these accounts.
+        && (sheet.section === 'agents' || (sheet.section === 'tools' && chooseProviderGatewayContributionV1(
+            readAccountProviderDeclarations({ kind: 'account' }), { service: sheet.service }).status !== 'unavailable')));
 }
 
 /**

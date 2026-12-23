@@ -10,7 +10,7 @@ import { getConnectedServiceRegistryIdentityFallback } from '@/sync/domains/conn
 import { presentConnectedServiceIndexDiagnostics } from './presentConnectedServiceIndexDiagnostics';
 
 import { buildConnectedServicesIndexModel, type ConnectedServicesIndexAgentUse } from './buildConnectedServicesIndexModel';
-import { buildConnectedServiceSetupCatalog } from '../setup/buildConnectedServiceSetupCatalog';
+import { buildConnectedServiceSetupCatalog, selectNewPoolServices } from '../setup/buildConnectedServiceSetupCatalog';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 
@@ -222,6 +222,20 @@ describe('buildConnectedServicesIndexModel · who uses what', () => {
         expect(claude.section).toBe('agents');
         expect(github.usedBy).toEqual([]);
         expect(github.section).toBe('tools');
+    });
+
+    it('offers a pool for a model service only gateways draw on, never for a tool account', () => {
+        const openRouter = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
+        const model = buildConnectedServicesIndexModel({
+            transport: 'advertised-v4',
+            entries: [entry(CODEX, 'ChatGPT'), entry(openRouter, 'OpenRouter'), entry(GITHUB, 'GitHub')],
+            qualifiedAccounts: [account(CODEX, 'me'), account(openRouter, 'key'), account(GITHUB, 'gh')],
+            qualifiedGroups: [], legacyServices: [], defaultAccountByServiceKey: {},
+            resolveLabel: (candidate) => String(candidate?.projectedTitle ?? 'Unknown'),
+            resolveFallbackEntry: () => null, presentDiagnostics: () => ({ primary: null, supportDetails: null }),
+            loadingLabel: 'Loading', agentUses: AGENTS,
+        });
+        expect(selectNewPoolServices(model).map((sheet) => sheet.service)).toEqual([CODEX, openRouter]);
     });
 
     it('offers the services an agent accepts but nobody connected, with the agents that would use them (G3)', () => {
