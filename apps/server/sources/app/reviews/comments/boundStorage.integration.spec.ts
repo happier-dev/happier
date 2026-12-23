@@ -98,6 +98,10 @@ it('persists Review decisions and appearances and publishes only real changes to
         appearance: { roundOrdinal: 1, runId: 'run-one', reviewerId: 'codex', machineId: 'machine-one', sessionId: 'session-one' },
         clientMutationId: 'first-appearance' };
     const created = await operations.create({ ...principal, input });
+    // The mounted Review panel filters findings by this projected relation, so a list read must return the submitted appearance.
+    const listedOnce = await operations.list({ ...principal, input: { reviewId, states: [], includeHistory: true, limit: 50 } });
+    expect(listedOnce.items.find(item => item.id === created.comment.id)?.appearances)
+        .toMatchObject([{ roundOrdinal: 1, runId: 'run-one', reviewerId: 'codex' }]);
     const dismissed = await operations.transition({ ...principal, input: { reviewId, commentId: created.comment.id,
         expectedState: 'open', toState: 'dismissed', expectedServerRevision: 1, reviewTriageStatus: 'reject',
         reason: 'Not reachable', clientMutationId: 'decision' } });
