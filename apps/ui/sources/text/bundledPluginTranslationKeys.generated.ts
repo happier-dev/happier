@@ -2148,6 +2148,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.never'
     | 'plugins.database.insights.new'
     | 'plugins.database.insights.newLine'
+    | 'plugins.database.insights.newTitle'
     | 'plugins.database.insights.noStatements'
     | 'plugins.database.insights.noTables'
     | 'plugins.database.insights.ofShownTime'
@@ -2184,6 +2185,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.shapeHiddenTitle'
     | 'plugins.database.insights.shareLabel'
     | 'plugins.database.insights.sinceLastLook'
+    | 'plugins.database.insights.sinceLookTitle'
     | 'plugins.database.insights.size'
     | 'plugins.database.insights.sourceEmpty'
     | 'plugins.database.insights.sourceLoading'
@@ -8636,6 +8638,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.never",
   "plugins.database.insights.new",
   "plugins.database.insights.newLine",
+  "plugins.database.insights.newTitle",
   "plugins.database.insights.noStatements",
   "plugins.database.insights.noTables",
   "plugins.database.insights.ofShownTime",
@@ -8672,6 +8675,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.shapeHiddenTitle",
   "plugins.database.insights.shareLabel",
   "plugins.database.insights.sinceLastLook",
+  "plugins.database.insights.sinceLookTitle",
   "plugins.database.insights.size",
   "plugins.database.insights.sourceEmpty",
   "plugins.database.insights.sourceLoading",
