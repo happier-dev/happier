@@ -380,6 +380,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         agentCatalogEntry: undefined,
         workDepth: 0,
         cwd: '/tmp/runner-project/run-1',
+        // The Run's own limit; its parent Session has none.
+        unlistedTools: 'deny',
         signal: runSignal,
         isCurrent: () => true,
         getPermissionMode: () => 'safe-yolo',
@@ -396,7 +398,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         accountSettings: null,
         actionsSettingsProvider,
         machineId: 'runner-machine-1',
-        directory: '/tmp/runner-project',
+        directory: '/tmp/runner-project/run-1',
+        unlistedTools: 'deny',
         executionRun: expect.objectContaining({
           runId: 'run-1',
           cwd: '/tmp/runner-project/run-1',

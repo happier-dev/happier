@@ -815,6 +815,7 @@ export function registerSessionClientRuntimeHandlers(
                     ...(agentToolsDelivery !== 'unsupported' && process.platform !== 'win32' && typeof process.getuid === 'function'
                         ? { localTransport: { agentUid: process.getuid() } } : {}),
                     mcpPermissionHandler: request.mcpPermissionHandler,
+                    unlistedTools: request.unlistedTools,
                     // The Run's admitted selection and Project own resource choice;
                     // parent metadata remains only the default when they are absent.
                     directory: request.cwd,
