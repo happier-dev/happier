@@ -74,8 +74,8 @@ async function conversionTrend(goal: { environmentId: string; event: string }, a
     return { event: goal.event, async readTrend(window: { since: number; until: number; bucketMs: number; event: string }) {
         const { body } = await analytics.queryHostedAnalytics(accountId, { authenticationAuthority: 'account_automation' },
             'trend', { serverId, environmentId: goal.environmentId, ...window }, signal);
-        if (!body.ok) throw new PluginError({ code: body.code });
-        return 'result' in body ? body.result : undefined;
+        if ('code' in body) throw new PluginError({ code: body.code });
+        return body.result;
     } };
 }
 
