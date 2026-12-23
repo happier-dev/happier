@@ -324,7 +324,7 @@ async function applySpawnPreflightRefresh(params: Readonly<{
 /**
  * Canonical policy for a spawn-context credential refresh outcome — the SINGLE owner consumed by
  * BOTH the spawn preflight and the materialization-time refresh callback. Reconnect-required
- * failures and missing credentials always fail the spawn. TRANSIENT failures (non-reconnect
+ * failures, missing credentials and credentials blocked by their health always fail the spawn. TRANSIENT failures (non-reconnect
  * refresh_failed, lease_not_acquired) proceed on the CURRENT record while it is still clock-valid:
  * another refresher owns the rotation, and live application (scheduled loop / SDK callback / home
  * re-read) picks it up — failing here turned refresh-lease contention right after a daemon restart
@@ -353,7 +353,7 @@ function resolveSpawnRefreshOutcome(params: Readonly<{
       diagnostic: result.diagnostic,
     });
   }
-  if (result.status === 'credential_missing') {
+  if (result.status === 'credential_missing' || result.status === 'blocked_by_credential_health') {
     throw new ConnectedServiceSpawnCredentialRefreshError({
       kind: 'reconnect_required',
       diagnostic: result.diagnostic,
