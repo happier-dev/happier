@@ -281,6 +281,8 @@ export type AddHomeOptions = Readonly<{
     localServicesEnabled?: boolean;
     /** Seeds the canonical `sessions.following` decision for that Home (new Follow work needs it; the fixture default is off). */
     followingEnabled?: boolean;
+    /** Seeds the canonical `terminal.transport.byteStream` decision, with the embedded PTY it depends on (a shell needs both; the fixture default is off). */
+    terminalByteStreamEnabled?: boolean;
     /** Seeds `workflows.hostedEscrow` (this Home has a storage keyring); omission models a Home that publishes no such bit. */
     hostedEscrowEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
@@ -541,6 +543,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.plansEnabled !== undefined
                 || options.paidPlansEnabled !== undefined
                 || options.localServicesEnabled !== undefined
+                || options.terminalByteStreamEnabled !== undefined
                 || options.followingEnabled !== undefined
                 || options.hostedEscrowEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
@@ -551,6 +554,11 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.localServicesEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'localServices', options.localServicesEnabled)) {
                     throw new Error('The localServices feature bit could not be written by its own writer');
+                }
+                if (options.terminalByteStreamEnabled !== undefined
+                    && (!tryWriteServerEnabledBitInPlace(features, 'terminal.embeddedPty', options.terminalByteStreamEnabled)
+                        || !tryWriteServerEnabledBitInPlace(features, 'terminal.transport.byteStream', options.terminalByteStreamEnabled))) {
+                    throw new Error('The terminal feature bits could not be written by their own writer');
                 }
                 if (options.followingEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'sessions.following', options.followingEnabled)) {
