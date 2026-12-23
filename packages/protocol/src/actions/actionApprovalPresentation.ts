@@ -486,6 +486,8 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
   }
   if (actionId.startsWith('artifact.') && field.path === 'artifactId') return { kind: 'artifact', id: value };
   if (actionId.startsWith('crews.') && field.path === 'crewId' && actionId !== 'crews.create') return { kind: 'artifact', id: value };
+  // A saved Role is its Artifact; a built-in one has a readable id and is changed through roles.override.*.
+  if ((actionId === 'roles.update' || actionId === 'roles.delete') && field.path === 'roleId') return { kind: 'artifact', id: value };
   if (actionId.startsWith('launch_profiles.') && (field.path === 'id' || field.path === 'profileId')) return { kind: 'launchProfile', id: value };
   if (actionId === 'skills.rules.set' && field.path === 'items.[].skillId') return { kind: 'skill', id: value };
   if (actionId === 'mcp.rules.set' && field.path === 'items.[].serverId') return { kind: 'mcpServer', id: value };

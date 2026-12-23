@@ -1109,6 +1109,13 @@ describe('approval field presentation', () => {
     }
   });
 
+  it.each(['roles.delete', 'roles.update'] as const)('names the saved Role that %s changes', (actionId) => {
+    const input = { roleId: '9b3f0028-91dc-464b-bbca-704e9b9893ea', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      ...(actionId === 'roles.update' ? { role: { name: 'Scribe' } } : {}) };
+    expect(describeApprovalActionFields({ actionId, actionArgs: input }).rows).toContainEqual(
+      expect.objectContaining({ path: 'roleId', reference: { kind: 'artifact', id: input.roleId } }));
+  });
+
   it('presents supplied operands even when an Action has no form field hints', () => {
     const presentation = describeApprovalActionFields({ actionId: 'launch_profiles.favorite.set',
       actionArgs: { id: 'profile-a', favorite: false } });
