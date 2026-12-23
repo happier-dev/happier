@@ -94,9 +94,11 @@ function unitFilePath(unit) {
 /**
  * systemd word splitting for ExecStart=/Environment=: whitespace separates words, double or single
  * quotes group (and may start mid-word), C escapes apply inside quotes, then `%h`/`%%` specifiers.
+ * An environment file has the same quoting without specifiers.
  * @param {string} value
+ * @param {(word: string) => string} [expand]
  */
-function splitSystemdWords(value) {
+function splitSystemdWords(value, expand = expandSpecifiers) {
   /** @type {string[]} */
   const words = [];
   let current = '';
@@ -134,7 +136,7 @@ function splitSystemdWords(value) {
     inWord = true;
   }
   if (inWord) words.push(current);
-  return words.map(expandSpecifiers);
+  return words.map(expand);
 }
 
 /** @param {string} value */
@@ -170,6 +172,11 @@ function readUnit(unit) {
       for (const word of splitSystemdWords(value)) {
         const eq = word.indexOf('=');
         if (eq > 0) env[word.slice(0, eq)] = word.slice(eq + 1);
+      }
+    } else if (key === 'EnvironmentFile') {
+      for (const fileLine of readFileSync(expandSpecifiers(value), 'utf8').split(/\r?\n/)) {
+        const eq = fileLine.indexOf('=');
+        if (eq > 0) env[fileLine.slice(0, eq)] = splitSystemdWords(fileLine.slice(eq + 1), (word) => word).join(' ');
       }
     } else if (key === 'ExecStart') {
       execStart = splitSystemdWords(value);

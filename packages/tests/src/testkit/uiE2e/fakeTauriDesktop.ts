@@ -407,6 +407,8 @@ export async function installFakeTauriDesktopBridge(
     }> = {},
 ): Promise<void> {
     const initialState = createFakeTauriDesktopState(options.state);
+    // The source loader keeps function names through a helper that the serialized bridge doesn't carry along.
+    await page.addInitScript({ content: 'globalThis.__name ??= (value) => value;' });
     const installBridge = (serializedState: FakeTauriDesktopState) => {
         type BrowserFakeTauriDesktopState = FakeTauriDesktopState;
         type BrowserFakeCommandResult = FakeTauriDesktopCommandResult & {
@@ -762,6 +764,17 @@ export async function installFakeTauriDesktopBridge(
                 case 'desktop_window_start_dragging':
                 case 'desktop_window_get_state':
                     return applyWindowCommand(nextStateBase, command, 'legacy');
+                case 'desktop_set_window_mode':
+                    return { result: null, state: nextStateBase };
+                // The operating system's credential store; the page's own storage survives a reload like it does.
+                case 'desktop_secure_storage_read':
+                    return { result: window.localStorage.getItem(`desktop-secure:${String(args?.key)}`), state: nextStateBase };
+                case 'desktop_secure_storage_write':
+                    window.localStorage.setItem(`desktop-secure:${String(args?.key)}`, String(args?.value));
+                    return { result: null, state: nextStateBase };
+                case 'desktop_secure_storage_remove':
+                    window.localStorage.removeItem(`desktop-secure:${String(args?.key)}`);
+                    return { result: null, state: nextStateBase };
                 default:
                     throw new Error(`Unknown desktop command: ${command}`);
             }
@@ -804,6 +817,30 @@ export async function installFakeTauriDesktopBridge(
                         args ?? null,
                     );
                 }
+                // The shell's HTTP transport (`desktop_http.rs`), answered by the browser's own fetch. Both
+                // directions are one frame: `[u32 LE head length][head JSON][body bytes]`.
+                if (command === 'desktop_http_fetch') {
+                    const request = args as unknown as Uint8Array;
+                    const headEnd = 4 + new DataView(request.buffer, request.byteOffset).getUint32(0, true);
+                    const head = JSON.parse(new TextDecoder().decode(request.subarray(4, headEnd))) as Readonly<{
+                        method: string; url: string; headers: [string, string][];
+                    }>;
+                    const response = await window.fetch(head.url, {
+                        method: head.method, headers: head.headers,
+                        ...(request.byteLength > headEnd ? { body: request.slice(headEnd) } : {}),
+                    });
+                    const responseHead = new TextEncoder().encode(JSON.stringify({
+                        status: response.status, statusText: response.statusText, url: response.url,
+                        headers: [...response.headers.entries()], streamed: false,
+                    }));
+                    const body = new Uint8Array(await response.arrayBuffer());
+                    const frame = new Uint8Array(4 + responseHead.byteLength + body.byteLength);
+                    new DataView(frame.buffer).setUint32(0, responseHead.byteLength, true);
+                    frame.set(responseHead, 4);
+                    frame.set(body, 4 + responseHead.byteLength);
+                    return frame.buffer;
+                }
+                if (command === 'desktop_http_cancel') return null;
                 if (command === 'desktop_download_update') {
                     const current = createNextStateBase(
                         win.__HAPPIER_FAKE_TAURI_DESKTOP__ ?? serializedState,

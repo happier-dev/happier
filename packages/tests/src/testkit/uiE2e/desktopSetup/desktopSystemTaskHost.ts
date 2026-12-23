@@ -290,6 +290,8 @@ export type DesktopSystemTaskHost = Readonly<{
     tasks: () => DesktopSystemTaskRecord[];
     /** Resolves with the task's final result (the result line or the bridge fallback). */
     waitForResult: (taskId: string) => Promise<SystemTaskResult>;
+    /** Kills one hsetup child without letting it clean up, as a crash or a lost power supply would. */
+    kill: (taskId: string) => void;
     /** Terminates every still-running hsetup child and waits for it. */
     stop: () => Promise<void>;
 }>;
@@ -482,6 +484,10 @@ export function createDesktopSystemTaskHost(params: Readonly<{
             await task.settled;
             if (!task.result) throw new Error(`System task ${taskId} settled without a result`);
             return task.result;
+        },
+        kill(taskId) {
+            log(`kill ${taskId}`);
+            tasks.get(taskId)?.child?.kill('SIGKILL');
         },
         async stop() {
             const running = [...tasks.values()].filter((task) => task.child);

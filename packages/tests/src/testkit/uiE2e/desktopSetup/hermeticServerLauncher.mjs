@@ -13,7 +13,7 @@
  * touches an existing database, decides nothing about the Home, and passes every argument and the
  * service environment through unchanged.
  *
- * argv: <tsx import hook> <server source entry> [server args...]
+ * argv: <source import hook> <server source entry> [server args...]
  * env:  HERMETIC_SERVER_TEMPLATE_DIR  the migrated template data dir staged for this computer
  */
 import { spawn } from 'node:child_process';
@@ -21,9 +21,9 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const [tsxHook, entry, ...serverArgs] = process.argv.slice(2);
-if (!tsxHook || !entry) {
-    process.stderr.write('hermetic server launcher: usage <tsx hook> <entry> [args...]\n');
+const [sourceHook, entry, ...serverArgs] = process.argv.slice(2);
+if (!sourceHook || !entry) {
+    process.stderr.write('hermetic server launcher: usage <source hook> <entry> [args...]\n');
     process.exit(64);
 }
 
@@ -63,7 +63,7 @@ if (serverArgs.includes('--migrate-only')) {
     process.exit(0);
 }
 
-const child = spawn(process.execPath, ['--import', tsxHook, entry, ...serverArgs], {
+const child = spawn(process.execPath, ['--conditions=happier-source', '--import', sourceHook, entry, ...serverArgs], {
     stdio: 'inherit',
     env: { ...process.env, HAPPIER_SQLITE_AUTO_MIGRATE: '0', HAPPY_SQLITE_AUTO_MIGRATE: '0' },
 });

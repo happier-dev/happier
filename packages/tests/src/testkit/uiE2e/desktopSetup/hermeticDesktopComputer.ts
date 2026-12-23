@@ -1,19 +1,18 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { installVersionedPayload } from '@happier-dev/cli-common/firstPartyRuntime';
-import { resolveExplicitOrInstalledLocalFirstPartyCommand } from '@happier-dev/cli-common/systemTasks';
+import { resolveInstalledLocalFirstPartyCommand } from '@happier-dev/cli-common/systemTasks';
 
 import { repoRootDir } from '../../paths';
 import { resolveCliTestLaunchSpec, type CliTestLaunchSpec } from '../../process/cliLaunchSpec';
 import { resolveServerLightTemplateCacheRoot } from '../../process/serverLight';
 import { createServerLightTemplateCacheKey, prepareCachedDataDir } from '../../process/serverLightTemplateCache.mjs';
-import { resolveTsxImportHookSpecifier } from '../../process/tsxImportHook';
 import type { HsetupLaunch } from './desktopSystemTaskHost';
 
 /**
@@ -92,43 +91,33 @@ function readPackageVersion(relativePackageJson: string): string {
     return version;
 }
 
-let hsetupSharedDepsBuild: Promise<void> | null = null;
-
-/**
- * hsetup runs from its source entry (`apps/bootstrap/src/bin/hsetup.ts` → `runHsetupCli`, what the
- * desktop bundle compiles), transpiled on load. Only the workspace packages it imports are built,
- * once per run; compiling bootstrap itself would type-check its tests and fail on unrelated
- * in-progress edits in a shared checkout, while the typecheck lane owns that gate.
- */
-async function ensureHsetupSharedDepsBuilt(): Promise<void> {
-    hsetupSharedDepsBuild ??= (async () => {
-        const bootstrapDir = resolve(repoRootDir(), 'apps', 'bootstrap');
-        const result = spawnSync('yarn', ['-s', 'build:shared'], { cwd: bootstrapDir, encoding: 'utf8', env: process.env, timeout: 900_000 });
-        if (result.status !== 0) {
-            throw new Error(`apps/bootstrap build:shared failed (status=${String(result.status)}):\n${result.stdout}\n${result.stderr}`);
-        }
-    })();
-    await hsetupSharedDepsBuild;
+/** Runs a source entry against the workspace packages' sources instead of their builds. */
+function sourceRuntimeHook(): string {
+    return pathToFileURL(resolve(repoRootDir(), 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href;
 }
 
+/** hsetup from its source entry and the workspace packages' sources, so a run needs no package build. */
 function resolveHsetupLaunch(env: NodeJS.ProcessEnv, cwd: string): HsetupLaunch {
-    const tsxHook = resolveTsxImportHookSpecifier();
-    if (!tsxHook) throw new Error('tsx is not installed; hsetup cannot run from source');
-    const bootstrapDir = resolve(repoRootDir(), 'apps', 'bootstrap');
     return {
         command: process.execPath,
-        args: ['--import', tsxHook, resolve(bootstrapDir, 'src', 'bin', 'hsetup.ts')],
-        env: { ...env, TSX_TSCONFIG_PATH: resolve(bootstrapDir, 'tsconfig.json') },
+        args: [
+            '--conditions=happier-source',
+            '--import', sourceRuntimeHook(),
+            resolve(repoRootDir(), 'apps', 'bootstrap', 'src', 'bin', 'hsetup.ts'),
+        ],
+        env,
         cwd,
     };
 }
 
 /** The launch spec of the CLI built from this checkout (dist snapshot, or source when the env asks). */
 async function resolveLocalCliBuild(testDir: string): Promise<CliTestLaunchSpec> {
-    return await resolveCliTestLaunchSpec(
+    const launch = await resolveCliTestLaunchSpec(
         { testDir, env: process.env },
         { snapshotDir: resolve(repoRootDir(), '.project', 'tmp', 'cli-dist-snapshot') },
     );
+    // The payload's entry lies outside the checkout, so a source launch cannot find its tsconfig from there.
+    return { ...launch, env: { TSX_TSCONFIG_PATH: resolve(repoRootDir(), 'apps', 'cli', 'tsconfig.json'), ...launch.env } };
 }
 
 /**
@@ -170,16 +159,16 @@ function writeLocalCliPayload(params: Readonly<{ payloadRoot: string; launch: Cl
  * configures and supervises it exactly as a downloaded server.
  */
 function writeLocalServerPayload(params: Readonly<{ payloadRoot: string; templateDir: string }>): void {
-    const tsxHook = resolveTsxImportHookSpecifier();
-    if (!tsxHook) throw new Error('tsx is not installed; the server cannot run from source');
     const serverDir = resolve(repoRootDir(), 'apps', 'server');
     writeExecutable(join(params.payloadRoot, 'happier-server'), [
         '#!/bin/sh',
         `export TSX_TSCONFIG_PATH=${shellQuote(resolve(serverDir, 'tsconfig.json'))}`,
         `export HERMETIC_SERVER_TEMPLATE_DIR=${shellQuote(params.templateDir)}`,
-        `exec ${[process.execPath, SERVER_LAUNCHER_SCRIPT, tsxHook, resolve(serverDir, 'sources', 'main.light.ts')].map(shellQuote).join(' ')} "$@"`,
+        `exec ${[process.execPath, SERVER_LAUNCHER_SCRIPT, sourceRuntimeHook(), resolve(serverDir, 'sources', 'main.light.ts')].map(shellQuote).join(' ')} "$@"`,
         '',
     ].join('\n'));
+    // A package carries its migrations; the updater reads them to know what the database will hold.
+    cpSync(join(serverDir, 'prisma', 'sqlite', 'migrations'), join(params.payloadRoot, 'prisma', 'sqlite', 'migrations'), { recursive: true });
 }
 
 /**
@@ -241,8 +230,7 @@ export async function createHermeticDesktopComputer(params: Readonly<{
         throw new Error('The hermetic desktop computer models the systemd user manager and runs on Linux only.');
     }
     const ring = params.ring ?? 'publicdev';
-    // Builds first: nothing below may leave a temp HOME behind when a build fails.
-    await ensureHsetupSharedDepsBuilt();
+    // Resolved first: nothing below may leave a temp HOME behind when the CLI build is missing.
     const cliBuild = await resolveLocalCliBuild(params.testDir);
     const homeDir = await mkdtemp(join(tmpdir(), `hdesk-${params.label}-`));
     const happierHomeDir = join(homeDir, '.happier');
@@ -288,6 +276,8 @@ export async function createHermeticDesktopComputer(params: Readonly<{
         HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
         // The CLI's daily update check calls the public release API; this computer is offline.
         HAPPIER_CLI_UPDATE_CHECK: '0',
+        // This computer's server starts from the checkout's source, minutes on a busy test host.
+        HAPPIER_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS: '600000',
     };
     writeFileSync(join(fakeSystemdStateDir, 'manager-env.json'), JSON.stringify({
         HOME: env.HOME,
@@ -312,9 +302,9 @@ export async function createHermeticDesktopComputer(params: Readonly<{
         const serverPayloadRoot = join(homeDir, 'tmp', 'server-payload');
         writeLocalServerPayload({ payloadRoot: serverPayloadRoot, templateDir: serverTemplateDir });
         await installVersionedPayload({ componentId: 'happier-server', releaseRing: ring, versionId: serverVersion, payloadRoot: serverPayloadRoot, processEnv: env });
-        // The canonical resolver hsetup uses must classify both as installed by the managed path.
-        const cli = resolveExplicitOrInstalledLocalFirstPartyCommand({ componentId: 'happier-cli', processEnv: env, releaseRing: ring });
-        const server = resolveExplicitOrInstalledLocalFirstPartyCommand({ componentId: 'happier-server', processEnv: env, releaseRing: ring });
+        // The resolver hsetup uses from this HOME, outside any checkout, must classify both as installed by the managed path.
+        const cli = resolveInstalledLocalFirstPartyCommand({ componentId: 'happier-cli', processEnv: env, releaseRing: ring });
+        const server = resolveInstalledLocalFirstPartyCommand({ componentId: 'happier-server', processEnv: env, releaseRing: ring });
         if (cli?.provenance !== 'managed' || server?.provenance !== 'managed') {
             throw new Error(`Managed installs did not resolve as managed: cli=${JSON.stringify(cli)} server=${JSON.stringify(server)}`);
         }
