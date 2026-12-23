@@ -33,7 +33,11 @@ describe('root route identity ownership', () => {
         const hidden = Object.entries(createRootStackRouteOptions('auto'))
             .filter(([, options]) => options.headerShown === false)
             .map(([name]) => name);
-        expect(hidden.filter((name) => !registered.has(name))).toEqual([]);
+        // The root stack registers one screen for every Session route: its layout is a Slot, and that
+        // screen's own options resolve the nested page (`buildSessionRouteScreenOptions`).
+        expect(registered.has('session/[id]')).toBe(true);
+        const nested = (name: string) => name.startsWith('session/[id]/');
+        expect(hidden.filter((name) => !registered.has(name) && !nested(name))).toEqual([]);
     });
     it.each([
         ['session/[id]/info', 'sessionInfo.title'],
