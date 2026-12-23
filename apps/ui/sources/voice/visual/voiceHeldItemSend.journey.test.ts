@@ -260,6 +260,16 @@ async function startCall({ recordingAsks = false } = {}) {
             expect(await presses(recordingIds.stop, recordingId)).toMatchObject({ status: 'finalized' });
             return recordingId;
         },
+        /** The card that always comes before the send; answers it when asked to. */
+        async card() {
+            const artifacts = home.artifacts(serverId);
+            const open = () => artifacts.list().map(({ id }) => ({ artifactId: id, request: ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }))
+                .find(({ request }) => request.status === 'open' && request.actionId === 'session.message.send');
+            await vi.waitFor(() => expect(open()).toBeTruthy());
+            const card = open()!;
+            return { ...card, approve: () => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' },
+                { surface: 'ui', authority: 'present_user', serverId }) };
+        },
         send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
         drafts: () => ({ text: getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document.composer.text.value,
             files: [OPEN, DRAFTED, TARGET].flatMap(sessionId => readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...scope, sessionId }))) }),
@@ -306,7 +316,9 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('sends the finished recording with the words and brings the answer back', async () => {
         const recordingId = await held.record();
-        const answer = await held.send({ kind: 'recording', recordingId });
+        const sending = held.send({ kind: 'recording', recordingId });
+        await (await held.card()).approve();
+        const answer = await sending;
         expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied',
             outcome: { text: 'It is the Save button.', messageRef: { session: { sessionId: TARGET } } } });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
@@ -319,7 +331,9 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             { id: 'cover', kind: 'blur', rect: { x: 1, y: 1, width: 8, height: 8 }, size: 's' },
             { id: 'box', kind: 'rectangle', rect: { x: 10, y: 10, width: 8, height: 8 }, color: 'red', size: 's' },
         ] as Parameters<typeof held.share.marks.update>[2]);
-        const answer = await held.send({ kind: 'picture' });
+        const sending = held.send({ kind: 'picture' });
+        await (await held.card()).approve();
+        const answer = await sending;
         expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'It is the Save button.' } });
         // The one encoded picture is the file: the frame, then the person's box, then the opaque cover.
         expect(canvas.encodeCount()).toBe(1);
@@ -334,21 +348,18 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
     });
 
     it.each([{ replaced: false }, { replaced: true }])('names the recording in the approval and sends only that one, replaced meanwhile: $replaced', async ({ replaced }) => {
-        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'ask');
+        // Messages by voice are allowed here. A misheard name must still not carry the screen to someone else's Session.
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
         const recordingId = await held.record();
         const sending = held.send({ kind: 'recording', recordingId });
-        const artifacts = home.artifacts(held.serverId);
-        await vi.waitFor(() => expect(artifacts.list()).toHaveLength(1));
-        const artifactId = artifacts.list()[0]!.id;
-        const request = ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifactId)!));
+        const { request, approve } = await held.card();
         expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' }, preview: { summary: 'Computer recording.mp4' } });
         expect(JSON.stringify(request)).toContain(TARGET);
         expect(upload).not.toHaveBeenCalled();
         // The call waits on the card, so the person hears that it needs a tap.
         await vi.waitFor(() => expect(held.spoken).toEqual([t('voiceSurface.approvalTapRequired')]));
         if (replaced) await held.record();
-        await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
-            { surface: 'ui', authority: 'present_user', serverId: held.serverId });
+        await approve();
         const answer = await sending;
         if (!replaced) {
             expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'It is the Save button.' } });
@@ -413,7 +424,9 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         await expectFinishedAndShown();
         expect(askOf()).toBeNull();
         expect(held.spoken).toEqual([]);
-        expect(await held.send({ kind: 'recording', recordingId })).toMatchObject({ ok: true, status: 'replied' });
+        const sending = held.send({ kind: 'recording', recordingId });
+        await (await held.card()).approve();
+        expect(await sending).toMatchObject({ ok: true, status: 'replied' });
         held.hangUp();
         await expectFinishedAndShown();
     });
@@ -446,7 +459,9 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(recordingId, JSON.stringify(started)).toBe(held.recorded()[0]?.recordingId);
         expect(held.shown()).toMatchObject({ recordingId, status: 'recording' });
         await held.stop(recordingId!);
-        expect(await held.send({ kind: 'recording', recordingId })).toMatchObject({ ok: true, status: 'replied' });
+        const sending = held.send({ kind: 'recording', recordingId });
+        await (await held.card()).approve();
+        expect(await sending).toMatchObject({ ok: true, status: 'replied' });
         expect(held.received).toHaveLength(1);
         held.hangUp();
         await expectFinishedAndShown();

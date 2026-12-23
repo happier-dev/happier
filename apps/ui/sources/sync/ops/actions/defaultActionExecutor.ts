@@ -2112,11 +2112,15 @@ function deferActionPort<T>(create: () => T): () => T {
         const refusal = await prepareUiManagedProvisionerAdmission(request, account, opts?.admittedPresetAuthorCensus);
         if (refusal) return refusal;
         const wake = await prepareUiManagedMachineWake(request, account, opts?.sessionMessageAuthoringInput !== undefined);
-        if (wake) {
-          const execute = !('ok' in wake) ? wake.executeAdmittedAction : undefined;
-          return ownedAccount && execute ? { ...wake, executeAdmittedAction: (execution: Parameters<typeof execute>[0]) =>
-            ownedAccount.runPrepared(() => execute(execution), getActionSpec(request.actionId).sideEffectClass) } : wake;
+        if (wake && 'ok' in wake) return wake;
+        const execute = wake?.executeAdmittedAction;
+        const prepared = ownedAccount && execute ? { ...wake, executeAdmittedAction: (execution: Parameters<typeof execute>[0]) =>
+          ownedAccount.runPrepared(() => execute(execution), getActionSpec(request.actionId).sideEffectClass) } : wake;
+        // What Voice holds of a shared window leaves only after the person saw where it goes, whatever their message rule says.
+        if (request.actionId === 'session.message.send' && opts?.sessionMessageComposerSubmission?.reviewLabel) {
+          return { children: [], ...prepared, requiredByPolicy: true };
         }
+        if (prepared) return prepared;
         return request.actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1
           ? await readProjectSourceTeamMove()?.prepareHostReviewedChildren?.(request) ?? null : null;
       } finally {
