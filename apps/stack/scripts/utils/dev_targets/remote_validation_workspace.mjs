@@ -1,5 +1,5 @@
 import { withDependencyConsumption } from '../proc/dependency_refresh.mjs';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -61,6 +61,13 @@ function usesAuthoredTranslations(repoDir, component, config, uiAssetPreparation
   return known && existsSync(join(repoDir, component, config));
 }
 
+// Everything the native custody check reads or produces, and its own code.
+const NATIVE_CUSTODY_FILES = ['apps/cli/native/processcustody', 'apps/cli/tools/unpacked', 'apps/cli/src/test-setup.ts',
+  'packages/cli-common/src/componentArtifacts', 'packages/iroh-native/rust/Cargo.toml', 'packages/iroh-native/rust/Cargo.lock',
+  'packages/iroh-native/rust/happier-session-holder', 'packages/iroh-native/rust-toolchain.toml',
+  'packages/iroh-native/scripts', 'packages/iroh-native/native'];
+const PREPARATION_FILES = ['pnpm-lock.yaml', 'apps/stack/scripts/utils/dev_targets'];
+
 // Run the checkout's producers in one existing admission. A
 // focused test run placed on this machine starts without the shared admission
 // queue (owner ruling 2026-11-16), so its preparation runs the same producers
@@ -88,8 +95,10 @@ async function prepareUiSourceAssets({
   if (focusedTest) {
     const producers = await withDependencyConsumption({ installDir: repoDir, env, signal },
       () => Promise.all(steps.map(([module]) => import(pathToFileURL(module).href))));
-    for (const [index, [, name, options]] of steps.entries()) await producers[index][name](options);
-    return;
+    let prepared;
+    for (const [index, [, name, options]] of steps.entries()) prepared = await producers[index][name](options);
+    // The browser producer, and an asset producer from an older checkout, report no files.
+    return steps.length === 1 && prepared ? [...prepared.inputPaths, ...prepared.outputPaths, ...prepared.assetPaths].filter(existsSync) : undefined;
   }
   const source = steps.map(([module, name, options]) =>
     `const { ${name} } = await import(${JSON.stringify(pathToFileURL(module).href)}); await ${name}(${JSON.stringify(options)});`);
@@ -167,18 +176,21 @@ export async function prepareRemoteValidationWorkspace({
       componentRelativeDir: normalizedComponentPath, validationKind, requiredTools, preparationScope,
     });
     if (nativeCustody) await prepareCliSourceNativeCustody(repoDir, env, nativeCustody);
+    let assetFiles;
     if (componentLoadsUiSource(repoDir, normalizedComponentPath)) {
       const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig, uiAssetPreparation);
-      await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
+      assetFiles = await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
         includeLocaleBundles: !authored,
         // Direct CLI Node suites import UI modules but never serve the public worker URLs.
-        uiAssetPreparation: uiAssetPreparation ?? (authored && normalizedComponentPath === 'apps/cli' ? 'source-modules' : undefined),
+        uiAssetPreparation: uiAssetPreparation ?? (authored && normalizedComponentPath === 'apps/cli' ? 'source-modules-authored' : undefined),
       });
     }
     if (normalizedComponentPath === 'apps/server') {
       await prepareServerSourceAssets({ repoDir, executionPlacement, focusedTest, env, signal });
     }
-    return { ok: true, built: [], skipped: ['workspace-source-test'] };
+    return { ok: true, built: [], skipped: ['workspace-source-test'],
+      ...(assetFiles ? { files: [...assetFiles, ...[...PREPARATION_FILES, ...(nativeCustody ? NATIVE_CUSTODY_FILES : [])]
+        .map(path => resolve(repoDir, path))] } : {}) };
   }
   if (validationKind === 'typecheck') {
     // Automatic declaration preparation is withdrawn after the DECLPREP C3
@@ -295,7 +307,7 @@ export async function runRemoteValidationPreparationCli() {
       await ensureWorkspacePackagesBuiltForComponent(resolveComponentDir(repoDir, component).componentDir, { env: resolveRemoteValidationPreparationEnv(env, kind, mode) });
     }
   } else {
-    await prepareRemoteValidationWorkspace({
+    const { files } = await prepareRemoteValidationWorkspace({
       repoDir,
       componentRelativeDir: readComponentRelativeDir(process.argv.slice(2)),
       validationKind: kind,
@@ -309,6 +321,9 @@ export async function runRemoteValidationPreparationCli() {
       requiredTools: process.argv.slice(2).find(value => value.startsWith('--required-tools='))?.slice('--required-tools='.length) ?? '',
       env,
     });
+    // The direct test launcher skips this process while none of these files changed.
+    const record = process.argv.slice(2).find(value => value.startsWith('--record='))?.slice('--record='.length);
+    if (record && files) writeFileSync(record, files.map(path => `${path}\n`).join(''));
   }
   }
 }

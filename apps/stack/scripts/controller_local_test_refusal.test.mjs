@@ -184,6 +184,59 @@ test('a direct-test checkout refuses whole suites and type checks', { skip: proc
   await assert.rejects(access(join(root, 'ran')));
 });
 
+test('a direct test repeats the source preparation only after one of its recorded files changed', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  const input = join(root, 'input.ts');
+  const prepared = join(root, 'prepared');
+  await writeFile(input, 'one');
+  await writeFile(prepared, '');
+  // The preparation process is the boundary: it reports what it read and produced.
+  await writeFile(join(checkout, 'apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs'), `
+import { appendFileSync, writeFileSync } from 'node:fs';
+const record = process.argv.find(value => value.startsWith('--record='));
+appendFileSync(${JSON.stringify(prepared)}, 'x');
+if (record) writeFileSync(record.slice('--record='.length), ${JSON.stringify(input + '\n')});\n`);
+  await mkdir(join(checkout, 'apps/ui/bin'), { recursive: true });
+  // The fixture borrows this checkout's installation.
+  await mkdir(join(checkout, '.git/direct-tests'), { recursive: true });
+  await cp(join(repoRoot, 'pnpm-workspace.yaml'), join(checkout, 'pnpm-workspace.yaml'));
+  await symlink(join(repoRoot, 'apps/ui/scripts'), join(checkout, 'apps/ui/scripts'));
+  await writeFile(join(checkout, 'apps/ui/package.json'), '{"name":"@happier-dev/app","type":"module"}');
+  await writeFile(join(checkout, 'apps/ui/bin/vitest'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await writeFile(join(checkout, 'apps/ui/a.test.ts'), '');
+  await writeFile(join(checkout, '.git/direct-tests/installed'), '');
+  const run = () => {
+    const result = direct(['--cwd=apps/ui', '--', './bin/vitest', 'run', 'a.test.ts']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return readFile(prepared, 'utf8');
+  };
+  assert.equal(await run(), 'x');
+  assert.equal(await run(), 'x', 'nothing changed');
+  await writeFile(input, 'two');
+  assert.equal(await run(), 'xx', 'an input changed');
+  await rm(input);
+  assert.equal(await run(), 'xxx', 'an input disappeared');
+});
+
+test('--worker sends a whole group to the workers with the open edits of the checkout', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: checkout, encoding: 'utf8' });
+  assert.equal(git('add', 'package.json').status, 0);
+  assert.equal(git('commit', '-qm', 'base').status, 0);
+  const command = ['--worker', '--', 'pnpm', '--dir', 'packages/protocol', 'exec', 'vitest', 'run', 'src/actions'];
+  const unset = direct(command);
+  assert.equal(unset.status, 1, unset.stdout + unset.stderr);
+  assert.match(unset.stderr, /happier\.workerConfig/);
+  // Without a reachable worker the run ends after it captured the folder.
+  assert.equal(git('config', 'happier.workerConfig', join(root, 'missing/dev-targets.json')).status, 0);
+  const sent = direct(command);
+  assert.notEqual(sent.status, 0);
+  const tree = /HSTACK_FOCUSED_WORKTREE base=\S+ tree=(\S+)/.exec(sent.stderr)?.[1];
+  assert.ok(tree, sent.stdout + sent.stderr);
+  assert.match(git('show', `${tree}:scripts/direct.test.mjs`).stdout, /writeFileSync/);
+  assert.equal(git('ls-files', 'scripts').stdout, '', 'the checkout index stays as it was');
+});
+
 test('direct tests start in order of arrival once memory is free', { skip: process.platform !== 'linux' }, async t => {
   const { checkout, direct, root } = await directFixture(t);
   const keepFree = gigabytes => assert.equal(spawnSync('git', ['config', 'happier.directTestFreeMemory', gigabytes], { cwd: checkout }).status, 0);

@@ -2687,6 +2687,18 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 
 **Test.** `./apps/stack/bin/hstack-exec -- pnpm --dir packages/protocol exec vitest run src/a.test.ts`. Named tests run there directly, from the files in the folder, without a queue or synchronization. They start in order of arrival as soon as the host has memory for one more. A run that waits says how many are before it. Keep that run: starting it again puts it at the end of the line. Each run has a memory cap. Whole suites, browser runs, builds and type checks are refused there.
 
+A run prepares generated files only when one of the files it read or produced last time has changed. The recorded lists are in `.git/direct-tests/prepared-*`.
+
+**Send slow files and whole groups to a worker.** Put `--worker` before `--`. The command is otherwise the same, and it sends all open edits in the folder with it, also those of others:
+
+```bash
+./apps/stack/bin/hstack-exec --worker -- pnpm --dir packages/protocol exec vitest run src/actions
+./apps/stack/bin/hstack-exec --worker --required-tools=docker -- pnpm --dir packages/tests exec vitest run \
+  --config vitest.core.slow.config.ts suites/core-e2e/accountErasure.journey.slow.e2e.test.ts
+```
+
+Name `docker` when a test starts containers. The command ends with the result, so run it in the background and keep working. To test landed code without open edits, use the exact-tree runner with `--base HEAD`.
+
 **Land files that hold only your edits.** Check with `git diff -- <file>`, then name each file, new files included. Every named file lands completely.
 
 ```bash
@@ -2718,6 +2730,7 @@ HAPPIER_EXEC_CONFIG_PATH=<stack>/dev-targets.json node scripts/workspaces/checkC
 | `happier.directTests` | Run named tests in this checkout on this host |
 | `happier.directTestFreeMemory` | Gigabytes this host always keeps free (`10`) |
 | `happier.directTestMemory` | The memory cap of each run (`8G`) |
+| `happier.workerConfig` | The `dev-targets.json` that names the workers for `--worker` |
 | `happier.peerCheckout` | Another clone that follows origin after each landing here. Repeatable |
 | `happier.rolling` | `false` leaves the rolling checks and generated files to the other clone |
 
