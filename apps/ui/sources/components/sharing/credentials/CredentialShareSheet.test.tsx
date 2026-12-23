@@ -18,7 +18,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
-import type { ShareSheetActions, ShareSheetModel } from '@/components/sharing/shareSheetTypes';
+import type { ShareSheetActions, ShareSheetAdapter, ShareSheetModel } from '@/components/sharing/shareSheetTypes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -125,10 +125,11 @@ function answerTeam(serverId: string, input: Readonly<{
 const MANAGER = { offerOwnCredential: true, manageCredentials: true } as const;
 
 let openShare: (() => void) | null = null;
+let sharedService: typeof POOL_SOURCE.target.service = POOL_SOURCE.target.service;
 function ShareProbe(props: Readonly<{ serverId: string }>) {
     openShare = useCredentialShareAction({
         name: 'Fallbacks',
-        source: { kind: 'connected_pool', serverId: props.serverId, service: POOL_SOURCE.target.service, groupId: POOL_SOURCE.target.groupId },
+        source: { kind: 'connected_pool', serverId: props.serverId, service: sharedService, groupId: POOL_SOURCE.target.groupId },
     });
     return null;
 }
@@ -162,6 +163,7 @@ beforeEach(async () => {
     providerHarness.reset();
     administrationTarget.controller.reset();
     openShare = null;
+    sharedService = POOL_SOURCE.target.service;
 });
 
 afterEach(async () => {
@@ -197,6 +199,17 @@ describe('Credential Share sheet', () => {
             memberGrants: [],
         });
         expect(routerPush).not.toHaveBeenCalled();
+    });
+
+    it('says under “Let them use it” that members need their own login when only that Agent’s own login works', async () => {
+        const useHelp = async () => {
+            const { screen } = await openSheet(await addHome());
+            return (screen.findByType(ShareSheet).props as { adapter: ShareSheetAdapter }).adapter.levels.view?.help;
+        };
+        expect(await useHelp()).toBe('shareSheet.credentials.help.use');
+        await act(async () => Modal.hideAll());
+        sharedService = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
+        expect(await useHelp()).toContain('teams.credentials.edit.brokeredNativeLoginUse');
     });
 
     it('asks once before giving the value, writes nothing on Cancel, and lowers back to use without asking', async () => {

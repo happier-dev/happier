@@ -28,7 +28,8 @@ import { PluginUiArtifactsManifestEntryV2Schema, PLUGIN_UI_HOST_API_VERSION_V1,
 import { isPluginUiExecutableArtifactHostCompatibleV1 } from '@happier-dev/protocol/plugins/ui/hostApi';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolveConnectedAccountNativeLoginConstraintsV1 } from '@happier-dev/protocol/teams';
+import { resolveConnectedAccountNativeLoginConstraintsV1, type ConnectedAccountAgentDeclarationV1 } from '@happier-dev/protocol/teams';
+import { BUNDLED_CONNECTED_ACCOUNT_AGENTS } from '@/sync/domains/connectedServices/bundledAccountNativeLoginConstraints';
 import { projectPluginReactNativeArtifactEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -2910,21 +2911,21 @@ function deriveAccountUiProjection(input: Readonly<{
     const dropTargets: Record<string, PluginUiProjectionModel['dropTargetsById'][string]> = {};
     const connectedAccountDescriptors: Record<string, NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string]> = {};
     const accountProviderParsers: Record<string, NonNullable<PluginUiProjectionModel['accountProviderParsersById']>[string]> = {};
-    let cachedAccountAgents: ReadonlyArray<{
-        identity: { pluginId: string; localId: string };
-        title: string;
-        providerRequirements: NonNullable<PluginPortableReleaseManifestV1['contributes']['agents']>[number]['providerRequirements'];
-        connectedAccounts: { service: ReturnType<typeof qualifyPluginContributionReferenceV1> }[] | undefined;
-    }> | undefined;
+    let cachedAccountAgents: readonly ConnectedAccountAgentDeclarationV1[] | undefined;
     const readAccountAgents = () => {
         if (!cachedAccountAgents) {
-            cachedAccountAgents = allSelectionsForAgents.flatMap(({ manifest }) => (manifest.contributes.agents ?? []).map(agent => ({
+            const named = allSelectionsForAgents.flatMap(({ manifest }) => (manifest.contributes.agents ?? []).map(agent => ({
                 identity: { pluginId: manifest.id, localId: agent.id }, title: resolvePluginLocalizedStringV2Text(agent.title),
                 providerRequirements: agent.providerRequirements,
                 connectedAccounts: agent.connectedAccounts?.map(purpose => ({
                     service: qualifyPluginContributionReferenceV1(purpose.service, manifest.id),
                 })),
             })));
+            // A bundled plugin's presentation manifest names no Agents; its bundled Agent declaration does.
+            const answeredPluginIds = new Set([...named.map(agent => agent.identity.pluginId),
+                ...allSelectionsForAgents.flatMap(({ manifest, release }) => release ? [manifest.id] : [])]);
+            cachedAccountAgents = [...named,
+                ...BUNDLED_CONNECTED_ACCOUNT_AGENTS.filter(agent => !answeredPluginIds.has(agent.identity.pluginId))];
         }
         return cachedAccountAgents;
     };

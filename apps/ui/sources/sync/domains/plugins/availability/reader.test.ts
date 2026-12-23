@@ -1369,6 +1369,26 @@ describe('Plugin Account Availability reader', () => {
         store.retire([manifest.id]);
         expect(reader.readCurrentArtifact(slot).kind).toBe('unavailable');
     });
+    it.each(['compact', 'full'] as const)('names a bundled Agent that needs its own login from the %s bundled declaration', (form) => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest, id: 'happier.agent.devin',
+            contributes: { agents: form === 'compact' ? [] : [{ id: 'devin', title: 'Devin CLI', runtime: { kind: 'custom' }, primary: 'sessions',
+                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+                connectedAccounts: [{ purpose: 'login', service: 'devin-account', materializationKinds: ['environment'] }] }],
+                connectedAccountDescriptors: [{ id: 'devin-account', title: 'Devin', authentication: {
+                    account: { artifactId: 'account-authentication', exportName: 'activate' },
+                    defaultModeId: 'device', modes: [{ id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }],
+                } }] },
+        });
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [{
+            pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Devin',
+            packageName: '@happier-dev/plugins-devin', entriesById: {}, artifactGraphs: [],
+            ...(form === 'compact' ? { presentationManifest: manifest } : { normalizedManifest: manifest }),
+        }] });
+        store.replace({ scope, snapshot: snapshot({ intentReads: [], materializations: [], snapshots: [] }) });
+        expect(store.bind(scope).readAccountUiProjection()?.connectedAccountDescriptorsById?.['happier.agent.devin/devin-account']
+            ?.nativeLoginRequiredBy).toEqual([{ identity: { pluginId: 'happier.agent.devin', localId: 'devin' }, title: 'Devin CLI' }]);
+    });
     it('projects descriptor-only Account authentication and retains unchanged rows across availability updates', async () => {
         const file = { relativePath: 'react-native/account-authentication/entry.cjs.bundle',
             bytes: new TextEncoder().encode('exports.authenticate = () => {};') };

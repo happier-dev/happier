@@ -51,8 +51,10 @@ function createCredentialShareAdapter(
   accounts: string | null,
   details: React.RefObject<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>,
 ): ShareSheetAdapter {
-  const description = credentialBrokeredSourceUseMessage(source.kind === 'connected_account' ? source.account.service
-    : source.kind === 'connected_pool' ? source.service : undefined) ?? t('shareSheet.credentials.description');
+  // Some Agents only work with their own login: using it through the holding machine gives their members nothing.
+  const ownLogin = credentialBrokeredSourceUseMessage(source.kind === 'connected_account' ? source.account.service
+    : source.kind === 'connected_pool' ? source.service : undefined);
+  const description = ownLogin ?? t('shareSheet.credentials.description');
   return {
     namespace: 'credential-share',
     title: t('shareSheet.credentials.title'),
@@ -63,7 +65,7 @@ function createCredentialShareAdapter(
     // Credentials go to Teams only (the directory below lists no people), so the field says so.
     searchPlaceholder: t('shareSheet.credentials.searchPlaceholder'),
     levels: {
-      view: { label: t('shareSheet.credentials.levels.canUse'), help: t('shareSheet.credentials.help.use') },
+      view: { label: t('shareSheet.credentials.levels.canUse'), help: ownLogin ?? t('shareSheet.credentials.help.use') },
       edit: { label: t('shareSheet.credentials.levels.giveValue'), help: t('shareSheet.credentials.help.value') },
     },
     showsLevelLock: (row) => row.level.kind === 'locked',

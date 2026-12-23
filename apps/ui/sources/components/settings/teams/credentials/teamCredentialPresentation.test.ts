@@ -44,6 +44,7 @@ describe('teamCredentialPresentation', () => {
     it('explains the declared native-login constraint without a hardcoded compatible Agent roster', () => {
         const message = credentialBrokeredSourceUseMessage({ pluginId: 'happier.agent.muse', localId: 'muse-account' });
         expect(message).toContain('Muse');
+        expect(credentialBrokeredSourceUseMessage({ pluginId: 'happier.agent.devin', localId: 'devin-account' })).toContain('Devin');
         expect(credentialBrokeredSourceUseMessage({ pluginId: 'acme', localId: 'muse-account' })).toBeUndefined();
     });
     it('explains an installed plugin constraint and does not borrow its same-local-id neighbor', () => {
