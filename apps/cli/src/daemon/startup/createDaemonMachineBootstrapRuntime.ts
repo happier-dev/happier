@@ -316,7 +316,6 @@ export function createDaemonMachineBootstrapRuntime(
     resolveManagedPurposeBindingIntentSelection?: BootstrapRuntime['resolveManagedPurposeBindingIntentSelection'];
     observeConnectedAccountTargetAvailability?: BootstrapRuntime['observeConnectedAccountTargetAvailability'];
     readConnectedPoolBrokerSelection?: BootstrapRuntime['readConnectedPoolBrokerSelection'];
-    teamCredentialShareAdmission?: BootstrapRuntime['teamCredentialShareAdmission'];
     teamCredentialNativeSource?: BootstrapRuntime['teamCredentialNativeSource'];
     mcpServers?: BootstrapRuntime['mcpServers'];
     openTeamDirect?: BootstrapRuntime['openTeamDirect'];
@@ -1188,7 +1187,6 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     observeConnectedAccountTargetAvailability: params.observeConnectedAccountTargetAvailability,
     readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
-    ...(params.teamCredentialShareAdmission ? { teamCredentialShareAdmission: params.teamCredentialShareAdmission } : {}),
     ...(params.teamCredentialNativeSource ? { teamCredentialNativeSource: params.teamCredentialNativeSource } : {}),
     listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
     ...(params.createAgentCatalogObservation

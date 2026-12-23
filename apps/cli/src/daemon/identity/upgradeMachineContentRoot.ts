@@ -221,6 +221,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
                 installationSignature: encodeBase64(signEd25519Message(
                     createMachineContentRootAcknowledgementInputV1(delivery), installationSecret,
                 ), 'base64url') });
+            return undefined;
         } finally {
             root.fill(0);
         }
