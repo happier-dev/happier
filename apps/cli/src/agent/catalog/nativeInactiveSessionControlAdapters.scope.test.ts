@@ -275,7 +275,6 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
                   controller: admitted.controller,
                   registry: admitted.registry,
                   happyHomeDir: admitted.happyHomeDir,
-                  generationAuthority: account.runtimeOptions.generationAuthority,
                 });
               }
               return Response.json({ code: 'reset', windows_reset: 1 });
