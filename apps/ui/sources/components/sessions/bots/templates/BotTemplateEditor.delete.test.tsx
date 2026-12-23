@@ -4,12 +4,14 @@ import * as React from 'react';
 import * as ReactNative from 'react-native';
 import { router } from 'expo-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { act, renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { BotTemplateEditor } from './BotTemplateEditor';
+import { useBotTemplateEditor } from './useBotTemplateEditor';
 import { Modal } from '@/modal';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -68,6 +70,26 @@ describe("the owner's template page", () => {
         // REAL-USER-PASS-2 G12: the page then landed on the Artifacts list; it returns to the Bot it was made from.
         expect(router.replace).toHaveBeenCalledWith(`/session/source?serverId=${encodeURIComponent(home!.home.id)}`);
         await screen.unmount();
+    });
+
+    it('shows the new content of a template created again at its deleted address', async () => {
+        const draftId = await seedDraft('owner');
+        const row = home!.boundary.read(draftId)!;
+        const body = JSON.parse(home!.boundary.readPlainBody(draftId)!);
+        const editor = await renderHook(() => useBotTemplateEditor(draftId, home!.home.id));
+        await vi.waitFor(() => expect(editor.getCurrent().buffer?.getSnapshot().draft.content.identity.description).toBe('Plant care'));
+        const deleted = await editor.getCurrent().execute('artifact.delete', { artifactId: draftId,
+            expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, { confirmed: true });
+        expect(deleted.ok).toBe(true);
+        await act(async () => editor.getCurrent().retry());
+        await vi.waitFor(() => expect(editor.getCurrent().errorCode).toBe('artifact_not_found'));
+
+        // A new Artifact starts at version 1 again.
+        body.content.identity.description = 'Watering';
+        home!.boundary.replaceStoredRow({ ...row, body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }) });
+        await act(async () => editor.getCurrent().retry());
+        await vi.waitFor(() => expect(editor.getCurrent().buffer?.getSnapshot().draft.content.identity.description).toBe('Watering'));
+        await editor.unmount();
     });
 
     // REAL-USER-PASS-2 G6: after Share released v1.0.0 the byline and footer still said "Private draft".

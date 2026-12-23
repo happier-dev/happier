@@ -48,6 +48,8 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
             if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer, failed: false });
         }).catch(error => {
             const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
+            // A template created again at this address starts over at version 1: the deleted one's content is no baseline.
+            if (code === 'artifact_not_found' && buffers.get(key) === pending) buffers.delete(key);
             if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer: null, failed: true, errorCode: typeof code === 'string' ? code : undefined });
         });
         return () => { mounted = false; };
