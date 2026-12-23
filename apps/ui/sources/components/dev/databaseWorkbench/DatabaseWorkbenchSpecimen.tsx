@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { encodeBase64, formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { renderSurface as renderPanel } from '@happier-dev/plugins-database-workbench/happier-plugin-ui/database-panel-native';
-import { renderSurface as renderPage } from '@happier-dev/plugins-database-workbench/happier-plugin-ui/database-workbench-native';
+import { activate, renderSurface as renderPage } from '@happier-dev/plugins-database-workbench/happier-plugin-ui/database-workbench-native';
 import { renderSurface as renderRail } from '@happier-dev/plugins-database-workbench/happier-plugin-ui/database-rail-native';
 
 import {
@@ -186,6 +186,23 @@ function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined, i
       error: 'The database refused to create the read-only login.',
       failureCause: { phase: 'database.read_access.create', errorClass: 'DatabaseError', errorCode: '42501', httpStatus: null } } as const;
   return null;
+}
+
+type ClientActionHandler = Parameters<Parameters<typeof activate>[0]['actions']['register']>[1];
+/** The page's own client Actions (its filters and in-page places), registered as the App registers them. */
+const CLIENT_ACTIONS = new Map<string, ClientActionHandler>();
+activate({ actions: { register: (id: string, handler: ClientActionHandler) => { CLIENT_ACTIONS.set(id, handler); } } } as never);
+
+/** The one page's shared scope, through which a client Action finds the page it addresses. */
+function createSpecimenScope() {
+  const held = new Map<string, Readonly<{ value: unknown }>>();
+  return {
+    acquire(key: string, create: () => Readonly<{ value: unknown }>) {
+      const entry = held.get(key) ?? create();
+      held.set(key, entry);
+      return { value: entry.value, release() {} };
+    },
+  };
 }
 
 const NEVER = new Promise<never>(() => {});
@@ -433,8 +450,11 @@ export function DatabaseWorkbenchSpecimen(
       } as Parameters<typeof createPluginSurfaceContext>[0]) as SurfaceContext,
     [environment, props.surface],
   );
+  const sharedScope = React.useMemo(createSpecimenScope, []);
   const execute = React.useCallback(
-    (actionId: string, input: unknown) => answer({
+    (actionId: string, input: unknown) => CLIENT_ACTIONS.has(actionId) ? CLIENT_ACTIONS.get(actionId)!(input as never, {
+      signal: new AbortController().signal, ephemeralSharedScope: sharedScope, invocationSurface: 'ui',
+    } as never) : answer({
       ...(rowsState ? { rows: rowsState } : {}),
       ...(consoleState ? { console: consoleState } : {}),
       ...(statsState ? { stats: statsState } : {}),
@@ -443,7 +463,7 @@ export function DatabaseWorkbenchSpecimen(
       ...(look ? { look } : {}),
       ...(review ? { review } : {}),
     }, descriptor, actionId, input),
-    [consoleState, descriptor, find, look, rowsState, schema, statsState, review],
+    [consoleState, descriptor, find, look, rowsState, schema, sharedScope, statsState, review],
   );
   // Run and Explain answer from the fixture; read setup is refused as its review state says.
   const actionControls = React.useMemo(() => createSpecimenActionControls(execute, (action, input) => action === CREATE_READ_ACCESS
@@ -528,6 +548,7 @@ export function DatabaseWorkbenchSpecimen(
           hostApi={hostApi}
           launchInput={launchInput as never}
           presentation={presentation}
+          ephemeralSharedScope={sharedScope as never}
           {...(machineOffline ? { databaseWorkbench: OFFLINE_MACHINE } : look ? { databaseWorkbench: COMPARED_LOOK as never } : {})}
           {...(subPath ? { subPath } : {})}
         />
