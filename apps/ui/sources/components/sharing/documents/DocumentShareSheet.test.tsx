@@ -215,6 +215,8 @@ function dashboardDocument(bindings: WidgetInputBindingsV1 = {}, authored?: Widg
 let servedHome: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
 let widgetHomeActive = false;
 function binaryBlobId() { return `00000000-0000-4000-8000-${host.documentVersion.toString(16).padStart(12, '0')}`; }
+/** The named documents this Home holds, on its exact and its batch read alike. */
+const DOCUMENT_IDS = ['wf-1', 'visual', 'profile-1', 'invalid-document', LINKED_WORKFLOW_ID];
 function storedArtifact(artifactId: string, document = host.document) {
     const bytes = new TextEncoder().encode(document.body);
     const body = host.binaryHtml ? { blobId: binaryBlobId(), mime: ARTIFACT_HTML_BUNDLE_MIME_V1,
@@ -326,7 +328,8 @@ async function serveHome(): Promise<void> {
                     }
                     const layout = host.document.header.kind === 'widget-area-layout.v1'
                         ? WidgetAreaLayoutV1Schema.safeParse(JSON.parse(host.document.body)) : null;
-                    return host.access !== null && layout?.success && buildWidgetSurfaceArtifactIdV1(layout.data.surface) === artifactId
+                    const documentIds = layout?.success ? [buildWidgetSurfaceArtifactIdV1(layout.data.surface)] : DOCUMENT_IDS;
+                    return host.access !== null && documentIds.includes(artifactId)
                         ? { artifactId, ok: true, artifact: storedArtifact(artifactId), recipientCensus: null }
                         : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
                 });
@@ -462,7 +465,7 @@ async function serveHome(): Promise<void> {
             const layout = host.document.header.kind === 'widget-area-layout.v1'
                 ? WidgetAreaLayoutV1StoredSchema.safeParse(JSON.parse(host.document.body)) : null;
             const documentIds = layout?.success ? [buildWidgetSurfaceArtifactIdV1(layout.data.surface)]
-                : ['wf-1', 'visual', 'profile-1', 'invalid-document', LINKED_WORKFLOW_ID];
+                : DOCUMENT_IDS;
             if (!documentIds.includes(artifactId)) return Response.json({ error: 'not_found' }, { status: 404 });
             if (route[2] !== '/access/grants') {
                 if (host.access === null) return Response.json({ error: 'not_found' }, { status: 404 });
