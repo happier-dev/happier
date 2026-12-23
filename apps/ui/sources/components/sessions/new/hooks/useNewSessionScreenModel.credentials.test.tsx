@@ -470,10 +470,10 @@ describe('New Session selected credential launch gate', () => {
                 picker = await renderScreen(renderPicker());
                 await picker.pressByTestIdAsync('new-session-where-cloud-controller');
                 await picker.update(renderPicker());
-                const selectionList: SelectionListProps = picker.findByType(SelectionList).props;
-                const rows: readonly SelectionListOption[] = selectionList.rootStep.sections
-                    .flatMap(section =>
-                        section.kind === 'static' ? section.options : []);
+                const sections: SelectionListProps['rootStep']['sections'] =
+                    picker.findByType(SelectionList).props.rootStep.sections;
+                const rows: readonly SelectionListOption[] = sections.flatMap(section =>
+                    section.kind === 'static' ? section.options : []);
                 const computerIndex = rows.findIndex(row => row.id === machine.id || row.id.endsWith(`::${machine.id}`));
                 const homeIndex = rows.findIndex(row => row.testID === 'new-session-where-cloud-home');
                 expect(computerIndex).toBeGreaterThanOrEqual(0);
