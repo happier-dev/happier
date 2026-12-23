@@ -1,33 +1,31 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import type { DatabaseWorkbenchFrames } from './databaseWorkbenchFrames';
 
 type MountedScope = 'project' | 'session';
 
 export async function captureDatabaseWorkbenchRail({
-    path, sessionTitle, names, scope, output, page, open, report,
+    path, sessionTitle, names, scope, frames, page, open, report,
 }: {
     path: string;
     sessionTitle: string | undefined;
     names: readonly string[];
     scope: MountedScope;
-    output: string;
+    frames: DatabaseWorkbenchFrames;
     page: Page;
     open: (path: string) => Promise<void>;
     report: (step: string, fields: object) => void;
 }) {
     assert.equal(names.length, 2);
     assert.notEqual(names[0], names[1]);
-    await mkdir(output, { recursive: true });
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
         await page.setViewportSize(viewport);
         for (const colorScheme of ['light', 'dark'] as const) {
             await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
             await open(path);
             if (sessionTitle) await page.getByText(sessionTitle, { exact: true }).filter({ visible: true }).first().waitFor();
-            await checkRailAccess({ page, path, open, scope, viewport, colorScheme, output, names, report });
+            await checkRailAccess({ page, path, open, scope, viewport, colorScheme, frames, names, report });
         }
     }
 }
@@ -39,11 +37,11 @@ async function checkRailAccess(input: {
     scope: MountedScope;
     viewport: { width: number; height: number };
     colorScheme: 'light' | 'dark';
-    output: string;
+    frames: DatabaseWorkbenchFrames;
     names: readonly string[];
     report: (step: string, fields: object) => void;
 }) {
-    const { page, path, open, scope, viewport, colorScheme, output, names, report } = input;
+    const { page, path, open, scope, viewport, colorScheme, frames, names, report } = input;
     const [selectedName, neighborName] = names;
     assert(selectedName && neighborName);
     const phone = viewport.width === 390;
@@ -112,16 +110,9 @@ async function checkRailAccess(input: {
     }
 
     await expect(access).toBeVisible();
-    const suffix = `${scope}-${phone ? 'phone' : 'desktop'}-${colorScheme}`;
-    const capture = async (scene: string) => {
-        assert.equal(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches), colorScheme === 'dark');
-        const filename = `${scene}-${suffix}.png`;
-        const screenshot = await page.screenshot({ scale: 'css', animations: 'disabled' });
-        assert.deepEqual({ width: screenshot.readUInt32BE(16), height: screenshot.readUInt32BE(20) }, viewport);
-        await writeFile(join(output, filename), screenshot);
-        report('pages-rail-frame', { filename, scope, viewport, colorScheme, database: selectedName });
-    };
-    await capture('rail-identity');
+    const capture = (scene: string, anchor: Locator) => frames.frame(page, `${scene}-${scope}`,
+        { size: phone ? 'phone' : 'desktop', theme: colorScheme }, { anchor, observed: { database: selectedName } });
+    await capture('rail-identity', access);
 
     if (phone) await access.click();
     else {
@@ -134,7 +125,7 @@ async function checkRailAccess(input: {
     await agents.waitFor();
     await expect(agents).toBeEnabled();
     await expect(chosen).toBeHidden();
-    await capture('rail-access');
+    await capture('rail-access', agents);
     if (fromDevServers) {
         await page.keyboard.press('Escape');
         await expect(agents).toBeHidden();

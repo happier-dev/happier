@@ -17,7 +17,9 @@ import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_
 import { deploymentBackupPolicyV1, DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { waitFor } from '../timing.ts';
-import { databaseWorkbenchConfiguration, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { attestDatabaseWorkbenchRuntime, databaseWorkbenchConfiguration, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { databaseWorkbenchFrameBasis, databaseWorkbenchFrames } from './databaseWorkbenchFrames.ts';
+import { saveFailingEnvironmentCheck } from './databaseWorkbenchFailingCheck.mjs';
 
 const exec = promisify(execFile);
 const config = databaseWorkbenchConfiguration({
@@ -29,7 +31,7 @@ const config = databaseWorkbenchConfiguration({
     'pages-phone-only': { type: 'boolean', default: false },
 });
 const pagesJourney = config.values['pages-journey'];
-assert(pagesJourney === undefined || ['apps-row', 'environment-back', 'production-review', 'production-accessibility'].includes(pagesJourney));
+assert(pagesJourney === undefined || ['gallery', 'apps-row', 'environment-back', 'production-review', 'production-accessibility'].includes(pagesJourney));
 assert(!(pagesJourney && (config.values['policy-save-only'] || config.values['own-console-backup-only'] || config.values['database-index-performance'])));
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
@@ -283,9 +285,9 @@ async function replay(resources) {
     const production = pagesJourney === 'production-review' || pagesJourney === 'production-accessibility';
     const { item } = await action('registries.items.read', { kind: 'app', sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql' });
     assert.equal(item.payload.state, 'ready');
-    const name = (pagesJourney === 'apps-row' ? 'Billing and revenue reconciliation ' :
+    const name = (pagesJourney === 'apps-row' || pagesJourney === 'gallery' ? 'Billing and revenue reconciliation ' :
         production ? 'Production QA billing database ' : 'DBW Review policy ') + randomUUID();
-    const projectName = pagesJourney === 'apps-row' ? 'Pages QA Own Server audit fixture' : name;
+    const projectName = pagesJourney === 'apps-row' || pagesJourney === 'gallery' ? 'Pages QA Own Server audit fixture' : name;
     const created = await action('deployments.environments.create', {
         serverId, name, requestKey: randomUUID(), newProject: { name: projectName, requestKey: randomUUID(), owner: { kind: 'account', accountId: accountId } },
         definition: { from: 'catalogApp', templateRef: { sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql', version: item.summary.version, ref: item.payload.ref } },
@@ -322,15 +324,44 @@ async function replay(resources) {
         assert.equal(selected?.target.deploymentId, deploymentId);
         assert.equal(selected.target.targetLinkId, targetLinkId);
         assert.equal(selected.placement.installationId, installationId);
+        const frames = pagesJourney === 'gallery' || pagesJourney === 'production-review'
+            ? databaseWorkbenchFrames(databaseWorkbenchFrameBasis(config, resources.capture)) : undefined;
+        const finishFrames = async () => {
+            // The frames name the App and Home of the start, so neither may have changed under them.
+            await attestDatabaseWorkbenchRuntime(config);
+            frames.finish();
+        };
         if (pagesJourney && !production) {
-            if (pagesJourney === 'environment-back') {
-                await bind([{ purpose: 'dataRole', service: selected.target.serviceId, role: 'readOnlyPassword',
-                    source: await password(name + ' reader') }]);
-            }
+            const bindReader = async () => bind([{ purpose: 'dataRole', service: selected.target.serviceId, role: 'readOnlyPassword',
+                source: await password(name + ' reader') }]);
+            if (pagesJourney === 'environment-back') await bindReader();
             const { replayEnvironmentPages } = await import('./databaseWorkbenchEnvironmentPages.ts');
-            await replayEnvironmentPages({ environmentId, projectSourceId, name, projectName, home, accountId,
-                databaseService: selected.target.serviceId, mounted: browserStep, report }, pagesJourney,
-                { phoneOnly: config.values['pages-phone-only'] });
+            const pages = { environmentId, projectSourceId, name, projectName, home, accountId,
+                databaseService: selected.target.serviceId, mounted: browserStep, report };
+            if (frames) {
+                await browserStep((page, open) => frames.scene(page, 'banner-read-role', async () => {
+                    const query = page.getByTestId('project-deployments.database.query').filter({ visible: true }).last();
+                    await open('/deployments/' + encodeURIComponent(projectSourceId),
+                        { deploymentEnvironment: environmentId, deploymentService: selected.target.serviceId }, () => query.waitFor());
+                    await query.click();
+                    const setup = page.getByTestId('database-workbench.read-setup.save').filter({ visible: true }).last();
+                    await setup.waitFor();
+                    return { anchor: setup, observed: { ownServer: true } };
+                }));
+                await frames.attempt('apps-ap2', () => replayEnvironmentPages(pages, 'apps-row', { frames }));
+                await bindReader();
+                await frames.attempt('environment-back', () => replayEnvironmentPages(pages, 'environment-back',
+                    { frames, databaseName: selected.label }));
+                const checkName = 'Billing readiness response from the reconciliation worker at the end of the daily import';
+                await frames.attempt('apps-ap4', async () => {
+                    const closeProbe = await saveFailingEnvironmentCheck({ action, address, projectSourceId, machineId, checkName });
+                    try { await replayEnvironmentPages(pages, 'apps-check', { frames, checkName }); }
+                    finally { await closeProbe(); }
+                });
+                await finishFrames();
+            } else {
+                await replayEnvironmentPages(pages, pagesJourney, { phoneOnly: config.values['pages-phone-only'] });
+            }
             phaseFailed = false;
             return;
         }
@@ -345,7 +376,8 @@ async function replay(resources) {
             const { replayProductionReview } = await import('./databaseWorkbenchProductionReview.ts');
             await replayProductionReview({ name, target: selected.target, machineId, installationId, testDir, home, accountId,
                 admin: sql, password, bind, update: updateEnvironment, action, mounted: browserStep, report,
-                accessibility: pagesJourney === 'production-accessibility' });
+                frames, accessibility: pagesJourney === 'production-accessibility' });
+            if (frames) await finishFrames();
             phaseFailed = false;
             return;
         }

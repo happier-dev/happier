@@ -1,27 +1,24 @@
 import assert from 'node:assert/strict';
-import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { stopDaemonFromHomeDir } from '../daemon/daemon.ts';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
-import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { attestDatabaseWorkbenchRuntime, databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { openReceiptSession } from './databaseWorkbenchFindingBriefSession.mjs';
+import { databaseWorkbenchFrameBasis, databaseWorkbenchFrames } from './databaseWorkbenchFrames.ts';
+import { captureDatabaseWorkbenchDataGallery, captureDatabaseWorkbenchInsightsGallery, seedDatabaseWorkbenchGallery } from './databaseWorkbenchGallery.ts';
+import { captureDatabaseWorkbenchSpend } from './databaseWorkbenchSpendGallery.mjs';
 import { replayPagesEntry, withPagesEntryFixture } from './databaseWorkbenchPagesEntry.ts';
 import { captureDatabaseWorkbenchRail } from './databaseWorkbenchPagesRail.ts';
 import { replayPagesConsole, replayPagesRowDetail, replayPagesUnavailable } from './databaseWorkbenchPages.ts';
 
 const config = databaseWorkbenchConfiguration({
     journey: { type: 'string', default: 'pages-console' },
-    'rail-frames': { type: 'string' },
-    'rail-app-revision': { type: 'string' },
 });
 const journey = config.values.journey;
 assert(['pages-console', 'pages-unavailable', 'pages-row-detail', 'pages-workspace', 'pages-session',
-    'pages-workspace-rail', 'pages-session-rail'].includes(journey), 'Unknown Pages journey');
+    'pages-workspace-rail', 'pages-session-rail', 'gallery-data', 'gallery-insights', 'gallery-spend'].includes(journey), 'Unknown Pages journey');
 const railScope = journey === 'pages-workspace-rail' ? 'project' : journey === 'pages-session-rail' ? 'session' : undefined;
-if (railScope) {
-    assert(isAbsolute(config.values['rail-frames'] ?? ''), 'Pass an absolute rail evidence directory');
-    assert.match(config.values['rail-app-revision'] ?? '', /^[a-f0-9]{40}$/u, 'Pass the observed carrying App revision');
-}
+const gallery = journey.startsWith('gallery-') ? journey.slice('gallery-'.length) : undefined;
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
 
 async function replay(resources) {
@@ -52,8 +49,24 @@ async function replay(resources) {
         await replayPagesUnavailable(fixture, () => stopDaemonFromHomeDir(daemonHome));
         return;
     }
-    if (railScope || journey === 'pages-workspace' || journey === 'pages-session') {
-        const entry = journey === 'pages-workspace' || railScope === 'project' ? 'workspace' : 'session';
+    const mountedFrames = capture => resources.browserStep(async (page, open) => {
+        await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        page.setDefaultTimeout(45_000);
+        const frames = databaseWorkbenchFrames(databaseWorkbenchFrameBasis(config, resources.capture));
+        await capture({ page, frames, open: async (path, params) => {
+            const navigation = await open(path, params);
+            assert(navigation?.ok(), 'The real App route loaded');
+        } });
+        // The frames name the App and Home of the start, so neither may have changed under them.
+        await attestDatabaseWorkbenchRuntime(config);
+        frames.finish();
+    }, { restoreAccount: true });
+    if (gallery === 'spend') {
+        await captureDatabaseWorkbenchSpend(resources, { mountedFrames, report });
+        return;
+    }
+    if (gallery || railScope || journey === 'pages-workspace' || journey === 'pages-session') {
+        const entry = gallery || journey === 'pages-workspace' || railScope === 'project' ? 'workspace' : 'session';
         const invoke = async (id, input) => {
             const result = await resources.reviewed(id, resources.action(id, input, { change: true }),
                 args => args != null && Object.entries(input).every(([key, value]) => isDeepStrictEqual(args[key], value)));
@@ -62,31 +75,25 @@ async function replay(resources) {
         const openSession = (root, title) => openReceiptSession(resources, { root, title, invoke });
         const fixture = { home, serverId: homeId, machineId: signed.machineId, accountId,
             installationId, testDir, reviewed, action: resources.action, openSession, report };
-        if (railScope) {
-            report('pages-rail-runtime', {
-                app: config.app, home, homeId, appRevision: config.values['rail-app-revision'],
-                homeRevision: config.values['home-loaded-sha'] ?? config.values['loaded-sha'],
-                daemonRevision: resources.capture.sourceCapture.revision,
-                appAsset: config.values['app-asset'], appAssetSri: config.values['app-asset-sri'],
-                daemonRuntime: resources.capture.identity, journey,
+        if (gallery) {
+            await withPagesEntryFixture(fixture, {
+                entry, includeNeighbor: false, onNativeRead: database => report('gallery-native-read', { gallery, database }),
+            }, async ({ path, databases: [database], sql }) => {
+                const statement = input => sql(database.name, input);
+                await seedDatabaseWorkbenchGallery(statement);
+                await mountedFrames(mounted => gallery === 'data'
+                    ? captureDatabaseWorkbenchDataGallery({ ...mounted, database, sql: statement,
+                        stopMachine: () => stopDaemonFromHomeDir(resources.env.HAPPIER_HOME_DIR) })
+                    : captureDatabaseWorkbenchInsightsGallery({ ...mounted, database, sql: statement, services: path, fixture }));
             });
+            return;
+        }
+        if (railScope) {
             await withPagesEntryFixture(fixture, {
                 entry, includeNeighbor: true, onNativeRead: database => report('pages-rail-native-read', { scope: railScope, database }),
             }, async ({ path, sessionTitle, databases }) => {
                 const names = databases.map(({ name }) => name);
-                await resources.browserStep(async (page, open) => {
-                    await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
-                    report('pages-rail-browser-restored', { scope: railScope });
-                    await captureDatabaseWorkbenchRail({
-                        path, sessionTitle, names, page, report,
-                        scope: railScope, output: config.values['rail-frames'],
-                        open: async path => {
-                            const navigation = await open(path);
-                            assert(navigation?.ok(), 'The real App route loaded');
-                            report('pages-rail-browser-entry', { scope: railScope, status: navigation.status() });
-                        },
-                    });
-                }, { restoreAccount: true });
+                await mountedFrames(mounted => captureDatabaseWorkbenchRail({ ...mounted, path, sessionTitle, names, report, scope: railScope }));
             });
             return;
         }

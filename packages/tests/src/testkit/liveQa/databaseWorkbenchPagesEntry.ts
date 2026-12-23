@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { DatabaseOperationResultV1Schema, DatabaseStatementRunInputV1Schema, DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, DatabaseStatementRunInputV1Schema, DatabaseWorktreeTargetV1Schema, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres';
@@ -32,7 +32,8 @@ export async function withPagesEntryFixture(
     run: (mounted: {
         path: string;
         sessionTitle: string | undefined;
-        databases: readonly { variable: string; name: string }[];
+        databases: readonly { variable: string; name: string; target: DatabaseWorktreeTargetV1 }[];
+        sql: (database: string, statement: string) => Promise<string>;
     }) => Promise<void>,
 ) {
     const { serverId, accountId, machineId, installationId, testDir, reviewed, action, openSession, report } = fixture;
@@ -53,7 +54,7 @@ export async function withPagesEntryFixture(
             serverId, machineId, source: { kind: 'folder', path: checkout }, materialization: { kind: 'attach' },
         }));
         assert(opened.kind === 'opened' && opened.facts);
-        const databases: { variable: string; name: string }[] = [];
+        const databases: { variable: string; name: string; target: DatabaseWorktreeTargetV1 }[] = [];
         for (const { variable, url } of sources) {
             const target = DatabaseWorktreeTargetV1Schema.parse({
                 kind: 'worktree', accountId, installationId, projectKey: opened.facts.projectKey,
@@ -69,7 +70,7 @@ export async function withPagesEntryFixture(
             const cell = outcome.results[0]?.rows[0]?.cells[0];
             assert.equal(cell?.type, 'text');
             assert.equal(cell.value, name);
-            databases.push({ variable, name });
+            databases.push({ variable, name, target });
             onNativeRead(name);
         }
         const sessionTitle = 'Pages retained Worktree fixture';
@@ -80,6 +81,7 @@ export async function withPagesEntryFixture(
                 : `/projects/${encodeURIComponent(opened.workspace.workspaceId)}/services`,
             sessionTitle: session ? sessionTitle : undefined,
             databases,
+            sql: postgres.sql,
         });
     } catch (error) {
         failed = true;

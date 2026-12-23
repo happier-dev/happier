@@ -57,7 +57,7 @@ async function docker(args) {
 }
 
 /** Use the signed deployment and collector owners from the disposable Account. */
-export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, hosted, report, sourceOwner }, run) {
+export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, hosted, report, sourceOwner, appLlmCost = false }, run) {
     const { accountId, action, cli, homeId, installationId, signed, recordSignedRetirementFailure } = fixture;
     const machine = { serverId: homeId, machineId: signed.machineId };
     const key = randomUUID();
@@ -177,7 +177,7 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
             ...machine, expectedPolicy: roles.policy, expectedMetadataVersion: roles.metadataVersion,
             policy: { active: [...roles.policy.active, DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1] },
         }, machineWrite);
-        await setCollector({ machineId: machine.machineId }, enabled);
+        await setCollector({ machineId: machine.machineId }, { ...enabled, appLlmCost });
         assigned = true;
         const { runtimeTargetLinkId: targetLinkId } = await read();
         assert.ok(targetLinkId);
@@ -205,7 +205,7 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
             assert.equal((await fetch(new URL('/flush', workload))).status, 200);
         }
         report('workload and collector qualified', { label, sourceId, environmentId });
-        await run({ sourceId, environmentId, workload, initialTraceId });
+        await run({ sourceId, environmentId, workload, initialTraceId, container });
     } finally {
         if (assigned) await retire('collector', () => setCollector(null, disabled));
         if (environmentId) await retire('Environment', async () => {

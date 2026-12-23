@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -37,7 +37,7 @@ function unwrap(value) {
     return value?.liveExecution?.result ?? value?.execution?.result ?? value?.value ?? value?.result ?? value;
 }
 
-async function exercise(resources, { root, cleanup, run }) {
+async function exercise(resources, { root, cleanup, run, orderCount }) {
     const { accountId, homeId, installationId, signed } = resources;
     const { machineId } = signed;
     const app = join(root, 'capture');
@@ -61,6 +61,13 @@ async function exercise(resources, { root, cleanup, run }) {
             await docker(['cp', `${exportContainer}:/app/.`, app]);
         } finally {
             await cleanup('workload export container', () => docker(['rm', '-v', exportContainer]));
+        }
+        if (orderCount) {
+            const source = await readFile(join(app, 'app.cjs'), 'utf8');
+            const orders = 'for (const id of checkout ? [] : [1, 2, 3])';
+            assert(source.includes(orders), 'The orders route must name the orders it reads');
+            await writeFile(join(app, 'app.cjs'), source.replace(orders,
+                `for (const id of checkout ? [] : Array.from({ length: ${orderCount} }, (_, index) => index + 1))`));
         }
         await writeFile(join(root, '.happier/project.json'), JSON.stringify({
             version: 1, environmentVariables: ['DATABASE_URL', 'PGUSER', 'PGPASSFILE'].map(name => ({ name, kind: 'config' })),
@@ -165,7 +172,8 @@ async function exercise(resources, { root, cleanup, run }) {
     }
 }
 
-export async function withFindingBriefCapture(config, run) {
+/** `orderCount` makes each recorded request read that many orders, for a list that scrolls. */
+export async function withFindingBriefCapture(config, run, { orderCount } = {}) {
     const root = await mkdtemp(join(tmpdir(), 'dbw-finding-brief-'));
     const cleanupFailures = [];
     async function cleanup(resource, action) {
@@ -184,7 +192,7 @@ export async function withFindingBriefCapture(config, run) {
             const selected = new URL(pg.selectedDatabaseUrl);
             selected.username = login;
             selected.password = password;
-            await withDatabaseWorkbenchAccount(config, resources => exercise(resources, { root, cleanup, run }), {
+            await withDatabaseWorkbenchAccount(config, resources => exercise(resources, { root, cleanup, run, orderCount }), {
                 async prepareDaemonEnv() {
                     const { clientEnv } = await writeDatabaseWorkbenchPostgresServiceBinding(root, selected.href);
                     return { ...clientEnv, PGPASSWORD: undefined };

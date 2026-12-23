@@ -12,6 +12,7 @@ import { DeploymentBackupRunReceiptSchema, DeploymentBackupVerifyReceiptSchema }
 import { DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 
 import { buildPluginAppPageRoutePath } from '../../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath';
+import type { DatabaseWorkbenchFrames } from './databaseWorkbenchFrames';
 import { PLUGIN_MANIFEST as BACKUP_DESTINATIONS } from '../../../../plugins/backup-destinations/src/manifest';
 import { encodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views';
@@ -137,6 +138,8 @@ export async function replayProductionReview(fixture: {
     mounted: (step: (page: Page, open: OpenPage) => Promise<void>) => Promise<void>;
     report: (step: string, fields: object) => void;
     accessibility?: boolean;
+    /** Take the acceptance frames on the way. */
+    frames?: DatabaseWorkbenchFrames;
 }) {
     const { target, name, machineId, installationId, testDir, home, accountId, action, password, mounted, report } = fixture;
     const { environmentId, serverId } = target.environment;
@@ -265,12 +268,22 @@ export async function replayProductionReview(fixture: {
                 await expect(page.getByTestId('database-workbench.production-backup.run').filter({ visible: true })).toBeVisible();
                 await page.getByText(/^Last successful backup\s+\d/u).filter({ visible: true }).waitFor();
                 await draft.expectStaged();
+                await fixture.frames?.frame(page, 'review-backup', { size: viewport.width === 390 ? 'phone' : 'desktop', theme: colorScheme },
+                    { anchor: page.getByText(/^Last successful backup\s+\d/u).filter({ visible: true }).first(), observed: { verifiedBackup: true } });
                 await draft.takeBackButton.click();
                 await expect(visibleText('Apply 1 change to Production')).toBeHidden();
                 await draft.expectDiscarded();
                 report('production-review-discard', { viewport, colorScheme, verifiedBackup: true });
             }
         }
+        await fixture.frames?.scene(page, 'banner-own-server', async () => {
+            const facts = page.getByTestId('project-deployments.database.facts.strip').filter({ visible: true }).last();
+            await open(`/deployments/${encodeURIComponent(target.environment.projectSourceId)}`,
+                { deploymentEnvironment: environmentId, deploymentService: target.serviceId }, () => facts.waitFor());
+            const verified = facts.getByText('verified', { exact: true });
+            await verified.waitFor();
+            return { anchor: verified, observed: { verifiedBackup: true } };
+        });
     });
     const actual = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
         operation: 'statement.run', mode: 'read', target,

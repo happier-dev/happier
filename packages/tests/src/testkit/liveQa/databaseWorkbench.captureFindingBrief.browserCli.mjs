@@ -19,11 +19,15 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 import { projectTranscriptBodySemanticContent } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
 import { buildDatabaseFindingBriefV1 } from '../../../../plugins/database-workbench/src/insights/brief.ts';
 import { parseMcpActionExecuteResult } from '../externalMcp.ts';
-import { databaseWorkbenchConfiguration } from './databaseWorkbench.browserCliHarness.mjs';
+import { attestDatabaseWorkbenchRuntime, databaseWorkbenchConfiguration } from './databaseWorkbench.browserCliHarness.mjs';
 import { withFindingBriefCapture } from './databaseWorkbenchFindingBriefCapture.mjs';
 import { CAPTURE_BUILD_MCP_PROMPT, replayFindingBriefSession } from './databaseWorkbenchFindingBriefSession.mjs';
+import { databaseWorkbenchFrameBasis, databaseWorkbenchFrames } from './databaseWorkbenchFrames.ts';
+import { captureDatabaseWorkbenchQueriesGallery } from './databaseWorkbenchGallery.ts';
+import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
-const config = databaseWorkbenchConfiguration();
+// --gallery takes the Queries frames instead of sending a brief.
+const config = databaseWorkbenchConfiguration({ gallery: { type: 'boolean' } });
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
 const buildActionId = DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1;
 
@@ -105,8 +109,23 @@ async function exercise(resources, { root, databaseTarget, captureFinding, invok
     });
 }
 
+async function captureQueries(resources, { databaseTarget, captureFinding }) {
+    for (let request = 0; request < 2; request++) await captureFinding();
+    await resources.browserStep(async (page, open) => {
+        await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        page.setDefaultTimeout(45_000);
+        const frames = databaseWorkbenchFrames(databaseWorkbenchFrameBasis(config, resources.capture));
+        await captureDatabaseWorkbenchQueriesGallery({ page, frames, target: databaseTarget,
+            open: async path => { assert((await open(path))?.ok()); } });
+        await attestDatabaseWorkbenchRuntime(config);
+        frames.finish();
+    }, { restoreAccount: true });
+}
+
 if (config.values['check-config']) {
     report('capture-finding-brief-config-ready', { revision: config.values['loaded-sha'] });
+} else if (config.values.gallery) {
+    await withFindingBriefCapture(config, captureQueries, { orderCount: 24 });
 } else {
     await withFindingBriefCapture(config, exercise);
 }

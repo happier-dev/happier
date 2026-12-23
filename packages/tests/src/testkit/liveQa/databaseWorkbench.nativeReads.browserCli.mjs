@@ -15,6 +15,7 @@ import { waitFor } from '../timing.ts';
 import { observeBrowserMachineRpcCalls } from '../uiE2e/browserMachineRpcObservation.ts';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { databaseWorkbenchFrameBasis, databaseWorkbenchFrames } from './databaseWorkbenchFrames.ts';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts';
 
@@ -217,24 +218,7 @@ async function replay(resources) {
                     report(`workbench-console-returned-text-disclosure-${width}px`);
                 }
 
-                const captureFrame = async (scene, { size, theme, width, height, observed }) => {
-                    const variant = `${scene}-${size}-${theme}.png`;
-                    assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight, matchMedia('(prefers-color-scheme: dark)').matches]),
-                        [width, height, theme === 'dark']);
-                    const image = await page.screenshot({ scale: 'css', animations: 'disabled' });
-                    assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [width, height]);
-                    console.log(JSON.stringify({ operation: 'dbw-row-detail-frame', scene, filename: variant,
-                        source: config.values['loaded-sha'], origin: config.app, home: config.home,
-                        publishedEntry: config.values['app-asset'], publishedEntrySri: config.values['app-asset-sri'],
-                        comparison: { homeRevision: config.values['home-loaded-sha'],
-                            daemonRevision: config.values['daemon-loaded-sha'] },
-                        size, theme, shape: [width, height], observed }));
-                    const encoded = image.toString('base64');
-                    for (let offset = 0; offset < encoded.length; offset += 4096) {
-                        console.log('DBW_ROW_DETAIL_PNG ' + encoded.slice(offset, offset + 4096));
-                    }
-                    console.log('DBW_ROW_DETAIL_PNG_END');
-                };
+                const frames = databaseWorkbenchFrames(databaseWorkbenchFrameBasis(config, resources.capture));
                 for (const [size, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]]) {
                     await page.setViewportSize({ width, height });
                     for (const theme of ['light', 'dark']) {
@@ -250,14 +234,14 @@ async function replay(resources) {
                         assert.ok((await preview.textContent())?.includes(ordinarySummary.trim()));
                         await expect(page.getByText(/End of reconciliation notes/u).filter({ visible: true })).toHaveCount(0);
                         await expect(page.getByText('Finance', { exact: true }).filter({ visible: true }).last()).toBeVisible();
-                        await captureFrame('row-detail', { size, theme, width, height, observed: { readablePreview: true, fixtureColumns: 8 } });
+                        await frames.frame(page, 'row-detail', { size, theme }, { anchor: preview, observed: { readablePreview: true, fixtureColumns: 8 } });
 
                         await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'wide_values' } }));
                         await data.getByTestId(/^database-data-row:/).filter({ visible: true, hasText: selected }).click();
                         await button('Show full value for f').click();
                         await expect(part).toHaveCount(1);
                         await part.scrollIntoViewIfNeeded();
-                        await captureFrame('long-value', { size, theme, width, height, observed: { part: await part.textContent() } });
+                        await frames.frame(page, 'long-value', { size, theme }, { anchor: part, observed: { part: await part.textContent() } });
                     }
                 }
                 return;
