@@ -225,7 +225,9 @@ export type PolarAccountSessionClient = Readonly<{
         affonsoReferral?: string; discountId?: string;
     }>): Promise<z.infer<typeof PolarCheckoutSchema>>;
     createCustomerSession(accountId: string): Promise<string>;
-    changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
+    /** `invoice` charges the difference now, `prorate` settles it on the next bill, `next_period` changes at renewal. */
+    changeSubscriptionProduct(subscriptionId: string, productId: string, proration: 'invoice' | 'prorate' | 'next_period'): Promise<void>;
+    resumeSubscription(subscriptionId: string): Promise<void>;
     clearPendingSubscriptionUpdate(subscriptionId: string): Promise<void>;
     changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
@@ -415,10 +417,15 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             return { url: parsed.data.url, checkoutId: parsed.data.id };
         },
         changeTeamSubscriptionUnits: changeSubscriptionUnits,
-        async changeSubscriptionProduct(subscriptionId, productId, effectiveAt = 'now') {
+        async changeSubscriptionProduct(subscriptionId, productId, proration) {
             await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
                 version: POLAR_API_VERSION, method: "PATCH",
-                body: { product_id: productId, proration_behavior: effectiveAt === 'renewal' ? 'next_period' : 'prorate' },
+                body: { product_id: productId, proration_behavior: proration },
+            });
+        },
+        async resumeSubscription(subscriptionId) {
+            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+                version: POLAR_API_VERSION, method: "PATCH", body: { cancel_at_period_end: false },
             });
         },
         async clearPendingSubscriptionUpdate(subscriptionId) {

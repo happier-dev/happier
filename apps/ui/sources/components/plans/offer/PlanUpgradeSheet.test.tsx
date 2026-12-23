@@ -150,7 +150,7 @@ describe('PlanUpgradeSheet', () => {
         await act(async () => { await Promise.resolve(); });
         expect(screen.findHostByTestId('plan-upgrade-due-today')).not.toBeNull();
         expect(screen.getTextContent()).toContain('€3.21');
-        expect(screen.getTextContent()).toContain('Estimated before tax');
+        expect(screen.getTextContent()).toContain('Due today, before tax');
     });
 
     it.each(['ios', 'android'] as const)('compares the plans and opens the store checkout without a web price on %s', async (os) => {
@@ -323,6 +323,18 @@ describe('PlanUpgradeSheet billing period', () => {
         expect(text).toContain('$0');
         expect(text).toMatch(/You keep yearly until .*2027/);
         expect(text).toMatch(/Then \$6\.99 every month from .*2027/);
+        await screen.unmount();
+    });
+
+    it('says a dearer plan is charged today when the amount is unknown, and that an ending plan renews again', async () => {
+        let answer: (value: Estimate | null) => void = () => {};
+        const loadSwitchEstimate = () => new Promise<Estimate | null>((resolve) => { answer = resolve; });
+        const { screen } = await openWith('plus', 'pro', { loadSwitchEstimate, ending: true });
+        expect(primary(screen).disabled).toBe(true);
+        await act(async () => { answer(null); });
+        expect(primary(screen).disabled).toBeFalsy();
+        expect(screen.getTextContent()).toContain('charged today');
+        expect(screen.getTextContent()).toContain('renews again');
         await screen.unmount();
     });
 

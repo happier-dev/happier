@@ -913,7 +913,7 @@ export const en = {
             done: 'Done',
             providerRecoveryNeeded: 'Their billing provider hasn’t confirmed it yet. Resync later to check.',
             setPlanTitle: 'Set plan',
-            setPlanPolar: 'Changes their Polar subscription, up or down.',
+            setPlanPolar: 'Changes their Polar subscription. A dearer plan charges the difference to their card today; a subscription set to end renews again.',
             setPlanGrant: 'They don’t pay, so this grants the plan without a charge.',
             setPlanStore: ({ store }: { store: string }) => `The ${store} bills them, so only a higher plan can be granted on top. The store keeps billing.`,
             planLabel: 'Plan',

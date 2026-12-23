@@ -35,7 +35,7 @@ import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/fe
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
-import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription } from "./accountPlanSubscription";
+import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription, switchPolarSubscriptionProduct } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
@@ -98,7 +98,7 @@ async function readBackupVaultSubscription(
     if (!existing || duplicate) return { status: "unavailable" } as const;
     const current = readLiveBackupVaultTier(config, existing)?.tier;
     if (!current) return { status: "unavailable" } as const;
-    return { status: "single", subscriptionId: existing.id, tier: current } as const;
+    return { status: "single", subscription: existing, tier: current } as const;
 }
 
 function readVaultOffer(env: NodeJS.ProcessEnv, offerId: string) {
@@ -220,6 +220,7 @@ export function registerPolarSessions(
             body: BillingPlanChangeInputV1Schema,
             response: {
                 200: BillingPlanChangeResultV1Schema,
+                402: z.object({ error: z.literal("payment_failed") }),
                 404: z.object({ error: z.literal("plan_change_unavailable") }),
                 409: z.union([
                     z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
@@ -245,9 +246,13 @@ export function registerPolarSessions(
                 const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
                 if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
                 if (existing.status === "none") return unavailable();
-                if (existing.tier.id === vault.tier.id) return reply.send({ status: "unchanged" });
-                await polar.changeSubscriptionProduct(existing.subscriptionId, vault.tier.polarProductId,
-                    vault.tier.storageBytes < existing.tier.storageBytes ? "renewal" : "now");
+                if (existing.tier.id === vault.tier.id) {
+                    if (existing.subscription.cancel_at_period_end !== true) return reply.send({ status: "unchanged" });
+                    await polar.resumeSubscription(existing.subscription.id);
+                    return reply.send({ status: "changed" });
+                }
+                await switchPolarSubscriptionProduct(polar, existing.subscription, vault.tier.polarProductId,
+                    vault.tier.storageBytes < existing.tier.storageBytes ? "next_period" : "invoice");
                 return reply.send({ status: "changed" });
             }
             const config = readPlansConfig(requestEnv);
@@ -278,6 +283,7 @@ export function registerPolarSessions(
             }
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
+            if (error.status === 402) return reply.code(402).send({ error: "payment_failed" });
             log({ module: "billing", level: "warn" }, "Polar plan change failed");
             return reply.code(503).send({ error: "provider_unavailable" });
         }

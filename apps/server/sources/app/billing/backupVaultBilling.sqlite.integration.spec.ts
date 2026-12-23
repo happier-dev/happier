@@ -85,9 +85,11 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
 
     it.each([
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", update: null },
-        { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "prorate" } },
+        { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
         { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
-    ])("requires a subscription change to select $selection for an existing Vault", async ({ existing, selection, update }) => {
+        { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", ending: true, update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
+        { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: null },
+    ])("requires a subscription change to select $selection for an existing Vault (ending: $ending)", async ({ existing, selection, ending = false, update }) => {
         const account = await db.account.create({ data: {
             id: randomUUID(), publicKey: `pk-${randomUUID()}`,
         }, select: { id: true } });
@@ -101,7 +103,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/") return Response.json({
-                items: [{ id: "sub_existing_vault", status: "active", product_id: existing,
+                items: [{ id: "sub_existing_vault", status: "active", product_id: existing, cancel_at_period_end: ending,
                     recurring_interval: "month", metadata: { reference_id: account.id } }],
                 pagination: { total_count: 1, max_page: 1 },
             });
@@ -125,11 +127,14 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 payload: { offerId: `backup_vault:${selection}` },
             });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ status: update ? "changed" : "unchanged" });
+            expect(response.json()).toEqual({ status: update || ending ? "changed" : "unchanged" });
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
-            }))).toEqual(update ? [{ path: "/v1/subscriptions/sub_existing_vault", body: update }] : []);
+            }))).toEqual([
+                ...(ending ? [{ path: "/v1/subscriptions/sub_existing_vault", body: { cancel_at_period_end: false } }] : []),
+                ...(update ? [{ path: "/v1/subscriptions/sub_existing_vault", body: update }] : []),
+            ]);
         } finally {
             await app.close();
         }

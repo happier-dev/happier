@@ -549,6 +549,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             target,
             interval: chosenPeriod,
             billedInterval,
+            ending: data.plan?.renews === false,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
                 : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
             ...(estimateScope && estimateScope.scope.accountId === accountId && loadEstimate ? {
@@ -701,7 +702,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 const amount = formatMinorAmount(offer.amountMinor, offer.currency);
                                 const confirmed = await Modal.confirm(
                                     t('planSurface.addOnVaultTitle'),
-                                    `${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}`,
+                                    `${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}\n${t('planSurface.vaultChangeNote')}`,
                                 );
                                 if (!confirmed || !scope.isCurrent()) return;
                                 result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId }, context);

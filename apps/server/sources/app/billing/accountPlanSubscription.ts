@@ -2,6 +2,7 @@ import type { AccountPlanSwitchEstimateV1, PlansConfigV1 } from '@happier-dev/pr
 
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
+import { log } from '@/utils/logging/log';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarAccountSessionClient, PolarClient, PolarSubscription } from './polarClient';
@@ -110,9 +111,29 @@ export async function estimatePolarAccountPlanSwitch(
     };
 }
 
+/** Polar changes no subscription that is set to end, and choosing another product means keeping it. */
+export async function switchPolarSubscriptionProduct(
+    polar: Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
+    subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
+    productId: string,
+    proration: 'invoice' | 'prorate' | 'next_period',
+): Promise<void> {
+    const resumes = subscription.cancel_at_period_end === true;
+    if (resumes) await polar.resumeSubscription(subscription.id);
+    try {
+        await polar.changeSubscriptionProduct(subscription.id, productId, proration);
+    } catch (error) {
+        if (resumes) await polar.cancelSubscriptionAtPeriodEnd(subscription.id).catch(() => {
+            log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
+                'A refused plan change left an ending subscription set to renew');
+        });
+        throw error;
+    }
+}
+
 export async function changePolarAccountPlanSubscription(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>
-        & Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'clearPendingSubscriptionUpdate'>,
+        & Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'clearPendingSubscriptionUpdate' | 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
     accountId: string,
     config: PlansConfigV1,
     productId: string,
@@ -131,21 +152,25 @@ export async function changePolarAccountPlanSubscription(
     const subscription = found.subscription;
     const current = readPolarAccountPlanFacts(subscription, config.plans);
     if (!current) return { status: 'unrecognized' };
-    if (subscription.product_id === productId) {
-        if (effectiveAt === undefined && current.nextInterval) {
-            await polar.clearPendingSubscriptionUpdate(subscription.id);
-            return { status: 'changed', subscriptionId: subscription.id };
-        }
-        return { status: 'unchanged', subscriptionId: subscription.id };
-    }
-    if (subscription.pending_update?.product_id === productId && effectiveAt === undefined) {
-        return { status: 'unchanged', subscriptionId: subscription.id };
+    const holdsProduct = subscription.product_id === productId;
+    if (holdsProduct || (subscription.pending_update?.product_id === productId && effectiveAt === undefined)) {
+        const resumes = subscription.cancel_at_period_end === true;
+        const keepsInterval = holdsProduct && effectiveAt === undefined && current.nextInterval !== undefined;
+        if (resumes) await polar.resumeSubscription(subscription.id);
+        if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
+        return { status: resumes || keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
     const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
     const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
     const timing = effectiveAt ?? (targetPlan && targetPrice ? effectivePlanSwitchTime(current, targetPlan.id, targetPrice) : 'now');
-    await polar.changeSubscriptionProduct(subscription.id, productId, timing);
+    // A dearer plan is paid for when it starts; otherwise ending it before the next bill would leave it unpaid.
+    // Polar's own amount is after a discount, so the catalog price of the current product counts where it has one.
+    const currentAmount = config.plans.flatMap(plan => plan.prices).find(price => price.polarProductId === subscription.product_id)
+        ?.amountMinor ?? subscription.amount;
+    const proration = timing === 'renewal' ? 'next_period'
+        : targetPrice && currentAmount != null && targetPrice.amountMinor > currentAmount ? 'invoice' : 'prorate';
+    await switchPolarSubscriptionProduct(polar, subscription, productId, proration);
     return { status: 'changed', subscriptionId: subscription.id };
 }
 

@@ -25,11 +25,12 @@ export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'ope
         case 'unavailable': return t('planSurface.checkoutUnavailable');
         case 'failed': return t('planSurface.checkoutOpenFailed');
         case 'plan_capacity_reached': return t('planSurface.planFullRefusal');
+        case 'payment_failed': return t('planSurface.paymentFailed');
     }
 }
 
 export function planCheckoutActionFailure(errorCode: string | undefined): Exclude<CheckoutOpenResult, 'opened'> {
-    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active' || errorCode === 'plan_capacity_reached' || errorCode === 'store_price_changed') return errorCode;
+    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active' || errorCode === 'plan_capacity_reached' || errorCode === 'store_price_changed' || errorCode === 'payment_failed') return errorCode;
     return errorCode === 'checkout_unavailable' || errorCode === 'provider_unavailable' ? 'unavailable' : 'failed';
 }
 

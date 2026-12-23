@@ -401,13 +401,14 @@ describe("authenticated billing sessions", () => {
             }),
         };
         let currentProductId = entryProductId;
+        let currentAmount = 299;
         let failOrderRead = interruptRead;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
                     items: [{
-                        id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month",
+                        id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month", amount: currentAmount,
                         current_period_end: periodEnd.toISOString(), metadata: { reference_id: member.id },
                         customer: { external_id: member.id },
                     }],
@@ -415,8 +416,8 @@ describe("authenticated billing sessions", () => {
                 });
             }
             if (url.pathname === "/v1/subscriptions/sub-live-entry" && init?.method === "PATCH") {
-                currentProductId = productId;
-                return Response.json({ id: "sub-live-entry", status: "active", product_id: productId });
+                currentProductId = JSON.parse(String(init.body)).product_id;
+                return Response.json({ id: "sub-live-entry", status: "active", product_id: currentProductId });
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) return new Response("{}", { status: 503 });
@@ -449,8 +450,16 @@ describe("authenticated billing sessions", () => {
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
-            }))).toEqual([{ path: "/v1/subscriptions/sub-live-entry", body: { product_id: productId, proration_behavior: "prorate" } }]);
+            }))).toEqual([{ path: "/v1/subscriptions/sub-live-entry", body: { product_id: productId, proration_behavior: "invoice" } }]);
             expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus", planSource: "polar" });
+            // Polar reports the amount after a referral credit; the smaller plan is still the smaller one.
+            currentAmount = 199;
+            const smaller = await app.inject({
+                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders, payload: { offerId: "entry" },
+            });
+            expect(smaller.statusCode, smaller.body).toBe(200);
+            const [, last] = fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").at(-1) ?? [];
+            expect(JSON.parse(String(last?.body))).toEqual({ product_id: entryProductId, proration_behavior: "prorate" });
         });
     });
 

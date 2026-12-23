@@ -65,6 +65,8 @@ type PlanUpgradeInput = Readonly<{
     interval?: PlanInterval;
     /** How the current plan bills. */
     billedInterval?: PlanInterval;
+    /** The current plan is set to end; changing it keeps it going. */
+    ending?: boolean;
     /** Who bills the purchase ("Polar", "App Store"); null where the platform does not say. */
     billedBy: string | null;
     loadSwitchEstimate?: LoadSwitchEstimate;
@@ -137,6 +139,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const answered = quote && quote.load === loadSwitchEstimate && quote.interval === interval && (!estimateScope || estimateScope.isCurrent())
     ? quote : null;
   const estimate = answered?.amount ?? null;
+  const estimatePending = !loadStorePrice && replacing && Boolean(loadSwitchEstimate) && price !== null && !answered;
   const estimateFailed = needsEstimate && (!loadSwitchEstimate || (answered !== null && estimate === null));
   React.useEffect(() => {
     if (!price || !replacing || !loadSwitchEstimate || (estimateScope && !estimateScope.isCurrent())) return;
@@ -197,6 +200,11 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   // A failure stands there too: the scrolled body could end with it out of view.
   const phoneSheet = useIsBottomSheet();
   const problem = error ?? (estimateFailed || storeQuoteUnavailable ? t('planInterval.effectUnavailable') : null);
+  const changeNote = pending || !replacing || loadStorePrice || !loadSwitchEstimate ? null : [
+    // A discount or a missing billing fact leaves no amount to show; the charge itself is never a surprise.
+    !estimatePending && !estimate && !needsEstimate ? t('planSurface.differenceToday') : null,
+    props.ending ? t('planSurface.renewsAgain') : null,
+  ].filter(Boolean).join(' ') || null;
   const purchaseNote = React.useMemo(() => (
     <View style={styles.footerNote} testID="plan-upgrade-purchase-note">
       {problem ? (
@@ -205,6 +213,9 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           {problem}
         </Text>
       ) : null}
+      {changeNote ? (
+        <Text variant="body" style={phoneSheet ? styles.centered : null} testID="plan-upgrade-change-note">{changeNote}</Text>
+      ) : null}
       <Text variant="meta" style={[styles.secondary, phoneSheet ? styles.centered : null]}>
         {pending ? t('planSurface.checkoutPendingNote')
           : !props.billedBy ? t('planSurface.billedMonthlyCancel')
@@ -212,7 +223,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       </Text>
       <PurchaseLegalFinePrint align={phoneSheet ? 'center' : 'start'} />
     </View>
-  ), [interval, pending, phoneSheet, problem, props.billedBy]);
+  ), [changeNote, interval, pending, phoneSheet, problem, props.billedBy]);
   const confirm = React.useCallback(async () => {
     if (loadStorePrice && !quotedStorePrice) return;
     setBusy(true);
@@ -292,7 +303,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
               testID="plan-upgrade-confirm"
               title={cta}
               loading={busy}
-              disabled={(needsEstimate && !estimate) || (loadStorePrice !== undefined && quotedStorePrice === undefined)}
+              disabled={estimatePending || (needsEstimate && !estimate) || (loadStorePrice !== undefined && quotedStorePrice === undefined)}
               onPress={() => void confirm()}
             />
           )}
@@ -307,6 +318,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     cta,
     estimate,
     estimateFailed,
+    estimatePending,
     lead,
     loadSwitchEstimate,
     needsEstimate,

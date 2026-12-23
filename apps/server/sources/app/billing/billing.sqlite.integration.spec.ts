@@ -188,6 +188,7 @@ describe("Polar billing end to end on a real database", () => {
         });
         let checkoutStatus = "open";
         const changes: Record<string, unknown>[] = [];
+        let cardDeclines = false;
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
             const { pathname } = new URL(String(input));
             if (pathname === "/v1/checkouts/" && init?.method === "POST") {
@@ -200,7 +201,9 @@ describe("Polar billing end to end on a real database", () => {
             if (pathname === `/v1/subscriptions/${sub.id}` && init?.method === "PATCH") {
                 const change = JSON.parse(String(init.body));
                 changes.push(change);
-                if (change.proration_behavior === "next_period") sub.pending_update = { product_id: change.product_id };
+                if (change.product_id && (sub.cancel_at_period_end || cardDeclines)) return new Response("{}", { status: cardDeclines ? 402 : 403 });
+                if (typeof change.cancel_at_period_end === "boolean") sub.cancel_at_period_end = change.cancel_at_period_end;
+                else if (change.proration_behavior === "next_period") sub.pending_update = { product_id: change.product_id };
                 else if (change.pending_update === null) sub.pending_update = null;
                 else if (change.product_id === yearlyId) Object.assign(sub, {
                     product_id: yearlyId, recurring_interval: "year", amount: 6900,
@@ -266,6 +269,10 @@ describe("Polar billing end to end on a real database", () => {
             expect((await switchTo("month")).statusCode).toBe(200);
             expect(changes.at(-1)).toEqual({ product_id: monthlyId, proration_behavior: "next_period" });
             expect((await read()).plan).toMatchObject({ ...annual, nextInterval: "month" });
+            // Asking for the waiting change again, after its answer was lost, keeps the plan going.
+            sub.cancel_at_period_end = true;
+            expect((await switchTo("month")).statusCode).toBe(200);
+            expect(sub).toMatchObject({ cancel_at_period_end: false, pending_update: { product_id: monthlyId } });
             expect((await switchTo("year")).statusCode).toBe(200);
             expect(changes.at(-1)).toEqual({ pending_update: null });
             expect((await read()).plan?.nextInterval).toBeUndefined();
@@ -279,9 +286,23 @@ describe("Polar billing end to end on a real database", () => {
             await post("/v1/billing/refresh", {});
             expect((await read()).plan).toMatchObject({ id: "plus", renews: true, endsAt: Date.parse("2027-04-01T00:00:00Z") });
             expect((await estimate("year")).json()).toMatchObject({ estimate: { amountMinor: 6517, currency: "usd" } });
+            // A declined card changes nothing: the ending plan still ends.
+            sub.cancel_at_period_end = true;
+            cardDeclines = true;
+            const declined = await switchTo("year");
+            expect(declined.statusCode, declined.body).toBe(402);
+            expect(declined.json()).toEqual({ error: "payment_failed" });
+            expect(sub.cancel_at_period_end).toBe(true);
+            // Choosing a plan while the current one is ending keeps it going, and the difference is charged now.
+            cardDeclines = false;
+            changes.length = 0;
             expect((await switchTo("year")).statusCode).toBe(200);
-            expect(changes.at(-1)).toEqual({ product_id: yearlyId, proration_behavior: "prorate" });
+            expect(changes).toEqual([{ cancel_at_period_end: false }, { product_id: yearlyId, proration_behavior: "invoice" }]);
             expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });
+            // Choosing the plan already held keeps it going too, as after a change whose answer was lost.
+            sub.cancel_at_period_end = true;
+            expect((await switchTo("year")).statusCode).toBe(200);
+            expect(sub.cancel_at_period_end).toBe(false);
             sub.cancel_at_period_end = true;
             process.env.HAPPIER_PLANS__CONFIG = config(false);
             expect((await check()).statusCode).toBe(200);
