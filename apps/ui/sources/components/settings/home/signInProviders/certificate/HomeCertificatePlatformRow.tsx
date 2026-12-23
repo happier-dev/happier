@@ -316,10 +316,9 @@ const styles = StyleSheet.create((theme) => ({
     note: {
         marginTop: theme.space.s8,
     },
-    // The inner card stands on the row's text edge, as the platform's own fields do.
+    // The settings' glyphs start on the row's text edge and their chevrons end on its chevron's: the rows bring their own padding.
     inner: {
-        marginLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx + PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
-        marginRight: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+        marginLeft: PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
     },
     footnote: {
         flexShrink: 1,

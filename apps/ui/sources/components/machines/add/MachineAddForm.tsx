@@ -15,6 +15,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { ThisComputerServiceNotice } from '@/components/settings/machines/localControl/ThisComputerServiceNotice';
 import { Item } from '@/components/ui/lists/Item';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MachineDataDisclosureSection } from './MachineDataDisclosureSection';
 import { SetupPathPanel, type SetupPath } from '@/components/ui/setupBlocks/SetupPathPanel';
@@ -624,7 +625,7 @@ function MachineAddPane(props: Readonly<{
                     testIDPrefix={`${testID}.pairing`}
                     targetProfileId={flow.serverId}
                 />
-                <PaneSection onPage={onPage}>
+                <PaneSection onPage={onPage} textEdge>
                     {certificateFiles}
                     <View style={styles.actions}>
                         <RoundButton
@@ -720,9 +721,14 @@ function MachineAddApprovalNotice(props: Readonly<{ testID: string; approvalId: 
 }
 
 /** One part of a pane. On a page it owns the page edge, as a page section does; in a panel it is the pane's own column. */
-function PaneSection(props: Readonly<{ onPage: boolean; children?: React.ReactNode }>) {
+function PaneSection(props: Readonly<{
+    onPage: boolean;
+    /** A part with no rows: its content stands on the text edge of the sections around it. */
+    textEdge?: boolean;
+    children?: React.ReactNode;
+}>) {
     const body = <View style={styles.pane}>{props.children}</View>;
-    return props.onPage ? <ItemGroup surface="none">{body}</ItemGroup> : body;
+    return props.onPage ? <ItemGroup surface="none">{props.textEdge ? <BareSectionContent>{body}</BareSectionContent> : body}</ItemGroup> : body;
 }
 
 function ConnectedThisComputerPane(props: Readonly<{

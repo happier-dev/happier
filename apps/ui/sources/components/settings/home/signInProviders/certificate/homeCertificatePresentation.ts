@@ -239,9 +239,16 @@ export function homeCertificateSectionDescription(section: HomeCertificateSectio
     }
 }
 
-/** What to copy into the gateway: the nginx directive, or the headers it sends, one `name: <field>` line each. */
+/**
+ * What to copy into the gateway: for nginx the directives that ask for a certificate, check it and forward it (its
+ * `server` block; without the first two it never asks), else the headers it sends, one `name: <field>` line each.
+ */
 export function homeCertificateHeaderTemplate(entries: HomeCertificateEntries, format: HomeCertificateForwardedFormat): string {
-    if (format === 'nginx_escaped_pem') return `proxy_set_header ${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]} $ssl_client_escaped_cert;`;
+    if (format === 'nginx_escaped_pem') return [
+        'ssl_verify_client on;',
+        'ssl_client_certificate /etc/nginx/client-ca.pem;',
+        `proxy_set_header ${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format].replace(/\b[a-z]/g, (letter) => letter.toUpperCase())} $ssl_client_escaped_cert;`,
+    ].join('\n');
     if (format === 'rfc9440_client_cert') return `${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]}: :<base64 DER>:`;
     return entries.headers
         .map((entry) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HOME_CERTIFICATE_HEADER_FIELDS.get(entry.key) ?? 'value'}>`)

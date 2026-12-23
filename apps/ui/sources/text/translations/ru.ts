@@ -16781,7 +16781,7 @@ settingsSession: {
     certificateReviewConnectTitle: "Подключить сертификат",
     certificateReviewReplaceTitle: "Заменить сертификат",
     certificateReviewConnectSubtitle: ({ home }: { home: string }) => `Затем с ним можно будет входить в ${home}.`,
-    certificateReviewReplaceSubtitle: ({ home }: { home: string }) => `Текущий работает в ${home}, пока не заработает новый.`,
+    certificateReviewReplaceSubtitle: ({ home }: { home: string }) => `Текущий открывает ${home}, пока не заработает новый.`,
     certificateReviewConnectsTo: "Подключается к",
     certificateReviewYourAccount: "Вашему аккаунту",
     certificateReviewYourAccountNamed: ({ name }: { name: string }) => `Вашему аккаунту, ${name}`,
