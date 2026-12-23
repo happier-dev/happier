@@ -115,9 +115,8 @@ export function resolveDaemonSessionModelTransitionAuthority(params: Readonly<{
       activeSessionBindingMetadata: trackedMetadata,
     })
   ) {
-    throw new Error(
-      'session_model_transition_daemon_authority_mismatch',
-    );
+    const code = 'session_model_transition_daemon_authority_mismatch';
+    throw Object.assign(new Error(code), { code });
   }
   return {
     agentId: trackedAgentId,

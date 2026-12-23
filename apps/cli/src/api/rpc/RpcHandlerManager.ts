@@ -189,7 +189,7 @@ function readOutcomeCode(value: unknown, thrown = false, method?: string): strin
     const code = (thrown && result.code === 'RPC_REQUEST_TIMEOUT' ? result.code : undefined)
         ?? readRpcErrorCode(value) ?? result.errorCode
         ?? (thrown || result.ok === false ? result.code : undefined)
-        ?? domainCode ?? (result.ok === false ? result.error : undefined);
+        ?? domainCode ?? (result.ok === false ? result.error ?? (result.status === 'error' ? undefined : result.status) : undefined);
     // Retain typed native refusals as well as transport codes, never error prose.
     // Match the existing RPC provider diagnostic token budget (128 characters).
     // The end assertion rejects trailing newlines too, unlike JavaScript's `$`.

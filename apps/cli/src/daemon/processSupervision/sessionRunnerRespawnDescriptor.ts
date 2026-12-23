@@ -552,6 +552,18 @@ function normalizeOptionalString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** The same runner on another model: everything else it was started with stays as recorded. */
+export function replaceSessionRunnerRespawnModelBinding(
+  descriptor: SessionRunnerRespawnDescriptorV1,
+  spawnOptions: SpawnSessionOptions,
+): SessionRunnerRespawnDescriptorV1 | null {
+  const selected = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...spawnOptions, environmentVariables: undefined });
+  if (!selected) return null;
+  const { backendTarget, backendTargetV2, modelSelection, modelId, modelUpdatedAt, providerBindingMetadataV1 } = selected;
+  return { ...descriptor, version: selected.version,
+    backendTarget, backendTargetV2, modelSelection, modelId, modelUpdatedAt, providerBindingMetadataV1 };
+}
+
 export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   spawnOptions: SpawnSessionOptions,
   options?: Readonly<{

@@ -8,7 +8,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
-import { dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { authorizeCurrentAgentRuntimeDaemonModelTransition, dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { RunnerDaemonProviderTransitionPreparationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { adoptTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import { createAttachedManagedRunFixture, createAttachedManagedRunControlTransport } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
@@ -89,6 +89,9 @@ it('prepares an external Provider for an admitted native Session using its reque
   const { fixture, transport, send } = await createRequesterProviderFixture();
   const prepare = { kind: 'plugin_services.prepare_v1' as const, requestId: 'prepare', invocationId: 'successor' };
   const selection = { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId };
+  const launch = fixture.tracked.spawnOptions;
+  const authorize = (requestId: string, requested: typeof selection) =>
+    authorizeCurrentAgentRuntimeDaemonModelTransition({ authority: transport.authority, requestId, selection: requested });
   try {
     await expect(send({ ...prepare, invocationId: 'native-control' })).resolves.toHaveProperty('availability');
     await send({ kind: 'plugin_services.close_v1', requestId: 'close-control', invocationId: 'native-control' });
@@ -114,25 +117,29 @@ it('prepares an external Provider for an admitted native Session using its reque
     if (materialization.kind !== 'configFile') throw new TypeError('Expected Provider configuration file');
     const configPath = join(materialization.rootPath, 'selected.json');
     await expect(access(configPath)).resolves.toBeUndefined();
+    if (!sessionBindingMetadata) throw new TypeError('Expected prepared Provider binding');
+    // The runner now runs on this binding: the daemon checks its later model requests against it.
+    await expect(authorize('running-model', selection)).resolves.toMatchObject({ selection, sessionBindingMetadata: {
+      connectionId, model: { id: modelId }, bindingSecurityFingerprint: sessionBindingMetadata.bindingSecurityFingerprint } });
+    const replacement = { ...selection, modelId: replacementModelId };
+    await expect(authorize('other-model', replacement)).resolves.toMatchObject({ selection: replacement });
+
+    // The next replacement is prepared before the one it replaces is closed.
+    await expect(send({ ...prepare, requestId: 'change-model', invocationId: 'change-model', providerTransition: replacement }))
+      .resolves.toMatchObject({ providerTransition: { handoff: { sessionBindingMetadata: { connectionId, model: { id: replacementModelId } } } } });
     await send({ kind: 'plugin_services.close_v1', requestId: 'close-successor', invocationId: 'successor' });
     await expect(access(configPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(authorize('replaced-model', replacement)).resolves.toMatchObject({ selection: replacement });
+
+    // Closed without a successor: the Session is back on the launch it was started with.
+    await send({ kind: 'plugin_services.close_v1', requestId: 'close-model', invocationId: 'change-model' });
+    await expect(authorize('closed-model', replacement)).rejects.toMatchObject({ kind: 'authority_unavailable_before_effect' });
+    expect(fixture.tracked.spawnOptions?.modelSelection).toEqual(launch?.modelSelection);
+    expect(fixture.tracked.spawnOptions?.providerBindingMetadataV1).toEqual(launch?.providerBindingMetadataV1);
 
     await expect(send({ ...prepare, requestId: 'foreign-connection', invocationId: 'foreign-connection',
       providerTransition: { ...selection, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' },
     })).rejects.toMatchObject({ code: 'provider_connection_not_found' });
-
-    if (!sessionBindingMetadata || !fixture.tracked.spawnOptions || !fixture.tracked.runnerAgentInvocationContext) {
-      throw new TypeError('Expected retained launch binding');
-    }
-    // Record the actual prepared binding as an existing runner's launch custody.
-    fixture.tracked.spawnOptions = { ...fixture.tracked.spawnOptions, providerBindingMetadataV1: sessionBindingMetadata };
-    fixture.tracked.runnerAgentInvocationContext = { ...fixture.tracked.runnerAgentInvocationContext, providerBindingActive: true };
-    await expect(send({ ...prepare, requestId: 'change-model', invocationId: 'change-model',
-      providerTransition: { ...selection, modelId: replacementModelId },
-    })).resolves.toMatchObject({ providerTransition: { handoff: {
-      sessionBindingMetadata: { connectionId, model: { id: replacementModelId } },
-    } } });
-    await send({ kind: 'plugin_services.close_v1', requestId: 'close-model', invocationId: 'change-model' });
   } finally {
     await transport.cleanup();
     await fixture.cleanup();

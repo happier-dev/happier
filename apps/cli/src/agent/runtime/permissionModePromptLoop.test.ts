@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import type { Metadata } from '@/api/types';
@@ -2558,6 +2559,7 @@ describe('runPermissionModePromptLoop', () => {
     queue.push({ text: 'next turn after endpoint re-consent', localId: 'local-binding-changed' },
       { permissionMode: 'default', modelSelection: selection });
     const failures: unknown[] = [];
+    const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
     let shouldExit = false;
     await runPermissionModePromptLoop({
       providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined, session,
@@ -2570,12 +2572,19 @@ describe('runPermissionModePromptLoop', () => {
       sendReady: () => { shouldExit = true; },
       currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
       transitionModelSelectionBeforePrompt: async () => ({ ok: false, status: 'restart_required',
-        activeSelection: selection, requestedSelection: selection, reason: 'provider_binding_changed' }),
+        activeSelection: selection, requestedSelection: selection, reason: 'provider_binding_changed',
+        failureCause: { code: 'session_error', phase: 'turn_start', failureReason: 'unknown', retryable: false,
+          actionCause: { phase: 'turn_start', errorClass: 'Error', errorCode: 'session_model_transition_daemon_authority_mismatch', httpStatus: null } } }),
       onPromptFailure: (error) => { failures.push(error); },
       formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
       registerProviderAcceptedEffect: () => undefined,
     });
 
+    const logged = log.mock.calls.filter(([label]) => label === '[PermissionModePromptLoop] Prompt failed');
+    log.mockRestore();
+    expect(logged).toEqual([[expect.any(String), expect.objectContaining({ errorCode: 'provider_binding_changed',
+      modelTransitionFailure: { reason: 'provider_binding_changed', phase: 'turn_start',
+        errorCode: 'session_model_transition_daemon_authority_mismatch' } })]]);
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'rejected_before_effect', localId: 'local-binding-changed', retryable: false,

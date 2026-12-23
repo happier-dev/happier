@@ -2,6 +2,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { retireGoneLocalSessionRpcHost } from '@/session/transport/rpc/localSessionRpcChannel';
 import { configuration } from '@/configuration';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { logger } from '@/ui/logger';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +15,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
   SessionRunnerRespawnDescriptorV1Schema,
+  replaceSessionRunnerRespawnModelBinding,
   writeSessionRunnerRespawnDescriptorForPersistence,
 } from './processSupervision/sessionRunnerRespawnDescriptor';
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
@@ -1258,6 +1260,23 @@ export async function updateSessionMarkerHeldAgents(params: Readonly<{
     const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, heldAgentsV1: _previous, ...rest } = existing;
     await writeSessionMarkerUnlocked({ ...rest, ...(params.heldAgentsV1.length ? { heldAgentsV1: [...params.heldAgentsV1] } : {}) },
       { preserveHeldAgents: false });
+    return true;
+  });
+}
+
+/** Keeps the restart record on the model the runner runs now; false when there is no such record. */
+export async function updateSessionMarkerModelBinding(params: Readonly<{
+  trackingKey: SessionTrackingKey;
+  sessionId: string;
+  spawnOptions: SpawnSessionOptions;
+}>): Promise<boolean> {
+  return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
+    const existing = await readSessionMarker(params.trackingKey);
+    if (!existing?.respawn || existing.happySessionId !== params.sessionId) return false;
+    const respawn = replaceSessionRunnerRespawnModelBinding(existing.respawn, params.spawnOptions);
+    if (!respawn) return false;
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
+    await writeSessionMarkerUnlocked({ ...rest, respawn });
     return true;
   });
 }

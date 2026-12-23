@@ -321,7 +321,12 @@ type PreTurnFailure = Readonly<{
 class PreTurnPromptFailure extends Error {
   /** A closed Provider refusal, read by the runtime-issue owner for its recovery. */
   readonly code?: ProviderErrorCodeV1;
-  constructor(readonly settlement: PreTurnFailure, providerCode?: ProviderErrorCodeV1) {
+  constructor(
+    readonly settlement: PreTurnFailure,
+    providerCode?: ProviderErrorCodeV1,
+    /** Codes only: which model check refused, and the refused operation behind it. */
+    readonly modelTransition?: Readonly<{ reason: string | null; phase?: string; errorCode?: string | null }>,
+  ) {
     super(settlement.message);
     this.name = 'PreTurnPromptFailure';
     if (providerCode) this.code = providerCode;
@@ -351,7 +356,11 @@ function createModelTransitionPreTurnFailure(
     retryable: reason === 'provider_unavailable_before_acceptance' || reason === 'runtime_config_blocked',
     reason,
     ...(diagnostic ? { diagnostic } : {}),
-  }, providerCode.success ? providerCode.data : undefined);
+  }, providerCode.success ? providerCode.data : undefined, {
+    reason: transition.reason && /^[a-z][a-z0-9_]{0,127}$/u.test(transition.reason) ? transition.reason : null,
+    ...(transition.failureCause?.actionCause
+      ? { phase: transition.failureCause.actionCause.phase, errorCode: transition.failureCause.actionCause.errorCode } : {}),
+  });
   return diagnostic ? Object.assign(error, { diagnostic }) : error;
 }
 
@@ -2139,12 +2148,15 @@ export async function runPermissionModePromptLoop(opts: {
         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
         const planFailure = promptFailurePhase === 'session_prompt_plan'
           ? readSessionRuntimeFailureCause(error) : undefined;
+        const modelTransitionFailure = error instanceof PreTurnPromptFailure ? error.modelTransition : undefined;
         logger.infoFile('[PermissionModePromptLoop] Prompt failed', {
           sessionId: opts.session.sessionId,
           localId: normalizePermissionModeQueuedPromptLocalIds(message.message)[0] ?? null,
           phase: promptFailurePhase,
           errorClass: diagnostic.errorClass,
-          errorCode: preparation?.code ?? planFailure?.actionCause?.errorCode ?? planFailure?.code ?? diagnostic.errorCode,
+          errorCode: preparation?.code ?? planFailure?.actionCause?.errorCode ?? planFailure?.code
+            ?? (error instanceof PreTurnPromptFailure ? error.settlement.code : diagnostic.errorCode),
+          ...(modelTransitionFailure ? { modelTransitionFailure } : {}),
           ...(planFailure?.actionCause ? { actionPhase: planFailure.actionCause.phase } : {}),
           sourceLocations: projectProviderFailureSourceLocations(diagnostic),
           ...(preparation?.preparationCause ? { preparationCause: preparation.preparationCause } : {}),

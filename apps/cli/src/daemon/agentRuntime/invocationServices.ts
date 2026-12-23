@@ -65,6 +65,7 @@ import { readTrackedRequester } from '@/daemon/sessionEncryption/requesterSessio
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { recordRunningModelBinding } from './runningModelBinding';
 
 type RunnerProviderTransitionInput = NonNullable<Parameters<
   Parameters<typeof createRunnerDaemonPluginServicesHost>[0]['createInvocation']
@@ -1687,6 +1688,9 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               },
             };
           } : undefined;
+          const releaseRunningModelBinding = providerTransition && providerTransitionPreparation
+            ? await recordRunningModelBinding(tracked, providerTransition.selection,
+                providerTransitionPreparation.handoff.sessionBindingMetadata) : undefined;
           if (!invocationRetainsRegistryLease) {
             await lease.release();
           }
@@ -1732,6 +1736,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 () => projectLaunchInvocation?.disposeProjectAgentLaunch(),
                 () => runNativeOperation?.disposeNativeOperation(),
                 cleanupManagedProvider,
+                // The runner outlives a stopping daemon and still runs this model for the next one.
+                () => shutdownCancellationDomains.daemonWorkSignal.aborted ? undefined : releaseRunningModelBinding?.(),
                 () => providerTransitionScope?.retire(),
                 () => invocationRetainsRegistryLease ? lease.release() : undefined,
                 () => releaseSessionAccountContext(providerRequester),
