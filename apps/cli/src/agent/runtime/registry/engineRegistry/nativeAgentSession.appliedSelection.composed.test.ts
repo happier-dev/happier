@@ -340,12 +340,14 @@ describe('native accepted-open applied selection', () => {
             persona: { serverId: 'home', sessionId }, origin: null });
         let sequence = 0;
         const base = (turnId: string) => ({ sequence: ++sequence, sessionId, emittedAtMs: sequence, turnId });
-        const refusal = () => {
+        const readRefusal = () => {
             const witness = created.operations.readActiveTurnAdmissionWitness?.();
             if (!witness) throw new Error('Expected an active turn');
             return readClientActionRequesterRefusal({ runtimeAccountId: 'owner', actionCaller: witness.agentStartCaller,
-                actionRequestAttributionV1: witness.actionRequestAttributionV1 })?.errorCode ?? 'runs';
+                ...(witness.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const } : {}),
+                actionRequestAttributionV1: witness.actionRequestAttributionV1 });
         };
+        const refusal = () => readRefusal()?.errorCode ?? 'runs';
         try {
             const voice = hookRuntime.admitAgentSessionRealtimeInput?.({ conversation, agentStartCaller: caller, signal: new AbortController().signal,
                 admission: { admissionId: 'voice', occurrenceId: 'occurrence', attemptId: 'attempt' }, actionRequestAttributionV1: asked('owner') });
@@ -353,6 +355,8 @@ describe('native accepted-open applied selection', () => {
             // A goal a contributor set continues by itself while the owner's voice is open.
             emit({ kind: 'turn-start', ...base('goal-turn'), agentTurnId: 'agent-goal', startedBy: 'provider' });
             expect(refusal()).toBe('client_not_available');
+            // The owner is the one speaking, so "only the owner may ask" would be a wrong reason; typing it is what works.
+            expect(readRefusal()?.error).toMatch(/voice.*type/i);
             // Speech that started another turn says nothing about this one.
             voice.recordSpeechTurn('agent-speech');
             expect(refusal()).toBe('client_not_available');

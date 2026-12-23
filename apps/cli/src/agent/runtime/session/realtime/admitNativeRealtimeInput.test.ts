@@ -73,10 +73,12 @@ describe('native Realtime Start input admission', () => {
         let reportSpeechTurn: ((agentTurnId: string) => void) | undefined;
         const stop = vi.fn(async () => ({ status: 'stopped' as const }));
         const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
-            start: async (_input, options) => ending === 'end'
-                ? (reportSpeechTurn = options?.onSpeechTurnStarted) && { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
-                    handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } }
-                : { status: 'busy' } };
+            start: async (_input, options) => {
+                if (ending !== 'end') return { status: 'busy' };
+                reportSpeechTurn = options?.onSpeechTurnStarted;
+                return { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
+                    handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } };
+            } };
         const provider: AgentSessionRuntime & { realtimeConversation: AgentSessionRealtimeConversation } = {
             realtimeConversation: conversation, send: async () => { throw new Error('Realtime does not enqueue a prompt'); },
             watch: callback => { listener = callback; return { dispose() {} }; }, dispose() {} };
