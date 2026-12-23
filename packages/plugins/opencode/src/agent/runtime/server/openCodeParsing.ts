@@ -1,3 +1,5 @@
+import type { OpenCodeServerDialect } from './dialect.js';
+
 export function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>>
@@ -5,6 +7,11 @@ export function asRecord(value: unknown): Readonly<Record<string, unknown>> | nu
 }
 
 /** The durable V2 execution outcome carried by an idle history row. */
+/** V2 may continue the same execution after a completed assistant message hits its output limit. */
+export function canOpenCodeAssistantFinishSettleExecution(finish: string | null, dialect: OpenCodeServerDialect): boolean {
+  return dialect !== 'v2' || finish !== 'length';
+}
+
 export function readOpenCodeV2IdleMessage(info: Readonly<Record<string, unknown>>) {
   if (info.type !== 'idle' && info.role !== 'idle') return null;
   const outcome = info.outcome;

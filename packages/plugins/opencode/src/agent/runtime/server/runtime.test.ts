@@ -1520,7 +1520,7 @@ describe('createOpenCodeServerRuntime', () => {
     const observations: unknown[] = [];
     const { ctx, runtimeEvents, harness } = createContextFixture({ onSubagentObservation: async (value) => { observations.push(value); return value; } });
     const client = createClientFixture();
-    const runtime = await createStartedRuntime({ ctx, client, harness });
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
     const nativeEvents: AgentSessionRuntimeEvent[] = [];
     const nativeRuntime = createNativeSessionRuntimeForTest(runtime);
     nativeRuntime.watch((event) => nativeEvents.push(AgentSessionRuntimeEventSchema.parse(event)));
@@ -1578,6 +1578,17 @@ describe('createOpenCodeServerRuntime', () => {
         sessionID: 'late-child', assistantMessageID: 'unfinished-child-message', ordinal: 0, delta,
       });
       await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
+    }
+    if (outcome === 'failed') {
+      const truncated = {
+        id: 'child-truncated', role: 'assistant', sessionID: 'late-child', finish: 'length',
+        time: { created: 1_010, completed: 1_020 },
+      };
+      await runtime.handleProviderEvent({ payload: { type: 'message.updated', properties: { info: truncated } } });
+      expect(observations.at(-1)).toEqual(expect.objectContaining({ observationId: 'late-child', status: 'running' }));
+      client.sessionMessages.mockResolvedValue([{ info: truncated }]);
+      await runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'late-child' } } });
+      expect(observations.at(-1)).toEqual(expect.objectContaining({ observationId: 'late-child', status: 'running' }));
     }
     const terminal = normalizeOpenCodeV2Event(`session.execution.${outcome}`, { sessionID: 'late-child', reason: 'user', error: { message: 'Child failed' } });
     await runtime.handleProviderEvent({ payload: { type: terminal.type, properties: terminal.properties } });
@@ -6865,6 +6876,92 @@ describe('createOpenCodeServerRuntime', () => {
       body: expect.objectContaining({ message: 'last assistant output' }),
     }));
     expect(vi.mocked(client.sessionMessages).mock.calls.length - historyReadsBeforeIdle).toBe(1);
+  });
+
+  it.each(['status', 'history'])('waits for a fresh idle when OpenCode starts again during settlement %s', async (phase) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    const { providerUserMessageId } = await runtime.sendTurnPrompt('hello');
+    const history = normalizeOpenCodeV2Messages([
+      { id: providerUserMessageId, type: 'user', text: 'hello', time: { created: 10 } },
+      { id: 'terminal-assistant', type: 'assistant', finish: 'stop',
+        content: [{ type: 'text', text: 'finished' }], time: { created: 11, completed: 12 } },
+      { id: 'terminal-idle', type: 'idle', outcome: 'succeeded', time: { created: 13 } },
+    ], 'ses-1');
+    const idle = normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses-1' });
+    let releaseRead!: () => void;
+    let enteredRead!: () => void;
+    const readEntered = new Promise<void>(resolve => { enteredRead = resolve; });
+    const pauseProviderRead = <T>(result: T): Promise<T> => {
+      enteredRead();
+      return new Promise<T>(resolve => { releaseRead = () => resolve(result); });
+    };
+    if (phase === 'status') {
+      client.setMessages(history);
+      vi.mocked(client.sessionStatus).mockImplementationOnce(() => pauseProviderRead({ type: 'idle' }));
+    } else {
+      vi.mocked(client.sessionMessages).mockImplementationOnce(() => pauseProviderRead(history));
+    }
+    const pendingIdle = phase === 'status' ? runtime.waitForTurnCompletion() : runtime.handleProviderEvent(idle);
+    await readEntered;
+    await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses-1' }));
+    releaseRead();
+    await pendingIdle;
+    expect(runtimeEvents.filter(event => event.kind === 'turn-complete')).toHaveLength(0);
+    client.setMessages(history);
+    await runtime.handleProviderEvent(idle);
+    expect(runtimeEvents.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+  });
+
+  it.each([
+    { observationCount: 2, firstObservation: 'push' },
+    { observationCount: 20, firstObservation: 'push' },
+    { observationCount: 2, firstObservation: 'poll' },
+    { observationCount: 20, firstObservation: 'poll' },
+  ] as const)('settles $observationCount overlapping idle observations starting with $firstObservation', async ({
+    observationCount, firstObservation,
+  }) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    const { providerUserMessageId } = await runtime.sendTurnPrompt('hello');
+    const history = normalizeOpenCodeV2Messages([
+      { id: providerUserMessageId, type: 'user', text: 'hello', time: { created: 10 } },
+      { id: 'terminal-assistant', type: 'assistant', finish: 'stop',
+        content: [{ type: 'text', text: 'finished' }], time: { created: 11, completed: 12 } },
+      { id: 'terminal-idle', type: 'idle', outcome: 'succeeded', time: { created: 13 } },
+    ], 'ses-1');
+    let noteEntered!: () => void;
+    let releaseRead!: () => void;
+    const historyEntered = new Promise<void>(resolve => { noteEntered = resolve; });
+    const readReleased = new Promise<void>(resolve => { releaseRead = resolve; });
+    client.setMessages(history);
+    vi.mocked(client.sessionMessages).mockImplementationOnce(async () => {
+      noteEntered();
+      await readReleased;
+      return history;
+    });
+    const priorReads = vi.mocked(client.sessionMessages).mock.calls.length;
+    const idle = normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses-1' });
+    const firstWasPoll = firstObservation === 'poll';
+    const pendingFirst = firstWasPoll ? runtime.waitForTurnCompletion() : runtime.handleProviderEvent(idle);
+    await historyEntered;
+    const pendingPush = Array.from({ length: observationCount - 1 }, () => runtime.handleProviderEvent(idle));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const completedBeforeReleasingFirstRead = runtimeEvents.some(event => event.kind === 'turn-complete');
+    const firstReadWasRetired = vi.mocked(client.sessionMessages).mock.calls[priorReads]?.[0].signal?.aborted;
+    releaseRead();
+    await Promise.all([pendingFirst, ...pendingPush]);
+    expect(completedBeforeReleasingFirstRead).toBe(firstWasPoll);
+    expect(firstReadWasRetired).toBe(firstWasPoll);
+    expect(vi.mocked(client.sessionMessages).mock.calls.length - priorReads).toBe(firstWasPoll ? 2 : 1);
+    expect(runtimeEvents.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+    expect(runtimeEvents.filter(event =>
+      event.kind === 'transcript-agent-message-committed'
+      && event.body.type === 'message' && event.body.message === 'finished')).toHaveLength(1);
   });
 
   it('fails the turn when OpenCode V2 refuses the selected variant before any assistant message', async () => {

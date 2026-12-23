@@ -28,7 +28,7 @@ import { OpenCodeSkillIdentityError, openCodeV2SelectionEvents, readOpenCodeV2Mo
 import { openCodeThinkingOptionId } from '../../config/thinking.js';
 import type { OpenCodeMcpRegistrationResult, OpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { OpenCodeMcpRegistrationError, resolveOpenCodeProjectedMcpToolName } from './mcpRegistration.js';
-import { asRecord, isOpenCodeNativeAbortError, normalizeString, readNonBlankOpaqueIdentifier, readOpenCodeV2IdleMessage } from './openCodeParsing.js';
+import { asRecord, canOpenCodeAssistantFinishSettleExecution, isOpenCodeNativeAbortError, normalizeString, readNonBlankOpaqueIdentifier, readOpenCodeV2IdleMessage } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
 import { isTerminalOpenCodeToolPartStatus, createOpenCodeForegroundToolTracker } from './foregroundToolTracker.js';
@@ -206,7 +206,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let selectedNativeVariant: string | null | undefined;
   const followsNativeSelection = params.dialect === 'v2' && params.scope.kind === 'session' && !params.providerModelId;
   let commandCatalog: Array<Readonly<{ name: string; description?: string }>> | null = null;
-  let providerObservedBusy = false;
+  const dialect = params.dialect ?? 'v1';
+  type ProviderStatusObservation = {
+    type: 'busy' | 'idle' | 'unknown';
+    failedExecution?: true;
+    settleAfterPromptAcceptance?: true;
+  };
+  let providerStatus: ProviderStatusObservation | null = null;
+  let nextStatusObservationSequence = 0;
+  let acceptedStatusObservationSequence = 0;
+  const forgetTurnIdle = (): void => {
+    if (providerStatus?.type === 'idle') providerStatus = null;
+  };
   let pendingCancellation: Readonly<{ turnId: string; completion: Promise<void> }> | null = null;
   let nativeCommandTurnId: string | null = null;
   let nativeCommandResponsePending = false;
@@ -589,6 +600,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const resetCurrentTurnObservations = (): void => {
+    activeInventorySettlement?.abortController.abort();
+    activeInventorySettlement = null;
     turnStartedAtMs = undefined;
     lastNonModelItemCompletedAtMs = undefined;
     currentTurnCacheMessageIds.clear();
@@ -605,7 +618,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     state.currentTurnProviderPromptTexts.clear();
     state.currentTurnPromptSubmittedAtMs = null;
     state.currentTurnPromptAcceptedAtMs = null;
-    state.currentTurnIdleObserved = false;
+    forgetTurnIdle();
     state.currentTurnTerminalAssistantMessageIds.clear();
     state.currentTurnOutputLimitReached = false;
     state.currentTurnPublishedAssistantMessageIds.clear();
@@ -806,8 +819,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // attempt settled the turn, with chronological inventory order breaking timestamp ties.
     const candidates = [...candidatesById.values()].sort((left, right) => left.createdAtMs - right.createdAtMs);
     const latest = candidates.at(-1);
-    const effectiveCandidates = params.dialect === 'v2' && source === 'inventory'
-      ? candidates.filter(candidate => candidate.providerError !== null || candidate.finish !== 'length')
+    const effectiveCandidates = source === 'inventory'
+      ? candidates.filter(candidate => candidate.providerError !== null || canOpenCodeAssistantFinishSettleExecution(candidate.finish, dialect))
       : candidates;
     if (!latest || latest !== effectiveCandidates.at(-1)) return null;
     if (effectiveCandidates.length === 1) return latest;
@@ -838,8 +851,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     hostTurnId: string,
     terminalAssistant: TerminalAssistantCandidate | null,
     source: 'anchored-inventory' | 'prompt-response',
+    isCurrent = () => ownsActiveHostTurn(hostTurnId),
   ): Promise<AssistantHistoryProjectionResult> => {
-    if (!ownsActiveHostTurn(hostTurnId) || !state.providerSessionId) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+    if (!isCurrent() || !state.providerSessionId) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     observeNativeModelFromHistory(messages);
     const currentProviderUserMessageAnchor = source === 'prompt-response'
       ? resolveCurrentProviderUserMessageAnchor(messages) : null;
@@ -851,14 +865,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     let terminalAssistantMessageCount = 0;
     let publishedAssistantMessageCount = 0;
     for (let index = 0; index < messages.length; index += 1) {
-      if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+      if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       const message = messages[index];
       const projection = classifyOpenCodeMessageForProjection(message);
       if (projection.kind === 'user_transcript') {
         if (index === currentProviderUserMessageAnchorIndex && projection.messageId) {
           state.currentTurnProviderUserMessageIds.add(projection.messageId);
           await markProviderUserMessageAsHappierAuthored(projection.messageId);
-          if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+          if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
           observeCurrentTurnMessageId(projection.messageId);
         }
         continue;
@@ -876,7 +890,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const parts = Array.isArray(record?.parts) ? record.parts : [];
       const text = readProjectedTranscriptText(message);
       for (const rawPart of parts) {
-        if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+        if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
         const toolPart = readOpenCodeToolPart(rawPart);
         if (!toolPart) continue;
         foregroundToolTracker.observeToolPart({ part: toolPart });
@@ -890,7 +904,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           mcpToolPolicy: params.mcpToolPolicy,
         });
       }
-      if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+      if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       if (parts.length > 0) currentTurnAssistantWithPartsCount += 1;
       if (terminalAssistant && terminalAssistant.message === message && terminalAssistant.providerError === null) {
         if (params.scope.kind === 'execution_run' && terminalAssistant.finish === 'length') {
@@ -925,6 +939,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         },
       });
       state.emittedAssistantMessageIds.add(providerMessageKey);
+      if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       state.currentTurnPublishedAssistantMessageIds.add(providerMessageKey);
       publishedAssistantMessageCount += 1;
     }
@@ -939,7 +954,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const reconcileExactCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort = async (
-    forceHistoryRefresh = false,
+    isCurrent: () => boolean,
+    forceHistoryRefresh: boolean,
+    signal: AbortSignal,
     executionFailure?: Readonly<{ error: unknown }>,
   ): Promise<
     AssistantHistoryProjectionResult
@@ -962,18 +979,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
     let messages: readonly unknown[];
     try {
-      messages = await client.sessionMessages({ sessionId: providerSessionId });
+      messages = await client.sessionMessages({ sessionId: providerSessionId, signal });
     } catch (error) {
+      if (signal.aborted) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       params.ctx.logger.debug('[OpenCodeServer] exact-parent terminal assistant inventory reconciliation failed (non-fatal)', {
         error,
       });
       return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     }
-    if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+    if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
 
     const providerUserMessageResolution =
       await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, hostTurnId);
-    if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+    if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     if (providerUserMessageResolution.status === 'resolved') {
       providerUserMessageId = providerUserMessageResolution.providerUserMessageId;
     }
@@ -1018,7 +1036,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     // Earlier assistant rows still own their tools and transcript even when a later attempt settles the turn.
     const projection = await publishObservedAssistantMessagesFromHistory(
-      currentTurnAssistantMessages, hostTurnId, terminalAssistant, 'anchored-inventory',
+      currentTurnAssistantMessages, hostTurnId, terminalAssistant, 'anchored-inventory', isCurrent,
     );
     if (idle?.outcome === 'failed') {
       return { ...projection, providerSessionError: idle.error ?? executionFailure?.error ?? new Error('OpenCode execution failed') };
@@ -1198,7 +1216,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // Admission still owns that identity until sendTurnPrompt can return it.
     if (state.currentTurnPromptAcceptedAtMs === null) return;
     if (readStatusType(status) === 'busy'
-      || (providerObservedBusy && readStatusType(status) !== 'idle')) return;
+      || providerStatus?.type === 'busy') return;
     const hasTerminalAssistantHistory = historyProjection.terminalAssistantMessageCount > 0
       || state.currentTurnTerminalAssistantMessageIds.size > 0;
     if (!hasTerminalAssistantHistory) {
@@ -1394,7 +1412,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     claimOpenCodeActiveTurnForTerminalEvent(state);
     foregroundToolTracker.reset();
     resetCurrentTurnObservations();
-    providerObservedBusy = false;
+    providerStatus = null;
     nativeCommandTurnId = null;
     nativeCommandResponsePending = false;
     wakeServerConnectedWaiters();
@@ -1836,7 +1854,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     if (type === 'session.idle' || (type === 'session.status' && readStatusType(properties.status) === 'idle')) {
       const messages = await client.sessionMessages({ sessionId: childSessionId });
-      const status = readOpenCodeNativeChildOutcome(messages);
+      const status = readOpenCodeNativeChildOutcome(messages, dialect);
       if (status) { childTranscriptText.flush(childSessionId, { kind: 'child-end' }); await observeProviderNativeChildSession(child.info, status); }
       else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
       return;
@@ -1848,7 +1866,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (projection.messageId) {
         liveMessageProjectionById.set(projection.messageId, projection.kind === 'assistant_transcript' ? 'assistant' : 'suppressed');
       }
-      const status = readOpenCodeNativeChildOutcome([{ info }]);
+      const status = readOpenCodeNativeChildOutcome([{ info }], dialect);
       if (status) { childTranscriptText.flush(childSessionId, { kind: 'child-end' }); await observeProviderNativeChildSession(child.info, status); }
       return;
     }
@@ -2006,8 +2024,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     // V1 commits the user and its parts before entering the long prompt loop.
     // The live event is a wake to read that committed identity, never an ack by itself.
     if (eventSessionId === state.providerSessionId && pendingPromptAcceptance?.kind === 'awaiting_response'
-      && (type === 'message.updated' || type === 'message.part.updated' || type === 'message.part.created'
-        || type === 'session.status' || type === 'session.idle')) {
+      && (type === 'message.updated' || type === 'message.part.updated' || type === 'message.part.created')) {
       await pendingPromptAcceptance.observe();
     }
 
@@ -2137,13 +2154,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (type === 'session.status') {
       await handleStatus(
         asRecord(properties.status) ?? properties.status,
-        { forceHistoryRefresh: true, allowRetryProgress: eventSessionId === state.providerSessionId },
+        { observePromptAcceptance: eventSessionId === state.providerSessionId, forceHistoryRefresh: true,
+          allowRetryProgress: eventSessionId === state.providerSessionId },
       );
       return;
     }
 
     if (type === 'session.idle') {
       await handleStatus({ type: 'idle' }, {
+        observePromptAcceptance: eventSessionId === state.providerSessionId,
         forceHistoryRefresh: true,
         ...(properties.executionOutcome === 'failed' && eventSessionId === state.providerSessionId
           ? { executionFailure: { error: properties.error } } : {}),
@@ -2251,9 +2270,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           trigger: 'automatic',
         });
       }
-      if (state.turnInFlight && state.currentTurnIdleObserved) {
-        await settleCurrentTurnFromAuthoritativeInventoryAfterIdle(true);
-      }
+      if (state.turnInFlight) await settleObservedIdleAfterPromptAcceptance();
       return;
     }
 
@@ -2399,34 +2416,110 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     });
   };
 
-  const settleCurrentTurnFromAuthoritativeInventoryAfterIdle = async (
-    forceHistoryRefresh = false,
+  let activeInventorySettlement: Readonly<{
+    hostTurnId: string;
+    observedStatus: ProviderStatusObservation | null;
+    forceHistoryRefresh: boolean;
+    checksExecutionFailure: boolean;
+    abortController: AbortController;
+    completion: Promise<void>;
+  }> | null = null;
+
+  const settleCurrentTurnFromAuthoritativeInventory = async (
+    status: unknown,
+    forceHistoryRefresh: boolean,
     executionFailure?: Readonly<{ error: unknown }>,
   ): Promise<void> => {
-    if (!state.turnInFlight || !state.currentTurnIdleObserved) return;
     const hostTurnId = state.activeTurnId;
-    const historyProjection = await reconcileExactCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort(
+    if (!hostTurnId || !ownsActiveHostTurn(hostTurnId)) return;
+    const observedStatus = providerStatus;
+    const pending = activeInventorySettlement;
+    if (pending?.hostTurnId === hostTurnId && pending.observedStatus === observedStatus
+      && (!forceHistoryRefresh || pending.forceHistoryRefresh)
+      && (!executionFailure || pending.checksExecutionFailure)) {
+      return await pending.completion;
+    }
+    // A provider completion can replace a pending poll. They share the same
+    // settlement owner, but a slower observation cannot block stronger evidence.
+    const ownsHistoryRead = () => activeInventorySettlement === settlement && ownsActiveHostTurn(hostTurnId)
+      && (providerStatus === observedStatus || executionFailure !== undefined);
+    const abortController = new AbortController();
+    const reconcile = async (): Promise<void> => {
+      if (!ownsHistoryRead()) return;
+      const historyProjection = await reconcileExactCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort(
+        ownsHistoryRead,
+        forceHistoryRefresh,
+        abortController.signal,
+        executionFailure,
+      );
+      if (!ownsHistoryRead()) return;
+      if (await failCurrentTurnForProjectedAssistantError(historyProjection)) return;
+      if (!ownsActiveHostTurn(hostTurnId) || providerStatus !== observedStatus
+        || (executionFailure && !historyProjection.executionSucceeded)) return;
+      await completeTurnIfReady(status, historyProjection);
+    };
+    const settlement = {
+      hostTurnId,
+      observedStatus,
       forceHistoryRefresh,
-      executionFailure,
-    );
-    if (!ownsActiveHostTurn(hostTurnId)) return;
-    if (await failCurrentTurnForProjectedAssistantError(historyProjection)) return;
-    if (!ownsActiveHostTurn(hostTurnId) || (executionFailure && !historyProjection.executionSucceeded)) return;
-    await completeTurnIfReady({ type: 'idle' }, historyProjection);
+      checksExecutionFailure: executionFailure !== undefined,
+      abortController,
+      completion: Promise.resolve().then(reconcile),
+    };
+    activeInventorySettlement = settlement;
+    pending?.abortController.abort();
+    try {
+      await settlement.completion;
+    } finally {
+      if (activeInventorySettlement === settlement) activeInventorySettlement = null;
+    }
+  };
+
+  const settleObservedIdleAfterPromptAcceptance = async (): Promise<void> => {
+    if (providerStatus?.settleAfterPromptAcceptance) {
+      await settleCurrentTurnFromAuthoritativeInventory({ type: 'idle' }, true);
+    }
   };
 
   const handleStatus = async (
     status: unknown,
     options: Readonly<{
+      observePromptAcceptance?: boolean;
+      pollReadSequence?: number;
       forceHistoryRefresh?: boolean;
       allowRetryProgress?: boolean;
       executionFailure?: Readonly<{ error: unknown }>;
     }> = {},
   ): Promise<void> => {
     if (activeHostCompaction && !state.turnInFlight) return;
+    const isPoll = options.pollReadSequence !== undefined;
+    const observationSequence = options.pollReadSequence ?? ++nextStatusObservationSequence;
+    if (observationSequence < acceptedStatusObservationSequence) return;
+    acceptedStatusObservationSequence = observationSequence;
     const hostTurnId = state.activeTurnId;
-    await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot();
-    if (options.executionFailure && hostTurnId !== state.activeTurnId) return;
+    const statusType = readStatusType(status);
+    if (statusType === 'busy') {
+      providerStatus = { type: 'busy' };
+    } else if (statusType === 'idle' && (providerStatus?.type !== 'idle'
+      || (options.executionFailure && !providerStatus.failedExecution))) {
+      providerStatus = { type: 'idle', ...(options.executionFailure ? { failedExecution: true } : {}) };
+    } else if (statusType === 'retry' || statusType === 'error') {
+      providerStatus = { type: providerStatus?.type === 'busy' ? 'busy' : 'unknown' };
+    }
+    const observedStatus = providerStatus;
+    const isCurrent = () => !state.disposed && state.activeTurnId === hostTurnId && providerStatus === observedStatus;
+    if (options.observePromptAcceptance && pendingPromptAcceptance?.kind === 'awaiting_response') {
+      await pendingPromptAcceptance.observe();
+    }
+    if (!isPoll) await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot();
+    // A failed execution may still be provable in this turn's durable interval after a
+    // newer status. It cannot grant an older idle signal authority to complete the turn.
+    if (!isCurrent()) {
+      if (options.executionFailure && ownsActiveHostTurn(hostTurnId)) {
+        await settleCurrentTurnFromAuthoritativeInventory(status, true, options.executionFailure);
+      }
+      return;
+    }
     await maybeFailOnOpenCodeRetryStatus({
       ctx: params.ctx,
       publishRuntimeEvent,
@@ -2435,42 +2528,43 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       scope: params.scope,
       stopNativeRetry,
     });
-    if (await failCurrentTurnForProviderErrorStatus(status)) return;
-    if (options.executionFailure && hostTurnId !== state.activeTurnId) return;
-    const statusType = readStatusType(status);
-    if (statusType === 'retry' && options.allowRetryProgress !== false) retryProgress.observeRetry(status);
+    if (!isCurrent() || await failCurrentTurnForProviderErrorStatus(status)) return;
+    if (!isCurrent()) return;
+    const isNativeCommandTurn = nativeCommandTurnId !== null && state.activeTurnId === nativeCommandTurnId;
+    if (statusType === 'retry' && options.allowRetryProgress !== false && (!isPoll || isNativeCommandTurn)) {
+      retryProgress.observeRetry(status);
+    }
     if (statusType === 'busy') {
-      providerObservedBusy = true;
-      beginProviderTurnIfNeeded();
-      retryProgress.observeProgress();
-      state.currentTurnIdleObserved = false;
+      if (!isPoll) {
+        beginProviderTurnIfNeeded();
+        retryProgress.observeProgress();
+      }
       return;
     }
-    if (statusType === 'idle') {
-      providerObservedBusy = false;
-      if (nativeCommandTurnId !== null && state.activeTurnId === nativeCommandTurnId) {
-        if (options.executionFailure) {
-          // Native callbacks never claim an authored provider user message. The existing command
-          // turn receives its failure here before the ordinary idle callback can complete it.
-          await failCurrentTurnForProviderSessionError(options.executionFailure.error, { reconcileInputIdentity: false });
-          return;
-        }
-        if (nativeCommandResponsePending) return;
-        await completeOpenCodeTurnIfReady({ publishRuntimeEvent, state, foregroundToolTracker, scope: params.scope,
-          resetCurrentTurnObservations, status, hasLiveProviderWork: turnHasLiveForegroundWork });
-        nativeCommandTurnId = null;
-        await projectExternalSessionMessagesBestEffort();
+    if (isNativeCommandTurn) {
+      if (statusType !== 'idle') return;
+      if (options.executionFailure) {
+        // The native callback has no authored provider user message to reconcile.
+        await failCurrentTurnForProviderSessionError(options.executionFailure.error, { reconcileInputIdentity: false });
         return;
       }
-      // Lane H/S2: an idle with no Happier turn in flight is an externally-authored (e.g. TUI) turn
-      // settling; mirror it into the transcript. During an active Happier turn the live completion
-      // path below owns projection (the passive path self-gates on `turnInFlight`).
-      if (!state.turnInFlight) {
-        await projectExternalSessionMessagesBestEffort();
-        return;
+      if (nativeCommandResponsePending) return;
+      await completeOpenCodeTurnIfReady({ publishRuntimeEvent, state, foregroundToolTracker, scope: params.scope,
+        resetCurrentTurnObservations, status, hasLiveProviderWork: turnHasLiveForegroundWork });
+      nativeCommandTurnId = null;
+      await projectExternalSessionMessagesBestEffort();
+      return;
+    }
+    // A settled OpenCode-authored turn is mirrored by the passive transcript owner.
+    if (statusType === 'idle' && !state.turnInFlight) {
+      await projectExternalSessionMessagesBestEffort();
+      return;
+    }
+    if (statusType === 'idle' || isPoll) {
+      if (!isPoll && observedStatus?.type === 'idle') {
+        observedStatus.settleAfterPromptAcceptance = true;
       }
-      state.currentTurnIdleObserved = true;
-      await settleCurrentTurnFromAuthoritativeInventoryAfterIdle(options.forceHistoryRefresh === true, options.executionFailure);
+      await settleCurrentTurnFromAuthoritativeInventory(status, options.forceHistoryRefresh === true, options.executionFailure);
     }
   };
 
@@ -2756,7 +2850,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           state.currentTurnTerminalAssistantMessageIds.clear();
           state.currentTurnOutputLimitReached = false;
           state.currentTurnProviderUserMessageId = null;
-          state.currentTurnIdleObserved = false;
+          forgetTurnIdle();
         }
         const perPromptModelId = normalizeString(meta?.modelId);
         const modelForPrompt = perPromptModelId
@@ -2796,7 +2890,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             messageHandlers.delete(retirePendingCallback);
             if (nativeCommandTurnId === turnId) nativeCommandResponsePending = false;
           }
-          if (meta?.delivery !== 'steer' && state.activeTurnId === turnId && !providerObservedBusy) {
+          if (meta?.delivery !== 'steer' && state.activeTurnId === turnId && providerStatus?.type !== 'busy') {
             await handleStatus({ type: 'idle' }, { forceHistoryRefresh: true });
           }
           return { providerUserMessageId: null };
@@ -2952,9 +3046,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
         queueMicrotask(() => {
           void (async () => {
-            if (ownsActiveHostTurn(turnId) && state.currentTurnIdleObserved) {
-              await settleCurrentTurnFromAuthoritativeInventoryAfterIdle(true);
-            }
+            if (ownsActiveHostTurn(turnId)) await settleObservedIdleAfterPromptAcceptance();
             const outcome = await submission;
             if (!ownsActiveHostTurn(turnId)) return;
             if (outcome.kind === 'error') {
@@ -2966,9 +3058,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               providerUserMessageId,
               turnId,
             );
-            if (ownsActiveHostTurn(turnId) && state.currentTurnIdleObserved) {
-              await settleCurrentTurnFromAuthoritativeInventoryAfterIdle(true);
-            }
+            if (ownsActiveHostTurn(turnId)) await settleObservedIdleAfterPromptAcceptance();
           })().catch((error: unknown) => {
             params.ctx.logger.debug('[OpenCodeServer] failed to inspect prompt response evidence', { error });
           });
@@ -3006,6 +3096,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const hostTurnId = state.activeTurnId;
       await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot();
       if (!ownsActiveHostTurn(hostTurnId) || !state.providerSessionId) return;
+      const pollReadSequence = ++nextStatusObservationSequence;
       let status: unknown;
       try {
         status = await client.sessionStatus({ sessionId: state.providerSessionId });
@@ -3017,28 +3108,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         return;
       }
       if (!ownsActiveHostTurn(hostTurnId)) return;
-      await maybeFailOnOpenCodeRetryStatus({
-        ctx: params.ctx,
-        publishRuntimeEvent,
-        status,
-        state,
-        scope: params.scope,
-        stopNativeRetry,
-      });
-      if (await failCurrentTurnForProviderErrorStatus(status)) return;
-      if (readStatusType(status) === 'busy') {
-        providerObservedBusy = true;
-        return;
-      }
-      if (nativeCommandTurnId !== null && state.activeTurnId === nativeCommandTurnId) {
-        await handleStatus(status, { forceHistoryRefresh: true });
-        return;
-      }
-      const historyProjection = await reconcileExactCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
-      if (!ownsActiveHostTurn(hostTurnId)) return;
-      if (await failCurrentTurnForProjectedAssistantError(historyProjection)) return;
-      if (!ownsActiveHostTurn(hostTurnId)) return;
-      await completeTurnIfReady(status, historyProjection);
+      await handleStatus(status, { pollReadSequence });
     },
     subscribeRuntimeEvents(handler) {
       messageHandlers.add(handler);
@@ -3206,7 +3276,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       state.providerSessionId = null;
       state.activeTurnId = null;
       state.turnInFlight = false;
-      providerObservedBusy = false;
+      providerStatus = null;
       nativeCommandTurnId = null;
       nativeCommandResponsePending = false;
       liveMessageProjectionById.clear();

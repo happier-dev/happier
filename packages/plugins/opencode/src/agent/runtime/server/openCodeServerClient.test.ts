@@ -1733,6 +1733,21 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     ]);
   });
 
+  it.each(['v1', 'v2'] as const)('uses the OpenCode request budget through an incomplete %s history body', async (dialect) => {
+    const request = vi.fn<ManagedServiceHandle['request']>(async ({ signal }) => {
+      if (!signal) throw new Error('Expected the history request lifetime');
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (signal.aborted) controller.error(signal.reason);
+          else signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        },
+      });
+      return { ...createJsonResponse(null), body };
+    });
+    const client = createClient({ request, dialect, httpTimeoutMs: 20 });
+    await expect(client.sessionMessages({ sessionId: 'stalled-history' })).rejects.toMatchObject({ name: 'TimeoutError' });
+  });
+
   it('pages V2 session messages in order and normalizes them into the projection shape', async () => {
     const requests: ManagedServiceRequest[] = [];
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {

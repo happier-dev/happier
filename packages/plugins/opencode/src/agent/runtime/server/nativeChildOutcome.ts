@@ -1,10 +1,11 @@
-import { asRecord, isOpenCodeNativeAbortError, readOpenCodeV2IdleMessage } from './openCodeParsing.js';
+import type { OpenCodeServerDialect } from './dialect.js';
+import { asRecord, canOpenCodeAssistantFinishSettleExecution, isOpenCodeNativeAbortError, readOpenCodeV2IdleMessage } from './openCodeParsing.js';
 import { classifyOpenCodeAssistantCompletion } from './transcript/projection/index.js';
 
 export type OpenCodeNativeChildStatus = 'running' | 'completed' | 'failed' | 'aborted';
 
 /** Released V2 persists Idle.outcome; V1 persists a settled assistant result. */
-export function readOpenCodeNativeChildOutcome(messages: readonly unknown[]): Exclude<OpenCodeNativeChildStatus, 'running'> | null {
+export function readOpenCodeNativeChildOutcome(messages: readonly unknown[], dialect: OpenCodeServerDialect): Exclude<OpenCodeNativeChildStatus, 'running'> | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const entry = asRecord(messages[index]);
     const info = asRecord(entry?.info) ?? entry;
@@ -23,7 +24,10 @@ export function readOpenCodeNativeChildOutcome(messages: readonly unknown[]): Ex
     if (info.error) {
       return isOpenCodeNativeAbortError(info.error) ? 'aborted' : 'failed';
     }
-    return classifyOpenCodeAssistantCompletion(info).kind === 'terminal_success' ? 'completed' : null;
+    const completion = classifyOpenCodeAssistantCompletion(info);
+    return completion.kind === 'terminal_success' && canOpenCodeAssistantFinishSettleExecution(completion.finish, dialect)
+      ? 'completed'
+      : null;
   }
   return null;
 }
