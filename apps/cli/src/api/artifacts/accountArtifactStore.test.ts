@@ -3682,6 +3682,26 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       provenance: { savedBy: restoredBy, source, restoredFromBodyVersion: 1 } });
   });
 
+  it('lets a Team member edit a sealed Team Artifact without writing the private metadata its managers keep', async () => {
+    const memberSecret = randomBytes(32), dataKey = randomBytes(32);
+    const team = { id: 'sealed-guide', owner: { kind: 'team', teamId: 'team-1' }, access: 'edit', canManageGrants: false, canDelete: false, encryptionMode: 'e2ee', publicAudience: 'none',
+      header: encodeBase64(encryptWithDataKey({ title: 'Sealed guide' }, dataKey)), body: encodeBase64(encryptWithDataKey({ body: 'old' }, dataKey)), provenance: null, provenanceDataEncryptionKey: null,
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: x25519.getPublicKey(memberSecret), randomBytes })),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    // Home names a member who does not manage sharing as the only recipient.
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/recipients') ? { artifactId: team.id, ownerAccountId: null, access: 'edit', encryptionMode: 'e2ee',
+      dataEncryptionKey: team.dataEncryptionKey, callerDataEncryptionKey: team.dataEncryptionKey, provenanceDataEncryptionKey: null, callerProvenanceDataEncryptionKey: null, recipients: [] } : team }));
+    mockPost.mockResolvedValue({ status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } });
+    homeNamesItself();
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: deviceCustody(memberSecret) }, getAccountEncryptionMode: async () => 'e2ee' });
+    expect(await store.update({ artifactId: team.id, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Sealed guide' }, body: 'new',
+      savedBy: { kind: 'person', accountId: 'member' } })).toMatchObject({ ok: true });
+    const [[, write]] = mockPost.mock.calls;
+    expect(decryptWithDataKey(decodeBase64(write.body), dataKey)).toEqual({ body: 'new' });
+    expect(write).not.toHaveProperty('provenance');
+    expect(write).not.toHaveProperty('provenanceDataEncryptionKey');
+  });
+
   it('initializes a grant editor private key for the owner and delivers the independent editor wrap without replacing content custody', async () => {
     const ownerSecret = randomBytes(32);
     const editorSecret = randomBytes(32);

@@ -1748,6 +1748,45 @@ no audience and cannot re-expose new content to former recipients. Physical
 forget retains its existing cascade. This is unreleased integration work pending
 Coordination's encryption review and loaded-runtime replay.
 
+### Team-owned Artifacts (0.3 development)
+
+A Team can own an Artifact. The row then has a Team and no owner Account.
+Creating one requires the Team's settings-management capability. The item takes
+the creating admin's persisted `Account.encryptionMode` and keeps it in
+`Artifact.teamEncryptionMode`. Later changes to that person's Account mode never
+rewrite Team content.
+
+**Who holds keys.** An encrypted item has one content key, sealed separately for
+each Account that may read it. Active Team members read through membership; other
+people need a grant. A new encrypted item can start with only its creator's key.
+Private revision metadata has a second key that only people who manage the item's
+sharing receive. A member with an edit grant can save content but cannot write
+that metadata; Home refuses it, and the App and CLI leave it out
+(`canWriteArtifactRevisionProvenanceV1`).
+
+**Late joiners and repair.** Home cannot create a missing key. Someone who
+manages the item and already holds its key prepares one for each reader who is
+owed it, using the same recipient census and envelope commit as other shared
+resources. Home gives the full recipient list only to people who manage sharing.
+Until a key arrives, Home lists the item for that reader with `availability`
+`locked` and reason `encryption_material_unavailable`, without its title or
+content. Opening it answers 409 `artifact_content_unavailable`. Someone without
+access gets 404 and no list row.
+
+**Last managing keyholder.** `readTeamArtifactCustodyLossInTx` decides whether a
+change would leave an encrypted item with no active Team manager who holds a
+usable key. Leaving, removal, suspension within the Team, demotion, Account
+erasure, Account replacement, and an Account key or mode change are refused with
+`artifact_key_handoff_required` in that case. The person first opens the item
+while another manager is in the Team, so that manager receives a key, or deletes
+the item, and then tries again. Suspending an Account from Home administration
+and removing a directory source are not refused. Home can list the items that
+will have no managing keyholder, and they stay locked for anyone without a key
+until that person returns.
+
+Keys already received cannot be taken back. Removing someone ends their access on
+Home; it does not re-encrypt content they could already read.
+
 ### Native exception issues (0.3 development)
 
 The Triage exception scan orders each Account or shared issue group by the

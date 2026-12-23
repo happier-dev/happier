@@ -83,7 +83,7 @@ import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ArtifactHttpReadV1Schema, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -332,9 +332,10 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
     encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
     credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
     accountRecipient?: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>>;
-    existingArtifact?: Pick<DecryptedArtifact, 'access' | 'ownerAccountId'>;
+    existingArtifact?: Pick<DecryptedArtifact, 'access' | 'owner' | 'canManageGrants'>;
 }>): Promise<ArtifactProvenanceWrite> {
-    if (!params.provenance) return { write: {} };
+    if (!params.provenance || params.existingArtifact && !canWriteArtifactRevisionProvenanceV1({ mode: params.mode,
+        owner: params.existingArtifact.owner, canManageGrants: params.existingArtifact.canManageGrants })) return { write: {} };
     if (params.mode === 'plain') return { write: { provenance: await sealArtifactPrivateRevisionMetadata({ ...params,
         provenance: params.provenance }), provenanceDataEncryptionKey: null } };
     const cached = params.artifactDataKeys.get(params.artifactId);
@@ -1400,7 +1401,9 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     if (params.ownerOnly && artifact.access !== 'owner') return null;
     const opened = await decryptArtifactWithBody(params);
     throwIfAborted(params.signal);
-    if (opened?.isDecrypted && opened.storageMode === 'e2ee' && params.prepareRecipientKeys !== false) {
+    // Home gives the recipient census of a Team-owned row only to the members who manage its sharing.
+    const readsWithoutCensus = artifact.owner?.kind === 'team' && artifact.canManageGrants !== true;
+    if (opened?.isDecrypted && opened.storageMode === 'e2ee' && params.prepareRecipientKeys !== false && !readsWithoutCensus) {
         const key = artifactDataKeys.get(artifact.id);
         const census = params.recipientCensus;
         // A Project Source can locate many kinds of content. Only Project Setup

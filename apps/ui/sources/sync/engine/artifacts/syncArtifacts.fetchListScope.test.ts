@@ -660,6 +660,34 @@ describe('fetchAndApplyArtifactsList', () => {
         expect(origins).toEqual(['https://captured-artifact-home.test', 'https://captured-artifact-home.test']);
     });
 
+    it('lets a Team member open and edit a sealed Team Artifact without the recipient census only its managers get', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(31));
+        const key = new Uint8Array(32).fill(32), artifactEncryption = new ArtifactEncryption(key);
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
+        const sealed = { encryptionMode: 'e2ee' as const, dataEncryptionKey, header: await artifactEncryption.encryptHeader({ title: 'Sealed guide', kind: 'markdown' }),
+            body: await artifactEncryption.encryptBody({ body: 'Team only' }) };
+        const team = { ...teamOwnedHead(1), ...sealed };
+        const writes: Record<string, unknown>[] = [], paths: string[] = [];
+        const request = async (path: string, init?: RequestInit) => {
+            paths.push(path);
+            if (path === '/v1/artifacts/read') return json({ items: [{ artifactId: team.id, ok: true, artifact: team, recipientCensus: null }] });
+            if (path === `/v1/artifacts/${team.id}` && init?.method === 'POST') { writes.push(JSON.parse(String(init.body))); return json({ success: true, headerVersion: 2, bodyVersion: 2 }); }
+            if (path === `/v1/artifacts/${team.id}`) return json(team);
+            throw new Error(`Unexpected request ${path}`);
+        };
+        const { fetchArtifactsWithBodiesFromApi, updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+        const params = { credentials: { token: 'token' }, encryption, artifactDataKeys: new Map(), request };
+        const [opened] = await fetchArtifactsWithBodiesFromApi({ ...params, artifactIds: [team.id] });
+        expect(opened).toMatchObject({ status: 'fulfilled', value: { title: 'Sealed guide', body: 'Team only', canManageGrants: false } });
+        const current = opened!.status === 'fulfilled' ? opened!.value! : null;
+        await updateArtifactWithHeaderViaApi({ ...params, artifactId: team.id, getArtifact: () => current ?? undefined, header: current!.rawHeader!, body: 'Edited by a member',
+            expectedRevision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'member' }, updateArtifact: () => {} });
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).not.toHaveProperty('provenance');
+        expect(await artifactEncryption.decryptBody(String(writes[0]!.body))).toMatchObject({ body: 'Edited by a member' });
+        expect(paths.some(path => path.includes('/access/'))).toBe(false);
+    });
+
     it('batches selected encrypted exact reads and rejects a changed caller key', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(21));
         const key = new Uint8Array(32).fill(22);
