@@ -665,6 +665,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
                 cwd: opts.cwd,
                 scope: opts.scope,
+                ...(opts.start?.retentionPolicy === 'resumable' ? {
+                    nativeStateRetention: opts.filterHostEnvironment === false ? 'retained_with_installed_home' as const : 'retained' as const,
+                } : {}),
                 nativeProcessOwner: opts.nativeProcessOwner,
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,

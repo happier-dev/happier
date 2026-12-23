@@ -55,10 +55,12 @@ async function runtimeWithHome(platform: NodeJS.Platform) {
 
 describe('Gemini native environment at the factory boundary', () => {
   it.each([
-    { retain: true, selected: true },
-    { retain: undefined, selected: true },
-    { retain: true, selected: false },
-  ])('uses a retained Run journal only with the host-selected home ($retain, $selected)', async ({ retain, selected }) => {
+    { retention: 'retained', selection: 'GEMINI_CLI_HOME', expected: 'selected' },
+    { retention: 'retained_with_installed_home', selection: 'HOME', expected: 'selected' },
+    { retention: 'retained_with_installed_home', selection: undefined, expected: 'inherited' },
+    { retention: undefined, selection: 'GEMINI_CLI_HOME', expected: 'temporary' },
+    { retention: 'retained', selection: undefined, expected: 'temporary' },
+  ] as const)('uses the admitted Run home ($retention, $selection)', async ({ retention, selection, expected }) => {
     const { runtime, home } = await runtimeWithHome(process.platform);
     const inheritedHome = join(home, 'machine-owner');
     const selectedHome = join(home, 'admitted-run');
@@ -80,13 +82,13 @@ describe('Gemini native environment at the factory boundary', () => {
     const conversation = await runtime.sessions.executionRunContextV1!.openConversation({
       kind: 'create', cwd: home, runId: 'run', profile: { pluginId: 'happier.agent.gemini', localId: 'agent' },
       input: { text: 'Start a turn' },
-      ...(retain ? { nativeStateRetention: 'retained' } : {}),
-      launchEnvironment: { values: { GEMINI_API_KEY: 'fixture', ...(selected ? { GEMINI_CLI_HOME: selectedHome } : {}) },
+      ...(retention ? { nativeStateRetention: retention } : {}),
+      launchEnvironment: { values: { GEMINI_API_KEY: 'fixture', ...(selection ? { [selection]: selectedHome } : {}) },
         unset: [] },
     }, context);
     await conversation.dispose();
-    expect(existsSync(join(inheritedHome, ...chat))).toBe(false);
-    expect(existsSync(join(selectedHome, ...chat))).toBe(Boolean(retain && selected));
+    expect(existsSync(join(inheritedHome, ...chat))).toBe(expected === 'inherited');
+    expect(existsSync(join(selectedHome, ...chat))).toBe(expected === 'selected');
   });
 
   it.each(['selected Gemini home', 'local Gemini home', 'local user home', 'unadmitted user home', 'unreadable registry'] as const)(

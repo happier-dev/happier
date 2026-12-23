@@ -56,8 +56,8 @@ export type AgentExecutionRunOpenRequest =
     /** Runner Agent-owned translation of those selected credentials for the engine. */
     runnerConnectedAccountMaterialization?: AgentSessionProviderBinding['materialization'];
     launchEnvironment?: AgentLaunchEnvironment;
-    /** A resumable Run may keep vendor state in a native home selected by the host. */
-    nativeStateRetention?: 'retained';
+    /** A resumable Run may retain vendor state in its selected home. Only the installed Account may use its inherited native home. */
+    nativeStateRetention?: 'retained' | 'retained_with_installed_home';
     modelSelection?: ProviderBoundModelRef;
     configuration?: AgentSessionConfigurationSnapshot;
     providerBinding?: AgentSessionProviderBinding;

@@ -27,7 +27,7 @@ import {
 } from '../auth/resolution.js';
 import { prepareGeminiNativeMcpShaping } from '../mcp/shaping.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../connectedServices/runtimeAuthAdapter.js';
-import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment } from '../utils/configPaths.js';
+import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment, resolveGeminiSessionHome } from '../utils/configPaths.js';
 
 const geminiRuntimeAuthAdapter = createGeminiConnectedServiceRuntimeAuthAdapter();
 
@@ -66,7 +66,7 @@ async function openGeminiSession(
   request: AgentSessionOpenRequest,
   context: AgentRuntimeContext,
 ): Promise<AgentSessionRuntime> {
-  const runtime = await openGeminiAcpRuntime(request, context, true,
+  const runtime = await openGeminiAcpRuntime(request, context, 'retained',
     (preparedRequest, options) => context.protocols.acp.open(preparedRequest, options));
   return { ...runtime, watch(listener) { return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event))); } };
 }
@@ -76,7 +76,7 @@ async function openGeminiExecutionRunConversation(
   context: AgentExecutionRunRuntimeContextV1,
 ): Promise<AgentExecutionRunConversationRuntimeV1> {
   const open = requireAcpExecutionRunConversation(context.protocols.acp);
-  const runtime = await openGeminiAcpRuntime(request, context, request.nativeStateRetention === 'retained', open);
+  const runtime = await openGeminiAcpRuntime(request, context, request.nativeStateRetention, open);
   return { ...runtime, watch(listener) { return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event))); } };
 }
 
@@ -86,7 +86,7 @@ async function openGeminiAcpRuntime<
 >(
   request: Request,
   context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
-  keepNativeJournal: boolean,
+  retention: AgentExecutionRunOpenRequest['nativeStateRetention'],
   open: (
     request: Request,
     options: Parameters<AgentRuntimeContext['protocols']['acp']['open']>[1],
@@ -99,23 +99,27 @@ async function openGeminiAcpRuntime<
   const launchValues = { ...requestedLaunchEnvironment.values };
   const nativeConfigSource = launchValues[GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY]?.trim();
   delete launchValues[GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY];
+  const inherited = context.services.exec.readEnvironment([...GEMINI_NATIVE_PATH_ENV_KEYS, 'USERPROFILE']);
   const sourceEnv = buildGeminiLaunchEnvironment(
     launchValues,
     requestedLaunchEnvironment.unset,
-    context.services.exec.readEnvironment(GEMINI_NATIVE_PATH_ENV_KEYS),
+    inherited,
   );
   const auth = resolveGeminiAuthConfig(sourceEnv, resolveGeminiApiKeyFromEnv(sourceEnv));
   const authControlEnv = ignoredGeminiAcpAuthControlEnv(sourceEnv);
   const noTools = request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length === 0;
   const providerAuth = request.providerBinding ? { type: 'gemini-api-key' as const, cwd: request.cwd } : undefined;
   const providerModel = request.providerBinding?.model;
-  const selectedHome = readGeminiNativePathEnvironment(launchValues, requestedLaunchEnvironment.unset, {})
-    .GEMINI_CLI_HOME?.trim();
-  const journalHome = keepNativeJournal && selectedHome && isAbsolute(selectedHome) ? selectedHome : undefined;
-  const configSourceEnv = providerAuth && journalHome && nativeConfigSource && isAbsolute(nativeConfigSource)
+  const journalHome = retention
+    ? resolveGeminiSessionHome(buildGeminiLaunchEnvironment(launchValues, requestedLaunchEnvironment.unset, {}))
+      ?? (retention === 'retained_with_installed_home'
+        ? resolveGeminiSessionHome(buildGeminiLaunchEnvironment(inherited, requestedLaunchEnvironment.unset, {}))
+        : undefined)
+    : undefined;
+  const configSourceHome = providerAuth && journalHome && nativeConfigSource && isAbsolute(nativeConfigSource)
     && !requestedLaunchEnvironment.unset.some(key => key.toUpperCase() === GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY)
-    ? { ...sourceEnv, GEMINI_CLI_HOME: nativeConfigSource }
-    : sourceEnv;
+    ? nativeConfigSource : journalHome;
+  const configSourceEnv = configSourceHome ? { ...sourceEnv, GEMINI_CLI_HOME: configSourceHome } : sourceEnv;
   const journal = journalHome ? { home: journalHome, logger: context.services.logger } : undefined;
   let shaping: Awaited<ReturnType<typeof prepareGeminiNativeMcpShaping>>;
   let skillsDelivered = request.skills ? true : undefined;

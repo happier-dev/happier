@@ -261,6 +261,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     sidechainId?: string;
     /** Host-authored ownership scope; detached Runs cannot consume parent Session services. */
     scope: ExecutionRunRetainedInteractionScope;
+    nativeStateRetention?: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunOpenRequest['nativeStateRetention'];
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;

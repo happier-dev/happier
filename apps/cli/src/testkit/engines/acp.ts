@@ -66,7 +66,6 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     mkdirSync(home);
     const kimiHome = join(home, '.kimi-code');
     const env = { HOME: home, USERPROFILE: home,
-      ...(wire.journal === 'gemini' && { GEMINI_CLI_HOME: join(home, 'gemini') }),
       ...(wire.journal === 'kimi' && { KIMI_CODE_HOME: kimiHome }) };
     const kimiSessionDir = (sessionId: string) => join(kimiHome, 'sessions', 'workspace', sessionId);
     const journalPath = (sessionId: string) => join(kimiSessionDir(sessionId), 'agents', 'main', 'wire.jsonl');
