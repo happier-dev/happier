@@ -99,7 +99,8 @@ export function readScopedAccountEncryption(serverId: string): Encryption | null
  * The reader for one Home's Session content: the Account's own material or, once the Account is
  * plain, the keys this device kept as history. Never an Account cipher and never a mode verdict.
  */
-export function resolveSessionContentReader(encryption: Encryption | null, serverId: string | null | undefined): SessionContentReader | null {
+export function resolveSessionContentReader<TAccountReader extends object>(encryption: TAccountReader | null,
+    serverId: string | null | undefined): TAccountReader | SessionContentReader | null {
     if (encryption || !serverId) return encryption;
     const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
     return owner && isOwnerCurrent(owner) ? owner.historicalReader : null;
