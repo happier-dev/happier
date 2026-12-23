@@ -75,7 +75,8 @@ export function projectWorkflowPaidWorkResult(actionId: string | undefined, inpu
   if (!isWorkflowJsonObject(result)) return undefined;
   const effect = readWorkflowPaidWorkAction(actionId, input);
   if (effect?.kind !== 'statement' && effect?.kind !== 'view' && effect?.kind !== 'view_series') return undefined;
-  const authorDetails = isPluginErrorData(result) && isWorkflowJsonObject(result.details) ? result.details : undefined;
+  const { details } = result;
+  const authorDetails = isPluginErrorData(result) && isWorkflowJsonObject(details) ? details : undefined;
   const { sourceBillingOperand, ...projected } = authorDetails ?? result;
   if (projected.ok === false) {
     const { cost, ...publicFailure } = projected;
@@ -92,10 +93,10 @@ export function projectWorkflowPaidWorkResult(actionId: string | undefined, inpu
   }
   const billing = readWorkflowPaidWorkSourceUsage(cost, effect.kind === 'statement' ? effect.input : sourceBillingOperand);
   const { billingPending: _pending, ...publicCost } = cost;
-  if (effect.kind === 'statement') projected.cost = publicCost;
-  else if (projected.sourceCost !== undefined) projected.sourceCost = publicCost;
-  else if (nestedStatement) projected.result = { ...nestedStatement, cost: publicCost };
-  return { kind: 'result' as const, projected, billing };
+  const publicProjection = effect.kind === 'statement' ? { ...projected, cost: publicCost }
+    : projected.sourceCost !== undefined ? { ...projected, sourceCost: publicCost }
+    : nestedStatement ? { ...projected, result: { ...nestedStatement, cost: publicCost } } : projected;
+  return { kind: 'result' as const, projected: publicProjection, billing };
 }
 
 export const WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES = ['completed', 'waiting_for_review', 'failed',

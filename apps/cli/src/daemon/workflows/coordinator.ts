@@ -1675,10 +1675,11 @@ async function executeBodyFrame(params: Readonly<{
       && classifyWorkflowAbort(params.context.signal) !== 'fail_stop')) {
       const failStopClosure = classifyWorkflowAbort(params.context.signal) === 'fail_stop';
       const cancellation = classifyWorkflowAbort(params.context.signal) === 'cancelled';
+      const state = error instanceof WorkflowInputResolutionError ? 'failed' : error.state;
       const lifecycle = failStopClosure || cancellation ? 'cancelled'
-        : error.state === 'cancelled' ? 'cancelled'
-        : error.state === 'outcome_uncertain' ? 'outcome_uncertain'
-          : error.state === 'interrupted' ? 'needs_attention' : 'failed';
+        : state === 'cancelled' ? 'cancelled'
+        : state === 'outcome_uncertain' ? 'outcome_uncertain'
+          : state === 'interrupted' ? 'needs_attention' : 'failed';
       await params.context.deps.store.commitFact({
         key,
         lifecycle,
@@ -2315,6 +2316,7 @@ async function executeBlock(
           container,
         });
       }
+      return undefined;
     }, { kind: 'if', selected, nextBlockOrdinal: '0' });
     return;
   }
@@ -3204,7 +3206,7 @@ async function executeActionBlock(
       if (projection?.billing && context.deps.settleActionObservation) paidSourceUsage = [projection.billing];
       if (projection?.kind === 'failure') {
         const { failure } = projection;
-        invoked = invoked.ok ? { ok: false, errorCode: failure.code, error: ('reason' in failure ? failure.reason : undefined) ?? failure.code, details: failure }
+        invoked = invoked.ok ? { ok: false, errorCode: failure.code, error: 'reason' in failure && typeof failure.reason === 'string' ? failure.reason : failure.code, details: failure }
           : { ...invoked, details: projection.publicDetails };
       } else if (projection?.kind === 'result' && invoked.ok) {
         invoked = { ...invoked, result: projection.projected };
@@ -3804,7 +3806,7 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
   context: ExecutionContext;
   row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
   errorCode?: string;
-  resultValue?: unknown;
+  resultValue?: WorkflowJsonValue;
 }>): Promise<void> {
   const cause = params.context.automationCause;
   if (
@@ -4946,5 +4948,6 @@ async function executeLoop(
         await commitLoopProgress(index + 1, 0);
       }
     }
+    return undefined;
   }, loopProgress);
 }

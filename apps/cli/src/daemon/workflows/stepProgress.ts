@@ -15,7 +15,7 @@ type Stage = {
 
 export type WorkflowStepProgressPreview = Readonly<{
   changed: true;
-  stepProgress: WorkflowRunStepProgressV1;
+  stepProgress: WorkflowRunStepProgressV1 & Readonly<{ skipped: number }>;
   changedDestinationOrdinals: readonly number[];
   basisDestinations: WorkflowRunStepProgressV1['destinations'];
   basisStateVersion: number;
@@ -25,7 +25,7 @@ export type WorkflowStepProgressPreview = Readonly<{
     stage: Stage;
     completedLeaves: number;
     skippedLeaves: number;
-    lifecycle: WorkflowCoordinatorInvocation['lifecycle'];
+    lifecycle: WorkflowCoordinatorInvocation['lifecycle'] | undefined;
     completed: number;
     skipped: number;
   }>;

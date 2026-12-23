@@ -318,6 +318,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
                 event: resolveWorkflowRunFollowEventV1({ state: 'running', attentionRequired }) };
             }
           }
+          return undefined;
         })();
         if (follow?.event) {
           const { notifyDaemonSessionActivityChanged: notifyActivity, logger: daemonLogger } = await loadFollowNotifier();

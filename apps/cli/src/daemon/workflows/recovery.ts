@@ -92,6 +92,40 @@ type ReconciledInvocationCustody = Readonly<{
   prefetchedRunBody?: Readonly<Record<string, unknown>>;
 }>;
 
+type OpenedInvocationRow = Readonly<{
+  index: WorkflowRunInvocationIndexV1;
+  progress: WorkflowProgressEnvelopeV1;
+  contentEnvelope: string;
+}>;
+type ResolvedFrozenLeaf = Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>;
+type LoadedProjectionStore = Readonly<{
+  store: DurableWorkflowCoordinatorStore;
+  accepted: WorkflowAcceptedSnapshotV1;
+  run: WorkflowRunSummaryV1;
+  root: OpenedInvocationRow;
+  body: Readonly<Record<string, unknown>>;
+}>;
+type PreResolvedLeaf = Readonly<{ ok: true; value: ResolvedFrozenLeaf } | { ok: false }>;
+/** Named because the compiler cannot write the inferred type into the declaration file. */
+type WorkflowInvocationRecoveryFactWriter = Readonly<{
+  openInvocationRow(index: WorkflowRunInvocationIndexV1, contentEnvelope: unknown, destinationEnvelopes?: unknown): OpenedInvocationRow | undefined;
+  readInvocation(recordId: string, options?: Readonly<{ fresh?: boolean }>): Promise<OpenedInvocationRow | undefined>;
+  readAcceptedSnapshot(): Promise<WorkflowAcceptedSnapshotV1 | undefined>;
+  resolveFrozenLeaf(invocation: OpenedInvocationRow): Promise<ResolvedFrozenLeaf>;
+  actionContractFromResolved(invocation: OpenedInvocationRow, resolved: ResolvedFrozenLeaf): Promise<WorkflowMaterializedLeafV1['actionContract']>;
+  resolveFrozenActionContract(invocation: OpenedInvocationRow): Promise<WorkflowMaterializedLeafV1['actionContract']>;
+  commitFact(index: WorkflowRunInvocationIndexV1, lifecycle: WorkflowInvocationLifecycleV1, contentEnvelope: string,
+    resolution?: 'observed_terminal_execution'): Promise<WorkflowRunInvocationIndexV1 | null>;
+  commitObservation(invocation: OpenedInvocationRow, observed: WorkflowInvocationRecoveryObservation,
+    options?: Readonly<{ deferRootRefresh?: boolean; preResolvedLeaf?: PreResolvedLeaf }>): Promise<ReconciledInvocationTransition | null>;
+  loadProjectionStore(includeTerminalRoot?: boolean, options?: Readonly<{ fresh?: boolean }>): Promise<LoadedProjectionStore | undefined>;
+  refreshRootStepProgress(options?: Readonly<{ fresh?: boolean }>): Promise<LoadedProjectionStore | undefined>;
+  publishSettledInvocations(reused?: LoadedProjectionStore): Promise<WorkflowDiscussionPublicationUnavailable | undefined>;
+  failRootPublication(failure: WorkflowDiscussionPublicationUnavailable, reused?: LoadedProjectionStore): Promise<ReconciledInvocationTransition | undefined>;
+  getCachedRunBody(): Readonly<Record<string, unknown>> | undefined;
+  getCachedRootRow(): OpenedInvocationRow | undefined;
+}>;
+
 function parseRunPage(value: unknown): Readonly<{ candidates: readonly RecoveryCandidate[]; nextCursor?: string }> {
   const body = record(value);
   if (!body || !Array.isArray(body.candidates)) throw new Error('workflow_recovery_response_invalid');
@@ -121,7 +155,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
 } & (
   | Readonly<{ parentAttempt: number; expectedRevision?: never }>
   | Readonly<{ expectedRevision: number; parentAttempt?: number }>
-)>) {
+)>): WorkflowInvocationRecoveryFactWriter {
   const openInvocationRow = (
     index: WorkflowRunInvocationIndexV1,
     contentEnvelope: unknown,
@@ -139,11 +173,6 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     });
     return opened.kind === 'available' ? { index, progress: opened.content, contentEnvelope } : undefined;
   };
-  type OpenedInvocationRow = Readonly<{
-    index: WorkflowRunInvocationIndexV1;
-    progress: WorkflowProgressEnvelopeV1;
-    contentEnvelope: string;
-  }>;
   const invocationCache = new Map<string, Promise<OpenedInvocationRow | undefined>>();
   const readInvocation = async (recordId: string, options?: Readonly<{ fresh?: boolean }>): Promise<OpenedInvocationRow | undefined> => {
     if (!options?.fresh) {
@@ -179,7 +208,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const fetched = record(await params.storage.execute({ operation: 'get', runId: params.run.id },
       params.signal ? { signal: params.signal } : {}));
     if (fetched) latestRunBody = fetched;
-    return fetched;
+    return fetched ?? undefined;
   };
   let acceptedSnapshot: Promise<WorkflowAcceptedSnapshotV1 | undefined> | undefined;
   const readAcceptedSnapshot = async () => {
@@ -232,7 +261,6 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     });
     return { store, accepted, run: currentRun, root, body };
   };
-  type LoadedProjectionStore = NonNullable<Awaited<ReturnType<typeof loadProjectionStore>>>;
   const refreshRootStepProgress = async (options?: Readonly<{ fresh?: boolean }>): Promise<LoadedProjectionStore | undefined> => {
     const loaded = await loadProjectionStore(false, options);
     if (loaded) {
@@ -290,7 +318,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     return { id: settled.recordId, expectedLifecycle: 'failed', lifecycle: 'failed',
       ...(settled.contentRevision ? { expectedContentRevision: settled.contentRevision } : {}) };
   };
-  const resolveFrozenLeaf = async (invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>) => {
+  const resolveFrozenLeaf = async (invocation: OpenedInvocationRow) => {
     const accepted = await readAcceptedSnapshot();
     return accepted ? await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
       frozenChildren: accepted.frozenChildren, inputs: accepted.inputs, invocation, readInvocation,
@@ -298,9 +326,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         row.index.lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) } : {}),
       keyOfInvocation: (row) => row.index.id }) : undefined;
   };
-  type ResolvedFrozenLeaf = Awaited<ReturnType<typeof resolveFrozenLeaf>>;
   const actionContractFromResolved = async (
-    invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>,
+    invocation: OpenedInvocationRow,
     resolved: ResolvedFrozenLeaf,
   ) => {
     const accepted = await readAcceptedSnapshot();
@@ -310,14 +337,14 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     return accepted?.materializedLeaves.find((leaf) => leaf.sourceKey === resolved.sourceKey
       && leaf.blockId === actionLeaf.id && leaf.kind === 'action' && leaf.actionId === actionLeaf.actionId)?.actionContract;
   };
-  const resolveFrozenActionContract = async (invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>) => {
+  const resolveFrozenActionContract = async (invocation: OpenedInvocationRow) => {
     const resolved = await resolveFrozenLeaf(invocation);
     return await actionContractFromResolved(invocation, resolved);
   };
   const adaptCompletion = async (
-    invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>,
+    invocation: OpenedInvocationRow,
     observation: Extract<WorkflowInvocationRecoveryObservation, { kind: 'completed' }>,
-    preResolved?: Readonly<{ ok: true; value: ResolvedFrozenLeaf } | { ok: false }>,
+    preResolved?: PreResolvedLeaf,
   ): Promise<Exclude<WorkflowInvocationRecoveryObservation, { kind: 'stopped' }>> => {
     let resolved: ResolvedFrozenLeaf;
     if (preResolved !== undefined) {
@@ -414,9 +441,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     }
   };
   const commitObservation = async (
-    invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>,
+    invocation: OpenedInvocationRow,
     observed: WorkflowInvocationRecoveryObservation,
-    options?: Readonly<{ deferRootRefresh?: boolean; preResolvedLeaf?: Readonly<{ ok: true; value: ResolvedFrozenLeaf } | { ok: false }> }>,
+    options?: Readonly<{ deferRootRefresh?: boolean; preResolvedLeaf?: PreResolvedLeaf }>,
   ): Promise<ReconciledInvocationTransition | null> => {
     const { index: exactIndex, progress } = invocation;
     const currentLifecycle = exactIndex.lifecycle;

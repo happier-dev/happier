@@ -1,6 +1,6 @@
 import { prepareWorkflowDataCreationResultCapture } from '@/deployments/targets/workflowDataCreationResult';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from '@/deployments/previewWorkflowSourceForHost';
 import { readCurrentGithubPreviewSourceForHost } from '@/plugins/runtime/automations/readCurrentGithubPreviewSource';
 import type {
@@ -566,12 +566,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             prepareTargetAction: async (actionId, actionContext) => {
               const native = prepareWorkflowDeploymentResultCapture(actionId);
               if (native) return { captureResult: native, definition: null };
-              if (!parseQualifiedPluginActionId(actionId)) return { definition: null };
+              const action = parseQualifiedPluginActionId(actionId);
+              if (!action) return { definition: null };
               const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
               if (!lease) return { definition: null };
               try {
                 const captureResult = prepareWorkflowDataCreationResultCapture(actionId, lease.registry.contributes);
-                const definition = listRuntimeContributedActionDefinitions(lease.registry, { id: actionId })
+                const definition = listRuntimeContributedActionDefinitions(lease.registry, { id: formatQualifiedPluginActionId(action) })
                   .find(candidate => candidate.id === actionId) ?? null;
                 const snapshot = savedSecretOperationContext?.readSnapshot();
                 const actionsSettings = actionContext?.actionsSettings
@@ -957,7 +958,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   params.signal.throwIfAborted();
   const brokerCredentials = requester ? requester.credentials : params.installedCredentials;
   let accountSettingsSnapshot = (requester
-    ? requester.savedSecretOperationContext.readSnapshot() ?? requester.accountSettingsContext?.snapshot
+    ? requester.savedSecretOperationContext.readSnapshot()
     : params.installedSavedSecretOperationContext?.readSnapshot()) ?? null;
   if (!accountSettingsSnapshot) {
     if (requester) {

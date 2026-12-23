@@ -8,7 +8,7 @@ import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, Analy
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
-import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
@@ -2780,7 +2780,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return refuseSourceRead('materialization', error);
       }
       if (!created.ok) {
-        const workflowInputReason = created.error.code === 'invalid_input'
+        const workflowInputReason = created.error.code === 'invalid_input' && 'issues' in created.error
           ? created.error.issues?.find(issue => issue.code !== 'invalid_input')?.code : undefined;
         return { ...refuse('materialization', created.error.code, created.error.blockId, created.error),
           ...(workflowInputReason === undefined ? {} : { workflowInputReason }) };
@@ -2930,15 +2930,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               } }, { ...quoteContext, executionRunTargetMachineId: params.machineId,
                 externalActionTarget: { kind: 'machine', machineId: params.machineId }, ...(claim.signal ? { signal: claim.signal } : {}) });
               if (!result.ok) return refuse('paid_automatic_work', result.failureCause?.errorCode ?? result.errorCode, leaf.blockId);
-              const quote = isView ? AnalyticsViewSourceEstimateV1Schema.safeParse(result.result)
-                : DatabaseOperationResultV1Schema.safeParse(result.result);
-              if (!quote.success) return decisionRequired(leaf.blockId);
-              const output = quote.data;
-              if (!('kind' in output && output.kind === 'source-estimate'
-                || 'ok' in output && output.ok && output.operation === 'statement.run')) {
-                return decisionRequired(leaf.blockId);
+              let cost: DatabaseStatementCostV1 | undefined;
+              if (isView) {
+                const quote = AnalyticsViewSourceEstimateV1Schema.safeParse(result.result);
+                if (!quote.success) return decisionRequired(leaf.blockId);
+                cost = quote.data.cost;
+              } else {
+                const quote = DatabaseOperationResultV1Schema.safeParse(result.result);
+                if (!quote.success || !quote.data.ok || quote.data.operation !== 'statement.run') return decisionRequired(leaf.blockId);
+                cost = quote.data.cost;
               }
-              const cost = output.cost;
               if (cost === undefined) {
                 let sourceQuotes = quoted.get(leaf.sourceKey);
                 if (!sourceQuotes) {
