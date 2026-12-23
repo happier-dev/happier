@@ -203,7 +203,7 @@ describe('resolveMachineTargetForSessionFromState', () => {
     it('settles an opened hostless Session before its Home Machine inventory loads', () => {
         const target = { serverId: 'home-a', sessionId: 's1' };
         const session = createSessionFixture({ id: 's1', serverId: 'home-a', active: false,
-            metadata: { name: 'Release notes draft', path: '/draft', flavor: 'claude', homeDir: '/draft' } });
+            metadata: { name: 'Release notes draft', path: '/draft', host: '', flavor: 'claude', homeDir: '/draft' } });
         const state = {
             sessions: { s1: session },
             machines: {},
