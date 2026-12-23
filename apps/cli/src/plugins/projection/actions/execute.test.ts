@@ -1092,15 +1092,7 @@ describe('executeContributedAction', () => {
     }));
     const activeRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
       ...baseRegistry,
-      contributes: {
-        ...baseRegistry.contributes,
-        actions: [alpha, beta, gamma],
-        actionsById: new Map([
-          ['acme.alpha/start', alpha],
-          ['acme.beta/continue', beta],
-          ['acme.gamma/finish', gamma],
-        ]),
-      },
+      contributes: createResolvedContributionRegistry({ actions: [alpha, beta, gamma] }),
     };
     runtimeRegistry = activeRuntimeRegistry;
 
@@ -1720,14 +1712,7 @@ describe('executeContributedAction', () => {
     }));
     const runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
       ...baseRuntimeRegistry,
-      contributes: {
-        ...baseRuntimeRegistry.contributes,
-        actions: [replacementAction, unrelatedAction],
-        actionsById: new Map([
-          [buildQualifiedPluginContributionKey({ pluginId: replacementAction.pluginId ?? '', localId: replacementAction.definition.id }), replacementAction],
-          [buildQualifiedPluginContributionKey({ pluginId: unrelatedAction.pluginId ?? '', localId: unrelatedAction.definition.id }), unrelatedAction],
-        ]),
-      },
+      contributes: createResolvedContributionRegistry({ actions: [replacementAction, unrelatedAction] }),
     };
 
     const staleRequest = {
@@ -2287,17 +2272,19 @@ describe('executeContributedAction', () => {
       actions: [],
       expectedActions: [{ pluginId: 'acme.action.plugin', localId: action.definition.id }],
     });
-    const registry = (await createExecutableRegistry({
-      action,
-      targetActionInvocations,
-      activateContributionsOnDemand: async () => [{
-        pluginId: action.pluginId ?? '',
-        diagnostics: [{
-          code: 'plugin_activation_failed',
-          message: 'Activation failed for Acme',
-        }],
+    const diagnostics = [{ code: 'plugin_activation_failed', message: 'Activation failed for Acme' }];
+    const registry: ResolvedExecutablePluginRuntimeRegistry = {
+      ...await createExecutableRegistry({
+        action,
+        targetActionInvocations,
+        activateContributionsOnDemand: async () => [{ pluginId: action.pluginId ?? '', diagnostics }],
+      }),
+      targetActivationFacts: [{
+        pluginId: action.pluginId ?? '', pluginVersion: '1.0.0', source: 'development',
+        occurrenceId: 'activation-failed', host: 'daemon', platform: 'linux', occurredAtMs: 1,
+        status: 'unavailable', required: [{ family: 'actions', localId: action.definition.id }], bound: [], diagnostics,
       }],
-    }));
+    };
 
     const result = await executeContributedAction({
       runtimeRegistry: registry,
@@ -2384,7 +2371,7 @@ describe('executeContributedAction', () => {
         errorCode: 'plugin_action_input_schema_invalid',
         error: 'plugin_action_input_schema_invalid',
         // Content-free repair facts name the field and expectation, never the rejected value.
-        details: { issues: [{ code: 'type', expected: 'string', path: ['scope'] }] },
+        details: { issues: [{ code: 'type', expected: 'string', path: ['scope'], message: 'Expected string' }] },
         actionHandlerInvocation: 'notStarted',
       },
     });
