@@ -26,7 +26,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent, CliOriginalAccountMachineActionDispatch } from './machineTransport';
 
@@ -509,6 +509,16 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         // failure is positive evidence that this invocation created no Run.
         if (isExecutionRunActionAbort(error, opts?.signal)) {
           return { ok: false, code: 'cancelled', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+        }
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) {
+          return {
+            ok: false,
+            code: refusal.errorCode,
+            message: refusal.error,
+            ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}),
+            details: withExecutionRunStartFailureDetails(refusal.details, 'noRunCreated'),
+          };
         }
         return unavailable('session_transport_resolution_failed');
       }

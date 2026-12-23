@@ -2,6 +2,7 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { accountSettingsParse, buildBackendTargetKeyV2, createActionExecutor, readBackendTargetRefV2, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateInputSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
@@ -572,6 +573,18 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     });
     expect(result).toMatchObject({ ok: false, code: 'execution_run_target_unavailable', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
     expect(callMachineRpc).not.toHaveBeenCalled();
+    expect(callSessionRpc).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reason a Session could not be opened for a Run', async () => {
+    const reason = 'This API token can’t read encrypted content, so open it in the signed-in Happier app.';
+    fetchSessionById.mockRejectedValue(createActionExecuteFailureError({ ok: false, errorCode: 'client_required', error: reason,
+      effectAttempted: false, details: { requiredFact: 'api_token_encryption_access' } }));
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const result = await deps.executionRunStart('session-1', { instructions: 'Inspect' }, {});
+    expect(result).toMatchObject({ ok: false, code: 'client_required', message: reason,
+      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
