@@ -268,7 +268,7 @@ export function CrewEditor(props: CrewEditorProps) {
                 : addRowControl({ kind: 'member', as }, `crew.add.${as}`, t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent'), inTree) : null}
         </>;
         return defaultSubagents ? contents : <ItemGroup title={title}
-            titleAccessory={<ManagedSectionCount count={as === 'session' ? sessionCount : subagentCount} />}
+            titleAccessory={<ManagedSectionCount count={as === 'session' ? sessionCount : topLevel.length} />}
             description={as === 'session' ? t('crews.sessionsDescription') : t('crews.subagentsDescription')}>{contents}</ItemGroup>;
     };
 

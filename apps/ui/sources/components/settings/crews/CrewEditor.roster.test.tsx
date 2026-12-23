@@ -175,6 +175,15 @@ it('says whose crew it is and how many sessions and subagents it has under the t
     expect(shared.findByType(PageHeader).props.meta?.[0]?.text).toBe('Shared with you');
 });
 
+it('counts beside Subagents only the rows of that section, not one nested under a session', async () => {
+    const nested: CrewArtifactV1 = { ...crew, members: [...crew.members, { rowId: 'scribe', parentRowId: 'planner', as: 'subagent', label: 'Scribe', job: 'Notes' }] };
+    const view = await renderScreen(<CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} roleEntries={[]} rolesStatus="ready"
+        depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: nested, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    expect(view.findAllByType(ItemGroup).map(group => group.props.titleAccessory?.props.count)).toEqual([4, 1]);
+    expect(view.findByType(PageHeader).props.meta?.map((fact: { text: string }) => fact.text)).toContain('2 subagents');
+});
+
 it('shows the crew description in the header, editable only with edit access', async () => {
     const view = await renderSaved();
     const header = view.findByType(PageHeader);
