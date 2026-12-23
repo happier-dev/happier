@@ -1,0 +1,99 @@
+---
+title: Crews
+description: Save a lead and the agents it works with, then start the whole group from one choice.
+---
+
+Use a Crew when the same kinds of work keep going to different Agents. You talk to
+the lead, and the lead starts the others when it needs them. For example, one Session
+builds, and a Subagent reviews each change.
+
+## Availability
+
+Crews are part of unreleased 0.3 development. Use matching app, daemon and Home
+versions. Starting a Crew needs a reachable machine and access to the Agents,
+Roles and presets it uses.
+
+## Create a Crew
+
+Open **Settings → Crews**. You can start four ways:
+
+- **New crew** opens an empty editor.
+- **Describe it to Happier** drafts a Crew from what you write.
+- **Browse the Store** shows Crews other people published.
+- **Make my own** on a starter under **From Happier** opens it as a draft.
+
+Nothing is added until you choose **Create crew**. If you leave before that, Happier
+asks first. When you manage a Team's settings, you can also choose that Team as the
+owner. The owner is fixed once the Crew exists.
+
+1. Set up the **Lead**. This is the session you talk to.
+2. Add **Sessions** for longer work. The lead starts them, and you can open and
+   steer any of them.
+3. Add **Subagents** for single tasks. Each one takes a task, reports back and
+   finishes. Any session in the Crew can use them.
+4. On each row, choose a [Role](/agents/roles), or **No Role** with a name and your
+   own instructions. Then say what the row is for: **Job** on a Session, **Use for**
+   on a Subagent.
+5. Under **Setup**, keep the Role's own Agent, pick a
+   [Session preset](/agents/profiles), or choose **Custom agent…**.
+
+Give a row its own name when you use the same Role twice. Text under **Also for this
+crew** adds to the Role's instructions without changing the Role.
+
+### Put work under a Session
+
+Open a row's menu to add a Session or Subagent under it, or use **Move to…**. A
+Session can use the rows on its own branch as well as the Crew's Subagents. You can
+also choose a saved Crew as a Session's **Setup**, and that Session then leads it.
+Your limit on how deep agents can start other agents still applies.
+
+From the same menu, **Save as a role** and **Save branch as a crew** keep one part
+for use elsewhere.
+
+## Start a Crew
+
+Choose **Start session** on a saved Crew, or pick it under
+[**Start as**](/sessions/start-a-session#start-from-a-saved-setup) in a new
+session. Start as lists Crews that have a lead. Turn on **Keep running as a Bot**
+to keep the lead on with a name and a face.
+
+Open **Agents** in the session to see who is working and to open a Session's branch.
+You can add, change or remove rows there too, also while the session is asleep. The
+change counts for this session only; the saved Crew stays as it is.
+[Work](/sessions/work) also shows other work the session started.
+
+If a row can't start, the Crew says why. For example, its Role was turned off or its
+preset is no longer shared with you. Only a problem with the lead stops the whole Crew.
+
+## Save what a session became
+
+In a running session, **Save these as a crew** turns its agents into a new Crew. If
+the session already started from a Crew, Happier shows how many changes there have
+been since. Choose **Update crew** or **Save as a new crew**. When the Crew belongs
+to someone else and you can't edit it, choose **Save a copy**. Sessions that are
+already running keep the setup they started with.
+
+## Share or publish a Crew
+
+Choose **Share** on a saved Crew to pick people and Teams. When a row uses a saved
+Role or preset, share that item with the same people. If someone else saves first,
+choose **Keep mine** or **Show theirs**.
+
+**Publish to the Store** lets other people copy the Crew. A copy brings the Roles and
+presets listed under **Copied with it**. Each person runs it with their own Agents and
+accounts. After saving the copy, **Finish setup** lists what is still missing, such as an
+account to connect.
+
+## Default subagents
+
+A Crew without a lead can be a list of Subagents for your other sessions. Open
+**Settings → Subagents** to edit **Default subagents**, or use **Choose a list**. See
+[Subagents](/extending/subagents#reuse-a-subagents-list-03-development).
+
+## Related
+
+- [Start a new session](/sessions/start-a-session)
+- [Roles](/agents/roles)
+- [Session presets](/agents/profiles)
+- [Subagents](/extending/subagents)
+- [Project defaults](/organize/projects-and-worktrees#session-defaults-03-development)

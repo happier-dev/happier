@@ -1101,6 +1101,7 @@ export default {
           points: [
             '<b>Routine answers stay with the lead.</b> It replies to questions the brief settles; your decisions still reach you.',
             '<b>One work tree.</b> Every worker shows under its lead in Work, on desktop and phone.',
+            '<b>Reuse a Crew.</b> Save the lead, the Sessions it can steer, and the Subagents it can call. Give each row its own assignment and Agent setup.',
           ],
           link: { href: '/use-cases/orchestration', label: 'Follow the orchestration walkthrough →' },
           pic: { html: coordinatorHTML, ar: 1.05, w: 460 },

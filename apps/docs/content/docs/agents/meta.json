@@ -5,6 +5,7 @@
     "capabilities",
     "model-and-engine-selection",
     "roles",
+    "crews",
     "provider-authentication",
     "profiles",
     "claude",

@@ -1798,6 +1798,10 @@ export const USE_CASES: UseCaseRecord[] = [
         setupDocLabel: 'Set up an Orchestrator session',
         faq: [
             {
+                q: 'Can I reuse the same lead and workers?',
+                a: 'Save them as a Crew. Give each Session or Subagent a job, and put assignments under the Session that will use them.',
+            },
+            {
                 q: 'Do the workers have to use the same agent as the lead?',
                 a: 'No. A Claude Code lead can coordinate Codex or OpenCode workers, each with its own model and account. They all report to the same lead.',
             },

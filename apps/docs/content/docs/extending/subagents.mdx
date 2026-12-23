@@ -31,6 +31,22 @@ There are three distinct ways to start more agent work:
 
 Use a Happier-managed run when the user explicitly asks for a Happier-managed run, Happier delegation run, or Happier subagent; asks for another Agent backend, model provider, model, account, or service that the native facility cannot satisfy; or has enabled a custom rule that requires Happier. The presence of a discoverable Happier action does not by itself choose this route.
 
+## Reuse a Subagents list (0.3 development)
+
+Open **Settings → Subagents** and edit **Default subagents**. Add a row for each kind
+of work you delegate, such as code review. Fill in **Use for**, choose a Role if you
+want its instructions, and review the Agent and model under **Setup**. Use
+**Choose a list** to pick another saved list, or **Open in Crews** to edit this one
+there.
+
+A session uses its [Crew's](/agents/crews) Subagents when it has a Crew. Otherwise it
+uses the Project's list, and your Default subagents when the Project sets none. The
+list guides explicit Happier delegation. An Agent can still use its own native
+subagents for work it can handle there.
+
+A list someone shared with you is read-only. Duplicate it to make changes. If it
+stops being shared with you, choose another before you start a new session.
+
 ## Plan run vs plan mode
 
 Happier intentionally separates:

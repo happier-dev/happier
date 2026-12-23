@@ -40,6 +40,12 @@ use the lead's applied Agent/model, rather than a pending model choice. A
 workflow-step session instead uses its own resolved Agent/model for roles that
 are not already frozen; the origin session need not still be running.
 
+### Reuse a group of workers
+
+Save a lead and its workers together as a [Crew](/agents/crews). Each worker
+row can carry a job and its own Agent setup. A Session can have narrower
+assignments beneath it, so a worker can delegate part of its own job.
+
 ## Orchestrate an issue
 
 In **PRs & Issues**, open an issue's menu and choose **Orchestrate this**.
