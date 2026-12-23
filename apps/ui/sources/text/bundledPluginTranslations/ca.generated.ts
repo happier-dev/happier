@@ -5674,6 +5674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.workspace.pullRequest": "Un worktree de revisió preparat",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Sense còpia de treball",
   "plugins.triage.surface.actions.workspace.repository": "El projecte que triï",
+  "plugins.triage.surface.automate": "Automatitza",
+  "plugins.triage.surface.automateUnavailable": "No s’han pogut obrir les automatitzacions d’aquesta pull request.",
   "plugins.triage.surface.bulk.action": "Acció",
   "plugins.triage.surface.bulk.cancel": "Atura",
   "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Aquesta acció necessita una còpia de treball nova. Fes servir Adjunta a una sessió nova per triar on crear-la.",

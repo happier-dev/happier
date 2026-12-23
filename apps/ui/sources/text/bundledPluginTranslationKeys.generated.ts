@@ -5672,6 +5672,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.workspace.pullRequest'
     | 'plugins.triage.surface.actions.workspace.referenceOnly'
     | 'plugins.triage.surface.actions.workspace.repository'
+    | 'plugins.triage.surface.automate'
+    | 'plugins.triage.surface.automateUnavailable'
     | 'plugins.triage.surface.bulk.action'
     | 'plugins.triage.surface.bulk.cancel'
     | 'plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring'
@@ -12192,6 +12194,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.workspace.pullRequest",
   "plugins.triage.surface.actions.workspace.referenceOnly",
   "plugins.triage.surface.actions.workspace.repository",
+  "plugins.triage.surface.automate",
+  "plugins.triage.surface.automateUnavailable",
   "plugins.triage.surface.bulk.action",
   "plugins.triage.surface.bulk.cancel",
   "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring",

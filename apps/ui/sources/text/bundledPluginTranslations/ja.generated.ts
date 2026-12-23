@@ -5674,6 +5674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.workspace.pullRequest": "準備済みのレビュー用ワークツリー",
   "plugins.triage.surface.actions.workspace.referenceOnly": "作業コピーなし",
   "plugins.triage.surface.actions.workspace.repository": "自分が選ぶプロジェクト",
+  "plugins.triage.surface.automate": "自動化",
+  "plugins.triage.surface.automateUnavailable": "このプルリクエストの自動化を開けませんでした。",
   "plugins.triage.surface.bulk.action": "アクション",
   "plugins.triage.surface.bulk.cancel": "停止",
   "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "このアクションには新しい作業コピーが必要です。作成場所を選ぶには「新規セッションに添付」を使用してください。",

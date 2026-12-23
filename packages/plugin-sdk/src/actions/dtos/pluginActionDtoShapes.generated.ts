@@ -4471,6 +4471,9 @@ export type ActionDtoShape_11dd76eea921a48d = [
         agentId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_11dfa2c5ef3d6df8 = [
+    undefined | ActionDtoShape_fc1445201da6a866
+][0];
 export type ActionDtoShape_11e5b200abbb8136 = [
     {
         kind: 'commit';
@@ -5476,9 +5479,6 @@ export type ActionDtoShape_159c9fd4dc5dd0a4 = [
 ][0];
 export type ActionDtoShape_15a21c3b3fb454bf = [
     undefined | ActionDtoShape_115d4dda65483b56
-][0];
-export type ActionDtoShape_15a28c4a6398f669 = [
-    undefined | ActionDtoShape_bcf644bd681b625b | ActionDtoShape_dce4f76801caf6c4 | ActionDtoShape_15d1cb7d9d573dc4 | ActionDtoShape_9f7527a1036c69ac
 ][0];
 export type ActionDtoShape_15aa7888aa13c72b = [
     undefined | ActionDtoShape_5d075b5a8c9f72c5 | ActionDtoShape_8ec4fe80a57208a0 | ActionDtoShape_f2dee41a2240dcf5
@@ -32932,6 +32932,9 @@ export type ActionDtoShape_87664f3beb42568d = [
 export type ActionDtoShape_876797f2b8ef6f05 = [
     null | undefined | ActionDtoShape_ad7a8020c706c03e
 ][0];
+export type ActionDtoShape_876b837690bac932 = [
+    undefined | ActionDtoShape_c188539fdaafcf99 | ActionDtoShape_dce4f76801caf6c4 | ActionDtoShape_15d1cb7d9d573dc4 | ActionDtoShape_9f7527a1036c69ac
+][0];
 export type ActionDtoShape_87708dc2213d24ce = [
     null | ActionDtoShape_968a7793d24a089b
 ][0];
@@ -45897,15 +45900,6 @@ export type ActionDtoShape_bcedff1bdd7fa2af = [
 export type ActionDtoShape_bcf1d8c8047fd2cb = [
     null | ActionDtoShape_87ca2e09d4d81704 | ActionDtoShape_5abf7dc2ef1eabee | ActionDtoShape_327df5907d390db5 | ActionDtoShape_9628801f05d4c5d6
 ][0];
-export type ActionDtoShape_bcf644bd681b625b = [
-    {
-        jobKind: 'workflow_template';
-        workflow: string;
-        siteId: null | string;
-        campaign?: string | undefined;
-        gscProperty?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_bcfb3f3a8d28aaa0 = [
     {
         source: string;
@@ -47058,6 +47052,16 @@ export type ActionDtoShape_c187d3c0a3d4306d = [
         requestId: string;
         createdAt: number;
         nativeChoices?: ActionDtoShape_45d3df05eadce894;
+    }
+][0];
+export type ActionDtoShape_c188539fdaafcf99 = [
+    {
+        jobKind: 'workflow_template';
+        workflow: string;
+        siteId: null | string;
+        campaign?: string | undefined;
+        gscProperty?: string | undefined;
+        conversionGoal?: ActionDtoShape_11dfa2c5ef3d6df8;
     }
 ][0];
 export type ActionDtoShape_c199e1b2365ed0b2 = [
@@ -60791,6 +60795,12 @@ export type ActionDtoShape_fc11c4569ada2433 = [
         account?: string | undefined;
         apiKeys?: string | undefined;
         privacy?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_fc1445201da6a866 = [
+    {
+        environmentId: string;
+        event: string;
     }
 ][0];
 export type ActionDtoShape_fc1ab15190ce2ddf = [

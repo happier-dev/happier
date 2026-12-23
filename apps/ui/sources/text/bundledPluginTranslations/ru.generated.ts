@@ -5674,6 +5674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.workspace.pullRequest": "Подготовленное рабочее дерево для проверки",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Без рабочей копии",
   "plugins.triage.surface.actions.workspace.repository": "Проект, который я выберу",
+  "plugins.triage.surface.automate": "Автоматизировать",
+  "plugins.triage.surface.automateUnavailable": "Не удалось открыть автоматизации для этого pull request.",
   "plugins.triage.surface.bulk.action": "Действие",
   "plugins.triage.surface.bulk.cancel": "Остановить",
   "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Для этого действия нужна новая рабочая копия. Выберите «Прикрепить к новой сессии», чтобы указать, где её создать.",

@@ -2292,6 +2292,7 @@
 | `./database` | `SavedDatabaseQueryV1` | type | any |
 | `./database` | `SavedDatabaseQueryV1Schema` | value | any |
 | `./database` | `TELEMETRY_ANALYTICS_SCHEMAS_V1` | value | any |
+| `./database` | `TELEMETRY_ANALYTICS_VISIT_MEASURES_V1` | value | any |
 | `./database` | `TELEMETRY_COSTS_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1` | value | any |
@@ -2314,6 +2315,7 @@
 | `./database` | `TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1` | value | any |
 | `./database` | `TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1` | value | any |
+| `./database` | `TelemetryAnalyticsVisitMetricsV1Schema` | value | any |
 | `./database` | `TelemetryEnvironmentMetricsReadInputV1` | type | any |
 | `./database` | `TelemetryEnvironmentMetricsReadInputV1Schema` | value | any |
 | `./database` | `TelemetryEnvironmentMetricsReadResultV1` | type | any |
@@ -2340,6 +2342,7 @@
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
 | `./database` | `readDatabaseValueDraft` | value | any |
 | `./database` | `readProductionCaptureFindingGroupKeyV1` | value | any |
+| `./database` | `readTelemetryVisitBounceRateV1` | value | any |
 | `./database` | `resolveDeploymentTelemetryFunnelsV1` | value | any |
 | `./database` | `toDatabaseValueDraft` | value | any |
 | `./deployment-targets` | `DeploymentTargetOwnedVariableV1` | type | any |

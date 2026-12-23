@@ -386,6 +386,7 @@ export type MachineStorageActionResultById = {
             olderThanDays: null | number;
             count: null | number;
             sizeBytes: null | number;
+            unavailableCode?: string | undefined;
         }[];
         keptDueAtMs: null | number;
         retentionPreviewCount?: number | undefined;

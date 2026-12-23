@@ -5674,6 +5674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.workspace.pullRequest": "Un worktree di revisione preparato",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Nessuna copia di lavoro",
   "plugins.triage.surface.actions.workspace.repository": "Il progetto che scelgo",
+  "plugins.triage.surface.automate": "Automatizza",
+  "plugins.triage.surface.automateUnavailable": "Impossibile aprire le automazioni di questa pull request.",
   "plugins.triage.surface.bulk.action": "Azione",
   "plugins.triage.surface.bulk.cancel": "Ferma",
   "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Questa azione richiede una nuova copia di lavoro. Usa Allega a nuova sessione per scegliere dove crearla.",

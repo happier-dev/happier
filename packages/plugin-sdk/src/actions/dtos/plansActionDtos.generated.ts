@@ -532,6 +532,10 @@ export type PlansActionResultById = {
             leavesAt: number;
             title: null | string;
         }[];
+        dismissal?: undefined | {
+            through: number;
+            batchId: string;
+        };
     };
     readonly "session.retention.leaving.dismiss": {
         dismissed: true;

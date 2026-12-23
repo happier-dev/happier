@@ -5674,6 +5674,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.workspace.pullRequest": "已準備好的審查工作樹",
   "plugins.triage.surface.actions.workspace.referenceOnly": "沒有工作副本",
   "plugins.triage.surface.actions.workspace.repository": "我選擇的專案",
+  "plugins.triage.surface.automate": "自動化",
+  "plugins.triage.surface.automateUnavailable": "無法開啟此拉取請求的自動化。",
   "plugins.triage.surface.bulk.action": "操作",
   "plugins.triage.surface.bulk.cancel": "停止",
   "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "此操作需要新的工作副本。請使用「附加到新工作階段」來選擇建立位置。",
