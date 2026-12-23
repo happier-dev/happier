@@ -8,6 +8,7 @@ export type PublicActionId = keyof PublicActionInputById & keyof PublicActionRes
 export type { PublicActionInputById, PublicActionResultById };
 
 export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
+  "account.apiTokens.approvalProfile.bind",
   "account.apiTokens.create",
   "account.apiTokens.revoke",
   "account.apiTokens.revokeAll",
@@ -1262,6 +1263,9 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
 export type GeneratedActions = Readonly<{
   readonly account: Readonly<{
     readonly apiTokens: Readonly<{
+      readonly approvalProfile: Readonly<{
+        readonly bind: (input: PublicActionInputById["account.apiTokens.approvalProfile.bind"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.apiTokens.approvalProfile.bind">>;
+      }> ;
       readonly create: (input: PublicActionInputById["account.apiTokens.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.apiTokens.create">>;
       readonly revoke: (input: PublicActionInputById["account.apiTokens.revoke"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.apiTokens.revoke">>;
       readonly revokeAll: (input: PublicActionInputById["account.apiTokens.revokeAll"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.apiTokens.revokeAll">>;
@@ -4859,6 +4863,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     get account() {
       return (namespaces["account"] ??= {
         apiTokens: {
+          approvalProfile: {
+            bind: (input: PublicActionInputById["account.apiTokens.approvalProfile.bind"], options?: ActionExecutionOptions) => execute("account.apiTokens.approvalProfile.bind", input, options),
+          },
           create: (input: PublicActionInputById["account.apiTokens.create"], options?: ActionExecutionOptions) => execute("account.apiTokens.create", input, options),
           revoke: (input: PublicActionInputById["account.apiTokens.revoke"], options?: ActionExecutionOptions) => execute("account.apiTokens.revoke", input, options),
           revokeAll: (input: PublicActionInputById["account.apiTokens.revokeAll"], options?: ActionExecutionOptions) => execute("account.apiTokens.revokeAll", input, options),
