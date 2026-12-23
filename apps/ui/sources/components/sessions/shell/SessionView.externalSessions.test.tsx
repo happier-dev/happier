@@ -514,10 +514,11 @@ vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaSnapshots', as
 vi.mock('@/hooks/server/connectedServices/useProviderAccountUsageSnapshots', async () => {
   const { resolveProviderAccountUsageSnapshotState } = await import('@/sync/domains/connectedServices/accountUsage/providerAccountUsageSelectors');
   return {
-  useProviderAccountUsageSnapshots: (recordIds: unknown) => {
+  useProviderAccountUsageSnapshots: (recordIds: readonly string[]) => {
     useProviderAccountUsageSnapshotsSpy(recordIds);
     return {
       snapshotsByRecordId: providerAccountUsageSnapshotsState.current,
+      sourcesByRecordId: Object.fromEntries(recordIds.map(recordId => [recordId, []])),
       loadingByRecordId: {},
       stateByRecordId: Object.fromEntries(Object.entries(providerAccountUsageSnapshotsState.current).map(([id, value]) => [
         id, resolveProviderAccountUsageSnapshotState({ snapshot: ProviderAccountUsageSnapshotV1Schema.parse(value), loading: false, hadError: false, nowMs: Date.now() }),
@@ -584,20 +585,6 @@ vi.mock('@/sync/ops/actions/defaultActionExecutor', async (importOriginal) => {
 vi.mock('@/components/sessions/agentInput', () => ({
   AgentInput: (props: any) => React.createElement('AgentInput', { testID: 'session-agent-input', ...props }),
 }));
-vi.mock('@/components/sessions/keyboardAvoidance', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/components/sessions/keyboardAvoidance')>();
-  return {
-    ...actual,
-    useComposerAvailablePanelHeight: () => composerKeyboardState.availablePanelHeight,
-    useComposerKeyboardLayoutContext: () => ({
-      getKeyboardHeight: () => composerKeyboardState.keyboardHeight,
-      subscribeKeyboardHeight: (listener: (height: number) => void) => {
-        listener(composerKeyboardState.keyboardHeight);
-        return () => {};
-      },
-    }),
-  };
-});
 vi.mock('@/components/sessions/external/takeover/showExternalSessionTakeoverDialog', () => ({
   showExternalSessionTakeoverDialog: showExternalSessionTakeoverDialogSpy,
 }));
@@ -670,8 +657,23 @@ installDisconnectedServerSocketBoundary((socket) => {
           result = ExecutionRunStartResponseSchema.parse(await executionRunStartReply(ExecutionRunEnsureOrStartRequestSchema.parse(request.params).start));
           break;
         case `machine-1:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`:
+        case `linked-machine:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`:
           result = ExternalSessionStatusGetResponseSchema.parse(await machineExternalSessionStatusGetSpy(ExternalSessionStatusGetRequestSchema.parse(request.params)));
           break;
+        case `machine-1:${RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET}`: {
+          const { SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } = await import(
+            '@happier-dev/protocol/sessions/control/sessionConfigOptionV1'
+          );
+          const input = SessionConfigOptionRequestSchema.parse(request.params);
+          // The receiving daemon publishes the chosen value into the Session's metadata before it acknowledges.
+          const { sync } = await import('@/sync/sync');
+          await sync.patchSessionMetadataWithRetry(input.sessionId, metadata => ({ ...metadata, acpConfigOptionOverridesV1: {
+            v: 1, updatedAt: Date.now(), overrides: { ...metadata.acpConfigOptionOverridesV1?.overrides,
+              [input.configId]: { updatedAt: Date.now(), value: input.valueId } },
+          } }));
+          result = SessionConfigOptionWriteReceiptSchema.parse({ ...input, metadataVersion: 2 });
+          break;
+        }
         case `machine-1:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`:
           result = ExternalSessionAttachResponseSchema.parse(await machineExternalSessionAttachSpy(ExternalSessionAttachRequestSchema.parse(request.params)));
           break;
@@ -729,6 +731,8 @@ const { storage: canonicalStorage } = await import('@/sync/domains/state/storage
 shellStorageStoreState.current = canonicalStorage;
 const { readComposerPresentationSnapshot } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 const { SessionView } = await import('./SessionView');
+const { ComposerKeyboardProvider } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+const { makeMutable } = await import('react-native-reanimated');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let shellCredentials: import('@/auth/storage/tokenStorage').AuthCredentials | null = null;
 let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | null = null;
@@ -779,9 +783,8 @@ function syncShellStorageStore() {
     });
   }
   shellStorageStore.setState({
-    sessions: storageState.sessions,
+    sessions: { ...storageState.sessions },
     isDataReady: storageState.isDataReady,
-    artifacts: storageState.artifacts,
     profile: { ...shellStorageStore.getState().profile, ...storageState.profile },
     sessionTranscriptLoadIssues: storageState.sessionTranscriptLoadIssues,
     sessionListRowsByServerId: {},
@@ -802,6 +805,7 @@ function syncShellStorageStore() {
     settings: { ...settingsDefaults, experiments: true, codexBackendMode: 'acp', ...settingsState.current, ...settingByKeyState.current },
     localSettings: { ...localSettingsDefaults, uiMultiPanePanelsEnabled: true },
   });
+  shellStorageStore.getState().applyArtifacts(Object.values(storageState.artifacts), shellStorageStore.getState().artifacts);
   // The settled Home inventory, not the legacy active-map fallback, owns
   // whether an owner's Session still has access to its Machine.
   shellStorageStore.getState().applyMachines(machines, true, {
@@ -1011,6 +1015,23 @@ describe('SessionView (direct sessions)', () => {
       responsibleAccountId: null, responsibleAccount: null, share: null,
       archivedAt: null, agentState: null, dataEncryptionKey: null, pendingCount: 0, pendingVersion: session.pendingVersion ?? 0,
     });
+  }
+
+  // Reanimated values are the scaffold's native boundary; the caps read its real context and hooks.
+  function KeyboardScaffoldFixture({ children }: React.PropsWithChildren) {
+    const [layout] = React.useState(() => {
+      const height = composerKeyboardState.keyboardHeight;
+      return {
+        availablePanelHeight: makeMutable(composerKeyboardState.availablePanelHeight ?? 0),
+        bottomInset: makeMutable(0), composerHeight: makeMutable(0),
+        isKeyboardLiftSuppressed: makeMutable(false),
+        keyboardHeightForInset: makeMutable(height), keyboardHeightLive: makeMutable(height),
+        keyboardProgress: makeMutable(height > 0 ? 1 : 0), listBottomInset: makeMutable(0),
+        getKeyboardHeight: () => height,
+        setComposerMeasuredHeight: () => {},
+      };
+    });
+    return <ComposerKeyboardProvider layout={layout}>{children}</ComposerKeyboardProvider>;
   }
 
   async function renderSessionViewAndSettle() {
@@ -1275,7 +1296,7 @@ describe('SessionView (direct sessions)', () => {
     await prepareSessionDraftPersistenceStorage();
   });
 
-  it('keeps external control footer status conservative and exposes one explicit takeover preflight', async () => {
+  it('reads the linked Machine once for the external control footer and exposes one explicit takeover preflight', async () => {
     daemonMergedProjectionState.current = {
       phase: 'ready',
       inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
@@ -1283,7 +1304,7 @@ describe('SessionView (direct sessions)', () => {
     await renderSessionView();
 
     const footer = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl;
-    expect(footer).toEqual({
+    expect(footer).toMatchObject({
       externalAgentPresentation: {
         state: 'unknown',
         labelKey: 'status.externalStatusUnknown',
@@ -1291,30 +1312,31 @@ describe('SessionView (direct sessions)', () => {
         agentLabel: 'Codex',
         machineLabel: 'happy-host',
       },
-      statusKnown: false,
-      machineOnline: false,
+      statusKnown: true,
+      machineOnline: true,
       runnerActive: false,
       trustedPid: null,
-      activity: 'unknown',
-      canTakeOverDirect: false,
-      canTakeOverPersist: false,
+      activity: 'running',
+      canTakeOverDirect: true,
+      canTakeOverPersist: true,
       takeoverPreflightInFlight: false,
       takeoverInFlight: null,
       onRequestTakeoverPreflight: expect.any(Function),
       materialize: {
-        requestEnabled: true,
+        requestEnabled: false,
         inFlight: false,
         onRequest: expect.any(Function),
       },
+      continueInNewSession: null,
     });
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
 
     await act(async () => {
       await footer?.onRequestTakeoverPreflight?.();
     });
 
-    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(2);
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
       canTakeOverDirect: true,
       canTakeOverPersist: true,
@@ -1339,6 +1361,9 @@ describe('SessionView (direct sessions)', () => {
     daemonMergedProjectionState.useTransport = true;
 
     const linkedMachineId = 'linked-machine';
+    // Only the row's own Machine answers; without writer safety it refuses both takeovers.
+    machineExternalSessionStatusGetSpy.mockResolvedValue({ ok: true, machineOnline: true, runnerActive: false,
+      activity: 'idle', canTakeOverDirect: offered, canTakeOverPersist: offered, canForceStop: false });
     const serverId = canonicalDraftScope.serverId;
     storageState.machines[linkedMachineId] = {};
     const session = storageState.sessions.s1;
@@ -1353,13 +1378,13 @@ describe('SessionView (direct sessions)', () => {
       agentId, source.kind, writerSafety === 'unsupported' ? 'native_prevention' : 'unsupported',
     ));
 
-    // The route has already bound its Account when the shell mounts. Refuse a new
-    // credential resolution while allowing the scoped RPC to use the admitted Account.
+    // The route has already bound its Account when the shell mounts. A new credential
+    // resolution never answers, so only a read on the admitted Account can fill the footer.
     let routeBound = false;
     const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
     const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
       if (routeBound && url === 'https://server-canonical' && options?.storageReadFailure === 'surface') {
-        throw new Error('Test secure storage unavailable to new Account bindings');
+        return await new Promise<never>(() => {});
       }
       return await readCredentials(url, options);
     });
@@ -1380,12 +1405,12 @@ describe('SessionView (direct sessions)', () => {
 
     await waitForHomeGovernance(() => {
       const footer = findWarningActionBannerProps('session-chatFooter-externalControl');
-      // Without Take over the row offers nothing beyond the header, so it is withheld.
-      expect(footer !== undefined).toBe(offered);
-      if (offered) expect(footer?.actionTestID).toBe('session-chatFooter-takeOverDirect');
+      // Without writer safety the row never offers Take over; it leads to a new Session instead.
+      expect(footer).toBeDefined();
+      expect(footer?.actionTestID === 'session-chatFooter-takeOverDirect').toBe(offered);
       expect(readDaemonMergedProjectionSummary({ machineId: linkedMachineId, serverId }).current).toBe(true);
     });
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledWith(expect.objectContaining({ machineId: linkedMachineId }));
   });
 
   it('keeps the external control footer reference stable across unrelated shell renders', async () => {
@@ -1425,7 +1450,7 @@ describe('SessionView (direct sessions)', () => {
     expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl).toBe(initialFooter);
     await act(async () => { await initialFooter.onRequestTakeoverPreflight(); });
     await settleExternalSessionView();
-    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(2);
     expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl).toMatchObject({
       statusKnown: true, canTakeOverDirect: true, canTakeOverPersist: true,
     });
@@ -1459,7 +1484,7 @@ describe('SessionView (direct sessions)', () => {
       .toBeUndefined();
     // The awaiting operation's card is the one way forward; the control row offers nothing beside it.
     expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl).toBeNull();
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
   });
 
@@ -1753,7 +1778,8 @@ describe('SessionView (direct sessions)', () => {
     composerKeyboardState.availablePanelHeight = 500;
     composerKeyboardState.keyboardHeight = 320;
 
-    const screen = await renderSessionViewAndSettle();
+    const screen = await renderSessionView(shell => <KeyboardScaffoldFixture>{shell}</KeyboardScaffoldFixture>);
+    await settleExternalSessionView();
 
     expect(findAgentInput(screen).props.maxPanelHeight).toBe(computeExistingSessionComposerPanelMaxHeight({
       availablePanelHeight: 500,
@@ -1924,6 +1950,9 @@ describe('SessionView (direct sessions)', () => {
     };
 
     const screen = await renderSessionViewAndSettle();
+    // The mounted Account inventory settles first; the requests then arrive as a change does.
+    await act(async () => { syncShellStorageStore(); });
+    await settleExternalSessionView();
 
     const agentInput = findAgentInput(screen);
     expect(agentInput.props.approvalRequests).toEqual([
@@ -2588,7 +2617,7 @@ describe('SessionView (direct sessions)', () => {
     expect(agentInput.props.instrumentQuota).toBeNull();
   });
 
-  it('passes native runtime quota evidence through to AgentInput without connected-service selection', async () => {
+  it('does not take the Session’s usage account from a runtime issue when no binding names it', async () => {
     (featureEnabledState as Record<string, boolean>)['connectedServices.quotas'] = true;
     storageState.sessions.s1.lastRuntimeIssue = {
       v: 1,
@@ -2613,10 +2642,7 @@ describe('SessionView (direct sessions)', () => {
     const screen = await renderSessionViewAndSettle();
 
     expect(useConnectedServiceQuotaSnapshotsSpy).toHaveBeenCalledWith([]);
-    expect(findAgentInput(screen).props.instrumentQuota?.viewModel).toEqual(expect.objectContaining({
-      remainingPct: 12,
-      ringValueLabel: '12',
-    }));
+    expect(findAgentInput(screen).props.instrumentQuota?.viewModel).toBeUndefined();
   });
 
   it('passes canonical provider-account usage snapshots through to AgentInput without connected-service selection', async () => {
@@ -2630,6 +2656,7 @@ describe('SessionView (direct sessions)', () => {
     const recordId = buildProviderAccountUsageRecordId(recordKey);
     storageState.sessions.s1.metadata = {
       ...storageState.sessions.s1.metadata,
+      connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } },
       providerAccountUsageRefsV1: {
         v: 1,
         recordIds: [recordId],
@@ -2687,6 +2714,7 @@ describe('SessionView (direct sessions)', () => {
     const recordId = buildProviderAccountUsageRecordId(recordKey);
     storageState.sessions.s1.metadata = {
       ...storageState.sessions.s1.metadata,
+      connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } },
       providerAccountUsageRefsV1: {
         v: 1,
         recordIds: [recordId],
@@ -2728,7 +2756,7 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.instrumentQuota).toBeNull();
   });
 
-  it('uses the active group profile for provider usage when the binding stores only a group id', async () => {
+  it('does not take a pool’s current member for the Session’s usage account', async () => {
     (featureEnabledState as Record<string, boolean>)['connectedServices.quotas'] = true;
     storageState.profile = {
       connectedServicesV2: [{
@@ -2801,13 +2829,8 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle();
 
-    expect(useConnectedServiceQuotaSnapshotsSpy).toHaveBeenCalledWith([
-      { serviceId: 'openai-codex', profileId: 'active-profile' },
-    ]);
-    expect(findAgentInput(screen).props.instrumentQuota?.viewModel).toEqual(expect.objectContaining({
-      remainingPct: 65,
-      ringValueLabel: '65',
-    }));
+    expect(useConnectedServiceQuotaSnapshotsSpy.mock.calls.every(([profiles]) => profiles.length === 0)).toBe(true);
+    expect(findAgentInput(screen).props.instrumentQuota?.viewModel).toBeUndefined();
   });
 
   it('prefers the shared live authoring snapshot overrides for permission and model composer props', async () => {
@@ -3141,7 +3164,7 @@ describe('SessionView (direct sessions)', () => {
     expect(externalStatus?.props?.accessibilityLabel).toBe('status.workingExternally');
     expect(sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl)
       .toEqual(expect.objectContaining({
-        statusKnown: false,
+        statusKnown: true,
         externalAgentPresentation: {
           state: 'working',
           labelKey: 'status.workingExternally',
@@ -3150,7 +3173,7 @@ describe('SessionView (direct sessions)', () => {
           machineLabel: 'happy-host',
         },
       }));
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
     expect(transcriptPageReply).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -3158,11 +3181,11 @@ describe('SessionView (direct sessions)', () => {
     });
     await flushHookEffects({ cycles: 1, turns: 2 });
 
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
     expect(transcriptPageReply).not.toHaveBeenCalled();
   });
 
-  it('locally expires pushed external-Agent footer status without a status RPC', async () => {
+  it('locally expires pushed external-Agent footer status without another status RPC', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     (storageState.sessions.s1 as any).metadata.externalAgentObservationV1 = {
@@ -3193,7 +3216,7 @@ describe('SessionView (direct sessions)', () => {
           labelKey: 'status.needsInputExternally',
         }),
       }));
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
 
     await flushHookEffects({ advanceTimersMs: 500, cycles: 1, turns: 2 });
 
@@ -3204,7 +3227,7 @@ describe('SessionView (direct sessions)', () => {
           labelKey: 'status.externalStatusUnknown',
         }),
       }));
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
   });
 
   it('does not present managed-runtime status for malformed external-link metadata', async () => {
@@ -3255,7 +3278,7 @@ describe('SessionView (direct sessions)', () => {
     // An expired observation is no current evidence: the header shows no chip rather than an "unknown" one.
     const externalStatus = await renderHeaderExternalStatus(latestHeaderProps?.rightElement);
     expect(externalStatus).toBeUndefined();
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
   });
 
   it('starts takeover on the selected fixed-machine path, never the remote source path', async () => {
@@ -3286,7 +3309,7 @@ describe('SessionView (direct sessions)', () => {
       executionRunRequestedAction: { v: 1, kind: 'send_now' },
     });
     const screen = await renderSessionView();
-    expect(machineExternalSessionStatusGetSpy).not.toHaveBeenCalled();
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
 
     const agentInput = findAgentInput(screen);
     await act(async () => {
@@ -3306,7 +3329,7 @@ describe('SessionView (direct sessions)', () => {
     await settleExternalSessionView();
 
     expect(machineExternalSessionStatusGetSpy).toHaveBeenCalled();
-    expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith({
+    expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
       canTakeOverDirect: true,
       canTakeOverPersist: true,
       target: {
@@ -3315,7 +3338,7 @@ describe('SessionView (direct sessions)', () => {
         initialDirectory: localMachineHomeDirectory,
         serverId: 'server-canonical',
       },
-    });
+    }));
     expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledWith({
       request: {
         v: 1,
@@ -3352,7 +3375,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('keeps the composer draft and emits no input when fresh external status is unavailable', async () => {
-    machineExternalSessionStatusGetSpy.mockRejectedValueOnce(new Error('Failed to fetch'));
+    machineExternalSessionStatusGetSpy.mockRejectedValue(new Error('Failed to fetch'));
     const screen = await renderSessionView();
 
     const agentInput = findAgentInput(screen);
@@ -3365,7 +3388,7 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleExternalSessionView();
 
-    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(2);
     expect(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
     expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
@@ -3472,7 +3495,7 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleExternalSessionView();
 
-    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(2);
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
       canTakeOverDirect: true,
       canTakeOverPersist: true,
@@ -3863,7 +3886,7 @@ describe('SessionView (direct sessions)', () => {
     });
     await settleExternalSessionView();
 
-    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionStatusGetSpy).toHaveBeenCalledTimes(2);
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith(expect.objectContaining({
       canTakeOverDirect: true,
       canTakeOverPersist: true,
@@ -3880,7 +3903,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('routes hidden Voice conversation sends after external runner admission is verified', async () => {
-    machineExternalSessionStatusGetSpy.mockResolvedValueOnce({
+    machineExternalSessionStatusGetSpy.mockResolvedValue({
       ok: true,
       machineOnline: true,
       runnerActive: true,
@@ -3963,7 +3986,7 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('shows the adapter send error when a hidden voice conversation send fails', async () => {
-    machineExternalSessionStatusGetSpy.mockResolvedValueOnce({
+    machineExternalSessionStatusGetSpy.mockResolvedValue({
       ok: true,
       machineOnline: true,
       runnerActive: true,
