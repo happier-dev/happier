@@ -376,7 +376,7 @@ export type SavedSecretSharingActionInputById = {
                                 id: string;
                                 title: string;
                                 format: 'acp-registry' | 'chrome-web-store' | 'claude-marketplace' | 'codex-pets' | 'coolify-templates' | 'design-md' | 'dokploy-templates' | 'git' | 'happier-catalog' | 'happier-npm' | 'mcp-registry' | 'open-vsx' | 'petdex' | 'skills-sh';
-                                kinds: ('agent' | 'app' | 'approvalProfile' | 'asset' | 'board' | 'botTemplate' | 'browserExtension' | 'designSystem' | 'designTemplate' | 'launchProfile' | 'mcpServer' | 'pet' | 'plugin' | 'projectSetup' | 'prompt' | 'promptBundle' | 'role' | 'skill' | 'starter' | 'theme' | 'widget' | 'workflow')[];
+                                kinds: ('agent' | 'app' | 'approvalProfile' | 'asset' | 'board' | 'botTemplate' | 'browserExtension' | 'crew' | 'designSystem' | 'designTemplate' | 'launchProfile' | 'mcpServer' | 'pet' | 'plugin' | 'projectSetup' | 'prompt' | 'promptBundle' | 'role' | 'skill' | 'starter' | 'theme' | 'widget' | 'workflow')[];
                                 url: string;
                                 enabled: boolean;
                                 addedAt: number;

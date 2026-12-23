@@ -850,6 +850,7 @@
 | `./actions` | `REGISTRY_ITEMS_READ_ACTION_ID_V1` | value | any |
 | `./actions` | `REGISTRY_SOURCE_CREATE_ACTION_ID_V1` | value | any |
 | `./actions` | `REGISTRY_SOURCE_DETECT_ACTION_ID_V1` | value | any |
+| `./actions` | `REGISTRY_UPDATES_CHECK_ACTION_ID_V1` | value | any |
 | `./actions` | `RegistriesActionInputById` | type | any |
 | `./actions` | `RegistriesActionResultById` | type | any |
 | `./actions` | `RemoteHostsActionInputById` | type | any |
@@ -3539,6 +3540,7 @@
 | `./resources` | `readIconifyJsonV1` | value | any |
 | `./resources` | `readSkillFrontmatterV1` | value | any |
 | `./resources` | `readTarGzipEntriesV1` | value | any |
+| `./resources` | `storeCopyUpdateUpstreamV1` | value | any |
 | `./resources` | `writeZipEntriesV1` | value | any |
 | `./reviews` | `CreateReviewCommentFingerprintInput` | type | any |
 | `./reviews` | `REVIEW_ARTIFACT_KIND_V1` | value | daemon |

@@ -9,6 +9,8 @@ export type PluginCollectionSharingActionInputById = {
         collectionRef: ActionDtoShape_0209542ace379966;
         cursor?: string | undefined;
         sharedWithTeamId?: string | undefined;
+        limit?: number | undefined;
+        projection?: 'identity' | undefined;
         query?: undefined | {
             order: 'asc' | 'desc';
             index: string;
@@ -21,8 +23,6 @@ export type PluginCollectionSharingActionInputById = {
             cursor?: string | undefined;
             limit?: number | undefined;
         };
-        projection?: 'identity' | undefined;
-        limit?: number | undefined;
     } & {
         clientId?: string | undefined;
     };
