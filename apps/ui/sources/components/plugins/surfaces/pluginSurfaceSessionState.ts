@@ -49,6 +49,7 @@ import { NativePermissionChoiceV1Schema } from '@happier-dev/protocol/sessions/p
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -328,7 +329,9 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const modelSelection = parsed.data.includeModelSelection
             ? readSessionChosenModel(readScopedSession(parsed.data.sessionId, input.accountScope), projected.state.agentTarget) : null;
         const chosen = modelSelection ? { modelSelection } : {};
-        if (!includeActivity || !input.accountScope || projected.state.latestActivity?.kind === 'hidden') return { ...projected.state, ...chosen };
+        if (!includeActivity || !input.accountScope || projected.state.latestActivity?.kind === 'hidden') {
+            return projectNativeJsonValueForTransport({ ...projected.state, ...chosen });
+        }
         const cancellation = mergeAbortSignals([lifetime.signal, options?.signal]);
         try {
             const latestActivity = await readSessionLatestExternalShareableActivity({
@@ -339,9 +342,9 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             if (retired) return retired;
             // Reproject after the read so concurrent Work/read-state changes are current too.
             const current = readProjectedSession(parsed.data.sessionId);
-            return current ? PluginUiSessionStateV1Schema.parse({ ...current.state, ...chosen,
+            return current ? projectNativeJsonValueForTransport(PluginUiSessionStateV1Schema.parse({ ...current.state, ...chosen,
                 latestActivity: current.state.latestActivity?.kind === 'hidden' ? { kind: 'hidden' } : latestActivity,
-            }) : createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
+            })) : createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
         } finally { cancellation.dispose(); }
     };
 
