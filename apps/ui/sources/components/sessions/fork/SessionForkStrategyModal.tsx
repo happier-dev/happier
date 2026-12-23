@@ -62,12 +62,11 @@ export function truncateForkSourcePreview(value: string | null | undefined): str
 
 const stylesheet = StyleSheet.create((theme) => ({
     body: {
-        paddingHorizontal: theme.space.s4,
         paddingBottom: theme.space.s12,
         gap: theme.space.s4,
     },
     sourcePreview: {
-        marginHorizontal: theme.space.s12,
+        marginHorizontal: theme.space.s16,
         marginBottom: theme.space.s8,
         paddingLeft: theme.space.s10,
         borderLeftWidth: 2,
@@ -81,7 +80,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     notice: {
         marginTop: theme.space.s8,
-        marginHorizontal: theme.space.s12,
+        marginHorizontal: theme.space.s16,
         flexDirection: 'row',
         alignItems: 'flex-start',
         gap: theme.space.s10,
@@ -102,7 +101,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     noticeActions: {
         marginTop: theme.space.s12,
-        marginHorizontal: theme.space.s12,
+        marginHorizontal: theme.space.s16,
         flexDirection: 'row',
         justifyContent: 'flex-end',
     },
@@ -112,7 +111,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     replaySettingsAction: {
         marginTop: theme.space.s4,
         marginBottom: theme.space.s4,
-        marginHorizontal: theme.space.s12,
+        marginHorizontal: theme.space.s16,
         flexDirection: 'row',
         justifyContent: 'flex-end',
     },
