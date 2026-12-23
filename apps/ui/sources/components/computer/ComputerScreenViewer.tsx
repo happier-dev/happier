@@ -597,7 +597,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
         // Its menus, capsules and lines float over the live picture: they take the picture-safe coat.
         <GlassLivePictureBackdropContext.Provider value>
         <RemoteViewerHandBackScope>
-        <View style={[stylesheet.root, props.inPage && stylesheet.inPage, props.chrome === 'none' ? null : { paddingBottom: bottomChromeHeight }]} testID={testID}>
+        <View style={[stylesheet.root, props.inPage && stylesheet.inPage, props.inPage || props.chrome === 'none' ? null : { paddingBottom: bottomChromeHeight }]} testID={testID}>
             {props.chrome === 'none' ? null : <View style={stylesheet.bar}>
                 {/* The pane's tab already says Computer, so the bar names only what isn't said yet:
                     the shared window, when there is one, and the Machine as its identity chip

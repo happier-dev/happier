@@ -6,6 +6,7 @@ import { Image, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installWebLayoutBridge, measureWebLayout, type WebLayoutMeasurement } from '@/dev/testkit/render/measureWebLayout';
+import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { t } from '@/text';
 import { ComputerScreenViewer } from './ComputerScreenViewer';
 
@@ -128,35 +129,37 @@ it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture i
     const pageLayout = { inPage: true } as const;
     try {
         await act(async () => root!.render(
-            <View style={{ width: 390, paddingHorizontal: 16 }}>
-                <View testID="viewer-column" style={{ width: '100%', ...(sizing === 'bounded' ? { height: 480 } : { minHeight: 480 }) }}>
-                    <ComputerScreenViewer
-                        {...pageLayout}
-                        testID="v"
-                        compact
-                        agentless
-                        agent={{ agentId: null, name: 'Claude' }}
-                        targetTitle="Isolated display"
-                        targetKind="display"
-                        machineName="devbox"
-                        shared
-                        failure="MACHINE_RPC_UNREACHABLE"
-                        stopFailed
-                        stream={{ machineName: 'devbox', playerState: {
-                            phase: 'error', selectedCodec: null, activeRenderer: null,
-                            avccChunks: [new Uint8Array([0])], lastFrameUrl: 'blob:held-display',
-                            decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0,
-                        } }}
-                        presence={{ kind: 'agent', activity: null, target: null, controlEpoch: 0 }}
-                        agentActing={false}
-                        onTakeControl={noop}
-                        onHandBack={noop}
-                        onCheckAgain={noop}
-                        onChooseWindow={noop}
-                        onStopSharing={noop}
-                    />
+            <SessionCockpitBottomChromeHeightContext.Provider value={56}>
+                <View style={{ width: 390, paddingHorizontal: 16 }}>
+                    <View testID="viewer-column" style={{ width: '100%', ...(sizing === 'bounded' ? { height: 480 } : { minHeight: 480 }) }}>
+                        <ComputerScreenViewer
+                            {...pageLayout}
+                            testID="v"
+                            compact
+                            agentless
+                            agent={{ agentId: null, name: 'Claude' }}
+                            targetTitle="Isolated display"
+                            targetKind="display"
+                            machineName="devbox"
+                            shared
+                            failure="MACHINE_RPC_UNREACHABLE"
+                            stopFailed
+                            stream={{ machineName: 'devbox', playerState: {
+                                phase: 'error', selectedCodec: null, activeRenderer: null,
+                                avccChunks: [new Uint8Array([0])], lastFrameUrl: 'blob:held-display',
+                                decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0,
+                            } }}
+                            presence={{ kind: 'agent', activity: null, target: null, controlEpoch: 0 }}
+                            agentActing={false}
+                            onTakeControl={noop}
+                            onHandBack={noop}
+                            onCheckAgain={noop}
+                            onChooseWindow={noop}
+                            onStopSharing={noop}
+                        />
+                    </View>
                 </View>
-            </View>,
+            </SessionCockpitBottomChromeHeightContext.Provider>,
         ));
         const layout = await measureWebLayout(host, {
             viewport: { width: 390, height: 844 },
@@ -172,6 +175,10 @@ it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture i
             expect(rect.right).toBeLessThanOrEqual(column.right + 0.1);
         }
         expect(picture.bottom).toBeCloseTo(stage.bottom, 0);
+        // The page's own scroller clears the phone's bottom bar: nothing but the capsule's band follows the picture.
+        const capsule = layout.rect('v-presence-frame');
+        expect(capsule.top).toBeCloseTo(stage.bottom, 0);
+        expect(layout.rect('v').bottom).toBeCloseTo(capsule.bottom, 0);
         expect(layout.rect('v-recovery').bottom).toBeLessThanOrEqual(stage.top);
     } finally {
         readSize.mockRestore();
