@@ -21800,6 +21800,7 @@ const enUsage = {
       atApiPrices: ({ amount }: { amount: string | number }) => `≈ ${amount} value at current API prices`,
       youPaid: "You paid",
       mergedPrs: "Merged PRs",
+      mergedPrsUnit: ({ count }: { count: string | number }) => plural({ count: Number(count), singular: 'merged PR', plural: 'merged PRs' }),
       linkedByEvidence: "linked through commits",
       noneLinkedByEvidence: "none linked yet",
       notMeasuredYet: "not measured yet",

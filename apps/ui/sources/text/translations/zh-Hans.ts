@@ -18628,6 +18628,7 @@ settingsSession: {
             atApiPrices: ({ amount }: { amount: string | number }) => `按当前 API 价格约值 ${amount}`,
             youPaid: "你已支付",
             mergedPrs: "已合并 PR",
+            mergedPrsUnit: (_: { count: string | number }) => "已合并 PR",
             linkedByEvidence: "通过提交关联",
             noneLinkedByEvidence: "尚无关联",
             notMeasuredYet: "尚未测量",

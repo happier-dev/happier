@@ -284,7 +284,7 @@ describe('Home catalogue frame summaries', () => {
       cost: [(result: UsageQueryResultSlice) => <UsageCostFactsWidget {...common} slice={result} id="usage_cost_facts" />,
         'usage.costFacts', [formatUsageCost(9, 'USD'), usageCostKindPhrase('reported')]],
       shipped: [(result: UsageQueryResultSlice) => <UsageOutcomesWidget {...common} slice={result} id="usage_outcomes" presentation={{ style: 'shipped' }} />,
-        'usage.shipped', ['1', t('usage.board.page.mergedPrs')]],
+        'usage.shipped', ['1', t('usage.board.page.mergedPrsUnit', { count: 1 })]],
       week: [(result: UsageQueryResultSlice) => <UsagePeriodSummaryWidget {...common} slice={result} id="usage_period_summary" />,
         'usage.summary', [formatUsageDurationCompact(5_400_000), t('usage.board.page.agentTime')]],
     } as const)[card];

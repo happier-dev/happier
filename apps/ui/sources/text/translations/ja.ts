@@ -19266,6 +19266,7 @@ settingsSession: {
             atApiPrices: ({ amount }: { amount: string | number }) => `現在の API 価格で約 ${amount} の価値`,
             youPaid: "支払額",
             mergedPrs: "マージ済み PR",
+            mergedPrsUnit: (_: { count: string | number }) => "マージ済み PR",
             linkedByEvidence: "コミットで関連付け",
             noneLinkedByEvidence: "まだ関連付けなし",
             notMeasuredYet: "未計測",

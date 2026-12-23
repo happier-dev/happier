@@ -18935,6 +18935,7 @@ settingsSession: {
             atApiPrices: ({ amount }: { amount: string | number }) => `≈ ${amount} по текущим ценам API`,
             youPaid: "Оплачено",
             mergedPrs: "Слитые PR",
+            mergedPrsUnit: ({ count }: { count: string | number }) => plural({ count: Number(count), one: 'слитый PR', few: 'слитых PR', many: 'слитых PR' }),
             linkedByEvidence: "связаны через коммиты",
             noneLinkedByEvidence: "пока нет связанных",
             notMeasuredYet: "ещё не измерено",

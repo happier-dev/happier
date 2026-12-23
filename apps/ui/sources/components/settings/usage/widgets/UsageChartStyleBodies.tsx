@@ -353,7 +353,7 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const sessions = props.slice.workSummary?.mergedSessionCount;
   useWidgetFrameBodySummary(total != null && total > 0 ? {
     figure: formatWithCachedNumberFormatter(total),
-    unit: t('usage.board.page.mergedPrs'),
+    unit: t('usage.board.page.mergedPrsUnit', { count: total }),
     sentence: joinUsageCaption(sessions === undefined || props.slice.mergedOutcomes?.outsidePeriodMergedCount ? null
       : t('usage.board.page.sessionsCount', { count: formatWithCachedNumberFormatter(sessions) }),
     model?.mode === 'weeks' && model.undated ? t('usage.board.charts.noMergeDate') : null, usagePeriodPhrase(props.query)) || undefined,
