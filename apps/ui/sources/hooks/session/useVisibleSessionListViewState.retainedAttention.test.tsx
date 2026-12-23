@@ -792,6 +792,9 @@ describe('visible session-list retained attention through real state', () => {
         selectCollectionSpace({ serverId, accountId: 'u1' }, 'sessionWork', space.id);
         route.pathname = '/';
         mountedRowCost.os = 'ios';
+        // The account was restored in a browser; this phone keeps the sign-in in its own store.
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.setCredentialsForServerUrl('https://retained-attention.test', { serverId }, account!.credentials)).toBe(true);
         const screen = await renderScreen(<InjectedAuthProvider credentials={account!.credentials}>
             <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
                 <SessionsListPaneContent fallbackGuidanceVariant="sidebar" pathname="/" />
@@ -1123,7 +1126,6 @@ describe('visible session-list retained attention through real state', () => {
                 [serverId]: { serverName: 'Retained attention Home', listObservation: { phase, lastSuccessAt } },
             },
         }));
-        await act(async () => publishObservation('ready', 1_000));
         route.pathname = '/';
         mountedRowCost.os = 'ios';
         const delivered: Array<{ extraData: unknown; renderItem: unknown }> = [];
@@ -1137,6 +1139,8 @@ describe('visible session-list retained attention through real state', () => {
         </InjectedAuthProvider>);
         try {
             await flushHookEffects({ cycles: 2, turns: 2 });
+            // This Home has no live connection, which is published while the list opens; it is current from here on.
+            await act(async () => publishObservation('ready', 1_000));
             const settled = delivered[delivered.length - 1]!;
             // Each successful refetch of a current Home only moves a clock rows never show.
             for (let refetch = 1; refetch <= 5; refetch += 1) {

@@ -50,7 +50,7 @@ describe("W86 #1 App Total-CPU — useVisibleSessionListViewState projection & o
         const buildOrgSpy = vi.spyOn(orgViewState, "buildSessionOrganizationListViewStateForServers");
         const computeProjSpy = vi.spyOn(computeIndex, "computeVisibleSessionListProjection");
 
-        let workFilter: any = { homeServerIds: [serverId], show: "all" };
+        let workFilter: any = { homeServerIds: [serverId], show: ["sessions"] };
         const hook = await renderHook(() => useVisibleSessionListViewState("all", {
             workFilter,
             collapseContextKey: "home",
@@ -59,6 +59,7 @@ describe("W86 #1 App Total-CPU — useVisibleSessionListViewState projection & o
             await flushHookEffects();
             const firstIndex = hook.getCurrent().visibleSessionListIndex;
             expect(firstIndex?.length).toBeGreaterThan(0);
+            expect(buildOrgSpy).toHaveBeenCalledTimes(1);
 
             // Reset after initial mount/settle.
             buildOrgSpy.mockClear();
@@ -66,7 +67,7 @@ describe("W86 #1 App Total-CPU — useVisibleSessionListViewState projection & o
 
             // Rerender 10 times with structurally identical fresh workFilter objects (common during navigation/parent ticks).
             for (let i = 0; i < 10; i += 1) {
-                workFilter = { homeServerIds: [serverId], show: "all" };
+                workFilter = { homeServerIds: [serverId], show: ["sessions"] };
                 await hook.rerender();
             }
             await flushHookEffects();
@@ -79,17 +80,14 @@ describe("W86 #1 App Total-CPU — useVisibleSessionListViewState projection & o
             await hook.unmount();
         }
 
-        // Also verify initial mount did NOT call buildSessionOrganizationListViewStateForServers twice when
-        // folderFeatureEnabledServerIds equals activeOrganizationServerIds (or empty).
+        // A surface that is not shown builds no organization state at all.
         buildOrgSpy.mockClear();
         const hook2 = await renderHook(() => useVisibleSessionListViewState("all", {
             sessionListSurfaceDataActive: false,
         }));
         try {
             await flushHookEffects();
-            // BEFORE: calls buildSessionOrganizationListViewStateForServers TWICE even when both server lists are identical (`[]` and `[]`)!
-            // AFTER: reuses organizationListViewState when server ID lists are equal -> 1 call!
-            expect(buildOrgSpy.mock.calls.length).toBe(1);
+            expect(buildOrgSpy).not.toHaveBeenCalled();
         } finally {
             await hook2.unmount();
         }

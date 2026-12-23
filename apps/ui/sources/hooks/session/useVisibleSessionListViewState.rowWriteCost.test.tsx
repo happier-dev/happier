@@ -28,9 +28,12 @@ describe('visible Session list index cost per row write at a thousand Sessions',
     beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(NOW_MS);
+        // The Home is out of reach: an answer from outside would name it differently in the middle of a count.
+        vi.stubGlobal('fetch', async () => { throw new TypeError('Network request failed'); });
     });
     afterEach(() => {
         standardCleanup();
+        vi.unstubAllGlobals();
         storage.setState(initialState, true);
         vi.useRealTimers();
     });

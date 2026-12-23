@@ -169,6 +169,8 @@ describe('ordinary list presentation for the opened Bots roster', () => {
                 queryRequests,
             })).toBe('ready');
         });
+        // The opened Bots list asks for the next page while a cursor is left; the hook itself reads one page.
+        await act(async () => roster.getCurrent().query!.loadNext());
         expect(queryRequests).toEqual([
             expect.objectContaining({ includeInactive: true, scope: 'all_accessible' }),
             expect.objectContaining({ includeInactive: true, cursor: nextCursor }),
@@ -198,6 +200,8 @@ describe('ordinary list presentation for the opened Bots roster', () => {
                 ordinaryAdapter: { path: '/v2/sessions', allowV1Fallback: true, membership: 'ordinary' } }],
         }));
         try {
+            await vi.waitFor(() => expect(roster.getCurrent().query?.statesByServerId[serverId]?.phase).toBe('ready'));
+            await act(async () => { void roster.getCurrent().query!.loadNext(); });
             await vi.waitFor(() => expect(queryRequests.some(query => query.cursor === nextCursor)).toBe(true));
             expect(roster.getCurrent().query?.statesByServerId[serverId]?.phase).toBe('loading');
             expect(renderedSessionIds(roster.getCurrent().visibleSessionListIndex).sort()).toEqual(['active-bot', 'inactive-bot']);

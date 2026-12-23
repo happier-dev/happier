@@ -305,6 +305,9 @@ describe('the mounted unified list feed', () => {
 
     it('shows the leaving notice under the default list, and not under External sessions', async () => {
         const leavesAt = Date.now() + 3 * 86_400_000;
+        // Only a Home that removes old cloud copies is asked which Sessions are leaving.
+        const { retentionFeatures } = await import('@/dev/testkit/fixtures/retentionFeatures');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: retentionFeatures(Date.now() - 86_400_000, 60) } });
         home.answer(serverId, '/v2/sessions/leaving', { body: {
             rule: { retentionDays: 60, noticeDays: 7, floorAt: 1 }, count: 1, newestLeavesAt: leavesAt,
             sessions: [{ id: 'session-1', leavesAt }], nextCursor: null,
