@@ -180,8 +180,12 @@ vi.mock('@/components/sessions/sourceControl/status', () => ({
     useHasMeaningfulScmStatus: () => false,
 }));
 
-vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
+vi.mock('@/components/sessions/pickers/OptionPickerOverlay', async () => {
+    const { OptionPickerPaneSlotsContext } = await import('@/components/sessions/pickers/optionPickerPaneSlots');
+    return {
     OptionPickerOverlay: (props: any) => {
+        // The Agent's own options are drawn inside the model list's scroll area.
+        const paneSlots = React.useContext(OptionPickerPaneSlotsContext);
         if (props.title === 'agentInput.model.title') {
             lastOptionPickerOverlayProps = props;
         }
@@ -211,9 +215,12 @@ vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
                 },
                 option.label,
             )) ?? null,
+            paneSlots?.leading ?? null,
+            paneSlots?.trailing ?? null,
         );
     },
-}));
+    };
+});
 
 vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
     useKeyboardHeight: () => 0,
@@ -1416,7 +1423,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(screen.findByTestId('agent-input-chip-picker-popover')).toBeTruthy();
         expect(screen.findByTestId('agent-input-chip-picker.option:engine:codex')).toBeTruthy();
         expect(lastPopoverProps?.anchorRef).toBe(agentChip.props.ref);
-        // With the rail shown the engine picker may span the composer column; without it, 570 (below).
+        // With a detail pane the engine picker may span the composer column; without one, 570 (below).
         const { layout } = await import('@/components/ui/layout/layout');
         expect(lastPopoverProps?.maxWidthCap).toBe(layout.maxWidth);
         expect((lastOptionPickerOverlayProps?.options ?? []).map((o: any) => o.value)).toEqual(['default', 'session-model']);
@@ -1688,8 +1695,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         });
     });
 
-    it('caps the engine popover at 570px when the rail is hidden in stacked layout', async () => {
-        mockWindowWidth = 520;
+    it('caps the engine popover at 570px when no Agent has a detail to show beside it', async () => {
         lastOptionPickerOverlayProps = null;
         lastPopoverProps = null;
 
@@ -1709,12 +1715,10 @@ describe('AgentInput (modelOptionsOverride)', () => {
                         {
                             id: 'agent:codex',
                             label: 'Codex',
-                            detailDescription: 'Frontier agentic coding model.',
                         },
                         {
                             id: 'agent:claude',
                             label: 'Claude',
-                            detailDescription: 'General-purpose assistant.',
                         },
                     ],
                     agentPickerSelectedOptionId: 'agent:codex',
@@ -1911,6 +1915,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
                     onPermissionModeChange: () => {},
                     modelMode: 'default',
                     onModelModeChange: () => {},
+                    // No model claims Speed here, so it is the Agent's own option.
+                    modelOptionsOverride: [{ value: 'default', label: 'Default', description: '' }],
                     acpConfigOptionsOverride: [
                         {
                             id: 'speed',
