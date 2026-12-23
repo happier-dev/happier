@@ -33,7 +33,7 @@ import { resolveAccountMessageActionReference } from '@/sync/api/session/session
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_TARGETS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -45,7 +45,6 @@ import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/meta
 import type { ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { DaemonPluginStructuredMessageActionInvocationV1, DaemonPluginStructuredMessageActionMountedBinding } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { InteractionTransientRequesterV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
-import { readPressedSessionDestinationV1 } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { MessageActionAvailableSnapshotV1Schema, type MessageActionAvailableSnapshotV1, type MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -891,7 +890,7 @@ function clientActionExecuteAction(
                 } : {}),
                 ...(admittedDaemonChild === undefined ? {} : { admittedDaemonChild }),
                 action,
-                ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && input[claimPressedSessionSend]
+                ...(input[claimPressedSessionSend]
                     ? { [claimPressedSessionSend]: input[claimPressedSessionSend] } : {}),
                 ...(actionInput === undefined ? {} : { input: actionInput }),
                 ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
@@ -2110,7 +2109,7 @@ async function executeClientContributedAction(
                             ...(action === 'review.get' && entrySelection ? { mountedSelectionSignal: entrySelection } : {}),
                             ...(input.actionFile && options.machineId && isSameActionFileSource(input.actionFile, value)
                                 ? { actionFile: input.actionFile } : {}),
-                            ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
+                            ...(claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
                             ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent
@@ -2725,14 +2724,13 @@ async function executeHostAction(
         if (!routedContext) return failure('unavailable', 'action_scope_restricted');
         context = routedContext;
     }
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isPluginActionInputRecord(input.input)) {
-        const pressed = input[claimPressedSessionSend]?.(input.input.sessionId, context.serverId ?? undefined);
-        if (pressed) context = { ...context, presentUserSessionSend: pressed };
-    } else if (actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 && caller && isDirectActiveMountedUi(input, binding.context)) {
-        // The handoff's own Send to this Session is the press; the Machine keeps the person as its requester.
-        const sessionId = readPressedSessionDestinationV1(actionId, input.input);
-        if (sessionId) context = { ...context, presentUserSessionSend: sessionId };
-    }
+    const mountHome = input.actionAccountLifetime?.scope.serverId;
+    const claimSend = input[claimPressedSessionSend]
+        // The plugin's mounted UI made this call itself, without an Action of its own around it.
+        ?? (caller && mountHome && isDirectActiveMountedUi(input, binding.context)
+            ? createConfirmedSessionSendClaimV1({ serverId: mountHome }, areServerProfileIdentifiersEquivalent) : undefined);
+    const pressedSend = claimSend?.(actionId, input.input, context.serverId ?? undefined);
+    if (pressedSend) context = { ...context, presentUserSessionSend: pressedSend };
     const lifetime = input.actionAccountLifetime;
     const selection = input.mountedSelectionSignal;
     const requester = context[admittedAccountActionRequester];

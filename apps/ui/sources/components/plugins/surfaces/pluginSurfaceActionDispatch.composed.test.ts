@@ -8227,7 +8227,7 @@ it.each([
     }
 });
 
-it.each([true, false])('sends a hosted card’s feedback as the person who pressed Send (active=%s)', async active => {
+it.each([[true, true], [false, true], [true, false]])('sends a hosted card’s feedback as the person who pressed Send (active=%s, own Home=%s)', async (active, ownHome) => {
     const lifetime = clientAccountLifetime('feedback-home');
     const pluginId = 'happier.design';
     const surface = surfaceContext(pluginId);
@@ -8249,10 +8249,10 @@ it.each([true, false])('sends a hosted card’s feedback as the person who press
     onTestFinished(() => { api.dispose?.(); lifetime.retire(); });
     const result = await api.handleRequest({ ...executeActionRequest({ action: 'session.input.handoff', input: {
         v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions',
-            addresses: [{ serverId: lifetime.scope.serverId, sessionId: 'card-session' }] } }, delivery: 'send',
+            addresses: [{ serverId: ownHome ? lifetime.scope.serverId : 'another-home', sessionId: 'card-session' }] } }, delivery: 'send',
         input: { text: 'Shorten this label' }, idempotencyKey: 'card-feedback',
     } }), surface }, active ? { activeHostedWebUi: true } : undefined);
-    expect(presses, JSON.stringify(result)).toEqual([active ? 'card-session' : undefined]);
+    expect(presses, JSON.stringify(result)).toEqual([active && ownHome ? 'card-session' : undefined]);
 });
 
 describe('client Action declared SessionTarget admission', () => {
@@ -9351,11 +9351,12 @@ it.each(['Design Home', 'unissued selection', 'mismatched operand'] as const)(
 );
 
 describe('plugin-surface action branch selection', () => {
-    it.each(['exact press', 'automation', 'another Session', 'another Home', 'another Action', 'no send access', 'repeat Send'] as const)(
+    it.each(['exact press', 'exact handoff', 'handoff to another Session', 'automation', 'another Session', 'another Home', 'another Action', 'no send access', 'repeat Send'] as const)(
         'projects person authority only on the exact nested Session Send (%s)', async scenario => {
             const automation = scenario === 'automation';
             const otherAction = scenario === 'another Action';
-            const sessionId = scenario === 'another Session' ? 'other-session' : 'pressed-session';
+            const handoff = scenario === 'exact handoff' || scenario === 'handoff to another Session';
+            const sessionId = scenario === 'another Session' || scenario === 'handoff to another Session' ? 'other-session' : 'pressed-session';
             const serverId = rpcHomes.get('server-client-action')!.id;
             const admittedHome = scenario === 'another Home' ? rpcHomes.get('server-wire')!.id : serverId;
             const confirm = scenario === 'no send access' || scenario === 'repeat Send';
@@ -9365,6 +9366,9 @@ describe('plugin-surface action branch selection', () => {
                 sessionTarget: { field: 'sessionId', cardinality: 'one' },
                 handler: async (_input, context) => {
                     if (otherAction) return await context.ui.executeAction('notifications.notify_me', { message: 'A different Action' });
+                    if (handoff) return await context.ui.executeAction('session.input.handoff', { v: 1, delivery: 'send',
+                        sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } },
+                        input: { text: 'Build this design' }, idempotencyKey: 'composed-pressed-handoff' });
                     const send = (idempotencyKey: string) => context.ui.executeAction('session.message.send', {
                         sessionId, message: 'Continue this Session', idempotencyKey,
                     });
@@ -9415,6 +9419,8 @@ describe('plugin-surface action branch selection', () => {
                     resolveContributedAction: resolveExactClientAction(activation.action),
                     hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: {
                         serverId, authority: automation ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
+                        ...(handoff ? { actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+                            'session.input.handoff': ['ui', 'plugin'], 'session.message.send': ['ui', 'plugin'] } }) } : {}),
                     } },
                 });
                 expect(confirmations).toBe(confirm ? 1 : 0);
@@ -9430,6 +9436,10 @@ describe('plugin-surface action branch selection', () => {
                         send && typeof send === 'object' && 'status' in send ? send.status : undefined,
                     ).sort()).toEqual(['accepted', 'held']);
                     expect(attempts.filter(context => context?.presentUserSessionSend === 'pressed-session')).toHaveLength(1);
+                } else if (scenario === 'exact handoff') {
+                    expect(attempts[0]?.presentUserSessionSend).toBe('pressed-session');
+                } else if (scenario === 'handoff to another Session') {
+                    expect(attempts[0]).not.toHaveProperty('presentUserSessionSend');
                 } else if (scenario === 'exact press') {
                     expect(attempts[0]?.presentUserSessionSend).toBe('pressed-session');
                     expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });

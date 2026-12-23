@@ -20,7 +20,6 @@ import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { configuration } from '@/configuration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { readPressedSessionDestinationV1 } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { createConfirmedSessionSendClaimV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -947,7 +946,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             }) ?? actionExecutor
             : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
-        const pressedSend = claimSend?.(readPressedSessionDestinationV1(actionId, parsedPluginInput.data),
+        const pressedSend = claimSend?.(actionId, parsedPluginInput.data,
             (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
         const sessionInputSource = readAgentInputSource(agentWitness);
         const executionContext = {

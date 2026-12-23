@@ -6,24 +6,11 @@ import { resolveActionSessionAddress, resolveActionSessionTargets } from '../ses
 import { projectSessionReferenceFailure } from '../sessionScope.js';
 import { runSessionInputHandoffV1, resolveSessionInputHandoffSelectionV1,
   type SessionInputHandoffEffectV1 } from '../../../sessions/messages/runSessionInputHandoffV1.js';
-import { SessionInputHandoffInputV1Schema, type SessionInputHandoffInputV1 } from '../../../sessions/messages/sessionInputHandoffV1.js';
+import type { SessionInputHandoffInputV1 } from '../../../sessions/messages/sessionInputHandoffV1.js';
 import type { ActionSessionAddressV1 } from '../../sessionAddressV1.js';
 
 /** Host-only handoff intent for the ordinary Send child. */
 export const sessionInputHandoffSend = Symbol('sessionInputHandoffSend');
-
-/** The one existing Session a Send, or a handoff that names it, writes to; a press can mark only that Send. */
-export function readPressedSessionDestinationV1(actionId: ActionId, input: unknown): string | undefined {
-  if (!input || typeof input !== 'object') return undefined;
-  if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    return 'sessionId' in input && typeof input.sessionId === 'string' ? input.sessionId : undefined;
-  }
-  if (actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) return undefined;
-  const choice = SessionInputHandoffInputV1Schema.safeParse(input).data?.sessionChoice;
-  const session = choice?.kind === 'existing' ? choice.session : undefined;
-  return typeof session === 'string' ? session
-    : session && 'addresses' in session && session.addresses.length === 1 ? session.addresses[0]?.sessionId : undefined;
-}
 
 /** The Session owner orchestrates ordinary child Actions; it never inherits their consent. */
 export async function executeSessionInputHandoffV1(args: Readonly<{

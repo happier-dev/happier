@@ -1,8 +1,10 @@
 import type { ActionRequiredAuthority, ActionSurfaces } from './metadata.js';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1,
+  type ActionId } from './actionIds.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { ActionSessionAddressV1 } from './sessionTargetV1.js';
 import type { ApprovalExecutionOriginV1 } from '../approvals/approvalRequestV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { AUTH_TOKEN_KIND_AUTHORITIES, type AuthTokenAuthority, type AuthTokenKind } from '../auth/authToken.js';
 
 export const AUTHORITY_CEILING_HEADER_V1 =
@@ -113,16 +115,39 @@ export function resolveInvocationAuthority(
   return 'account_automation';
 }
 
-/** Spend a host-admitted press on one exact nested Session Send in this invocation. */
+/** The one existing Session that a Send, or a handoff naming it, writes to. Its own Action validates the input. */
+function readSessionWriteDestination(actionId: ActionId, input: unknown): Partial<ActionSessionAddressV1> | undefined {
+  const fields = readRecord(input);
+  if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    return typeof fields.sessionId === 'string' ? { sessionId: fields.sessionId } : undefined;
+  }
+  if (actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) return undefined;
+  const choice = readRecord(fields.sessionChoice);
+  if (choice.kind !== 'existing') return undefined;
+  if (typeof choice.session === 'string') return { sessionId: choice.session };
+  const addresses = readRecord(choice.session).addresses;
+  const address = Array.isArray(addresses) && addresses.length === 1 ? readRecord(addresses[0]) : {};
+  return typeof address.sessionId === 'string' && typeof address.serverId === 'string'
+    ? { sessionId: address.sessionId, serverId: address.serverId } : undefined;
+}
+
+/**
+ * The one decision that a person's press reaches a Session: spend it on one exact Send, or one handoff that
+ * makes that Send. A pressed Action holds its admitted Session; a press that calls the host Action itself
+ * names the Session there and is held to its Home.
+ */
 export function createConfirmedSessionSendClaimV1(
-  target: ActionSessionAddressV1,
+  target: Readonly<{ serverId: string; sessionId?: string }>,
   sameHome: (admitted: string, destination: string) => boolean,
-): (sessionId: unknown, serverId: string | undefined) => string | undefined {
+): (actionId: ActionId, input: unknown, serverId: string | undefined) => string | undefined {
   let pending = true;
-  return (sessionId, serverId) => {
-    if (!pending || sessionId !== target.sessionId || serverId === undefined || !sameHome(target.serverId, serverId)) return undefined;
+  return (actionId, input, serverId) => {
+    const destination = pending ? readSessionWriteDestination(actionId, input) : undefined;
+    const home = destination?.serverId ?? serverId;
+    if (!destination?.sessionId || home === undefined || !sameHome(target.serverId, home)
+      || target.sessionId !== undefined && destination.sessionId !== target.sessionId) return undefined;
     pending = false;
-    return target.sessionId;
+    return destination.sessionId;
   };
 }
 
