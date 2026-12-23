@@ -166,7 +166,7 @@ describe('RelayHostEngine (Personal Home purpose)', () => {
         selfHostRelayBinaryOverride: serverBinaryPath,
         purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
         env: { PORT: '43123', AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
-      })).rejects.toThrow('Relay runtime stop command completed without proving its terminal service state');
+      })).rejects.toThrow('The Home’s stop command finished without confirming its service state');
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform });
       vi.doUnmock('../firstPartyRuntime/relayRuntimeInstall.js');
@@ -335,7 +335,7 @@ describe('RelayHostEngine (Personal Home purpose)', () => {
       mode: 'user',
       channel: 'stable',
       action: 'erase',
-    } as never)).rejects.toThrow('not supported by relay runtime control');
+    } as never)).rejects.toThrow('not supported for a Home');
   });
 
   it('reports canonical origin and persistent layout facts for a managed Personal Home', async () => {

@@ -204,7 +204,7 @@ describe('mergeSelfHostServerEnvText', () => {
             overrides: {
                 HAPPIER_SERVER_UI_DIR: '/tmp/volatile-ui',
             },
-        })).toThrow(/owned by the relay runtime installer/i);
+        })).toThrow(/set by the Home installer/i);
 
         expect(() => mergeSelfHostServerEnvText({
             baseEnvText: [
@@ -215,7 +215,7 @@ describe('mergeSelfHostServerEnvText', () => {
             overrides: {
                 HAPPIER_SERVER_LIGHT_UI_DIR: '/tmp/legacy-volatile-ui',
             },
-        })).toThrow(/owned by the relay runtime installer/i);
+        })).toThrow(/set by the Home installer/i);
     });
 
     it('continues to allow non-UI runtime overrides used by relay smoke tests', () => {

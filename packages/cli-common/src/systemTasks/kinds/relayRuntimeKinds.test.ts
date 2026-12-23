@@ -1036,12 +1036,12 @@ describe('relay runtime shared system task kinds', () => {
       {
         type: 'progress',
         stepId: 'relay.status.inspect',
-        message: 'Inspecting relay runtime',
+        message: 'Inspecting the Home',
       },
       {
         type: 'progress',
         stepId: 'relay.status.health',
-        message: 'Checking relay runtime health',
+        message: 'Checking that the Home answers',
       },
     ]);
     expect(result).toEqual({
@@ -1141,7 +1141,7 @@ describe('relay runtime shared system task kinds', () => {
       {
         type: 'progress',
         stepId: 'relay.install',
-        message: 'Installing relay runtime',
+        message: 'Installing the Home',
       },
     ]);
     expect(result).toEqual({
@@ -1191,17 +1191,17 @@ describe('relay runtime shared system task kinds', () => {
       {
         type: 'progress',
         stepId: 'relay.start',
-        message: 'Starting relay runtime',
+        message: 'Starting the Home',
       },
       {
         type: 'progress',
         stepId: 'relay.status.inspect',
-        message: 'Inspecting relay runtime',
+        message: 'Inspecting the Home',
       },
       {
         type: 'progress',
         stepId: 'relay.status.health',
-        message: 'Checking relay runtime health',
+        message: 'Checking that the Home answers',
       },
     ]);
     expect(result).toEqual({
@@ -1242,7 +1242,7 @@ describe('relay runtime shared system task kinds', () => {
       {
         type: 'progress',
         stepId: 'relay.stop',
-        message: 'Stopping relay runtime',
+        message: 'Stopping the Home',
       },
     ]);
     expect(result).toEqual({
@@ -1280,7 +1280,7 @@ describe('relay runtime shared system task kinds', () => {
       {
         type: 'progress',
         stepId: 'relay.uninstall',
-        message: 'Uninstalling relay runtime',
+        message: 'Uninstalling the Home',
       },
     ]);
     expect(result).toEqual({

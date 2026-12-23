@@ -403,7 +403,7 @@ function assertNoInstallerOwnedSelfHostServerEnvOverrides(overrides: Readonly<Re
         assertValidEnvOverrideKey(key);
         if (!SELF_HOST_SERVER_ENV_INSTALLER_OWNED_OVERRIDE_KEYS.has(key)) continue;
         throw new Error(
-            `Invalid env override: ${key} is owned by the relay runtime installer and cannot be overridden.`,
+            `Invalid env override: ${key} is set by the Home installer and cannot be overridden.`,
         );
     }
 }

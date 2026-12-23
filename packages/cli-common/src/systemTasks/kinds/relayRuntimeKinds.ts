@@ -46,7 +46,7 @@ export function readRelayRuntimeTaskRing(raw: unknown): RelayRuntimeTaskRing | '
   const label = normalizePublicReleaseRingLabel(raw);
   const ring = label && resolvePublicReleaseRingIdForLabel(label);
   if (ring === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Relays and Personal Homes are not available on the alpha channel yet. Choose another channel: --channel stable for `relay host` and `home` commands, or `relay set --local-channel stable` to use a local Relay.');
+    throw new SystemTaskExecutionError('unsupported', 'Homes are not available on the alpha channel yet. Choose another channel: --channel stable for `relay host` and `home` commands, or `relay set --local-channel stable` to use a Home on this computer.');
   }
   return ring;
 }
@@ -657,7 +657,7 @@ export function createRelayRuntimeStatusTaskKind(deps: Pick<RelayRuntimeKindDeps
       ctx.emit({
         type: 'progress',
         stepId: 'relay.status.inspect',
-        message: 'Inspecting relay runtime',
+        message: 'Inspecting the Home',
       });
 
       const snapshot = await deps.readStatus(parsed);
@@ -665,7 +665,7 @@ export function createRelayRuntimeStatusTaskKind(deps: Pick<RelayRuntimeKindDeps
       ctx.emit({
         type: 'progress',
         stepId: 'relay.status.health',
-        message: 'Checking relay runtime health',
+        message: 'Checking that the Home answers',
       });
 
       return await buildRelayRuntimeStatusResult(snapshot, deps.checkHealth, parsed);
@@ -683,7 +683,7 @@ export function createRelayRuntimeInstallOrUpdateTaskKind(deps: Pick<RelayRuntim
       ctx.emit({
         type: 'progress',
         stepId: 'relay.install',
-        message: 'Installing relay runtime',
+        message: 'Installing the Home',
       });
 
       try {
@@ -705,7 +705,7 @@ export function createRelayRuntimeStartTaskKind(deps: Pick<RelayRuntimeKindDeps,
       ctx.emit({
         type: 'progress',
         stepId: 'relay.start',
-        message: 'Starting relay runtime',
+        message: 'Starting the Home',
       });
 
       await deps.control({
@@ -716,7 +716,7 @@ export function createRelayRuntimeStartTaskKind(deps: Pick<RelayRuntimeKindDeps,
       ctx.emit({
         type: 'progress',
         stepId: 'relay.status.inspect',
-        message: 'Inspecting relay runtime',
+        message: 'Inspecting the Home',
       });
 
       const snapshot = await deps.readStatus(parsed);
@@ -724,7 +724,7 @@ export function createRelayRuntimeStartTaskKind(deps: Pick<RelayRuntimeKindDeps,
       ctx.emit({
         type: 'progress',
         stepId: 'relay.status.health',
-        message: 'Checking relay runtime health',
+        message: 'Checking that the Home answers',
       });
 
       return await buildRelayRuntimeStatusResult(snapshot, deps.checkHealth, parsed);
@@ -737,10 +737,10 @@ export function createRelayRuntimeRestartTaskKind(deps: Pick<RelayRuntimeKindDep
     async run(ctx) {
       const parsed = parseRelayRuntimeTaskParams(ctx.params);
       await reconcileRelayRuntimeContact(deps, parsed, ctx);
-      ctx.emit({ type: 'progress', stepId: 'relay.restart', message: 'Restarting relay runtime' });
+      ctx.emit({ type: 'progress', stepId: 'relay.restart', message: 'Restarting the Home' });
       await deps.control({ ...parsed, action: 'restart' });
       const snapshot = await deps.readStatus(parsed);
-      ctx.emit({ type: 'progress', stepId: 'relay.status.health', message: 'Checking relay runtime health' });
+      ctx.emit({ type: 'progress', stepId: 'relay.status.health', message: 'Checking that the Home answers' });
       return await buildRelayRuntimeStatusResult(snapshot, deps.checkHealth, parsed);
     },
   };
@@ -756,7 +756,7 @@ export function createRelayRuntimeStopTaskKind(deps: Pick<RelayRuntimeKindDeps, 
       ctx.emit({
         type: 'progress',
         stepId: 'relay.stop',
-        message: 'Stopping relay runtime',
+        message: 'Stopping the Home',
       });
 
       await deps.control({
@@ -782,7 +782,7 @@ export function createRelayRuntimeUninstallTaskKind(deps: Pick<RelayRuntimeKindD
       ctx.emit({
         type: 'progress',
         stepId: 'relay.uninstall',
-        message: 'Uninstalling relay runtime',
+        message: 'Uninstalling the Home',
       });
 
       await deps.control({
@@ -828,12 +828,12 @@ async function buildRelayRuntimeStatusResult(
 
 export function parseRelayRuntimeTaskParams(params: unknown): RelayRuntimeTaskParams {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
-    throw new SystemTaskExecutionError('invalid_params', 'Invalid relay runtime params.');
+    throw new SystemTaskExecutionError('invalid_params', 'Invalid Home settings.');
   }
   const value = params as Record<string, unknown>;
   const target = value.target;
   if (!target || typeof target !== 'object' || Array.isArray(target)) {
-    throw new SystemTaskExecutionError('invalid_params', 'Invalid relay runtime target.');
+    throw new SystemTaskExecutionError('invalid_params', 'Invalid Home target.');
   }
 
   const targetRecord = target as Record<string, unknown>;

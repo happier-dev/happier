@@ -513,7 +513,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
         ctx.emit({
           type: 'progress',
           stepId: 'relay.runtime.install',
-          message: 'Installing relay runtime on the remote machine',
+          message: 'Installing the Home on the remote computer',
         });
 
         const relayInstall = requireOk(

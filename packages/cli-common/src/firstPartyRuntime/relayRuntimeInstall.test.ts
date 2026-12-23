@@ -656,7 +656,7 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
         homeDir,
         runServiceCommands: false,
         skipHealthCheck: true,
-      })).rejects.toThrow(/Persisted relay PORT=3005 collides/i);
+      })).rejects.toThrow(/Persisted Home PORT=3005 collides/i);
 
       await expect(readFileText(join(previewDefaults.configDir, 'server.env')))
         .resolves.toContain('PORT=3005');
@@ -817,7 +817,7 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
         },
         runServiceCommands: false,
         skipHealthCheck: true,
-      })).rejects.toThrow(/owned by the relay runtime installer/i);
+      })).rejects.toThrow(/set by the Home installer/i);
     } finally {
       await rm(homeDir, { recursive: true, force: true });
     }

@@ -278,14 +278,14 @@ function resolveLocalServerPayloadOverrideFromBinaryPath(serverBinaryPath: strin
 }> {
   const binaryPath = String(serverBinaryPath ?? '').trim();
   if (!binaryPath || !existsSync(binaryPath)) {
-    throw createInvalidArgumentsError(`relay binary not found: ${binaryPath || '(empty)'}`);
+    throw createInvalidArgumentsError(`Home server binary not found: ${binaryPath || '(empty)'}`);
   }
   const binaryDir = dirname(binaryPath);
   const payloadRoot = basename(binaryDir) === 'bin'
     ? dirname(binaryDir)
     : binaryDir;
   if (!existsSync(payloadRoot) || !statSync(payloadRoot).isDirectory()) {
-    throw new Error(`relay payload root not found: ${payloadRoot}`);
+    throw new Error(`Home server files not found: ${payloadRoot}`);
   }
   return {
     payloadRoot,
@@ -622,7 +622,7 @@ export async function runRelayHostSubcommand(
       return;
     }
 
-    console.log(sectionTitle('Relay host'));
+    console.log(sectionTitle('Home'));
     console.log(definitionList([
       { label: 'URL', value: status.relayUrl ?? '(not installed)' },
       { label: 'Installed', value: status.installed ? 'yes' : 'no' },
@@ -668,7 +668,7 @@ export async function runRelayHostSubcommand(
         bindHost = entries[0].address;
         console.log(chalk.gray(`→ Binding to ${entries[0].label} ${entries[0].address}`));
       } else if (isInteractiveTerminal()) {
-        console.log('Multiple network interfaces found. Which one should the relay listen on?\n');
+        console.log('Multiple network interfaces found. Which one should the Home listen on?\n');
         for (let i = 0; i < entries.length; i++) {
           console.log(`  ${i + 1}) ${entries[i].label}   ${entries[i].address}`);
         }
@@ -759,13 +759,13 @@ export async function runRelayHostSubcommand(
           });
           // ssh and scp can prompt for a password or host key on this terminal, so this step
           // is a static line rather than a spinner drawn over the prompt.
-          steps.info('- [..] Installing relay host over SSH');
+          steps.info('- [..] Installing the Home over SSH');
           try {
             const installed = await engine.installOrUpdate(installParams);
-            steps.stop('✓', 'Relay host installed');
+            steps.stop('✓', 'Home installed');
             return installed;
           } catch (error) {
-            steps.stop('x', 'Installing relay host over SSH');
+            steps.stop('x', 'Installing the Home over SSH');
             throw error;
           }
         })()
@@ -801,7 +801,7 @@ export async function runRelayHostSubcommand(
           try {
             const serverBinaryPath = selfHostRelayBinaryOverride || resolveLocalServerBinaryFromPayloadRoot(prepared.payloadRoot);
             if (!serverBinaryPath) {
-              throw new Error('Unable to resolve relay binary (happier-server) from prepared payload.');
+              throw new Error('Unable to resolve the Home server binary (happier-server) from the prepared files.');
             }
 
             const engine = await createLocalRelayHostEngine({
@@ -814,12 +814,12 @@ export async function runRelayHostSubcommand(
             });
 
             return await steps.run(
-              'Installing relay host',
+              'Installing the Home',
               () => engine.installOrUpdate({
                 ...installParams,
                 selfHostRelayBinaryOverride: serverBinaryPath,
               }),
-              () => 'Relay host installed',
+              () => 'Home installed',
             );
           } finally {
             await prepared.cleanup();
@@ -867,10 +867,10 @@ export async function runRelayHostSubcommand(
           console.log(chalk.gray(`    ${candidate.url} (${candidate.label})`));
         }
         if (reachable.rejectedAnswer) {
-          console.log(chalk.yellow(`  Not a usable relay URL: ${reachable.rejectedAnswer}`));
+          console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
         }
       }
-      console.log(chalk.gray(`  Using ${reachable.url} as this relay's address.`));
+      console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
       if (reachable.chosenBy === 'default') {
         console.log(chalk.gray('  Run `happier server add` to use a different address.'));
       }
@@ -941,9 +941,9 @@ export async function runRelayHostSubcommand(
     const presentTense: Record<string, string> = { uninstall: 'Uninstalling', start: 'Starting', stop: 'Stopping', restart: 'Restarting' };
     const pastTense: Record<string, string> = { uninstall: 'Uninstalled', start: 'Started', stop: 'Stopped', restart: 'Restarted' };
     await createStepPrinter({ enabled: !json }).run(
-      `${presentTense[op] ?? op} relay host`,
+      `${presentTense[op] ?? op} the Home`,
       () => engine.control({ ...taskParams, action: op }),
-      () => `${pastTense[op] ?? `${op}ed`} relay host`,
+      () => `${pastTense[op] ?? `${op}ed`} the Home`,
     );
 
     if (json) {

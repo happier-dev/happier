@@ -21,7 +21,7 @@ describe('RelayHostEngine (remote launchd control)', () => {
       purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
       action: 'erase',
       confirmErase: true,
-    } as never)).rejects.toThrow('not supported by relay runtime control');
+    } as never)).rejects.toThrow('not supported for a Home');
     expect(remoteCommands).toEqual([]);
   });
 
@@ -61,7 +61,7 @@ describe('RelayHostEngine (remote launchd control)', () => {
 
     expect(remoteCommands).toHaveLength(1);
     const command = remoteCommands[0] ?? '';
-    expect(command).toContain('$HOME/.happier/cli/current/happier relay host uninstall');
+    expect(command).toContain(`"$HOME"/'.happier/cli/current/happier' relay host uninstall`);
     expect(command).toContain('--yes');
     expect(command).toContain('--json');
     // No source-side deletion primitive: the remote canonical owner performs all cleanup.

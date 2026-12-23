@@ -291,7 +291,7 @@ export class RelayHostLifecyclePostconditionError extends Error {
     terminalState: RelayHostLifecyclePostconditionError['terminalState'];
   }>) {
     super(
-      `Relay runtime ${params.action} command completed without proving its terminal service state: `
+      `The Home’s ${params.action} command finished without confirming its service state: `
       + `state=${params.terminalState}, enabled=${String(params.service.enabled)}, active=${String(params.service.active)}.`,
     );
     this.name = 'RelayHostLifecyclePostconditionError';
@@ -335,7 +335,7 @@ function resolveEffectiveLocalMutationPurpose(params: Readonly<{
   if (!params.requested) return params.persisted;
   if (params.requested.kind === 'generic') {
     throw new Error(
-      'This managed relay runtime is an installed Personal Home; a generic purpose cannot declassify it. '
+      'This installed Home is a Personal Home; a generic purpose cannot declassify it. '
       + 'Use the Personal Home operations (backup/restore/erase) instead.',
     );
   }
@@ -422,7 +422,7 @@ async function assertLocalRelayRuntimeHealthy(params: Readonly<{
 
   const tailText = await readRecentLocalRelayStderr(params.stderrPath);
   const message = [
-    `Local relay runtime did not become healthy at ${params.relayUrl}.`,
+    `The Home on this computer did not become healthy at ${params.relayUrl}.`,
     tailText ? `Recent stderr:\n${tailText}` : '',
   ].filter(Boolean).join('\n');
   throw new Error(message);
@@ -654,9 +654,9 @@ function createRelayLaneConflictError(params: Readonly<{
   relayUrl: string;
 }>): Error {
   return new Error(
-    `A ${getReleaseRingPublicLabel(params.conflictingChannel)} relay is already installed at ${params.relayUrl}. `
-    + 'Relay lanes keep separate data and are not replaced automatically. '
-    + `Use --channel ${getReleaseRingPublicLabel(params.conflictingChannel)} to manage that relay, choose a different PORT, or uninstall it before installing ${getReleaseRingPublicLabel(params.requestedChannel)}.`,
+    `A ${getReleaseRingPublicLabel(params.conflictingChannel)} Home is already installed at ${params.relayUrl}. `
+    + 'Homes from different channels keep separate data and are not replaced automatically. '
+    + `Use --channel ${getReleaseRingPublicLabel(params.conflictingChannel)} to manage that Home, choose a different PORT, or uninstall it before installing ${getReleaseRingPublicLabel(params.requestedChannel)}.`,
   );
 }
 
@@ -1801,7 +1801,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
 
       throw new Error(
         `An active legacy happier-server.service is already using ${desiredRelayUrl} from ${legacyWorkingDir ?? 'an unknown root'}. `
-        + `Stop or uninstall that legacy service before installing the ${getReleaseRingPublicLabel(channel)} relay.`,
+        + `Stop or uninstall that legacy service before installing the ${getReleaseRingPublicLabel(channel)} Home.`,
       );
     })();
     const strandedLegacyState = await detectLocalRelayStrandedLegacyState({
@@ -2127,7 +2127,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           : {}),
       });
       if (persistedPurpose?.kind !== 'personal-home' && existsSync(statePath)) {
-        throw new Error('Failed to remove relay runtime state file.');
+        throw new Error('Failed to remove the Home’s state file.');
       }
     };
     await withFirstPartyPayloadMutationLock({
@@ -2314,7 +2314,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       throw new Error(
         remoteMessage
         || result.stderr.trim()
-        || 'Remote canonical relay installer failed',
+        || 'Installing the Home on the remote computer failed',
       );
     }
 
@@ -2323,7 +2323,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       : '';
     const installedMode = envelope.data?.mode === 'system' ? 'system' : envelope.data?.mode === 'user' ? 'user' : null;
     if (!relayUrl || !installedMode) {
-      throw new Error('Remote canonical relay installer returned an unsupported response');
+      throw new Error('The remote computer’s Home installer returned an unsupported response');
     }
 
     return { relayUrl, mode: installedMode };
@@ -2365,7 +2365,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const tailText = String(tailResult.stdout ?? '').trim();
     const stderrDetail = probeResult.stderr.trim();
     const message = [
-      `Remote relay runtime did not become healthy at ${params.relayUrl}.`,
+      `The Home on the remote computer did not become healthy at ${params.relayUrl}.`,
       probeResult.status === 3 ? 'Missing curl/wget on the remote host (required for health checks).' : '',
       `Exit status: ${probeResult.status}`,
       stderrDetail ? `Probe error: ${stderrDetail}` : '',
@@ -2408,7 +2408,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         remoteMessage
         || [
           result.stderr.trim(),
-          `Remote relay host uninstall did not report success (exit status ${result.status}). `
+          `Uninstalling the Home on the remote computer did not report success (exit status ${result.status}). `
             + 'Ensure the installed Happier CLI is present on the remote host (for example via "happier relay host install --ssh <host>") and retry.',
         ].filter(Boolean).join(' '),
       );
@@ -2436,7 +2436,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       await ensureRelayHostEngineRuntime();
       const parsed = params;
       if (!['start', 'stop', 'restart', 'uninstall', 'activate', 'quarantine'].includes(String(parsed.action))) {
-        throw new Error(`Action '${String(parsed.action)}' is not supported by relay runtime control.`);
+        throw new Error(`Action '${String(parsed.action)}' is not supported for a Home.`);
       }
       if (parsed.target.kind !== 'ssh') {
         if (parsed.action === 'uninstall') {
@@ -2571,7 +2571,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
               : status.service.enabled !== true && status.service.active !== true;
             if (!postconditionMet) {
               throw new Error(
-                `Failed to ${parsed.action} relay runtime: service authority is enabled=${String(status.service.enabled)}, active=${String(status.service.active)}.`,
+                `Failed to ${parsed.action} the Home: service authority is enabled=${String(status.service.enabled)}, active=${String(status.service.active)}.`,
               );
             }
           }
@@ -2588,7 +2588,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       }
       const knownHostsMode: 'app' | 'system' = parsed.target.ssh.knownHostsPath ? 'app' : 'system';
       if (parsed.action === 'activate' || parsed.action === 'quarantine') {
-        throw new Error(`Relay runtime ${parsed.action} must execute through the destination's installed local lifecycle owner.`);
+        throw new Error(`The Home’s ${parsed.action} must run through the Happier CLI installed on that computer.`);
       }
       if (parsed.action === 'uninstall') {
         await uninstallRemote({ parsed, ssh: parsed.target.ssh });
@@ -2610,7 +2610,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         }),
       });
       if (result.status !== 0) {
-        throw new Error(result.stderr.trim() || `Failed to ${parsed.action} relay runtime.`);
+        throw new Error(result.stderr.trim() || `Failed to ${parsed.action} the Home.`);
       }
       if (parsed.action === 'start' || parsed.action === 'restart') {
         const status = await readRemoteStatus({ parsed, ssh: parsed.target.ssh });

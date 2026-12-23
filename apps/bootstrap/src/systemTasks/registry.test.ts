@@ -523,12 +523,12 @@ describe('createHsetupSystemTaskRegistry', () => {
       expect.objectContaining({
         type: 'progress',
         stepId: 'relay.status.inspect',
-        message: 'Inspecting relay runtime',
+        message: 'Inspecting the Home',
       }),
       expect.objectContaining({
         type: 'progress',
         stepId: 'relay.status.health',
-        message: 'Checking relay runtime health',
+        message: 'Checking that the Home answers',
       }),
     ]);
     expect(result).toEqual({
@@ -782,7 +782,7 @@ describe('createHsetupSystemTaskRegistry', () => {
       expect.objectContaining({
         type: 'progress',
         stepId: 'relay.uninstall',
-        message: 'Uninstalling relay runtime',
+        message: 'Uninstalling the Home',
       }),
     ]);
     expect(result).toMatchObject({ ok: true, data: { uninstalled: true } });

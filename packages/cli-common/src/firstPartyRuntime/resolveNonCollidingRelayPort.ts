@@ -86,8 +86,8 @@ export async function resolveNonCollidingRelayPort(params: Readonly<{
     if (!siblingPorts.has(params.configuredPort)) return params.configuredPort;
     const configurationKind = params.explicitConfiguredPort === true ? 'Explicit' : 'Persisted';
     throw new Error(
-      `${configurationKind} relay PORT=${params.configuredPort} collides with another installed local relay. `
-      + 'Choose a different --env PORT=<free-port> or uninstall the sibling relay first.',
+      `${configurationKind} Home PORT=${params.configuredPort} collides with another Home installed on this computer. `
+      + 'Choose a different --env PORT=<free-port> or uninstall the other Home first.',
     );
   }
 
@@ -104,7 +104,7 @@ export async function resolveNonCollidingRelayPort(params: Readonly<{
   }
 
   throw new Error(
-    `Unable to pick a relay port that does not collide with another installed local relay `
+    `Unable to pick a Home port that does not collide with another Home installed on this computer `
     + `(siblings: ${[...siblingPorts].join(', ')}). Pass --env PORT=<free-port> to choose one explicitly.`,
   );
 }

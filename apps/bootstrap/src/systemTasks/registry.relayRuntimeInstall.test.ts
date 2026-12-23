@@ -104,9 +104,10 @@ describe('bootstrap relay-runtime registry composition', () => {
     let receiptPort: number | null = null;
     const healthServer = createServer((_request, response) => {
       if (readinessIdentity && serviceDefinitionPath && receiptPort !== null) {
-        const definition = readFileSync(serviceDefinitionPath, 'utf8');
-        const receiptPath = definition.match(/^Environment=HAPPIER_SERVER_STARTUP_RECEIPT_PATH=(.+)$/mu)?.[1]?.replace(/^"|"$/gu, '');
-        const nonce = definition.match(/^Environment=HAPPIER_SERVER_STARTUP_RECEIPT_NONCE=(.+)$/mu)?.[1]?.replace(/^"|"$/gu, '');
+        // The service reads its environment from an owner-only file beside its unit.
+        const environment = readFileSync(serviceDefinitionPath.replace(/\.service$/u, '.env'), 'utf8');
+        const receiptPath = environment.match(/^HAPPIER_SERVER_STARTUP_RECEIPT_PATH="(.+)"$/mu)?.[1];
+        const nonce = environment.match(/^HAPPIER_SERVER_STARTUP_RECEIPT_NONCE="(.+)"$/mu)?.[1];
         if (receiptPath && nonce) {
           mkdirSync(dirname(receiptPath), { recursive: true });
           writeFileSync(receiptPath, JSON.stringify({

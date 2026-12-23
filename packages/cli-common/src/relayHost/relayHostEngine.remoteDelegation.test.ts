@@ -168,7 +168,7 @@ describe('RelayHostEngine remote uninstall delegation', () => {
 
     expect(commands).toHaveLength(1);
     const command = commands[0] ?? '';
-    expect(command).toContain('$HOME/.happier/cli-dev/current/happier relay host uninstall');
+    expect(command).toContain(`"$HOME"/'.happier/cli-dev/current/happier' relay host uninstall`);
     expect(command).toContain("--channel 'dev'");
     expect(command).toContain('--mode user');
     expect(command).toContain('--yes');
@@ -199,7 +199,7 @@ describe('RelayHostEngine remote uninstall delegation', () => {
 
     expect(commands).toHaveLength(1);
     const command = commands[0] ?? '';
-    expect(command).toContain('$HOME/.happier/cli/current/happier relay host uninstall');
+    expect(command).toContain(`"$HOME"/'.happier/cli/current/happier' relay host uninstall`);
     expect(command).toContain("--channel 'stable'");
     expect(command).toContain('--mode system');
     expect(command).toMatch(/^sudo -n /u);
@@ -269,7 +269,7 @@ describe('RelayHostEngine remote uninstall delegation', () => {
       channel: 'dev',
       mode: 'user',
       action: 'uninstall',
-    } as never)).rejects.toThrow(/relay host uninstall/i);
+    } as never)).rejects.toThrow(/Uninstalling the Home on the remote computer did not report success/);
     expect(commands).toHaveLength(1);
     expect(commands[0]).toContain('relay host uninstall');
     expect(commands[0]).not.toContain('rm ');
@@ -293,7 +293,7 @@ describe('RelayHostEngine remote uninstall delegation', () => {
       channel: 'dev',
       mode: 'user',
       action: 'uninstall',
-    } as never)).rejects.toThrow(/relay host uninstall/i);
+    } as never)).rejects.toThrow(/Uninstalling the Home on the remote computer did not report success/);
     expect(commands).toHaveLength(1);
   });
 
@@ -316,7 +316,7 @@ describe('RelayHostEngine remote uninstall delegation', () => {
       channel: 'dev',
       mode: 'user',
       action: 'uninstall',
-    } as never)).rejects.toThrow(/relay host uninstall/i);
+    } as never)).rejects.toThrow(/Uninstalling the Home on the remote computer did not report success/);
     expect(commands).toHaveLength(1);
   });
 
@@ -338,7 +338,7 @@ describe('RelayHostEngine remote uninstall delegation', () => {
       channel: 'dev',
       mode: 'user',
       action: 'uninstall',
-    } as never)).rejects.toThrow(/relay host uninstall/i);
+    } as never)).rejects.toThrow(/Uninstalling the Home on the remote computer did not report success/);
     expect(commands).toHaveLength(1);
   });
 

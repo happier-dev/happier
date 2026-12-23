@@ -86,7 +86,7 @@ export async function resolveRelayHostReachableServerUrl(
   const answer = await promptForCurrentMachineReachableServerUrl({
     localServerUrl: params.relayUrl,
     remoteDescription: RELAY_REMOTE_DESCRIPTION,
-    localServerUrlIntro: 'The relay on this computer is installed at:',
+    localServerUrlIntro: 'The Home on this computer is installed at:',
     candidates,
   });
 

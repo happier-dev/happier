@@ -25,7 +25,8 @@ const { preparePayloadMock, createRelayHostEngineMock, createLocalPersonalHomeHo
     };
 });
 
-vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
+// The release download is the network boundary. Its owning module is mocked, because the acquisition owner imports it directly.
+vi.mock('../../../../packages/cli-common/src/firstPartyRuntime/prepareFirstPartyComponentPayloadFromGitHubRelease.js', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime')>();
     return {
         ...actual,
@@ -397,7 +398,7 @@ describe('installOrUpdateRelayRuntimeDefault', () => {
 
             const remoteCommands = fakeSsh.readInvocations().map((args) => args.join(' ')).join('\n');
             expect(remoteCommands).not.toContain('hstack');
-            expect(remoteCommands).toContain('$HOME/.happier/cli/current/happier relay host install');
+            expect(remoteCommands).toMatch(/"\$HOME"\/\S*\.happier\/cli\/current\/happier\S* relay host install/u);
         } finally {
             fakeSsh.cleanup();
         }

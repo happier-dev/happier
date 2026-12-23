@@ -661,7 +661,7 @@ describe('happier relay --json', () => {
             expect(parsed.ok).toBe(false);
             expect(parsed.kind).toBe('relay_host');
             expect(parsed.error?.code).toBe('invalid_arguments');
-            expect(String(parsed.error?.message ?? '')).toContain('relay binary not found');
+            expect(String(parsed.error?.message ?? '')).toContain('Home server binary not found');
             expect(process.exitCode).toBe(1);
         } finally {
             output.restore();

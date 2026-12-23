@@ -231,7 +231,7 @@ describe('RelayHostEngine (local health)', () => {
         channel: 'preview',
         mode: 'user',
         selfHostRelayBinaryOverride: serverBinaryPath,
-      })).rejects.toThrow(/Persisted relay PORT=3005 collides/i);
+      })).rejects.toThrow(/Persisted Home PORT=3005 collides/i);
 
       const status = await engine.readStatus({
         target: { kind: 'local' },
