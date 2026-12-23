@@ -700,7 +700,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     // that carry `durable` would discard every terminal, text and tool event.
     const frames = [
       { id: 'evt_0', type: 'server.connected', data: {} },
-      { id: 'evt_1', type: 'session.execution.started', durable: { aggregateID: 'ses_1', seq: 1, version: 1 }, data: { sessionID: 'ses_1' } },
+      { id: 'evt_1', type: 'session.execution.started', created: 12, durable: { aggregateID: 'ses_1', seq: 1, version: 1 }, data: { sessionID: 'ses_1' } },
       { id: 'evt_2', type: 'session.text.started', durable: { aggregateID: 'ses_1', seq: 2, version: 1 }, data: { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 0 }, location: { directory: '/repo' } },
       { id: 'evt_3', type: 'session.text.delta', data: { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 0, delta: 'hel' }, location: { directory: '/repo' } },
       { id: 'evt_4', type: 'session.reasoning.delta', data: { sessionID: 'ses_1', assistantMessageID: 'msg_a1', ordinal: 1, delta: 'thinking' }, location: { directory: '/repo' } },
@@ -756,7 +756,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     // live delta never depends on the `*.started` frame having arrived first.
     expect(received[3]!.properties).toEqual({ sessionID: 'ses_1', messageID: 'msg_a1', partID: 'msg_a1:text:0', delta: 'hel', partType: 'text' });
     expect(received[4]!.properties).toEqual({ sessionID: 'ses_1', messageID: 'msg_a1', partID: 'msg_a1:reasoning:1', delta: 'thinking', partType: 'reasoning' });
-    expect(received[1]!.properties).toEqual({ sessionID: 'ses_1', status: { type: 'busy' } });
+    expect(received[1]!.properties).toEqual({ sessionID: 'ses_1', status: { type: 'busy' }, executionStarted: true, executionStartedAt: 12 });
     expect(received[5]!.properties).toMatchObject({ id: 'call_1', assistantMessageID: 'msg_a1' });
     expect(received[6]!.properties).toMatchObject({ id: 'per_1', permission: 'bash', patterns: ['git status'] });
     expect(received[7]!.properties).toMatchObject({ id: 'frm_1', sessionID: 'ses_1' });

@@ -10,7 +10,7 @@ import {
 } from '../toolCallActivityTimestamps';
 import type { SessionSubagent, SessionSubagentNativeRef } from '../types';
 import { resolveSubAgentSidechainProviderLabel } from './resolveSubAgentSidechainProviderLabel';
-import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
+import { isGenericSubAgentToolName, isSubAgentLaunchReceipt } from '@happier-dev/protocol/tools/v2';
 import { isClaudeAsyncAgentLaunchToolResult, normalizeClaudeActivityStatusSignal, readClaudeAgentSdkProviderTaskStatus } from '@happier-dev/protocol';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool';
 
@@ -221,6 +221,7 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         if (!message || message.kind !== 'tool-call') continue;
         const toolMessage = message as ToolCallMessage;
         if (!isGenericSubAgentToolName(toolMessage.tool?.name ?? '')) continue;
+        if (isSubAgentLaunchReceipt(toolMessage.tool.result)) continue;
 
         const completionOnlyNativeSubagent = readCompletionOnlyNativeSubagent(toolMessage);
 

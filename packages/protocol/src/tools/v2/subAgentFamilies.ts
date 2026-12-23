@@ -1,3 +1,5 @@
+import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
+
 export const LEGACY_SUBAGENT_TOOL_NAME_ALIASES = ['Task', 'Agent'] as const;
 
 export type LegacySubAgentToolNameAlias = (typeof LEGACY_SUBAGENT_TOOL_NAME_ALIASES)[number];
@@ -16,4 +18,20 @@ export function canonicalizeGenericSubAgentToolName(toolName: string): 'SubAgent
 
 export function isSubAgentTranscriptToolName(toolName: string): boolean {
     return toolName === 'SubAgentRun' || isGenericSubAgentToolName(toolName);
+}
+
+const SUBAGENT_LAUNCH_RECEIPT_STATUS = 'async_launched';
+
+export function createSubAgentLaunchReceipt(sidechainId: string): Readonly<{
+    status: typeof SUBAGENT_LAUNCH_RECEIPT_STATUS;
+    sidechainId: string;
+}> {
+    return { status: SUBAGENT_LAUNCH_RECEIPT_STATUS, sidechainId };
+}
+
+/** A child link with an acknowledged submission. Child execution is recorded separately. */
+export function isSubAgentLaunchReceipt(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const receipt = value as Record<string, unknown>;
+    return receipt.status === SUBAGENT_LAUNCH_RECEIPT_STATUS && readNonBlankOpaqueIdentifier(receipt.sidechainId) !== null;
 }

@@ -48,6 +48,18 @@ it.each(['stopped', 'cancelled', 'interrupted'])('keeps serialized native %s too
     expect(deriveSingle([message]).status).toBe('cancelled');
 });
 
+it('uses the child outcome when the parent submission was recorded later', () => {
+    const run = createSubAgentMessage({ state: 'error', toolId: 'native-run', input: { sidechainId: 'child-1' } });
+    const receipt = createSubAgentMessage({ state: 'completed', toolId: 'parent-launch', createdAt: REQUESTED_AT + 2_000 });
+    receipt.tool.result = { status: 'async_launched', sidechainId: 'child-1' };
+
+    expect(deriveSubAgentSidechainSubagents({ messages: [receipt], flavor: 'opencode' })).toEqual([]);
+    expect(deriveSingle([run, receipt])).toMatchObject({
+        status: 'failed',
+        transcript: { sidechainId: 'child-1', toolId: 'native-run' },
+    });
+});
+
 describe('deriveSubAgentSidechainSubagents — elapsed time is never fabricated (D-8)', () => {
     it('records the genuine finish instant once the sidechain tool completes', () => {
         const subagent = deriveSingle([

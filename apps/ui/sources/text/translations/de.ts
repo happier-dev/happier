@@ -7329,6 +7329,7 @@ export const de: TranslationStructure = {
             more: ({ count }: { count: number }) => `+${count} weitere`,
         },
         taskLikeSummary: {
+            submitted: 'Übermittelt',
             createTaskWithSubject: ({ subject }: { subject: string }) => `Subagent anlegen: ${subject}`,
             createTask: 'Subagent anlegen',
             listTasks: 'Subagents auflisten',

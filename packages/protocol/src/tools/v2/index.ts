@@ -34,6 +34,8 @@ export {
   LEGACY_SUBAGENT_TOOL_NAME_ALIASES,
   GENERIC_SUBAGENT_TOOL_NAME_ALIASES,
   canonicalizeGenericSubAgentToolName,
+  createSubAgentLaunchReceipt,
+  isSubAgentLaunchReceipt,
   isGenericSubAgentToolName,
   isSubAgentTranscriptToolName,
   type LegacySubAgentToolNameAlias,

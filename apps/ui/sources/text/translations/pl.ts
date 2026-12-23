@@ -7754,6 +7754,7 @@ export const pl: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} więcej`,
     },
     taskLikeSummary: {
+        submitted: 'Przesłano',
       createTaskWithSubject: ({ subject }: { subject: string }) => `Utwórz subagenta: ${subject}`,
       createTask: "Utwórz subagenta",
       listTasks: "Pokaż subagentów",

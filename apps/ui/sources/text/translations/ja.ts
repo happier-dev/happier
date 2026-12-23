@@ -8010,6 +8010,7 @@ localTailscale: {
       more: ({ count }: { count: number }) => `+${count} 件`,
     },
     taskLikeSummary: {
+        submitted: '送信済み',
       createTaskWithSubject: ({ subject }: { subject: string }) => `サブエージェントを作成: ${subject}`,
       createTask: "サブエージェントを作成",
       listTasks: "サブエージェントを一覧表示",

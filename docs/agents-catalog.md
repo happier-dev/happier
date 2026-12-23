@@ -573,6 +573,12 @@ turn, a subtask, or no inference. Actual provider status and assistant events ke
 work visible and steerable through the existing stream and transcript owners. Built-in V2 config
 subtasks deliver their completion into the parent as internal synthetic input and resume its
 normal assistant continuation.
+
+For a native background subagent, a successful OpenCode tool acknowledgement closes
+the parent card as **Submitted**. The child execution owns its outcome and streams
+into the same child transcript when the parent sends a follow-up. One child execution
+can process more than one submission.
+
 The same catalog is also refreshed after a real prompt is accepted. V2 catalog reads await the
 same read-only activation barrier before the first prompt and after refresh.
 

@@ -11032,7 +11032,7 @@ describe('createOpenCodeServerRuntime', () => {
     await emitNative('session.tool.success', { ...childTool, content: [{ type: 'text', text: 'child tool output' }], executed: true });
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) =>
       (value as { callId?: string; sidechainId?: string }).callId === 'child-native-tool'
-      && (value as { sidechainId?: string }).sidechainId === 'native-subagent-call')).toBe(true);
+      && (value as { sidechainId?: string }).sidechainId === 'ses_child')).toBe(true);
     if (terminalBeforeAcknowledgement) {
       await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-native-message', ordinal: 0, delta: 'NATIVE_CHILD' });
       await client.__emitAndWait({
@@ -11045,14 +11045,16 @@ describe('createOpenCodeServerRuntime', () => {
     }
     await emitNative('session.tool.success', { ...parentTool, content: [{ type: 'text', text: 'launch acknowledged' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
     expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([expect.objectContaining({ callId: 'native-subagent-call', name: 'subagent' })]));
-    if (!terminalBeforeAcknowledgement) expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([expect.objectContaining({ callId: 'native-subagent-call' })]));
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'native-subagent-call', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+    ]));
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
     await promptPromise;
     if (!terminalBeforeAcknowledgement) {
       await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-native-message', ordinal: 0, delta: 'NATIVE_CHILD' });
       await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
     }
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'native-subagent-call' }).some((row) => row.body.message === 'NATIVE_CHILD')).toBe(true);
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' }).some((row) => row.body.message === 'NATIVE_CHILD')).toBe(true);
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) => (value as { callId?: string }).callId === 'native-subagent-call')).toBe(true);
     expect(sentAgentMessagesOfType(session, 'tool-result').filter((value) => (value as { callId?: string }).callId === 'native-subagent-call')).toHaveLength(1);
     await runtime.reset();
@@ -11073,14 +11075,21 @@ describe('createOpenCodeServerRuntime', () => {
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) =>
       (value as { callId?: string }).callId === 'background-task')).toBe(true);
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task', ...(outcome === 'succeeded' ? {} : { isError: true }) }),
+      expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+      expect.objectContaining({
+        ...(outcome === 'succeeded' ? {} : { isError: true }),
+        output: expect.objectContaining({
+          sidechainId: 'ses_child',
+          status: { succeeded: 'completed', failed: 'failed', interrupted: 'cancelled' }[outcome],
+        }),
+      }),
     ]));
     expect(parentSettlement.status).toBe('pending');
     await runtime.reset();
     await promptPromise.catch(() => undefined);
   });
 
-  it('settles all background subagent calls targeting the same running child session without splitting its sidechain', async () => {
+  it('acknowledges each submission to the same running child without duplicating its outcome', async () => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const emitNative = async (type: string, data: Record<string, unknown>) => {
       const normalized = normalizeOpenCodeV2Event(type, data);
@@ -11103,22 +11112,18 @@ describe('createOpenCodeServerRuntime', () => {
       expect.objectContaining({ callId: followupCall.id }),
     ]));
 
-    expect(sentAgentMessagesOfType(session, 'tool-result').filter((value) => {
-      const callId = (value as { callId?: string }).callId;
-      return callId === 'subagent-launch-call' || callId === 'subagent-followup-call';
-    })).toHaveLength(0);
+    const receipts = [
+      expect.objectContaining({ callId: initialCall.id, output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+      expect.objectContaining({ callId: followupCall.id, output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+    ];
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(receipts);
 
     await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
-
-    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').filter((value) => {
-      const callId = (value as { callId?: string }).callId;
-      return callId === 'subagent-launch-call' || callId === 'subagent-followup-call';
-    })).toHaveLength(2);
-    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'subagent-launch-call', output: expect.objectContaining({ status: 'completed' }) }),
-      expect.objectContaining({ callId: 'subagent-followup-call', output: expect.objectContaining({ status: 'completed' }) }),
-    ]));
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'subagent-launch-call' })
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+      ...receipts,
+      expect.objectContaining({ output: { status: 'completed', sidechainId: 'ses_child' } }),
+    ]);
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
       .map((row) => row.body.message)).toEqual(expect.arrayContaining(['PART_ONE', 'PART_TWO']));
 
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
@@ -11126,7 +11131,58 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.reset();
   });
 
-  it('settles a V2 background subagent without input.background when child terminates before tool acknowledgement', async () => {
+  it('does not use a previous live execution to settle a resumed child follow-up', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const child = { sessionID: 'ses_child' };
+    const initial = { sessionID: 'ses_1', assistantMessageID: 'parent-msg-1', id: 'initial' };
+    const followup = { ...initial, assistantMessageID: 'parent-msg-2', id: 'followup' };
+    const metadata = { ...child, status: 'running' };
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const success = (call: typeof initial) => emit('session.tool.success', { ...call, executed: true,
+      content: [{ type: 'text', text: 'started' }], metadata });
+    const launch = async (call: typeof initial) => {
+      await emit('session.tool.input.started', { ...call, name: 'subagent' });
+      await emit('session.tool.called', { ...call, input: { prompt: call.id, ...(call === followup ? { sessionID: child.sessionID } : {}) }, executed: true });
+      await emit('session.tool.progress', { ...call, metadata });
+    };
+    const results = () => sentAgentMessagesOfType(session, 'tool-result') as Array<{ callId: string }>;
+    const receipts = () => results().filter((result) =>
+      result.callId === initial.id || result.callId === followup.id);
+    const runs = () => (sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string }>)
+      .filter((call) => call.name === 'SubAgent');
+    const outcomes = () => results().filter((result) =>
+      runs().some((run) => run.callId === result.callId));
+    try {
+      await launch(initial);
+      await emit('session.execution.started', child);
+      await success(initial);
+      expect(receipts()).toMatchObject([{ callId: 'initial', output: { status: 'async_launched' } }]);
+      expect(outcomes()).toHaveLength(0);
+      await launch(followup);
+      await emit('session.execution.succeeded', child);
+      await emit('session.execution.started', child);
+      await success(followup);
+      expect(receipts()).toMatchObject([
+        { callId: 'initial', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+        { callId: 'followup', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+      ]);
+      expect(outcomes()).toMatchObject([{ output: { status: 'completed', sidechainId: 'ses_child' } }]);
+      await emit('session.execution.failed', { ...child, error: { name: 'ProviderError', message: 'follow-up failed' } });
+      expect(outcomes()).toMatchObject([
+        { output: { status: 'completed', sidechainId: 'ses_child' } },
+        { isError: true, output: { status: 'failed', sidechainId: 'ses_child', content: 'follow-up failed' } },
+      ]);
+      expect(new Set(runs().map((run) => run.callId)).size).toBe(2);
+      expect(receipts()).toHaveLength(2);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('acknowledges a V2 background subagent without input.background when child terminates before tool acknowledgement', async () => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const emitNative = async (type: string, data: Record<string, unknown>) => {
       const normalized = normalizeOpenCodeV2Event(type, data);
@@ -11142,7 +11198,7 @@ describe('createOpenCodeServerRuntime', () => {
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
       .filter((value) => (value as { callId?: string }).callId === 'fast-subagent-call')).toHaveLength(1);
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'fast-subagent-call', output: expect.objectContaining({ status: 'completed' }) }),
+      expect.objectContaining({ callId: 'fast-subagent-call', output: { status: 'async_launched', sidechainId: 'ses_fast_child' } }),
     ]));
 
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-fast-complete' });
@@ -11196,7 +11252,7 @@ describe('createOpenCodeServerRuntime', () => {
     const ack = { ...progressOnlyCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_progress_child', status: 'running' }, executed: true };
     await emitNative('session.tool.success', ack);
     await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: progressOnlyCall.id, output: expect.objectContaining({ status: 'completed' }) }),
+      expect.objectContaining({ callId: progressOnlyCall.id, output: { status: 'async_launched', sidechainId: 'ses_progress_child' } }),
     ]));
     const parentSettlement = promptPromise.catch(() => undefined);
     await runtime.cancel();
@@ -11261,7 +11317,12 @@ describe('createOpenCodeServerRuntime', () => {
       if (staleEvidence === 'new registration') {
         await emitChildOutcome('succeeded');
         await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-          expect.objectContaining({ callId: 'old-history-child-call' }),
+          expect.objectContaining({ output: { status: 'completed', sidechainId: childSessionId } }),
+        ]));
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: childSessionId });
+        await client.__emitAndWait({ directory: '/tmp', payload: started });
+        expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ input: expect.objectContaining({ sidechainId: childSessionId }) }),
         ]));
       }
       if (staleEvidence !== 'new user message') {
@@ -11278,13 +11339,50 @@ describe('createOpenCodeServerRuntime', () => {
       await secondParentRead.promise;
       if (staleEvidence === 'new progress before acknowledgement') await attachChildCall(currentCallId);
       await emitChildOutcome('failed');
-      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
-        .filter((message) => (message as { callId?: string }).callId === currentCallId)).toEqual([
-        expect.objectContaining({ callId: currentCallId, isError: true, output: expect.objectContaining({ status: 'failed' }) }),
-      ]);
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: currentCallId, output: { status: 'async_launched', sidechainId: childSessionId } }),
+        expect.objectContaining({ isError: true,
+          output: expect.objectContaining({ status: 'failed', sidechainId: childSessionId }) }),
+      ]));
       await runtime.reset();
     },
   );
+
+  it('recovers a missed V2 child execution outcome only from history newer than the live start', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const childId = 'ses_history_running';
+    const emit = (type: string, data: Record<string, unknown>, created?: number) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data, created),
+    });
+    try {
+      const call = { sessionID: 'ses_1', assistantMessageID: 'parent-history', id: 'history-launch' };
+      await emit('session.tool.input.started', { ...call, name: 'subagent' });
+      await emit('session.tool.called', { ...call, input: { prompt: 'Work' }, executed: true });
+      await emit('session.tool.progress', { ...call, metadata: { sessionID: childId, status: 'running' } });
+      await emit('session.execution.started', { sessionID: childId }, 20);
+      await emit('session.tool.success', { ...call, metadata: { sessionID: childId, status: 'running' }, executed: true });
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-history-end' });
+      await promptPromise;
+
+      const childResults = () => (sentAgentMessagesOfType(session, 'tool-result') as Array<{ callId: string }>)
+        .filter((result) => result.callId !== call.id);
+      const oldIdle = { info: { role: 'idle', outcome: 'succeeded', time: { created: 19 } } };
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId ? [oldIdle] : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      expect(childResults()).toHaveLength(0);
+
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === childId
+        ? [oldIdle, { info: { role: 'idle', outcome: 'failed', time: { created: 21 }, error: { message: 'Child failed' } } }]
+        : []);
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect.poll(childResults).toMatchObject([
+        { isError: true, output: { status: 'failed', sidechainId: childId, content: 'Child failed' } },
+      ]);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
 
   it.each(['completed', 'error'] as const)('recovers the exact live-known task acknowledgement from parent history after a stream gap (%s)', async (status) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
@@ -11325,11 +11423,15 @@ describe('createOpenCodeServerRuntime', () => {
       await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
       await expect.poll(() => client.sessionMessagesListRaw.mock.calls).toContainEqual([{ sessionId: 'ses_1' }]);
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ output: { status: 'completed', sidechainId: metadata.sessionID } }),
         expect.objectContaining({ callId: identity.id, output: expect.objectContaining(status === 'error'
           ? { status: 'failed', error: 'Launch failed' }
-          : { status: 'completed' }) }),
+          : { status: 'async_launched', sidechainId: metadata.sessionID }) }),
       ]);
-      expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual([expect.objectContaining({ callId: identity.id, input })]);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual([
+        expect.objectContaining({ callId: identity.id, input }),
+        expect.objectContaining({ name: 'SubAgent', input: expect.objectContaining({ sidechainId: metadata.sessionID }) }),
+      ]);
     } finally {
       await runtime.reset();
     }
@@ -11415,9 +11517,9 @@ describe('createOpenCodeServerRuntime', () => {
         metadata: { sessionId: 'ses_child', background: true } },
     } } } });
     await flushTranscriptCommitMicrotasks();
-    expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task' }),
-    ]));
+    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+      expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+    ]);
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
     await promptPromise;
     const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
@@ -11443,10 +11545,10 @@ describe('createOpenCodeServerRuntime', () => {
     } } });
     await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
     await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_child', messageId: 'child-message' });
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'background-task' })
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
       .some((row) => row.body.message === 'Late child output')).toBe(true);
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: 'background-task' }),
+      expect.objectContaining({ output: { status: 'completed', sidechainId: 'ses_child' } }),
     ]));
     expect(sentAgentMessagesOfType(session, 'tool-call').filter((value) => (value as { callId?: string }).callId === 'background-task')).toHaveLength(1);
     expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);

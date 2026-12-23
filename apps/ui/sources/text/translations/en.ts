@@ -7362,6 +7362,7 @@ export const en = {
             more: ({ count }: { count: number }) => `+${count} more`,
         },
         taskLikeSummary: {
+            submitted: 'Submitted',
             createTaskWithSubject: ({ subject }: { subject: string }) => `Create subagent: ${subject}`,
             createTask: 'Create subagent',
             listTasks: 'List subagents',

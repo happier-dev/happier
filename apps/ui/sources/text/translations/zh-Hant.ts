@@ -6601,6 +6601,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             more: ({ count }: { count: number }) => `+${count} 更多`,
         },
         taskLikeSummary: {
+            submitted: '已提交',
             createTaskWithSubject: ({ subject }: { subject: string }) => `建立子代理：${subject}`,
             createTask: '建立子代理',
             listTasks: '列出子代理',

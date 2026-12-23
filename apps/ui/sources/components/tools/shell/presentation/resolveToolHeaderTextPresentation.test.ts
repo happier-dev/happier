@@ -2,15 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ToolCall } from '@/sync/domains/messages/messageTypes';
 
-vi.mock('@/components/tools/catalog', () => ({
-    knownTools: {
+vi.mock('@/components/tools/catalog', async () => {
+    const { coreSubAgentTools } = await import('@/components/tools/catalog/core/subAgent');
+    return { knownTools: {
+        ...coreSubAgentTools,
         KnownTool: {
             title: 'Known title',
             extractSubtitle: () => 'Known subtitle',
             extractStatus: () => 'Running',
         },
-    },
-}));
+    } };
+});
 
 let inferred: { normalizedToolName: string; source: string } = { normalizedToolName: 'UnknownTool', source: 'original' };
 vi.mock('@/components/tools/normalization/policy/toolNameInference', () => ({
@@ -64,6 +66,20 @@ describe('resolveToolHeaderTextPresentation', () => {
         expect(model.title).toBe('Known title');
         expect(model.subtitle).toBe('Known subtitle');
         expect(model.statusText).toBe('Running');
+    });
+
+    it('labels a completed parent call as submitted while preserving its description', async () => {
+        const { resolveToolHeaderTextPresentation } = await import('./resolveToolHeaderTextPresentation');
+        inferred = { normalizedToolName: 'SubAgent', source: 'original' };
+        const tool = makeToolCall({
+            name: 'SubAgent',
+            input: { description: 'Inspect the change' },
+            result: { status: 'async_launched', sidechainId: 'native-child' },
+        });
+        expect(resolveToolHeaderTextPresentation({ tool, metadata: null })).toMatchObject({
+            subtitle: 'Inspect the change',
+            statusText: 'Submitted',
+        });
     });
 
     it('uses MCP title and subtitle for mcp__ tools', async () => {
