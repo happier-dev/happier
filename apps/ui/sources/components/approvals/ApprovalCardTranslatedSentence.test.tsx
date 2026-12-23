@@ -14,7 +14,7 @@ it('translates a generated consequence sentence in the existing ordinary row', a
     const presentation = describeApprovalActionFields({ actionId: 'artifact.folder.set',
         actionArgs: getActionSpec('artifact.folder.set').inputSchema.parse({ artifactId: 'notes', folderId: null, expectedRevision: 1 }) });
     const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" presentation={presentation} />);
-    expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: 'Folder' }));
+    expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: 'Dossier' }));
     expect(screen.getTextContent()).not.toContain('Clears');
     await screen.unmount();
 });
