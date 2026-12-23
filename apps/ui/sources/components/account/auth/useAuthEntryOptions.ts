@@ -459,7 +459,8 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                     serverId: enrollmentTransport.homeServerIdentityId,
                 } : {
                     endpointUrl: activeServerSnapshot.serverUrl,
-                    runtimeOrigin: directCertificate ? directRuntimeOrigin : activeServerSnapshot.runtimeOrigin,
+                    // A saved Home can be in use at another address than its own; only a carrier answers without one.
+                    runtimeOrigin: activeHomeCarrier ? activeServerSnapshot.runtimeOrigin : directRuntimeOrigin,
                     ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
                     ...(directCertificate ? { certificateEndpoint: directCertificate } : {}),
                     serverId: activeServerSnapshot.serverId,

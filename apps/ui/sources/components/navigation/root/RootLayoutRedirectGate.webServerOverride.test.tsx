@@ -85,6 +85,14 @@ describe('supplied Home admission before shell mount', () => {
         vi.unstubAllGlobals();
     });
 
+    // The probe reads the page's protocol from `location`, not `window.location`: an HTTP page must not keep the
+    // suite's HTTPS one, or its plain-HTTP Home is refused as mixed content.
+    function openPage(href: string): URL {
+        const page = new URL(href);
+        vi.stubGlobal('location', page);
+        return page;
+    }
+
     async function mountFor(address: string, onMount: (serverUrl: string) => void, withNavigation = false, historyState: unknown = null, fragment = '', source: 'location' | 'route' = 'location') {
         // Match the app entry: the real Sync runtime must be registered before
         // Router admission can switch a Home. resetModules retires that runtime.
@@ -289,7 +297,7 @@ describe('supplied Home admission before shell mount', () => {
         profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
         const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         resetServerFeaturesClientForTests();
-        const location = { href: `http://happier-entry.localhost:19364/?server=${encodeURIComponent(address)}` };
+        const location = openPage(`http://happier-entry.localhost:19364/?server=${encodeURIComponent(address)}`);
         vi.stubGlobal('window', { localStorage: globalThis.localStorage, location,
             history: { state: null, replaceState: (_state: unknown, _title: string, url: string) => {
                 location.href = new URL(url, location.href).href;
@@ -336,16 +344,19 @@ describe('supplied Home admission before shell mount', () => {
         profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
         const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         resetServerFeaturesClientForTests();
-        const location = { href: `http://happier-qa.localhost:19364/?server=${encodeURIComponent(address)}` };
+        const location = openPage(`http://happier-qa.localhost:19364/?server=${encodeURIComponent(address)}`);
         vi.stubGlobal('window', {
             localStorage: globalThis.localStorage,
             location,
             history: { state: null, replaceState: vi.fn() },
         });
         const { Modal } = await import('@/modal');
-        let confirmAddress!: (accepted: boolean) => void;
-        const confirmation = new Promise<boolean>((resolve) => { confirmAddress = resolve; });
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false).mockReturnValueOnce(confirmation);
+        // The question is a card; answering it is the only thing the person does here.
+        type AddressQuestion = { props: { finish: (readChoice: () => 'entered' | 'suggested' | null) => void } };
+        const question = vi.spyOn(Modal, 'show').mockClear().mockReturnValue('home-address-question');
+        const answer = (choice: 'entered' | 'suggested' | null) => {
+            (question.mock.calls[0]?.[0] as unknown as AddressQuestion | undefined)?.props.finish(() => choice);
+        };
         runtimeFetch.mockImplementation(async (rawUrl) => {
             const url = new URL(String(rawUrl));
             if (url.pathname === '/health') return Response.json({ status: 'ok' });
@@ -370,10 +381,10 @@ describe('supplied Home admission before shell mount', () => {
             <AuthProvider initialCredentials={null}><AppPaneModalProvider><WebServerOverrideGate><SignIn /></WebServerOverrideGate></AppPaneModalProvider></AuthProvider>
         </>);
         try {
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(question).toHaveBeenCalled());
             expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
             expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).origin === address)).toBe(true);
-            await act(async () => { confirmAddress(useCanonical); });
+            await act(async () => { answer(useCanonical ? 'suggested' : 'entered'); });
             const admittedAddress = useCanonical ? bakedDefault : address;
             await vi.waitFor(async () => {
                 await act(async () => {});
@@ -382,7 +393,7 @@ describe('supplied Home admission before shell mount', () => {
             });
             if (!useCanonical) expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
         } finally {
-            confirmAddress(true);
+            answer(null);
             await screen.unmount();
             if (previousDefault === undefined) delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
             else process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = previousDefault;
@@ -418,9 +429,8 @@ describe('supplied Home admission before shell mount', () => {
             expect(replaceRelativeUrl).toHaveBeenCalledWith(null, '', '/?tab=work');
             expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
             // Never sent back into the Home that did not answer: the route settles on the cleaned address.
-            const { router } = await import('expo-router');
-            await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/?tab=work'));
-            expect(vi.mocked(router.replace).mock.calls.map(([href]) => String(href)))
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/?tab=work'));
+            expect(navigation.replace.mock.calls.map(([href]) => String(href)))
                 .not.toContainEqual(expect.stringContaining('failed-first-load'));
             expect(confirm).not.toHaveBeenCalled();
         } finally {
@@ -469,13 +479,10 @@ describe('supplied Home admission before shell mount', () => {
                 storage.getState().setSyncError({ kind: 'auth', message: 'Authentication required', retryable: false, at: 1, serverId: profiles.getActiveServerSnapshot().serverId });
                 dismiss();
             });
-            // The tracked router is the boundary: `vi.restoreAllMocks()` in earlier cases clears its
-            // delegate to `navigation`, so the navigation request itself is observed.
-            const { router } = await import('expo-router');
             const draft = '/settings/server/add?address=http%3A%2F%2Ffailed-session-home.example.test&source=url';
-            await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(draft));
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(draft));
             // Auth recovery never navigated ahead of the dismissed Home draft.
-            expect(router.replace).toHaveBeenNthCalledWith(1, draft);
+            expect(navigation.replace).toHaveBeenNthCalledWith(1, draft);
         } finally {
             dismiss();
             await screen.unmount();
