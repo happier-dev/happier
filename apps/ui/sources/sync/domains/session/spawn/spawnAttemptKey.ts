@@ -53,6 +53,8 @@ export function createSpawnAttemptKeyForSessionSpawnNewInput(
         modelSelection: parsed.modelSelection ?? null,
         ...(parsed.teamCredentialBindings?.length ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
         profileId: parsed.profileId ?? null,
+        ...(parsed.projectContext !== undefined ? { projectContext: parsed.projectContext } : {}),
+        ...(parsed.approvalProfileId !== undefined ? { approvalProfileId: parsed.approvalProfileId } : {}),
         ...(parsed.roleId ? { roleId: parsed.roleId } : {}),
         permissionMode: parsed.permissionMode ?? null,
         agentModeId: parsed.agentModeId ?? null,
