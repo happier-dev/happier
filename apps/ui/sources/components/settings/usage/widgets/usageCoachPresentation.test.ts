@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import type { UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
-import { projectUsageCoachFindings, readUsageCoachFailureMessage } from './usageCoachPresentation';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+import { projectUsageCoachFindings, readUsageCoachDigestFailureOptions, readUsageCoachFailureMessage } from './usageCoachPresentation';
 import type { UsageCoachSnapshot } from './usageCoachController';
 
 it('presents the mutation owner conflict carried by Coach Undo, without calling a refused Apply an undo conflict', () => {
@@ -72,4 +74,14 @@ it('folds a dense Coach trend into a readable sparkline that keeps every peak an
   expect(waits.peak.value).toBe(4000);
   // One sample is an observation, not a trend.
   expect(projectUsageCoachTrend({ metric: 'permission_wait', unit: 'milliseconds', points: [points[0]!] }, 36)).toBeNull();
+});
+
+it.each([
+  // What the Home and Machine answer when nobody can run the digest's step.
+  [{ code: 'target_unavailable', reason: 'engine_unavailable', roleId: 'scout', blockId: 'digest' }, 'workflows.problem.preExecution.engineUnavailable'],
+  [{ code: 'target_unavailable', reason: 'agent_not_installed', agentId: 'claude', blockId: 'digest' }, 'machineAgents.notInstalled'],
+] as const)('says why the digest could not be scheduled (%o)', (details, copy) => {
+  const failure = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details } as const;
+  const options = readUsageCoachDigestFailureOptions(failure);
+  expect(presentActionExecutionFailure(failure, options.fallbackMessage, options).reason).toBe(t(copy));
 });

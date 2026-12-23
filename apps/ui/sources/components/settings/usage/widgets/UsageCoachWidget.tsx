@@ -67,7 +67,7 @@ import {
   type UsageCoachController,
   type UsageCoachSnapshot,
 } from './usageCoachController';
-import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
+import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES, readUsageCoachDigestFailureOptions } from './usageCoachPresentation';
 import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
 export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -625,7 +625,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
             const result = await controller.createDigest(suggestion, project, write.trigger, context);
             if (!result.ok) {
               if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
-                alertActionExecutionFailure(result, { fallbackMessage: t('usage.board.coach.actionFailed') });
+                alertActionExecutionFailure(result, readUsageCoachDigestFailureOptions(result));
               }
               return false;
             }
