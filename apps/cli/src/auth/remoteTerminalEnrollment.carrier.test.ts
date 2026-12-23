@@ -154,13 +154,20 @@ describe('remote enrollment carrier composition', () => {
           options?.onStdoutChunk?.(chunks.join('')); return { status: 1, stdout: chunks.join(''), stderr: '' };
         }), approvePairingRequest: async () => { throw new Error('Unexpected approval'); },
       }).catch((error: unknown) => error);
-      expect(result).toMatchObject({ code: 'remote_command_failed',
-        message: expect.stringContaining(`attemptedCarrier ${attemptedCarrier}; carrierReason ${reason}`) });
-      if (irohAttempt) expect(result).toMatchObject({ message: expect.stringContaining('irohOutcome unavailable; irohReason home_unreachable') });
       if (!(result instanceof Error) || !('code' in result)) throw result;
-      const presented = readRemoteEnrollmentCommandFailure(result.code, result.message);
-      expect(presented?.message).toBe(result.message);
-      expect(ActionOperationFailureV1Schema.parse({ errorCode: presented?.code, error: presented?.message }).error).toBe(result.message);
+      if (carrier === 'fallback') {
+        expect(result).toMatchObject({ code: 'home_not_guest_reachable', details: {
+          kind: 'managedGuestHome', homeOrigin: origin, carrierFailure: { attemptedCarrier, reason, irohAttempt },
+        } });
+        expect(result.message).toContain(origin);
+        expect(JSON.stringify(result)).not.toMatch(/private-native-detail|private-network-detail|srv_home_runtime|127\.0\.0\.1:48123/);
+      } else {
+        expect(result).toMatchObject({ code: 'remote_command_failed',
+          message: expect.stringContaining(`attemptedCarrier ${attemptedCarrier}; carrierReason ${reason}`) });
+        const presented = readRemoteEnrollmentCommandFailure(result.code, result.message);
+        expect(presented?.message).toBe(result.message);
+        expect(ActionOperationFailureV1Schema.parse({ errorCode: presented?.code, error: presented?.message }).error).toBe(result.message);
+      }
       expect(addon.ensureHomeTunnel).toHaveBeenCalledOnce();
       expect(addon.shutdownEndpoint).toHaveBeenCalledOnce();
       expect(fetchBoundary).toHaveBeenCalledTimes(carrier === 'acquisition' ? 0 : 1);

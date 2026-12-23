@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -52,6 +53,7 @@ it('reports a live daemon Home refusal in status and doctor when its HTTPS-only 
       if (!lock) throw new Error('Could not acquire the fixture daemon lifecycle lock');
       const homeRoute = { carrier: null, certificateReason: 'missing' } as const;
       const state = { pid: process.pid, httpPort: 0, startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
+        startedWithPublicReleaseChannel: getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel,
         startupSource: 'manual', machineControlReady: false, homeRoute } as const;
       try {
         expect(writeDaemonStateForLockOwner(lock, state)).toBe(true);

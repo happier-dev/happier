@@ -42,6 +42,7 @@ vi.mock('@/configuration', async (importOriginal) => {
     return { configuration: {
         serversDir: configuration.serversDir,
         settingsFile: configuration.settingsFile,
+        organizationPolicy: configuration.organizationPolicy,
         activeServerId: 'cloud',
         serverUrl: 'http://127.0.0.1:53288',
         apiServerUrl: 'http://127.0.0.1:53288',

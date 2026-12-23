@@ -554,25 +554,20 @@ describe('daemon Home startup verification', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('never sends a credential or publishes an origin when TLS verification fails, and cancels its retry on shutdown', async () => {
-    vi.useFakeTimers();
+  it('refuses an expired Home TLS certificate before authenticating or publishing the origin', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('fetch failed', {
       cause: Object.assign(new Error('untrusted certificate'), { code: 'CERT_HAS_EXPIRED' }),
     }));
     vi.stubGlobal('fetch', fetchMock);
-    const shutdown = new AbortController();
     const publish = vi.fn(() => vi.fn());
-    const startup = prepareDaemonHomeIrohTransport({ runtime: null, profile, token: 'home-token', signal: shutdown.signal, publishRuntimeOrigin: publish });
-    const rejected = expect(startup).rejects.toThrow(/released/);
-    await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.initialFastRetryDelayMs);
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
-    expect(publish).not.toHaveBeenCalled();
-    expect(axiosGet).not.toHaveBeenCalled();
-    shutdown.abort();
-    await rejected;
-    const attemptsBeforeShutdown = fetchMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMaxMs);
-    expect(fetchMock).toHaveBeenCalledTimes(attemptsBeforeShutdown);
+
+    await expect(prepareDaemonHomeIrohTransport({ runtime: null, profile, token: 'home-token', publishRuntimeOrigin: publish }))
+      .rejects.toMatchObject({
+        code: 'home_tls_failed',
+        probe: { status: 'server_unreachable', failure: { retryable: false } },
+      });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(publish).not.toHaveBeenCalled();
     expect(axiosGet).not.toHaveBeenCalled();
   });

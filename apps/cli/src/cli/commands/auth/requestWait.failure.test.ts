@@ -62,6 +62,16 @@ describe('guest auth failure through CLI and enrollment settlement', () => {
           }), approvePairingRequest: async () => { throw new Error('Unexpected approval'); },
         }).catch((error: unknown) => error);
         if (!(result instanceof Error) || !('code' in result)) throw result;
+        if (failure === 'network' || failure === 'request-network') {
+          expect(result).toMatchObject({
+            code: 'home_not_guest_reachable',
+            details: { kind: 'managedGuestHome', homeOrigin: descriptor.canonicalServerUrl,
+              ...(failure === 'network' ? { carrierFailure: { attemptedCarrier: 'https' } } : {}) },
+          });
+          expect(result.message).toContain(descriptor.canonicalServerUrl);
+          expect(JSON.stringify({ envelope, result })).not.toMatch(/private-|srv_failure_home/);
+          return;
+        }
         const settled = readRemoteEnrollmentCommandFailure(result.code, result.message);
         expect(settled?.message).toBe(result.message);
         expect(settled?.message).toContain(status ? `HTTP ${status}` : `${processIO === 'streaming' ? 'guestAuthCategory' : 'category'} ${failure.endsWith('tls') ? 'tls_error' : 'network_error'}`);
