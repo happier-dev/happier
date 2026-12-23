@@ -118,6 +118,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
         });
         const screen = await renderScreen(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={presentation}
                 onDismiss={onDismiss}
             />,
@@ -187,6 +188,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
         accessibilityPlatform.os = 'web';
         const screen = await renderScreen(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={presentation}
                 onDismiss={onDismiss}
             />,
