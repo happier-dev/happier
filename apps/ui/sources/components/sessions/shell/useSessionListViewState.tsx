@@ -2413,7 +2413,7 @@ export function useSessionListViewStateFromPaneState(
             activeColorMode={normalizeSessionListActiveColorMode(sessionListActiveColorMode)} />
     ), [rowViewport, selectedWorkflowRunPathname, sessionListActiveColorMode, sessionListStatusWords]);
 
-    const pinnedBoards = usePinnedBoardRows(isSidebar);
+    const pinnedBoards = usePinnedBoardRows(isSessionListKindSwitchAvailable(surfaceOwnership, filterController.fixedShow));
     const virtualizedProjection = useSessionListVirtualizedProjection({
         renderedListItems, scopeListItems: renderModels.selectionScopeListItems, olderRows, expandedOlderGroups, isSidebar,
         showSessionSections: filterController.corpusStorage === 'active' && filterController.displayFilters.show.includes('sessions'),

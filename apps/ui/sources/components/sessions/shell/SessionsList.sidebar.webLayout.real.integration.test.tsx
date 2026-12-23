@@ -38,7 +38,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 
 const { SessionsListViewWithFilterController } = await import('./SessionsList');
 const { useSessionListViewFilterController } = await import('./search/useSessionListViewFilterController');
-const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('./surface/sessionListSurfaceOwnership');
+const { SESSION_LIST_SURFACE_OWNER_PHONE_ROOT, SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('./surface/sessionListSurfaceOwnership');
 const { ColumnDestinationRows } = await import('@/components/appShell/destinations/ColumnDestinationRows');
 const { CollectionList, CollectionListGroupLabel, CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
 const { HomeBotFacesRowView } = await import('@/components/hub/HomeBotFaces');
@@ -60,11 +60,11 @@ const leading = (botFacesLayout?: 'grid') => <>
         }))} />
 </>;
 
-function CurrentList({ interactive, botFacesLayout }: { interactive: boolean; botFacesLayout?: 'grid' }) {
+function CurrentList({ interactive, botFacesLayout, ownerKey = SESSION_LIST_SURFACE_OWNER_SIDEBAR }: { interactive: boolean; botFacesLayout?: 'grid'; ownerKey?: string }) {
     const filterController = useSessionListViewFilterController('active');
     const header = React.useMemo(() => leading(botFacesLayout), [botFacesLayout]);
     return <SessionsListViewWithFilterController corpusStorage="active" filterController={filterController}
-        pathname="/" leading={header} surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, interactive }} />;
+        pathname="/" leading={header} surfaceOwnership={{ ownerKey, interactive }} />;
 }
 
 it('fits rows to content and scrolls boards, Bots and windowed sessions together under the pinned heading', async () => {
@@ -133,11 +133,11 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    const render = (interactive: boolean, botFacesLayout?: 'grid') => act(async () => root.render(
+    const render = (interactive: boolean, botFacesLayout?: 'grid', ownerKey?: string) => act(async () => root.render(
         <div style={{ display: 'flex', width: 368, height: viewport.height, flexDirection: 'column' }}>
             <InjectedAuthProvider credentials={account.credentials}>
                 <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
-                    <CollectionShellColumnScope><CurrentList interactive={interactive} botFacesLayout={botFacesLayout} /></CollectionShellColumnScope>
+                    <CollectionShellColumnScope><CurrentList interactive={interactive} botFacesLayout={botFacesLayout} ownerKey={ownerKey} /></CollectionShellColumnScope>
                 </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
             </InjectedAuthProvider>
         </div>,
@@ -204,6 +204,10 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         const grid = await measureWebLayout(container, { viewport, settle: act });
         expect(grid.rect('home-bot-faces.all').top).toBeGreaterThan(grid.rect('home-bot-faces.build-bot-0').top);
         expect(grid.rect('home-bot-faces').scrollWidth).toBe(grid.rect('home-bot-faces').clientWidth);
+
+        // "Show in the Sessions list" holds on a phone too: its own list pins the Board the same way.
+        await render(true, undefined, SESSION_LIST_SURFACE_OWNER_PHONE_ROOT);
+        expect(container.querySelector(`[data-testid="${boardTestId}"]`)).not.toBeNull();
     } finally {
         await act(async () => root.unmount());
         container.remove();
