@@ -23,6 +23,9 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 
 const initialAccess: SessionInitialAccessDraftV1 = {
   grants: [{ subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'edit', canApprovePermissions: false }],
@@ -100,6 +103,7 @@ for (const owner of ['api', 'http'] as const) {
       vi.useFakeTimers();
       const lifetime = new AbortController();
       const post = vi.mocked(axios.post).getMockImplementation()!;
+      const entered = Promise.withResolvers<void>();
       vi.mocked(axios.post).mockImplementation(async (url, body, options) => await new Promise<Awaited<ReturnType<typeof post>>>((resolve, reject) => {
         // Axios is the network boundary: enforce its configured timeout so a
         // delayed server receipt cannot pass through a shorter transport cutoff.
@@ -111,6 +115,7 @@ for (const owner of ['api', 'http'] as const) {
           clearTimeout(response);
           reject(new axios.AxiosError('Session creation timed out', 'ECONNABORTED'));
         }, options.timeout) : undefined;
+        entered.resolve();
       }));
       try {
         const pending = create(hasLifetime ? { signal: lifetime.signal } : {});
@@ -118,6 +123,7 @@ for (const owner of ['api', 'http'] as const) {
           ? { id: 'created-session' } : { session: { id: 'created-session' } })
           : expect(pending).rejects.toMatchObject({ code: 'outcome_unknown', cause: { code: 'ECONNABORTED' } });
         void completed.catch(() => undefined);
+        await entered.promise;
         await vi.advanceTimersByTimeAsync(60_001);
         await completed;
         expect(axios.post).toHaveBeenCalledTimes(1);
@@ -222,13 +228,13 @@ for (const owner of ['api', 'http'] as const) {
       }
     });
 
-    if (owner === 'api') it('reports an offline preflight distinctly before any durable Session creation attempt', async () => {
+    if (owner === 'api') it('names the unavailable Account read before any durable Session creation attempt', async () => {
       vi.mocked(axios.get).mockRejectedValue(new axios.AxiosError('Account read timed out', 'ECONNABORTED'));
       const api = await ApiClient.create(credentials);
       const result = await commitDaemonLaunchSession({ api, credentials, options: { directory: '/workspace' },
         directory: '/workspace', accountSettings: {} });
       expect(result).toMatchObject({ ok: false, result: { type: 'error', errorCode: 'SPAWN_FAILED',
-        errorMessage: expect.stringMatching(/offline|unreachable/i) } });
+        errorDetail: { kind: 'session_creation_currentness_unavailable', reason: 'timeout' } } });
       expect(axios.post).not.toHaveBeenCalled();
     });
 
@@ -315,12 +321,18 @@ for (const owner of ['api', 'http'] as const) {
     ])('prepares collective E2EE access using the returned Session key ($created, lostReceipt=$lostReceipt)', async ({ created, lostReceipt }) => {
       vi.stubEnv('HAPPIER_API_CREATE_SESSION_RETRY_BASE_DELAY_MS', '0');
       const callerMachineKey = new Uint8Array(32).fill(7);
-      const recipient = tweetnacl.box.keyPair();
-      const signing = tweetnacl.sign.keyPair();
+      const content = tweetnacl.box.keyPair();
+      const accountSecret = new Uint8Array(32).fill(8);
+      const signing = tweetnacl.sign.keyPair.fromSeed(accountSecret);
+      const homeId = 'srv_home';
+      const currentRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'teammate', accountSecret });
+      const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
+      const homeFeatures = features(true, 'required_e2ee');
       const e2eeCredentials = { token: 'token-1', encryption: {
         type: 'dataKey' as const, publicKey: deriveBoxPublicKeyFromSeed(callerMachineKey), machineKey: callerMachineKey,
       } };
-      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features(true, 'required_e2ee')))));
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...homeFeatures,
+        capabilities: { ...homeFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } } })));
       let committed: PatchSessionDataKeyEnvelopesV1 | undefined;
       vi.mocked(axios.get).mockImplementation(async (url) => {
         if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -329,11 +341,11 @@ for (const owner of ['api', 'http'] as const) {
         } };
         if (String(url).includes('/created-session/data-key/envelopes')) return { status: 200, data: {
           status: 'required', items: committed ? [] : [{
-            recipientAccountId: 'teammate', envelopeState: 'missing', contentKey: {
+            recipientAccountId: 'teammate', envelopeState: 'missing', currentRecipient, contentKey: {
               status: 'available', accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'),
-              contentPublicKey: Buffer.from(recipient.publicKey).toString('base64'),
+              contentPublicKey: Buffer.from(content.publicKey).toString('base64'),
               contentPublicKeySignature: Buffer.from(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey,
+                accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey,
               })).toString('base64'),
             },
           }], nextCursor: null,
@@ -376,7 +388,7 @@ for (const owner of ['api', 'http'] as const) {
       else await (await ApiClient.create(e2eeCredentials)).getOrCreateSession(params);
       expect(committed?.entries).toHaveLength(1);
       expect(openEncryptedDataKeyEnvelopeV1({
-        envelope: decodeBase64(committed!.entries[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey,
+        envelope: decodeBase64(committed!.entries[0]!.encryptedDataKey), recipient, kem: await loadXWingDraft11(), purpose: 'session',
       })).toEqual(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(returnedOwnerEnvelope), recipientSecretKeyOrSeed: callerMachineKey }));
       expect(vi.mocked(axios.post).mock.calls[0]?.[1]).not.toHaveProperty('primaryTeamId');
       if (lostReceipt) {
@@ -518,6 +530,7 @@ for (const owner of ['api', 'http'] as const) {
       const transportFailure = new Error('transport unavailable');
       const lifetime = new AbortController();
       const post = vi.mocked(axios.post).getMockImplementation()!;
+      const entered = Promise.withResolvers<void>();
       vi.mocked(axios.post).mockImplementation(async (url, body, options) => await new Promise<Awaited<ReturnType<typeof post>>>((resolve, reject) => {
         const response = setTimeout(() => {
           if (deadline !== undefined) clearTimeout(deadline);
@@ -527,6 +540,7 @@ for (const owner of ['api', 'http'] as const) {
           clearTimeout(response);
           reject(new axios.AxiosError('Session creation timed out', 'ECONNABORTED'));
         }, options.timeout) : undefined;
+        entered.resolve();
       }));
       let attached: unknown;
       const pending = createSpawnedSession({
@@ -544,6 +558,7 @@ for (const owner of ['api', 'http'] as const) {
       const completed = expect(pending).rejects.toBe(transportFailure);
       void completed.catch(() => undefined);
       try {
+        await entered.promise;
         await vi.advanceTimersByTimeAsync(60_001);
         await completed;
       } finally {
@@ -596,6 +611,8 @@ for (const owner of ['api', 'http'] as const) {
                 url: String(url), headers: new axios.AxiosHeaders(),
               });
             }
+            // The Home keeps the first access key and answers 409 to a repeated bind.
+            if (bound) return { status: 409, data: { error: 'Access key already exists' } };
             bound = true;
             return { status: 200, data: { success: true } };
           }
@@ -611,9 +628,8 @@ for (const owner of ['api', 'http'] as const) {
         expect(new Set(bindingPaths.map(path => new URL(path).pathname))).toEqual(new Set([
           `/v1/access-keys/created-session/receipt-machine-${committed}`,
         ]));
-        // A committed lost receipt rejoins by GET; an uncommitted one writes
-        // the same tuple. Neither may replace an established access key.
-        expect(bindingPaths).toHaveLength(committed ? 1 : 2);
+        // The creator binds the same tuple again after a lost receipt, whether or not the first one landed.
+        expect(bindingPaths).toHaveLength(2);
       },
     );
 
@@ -698,9 +714,14 @@ for (const owner of ['api', 'http'] as const) {
     if (owner === 'api') it('cancels reconciliation without losing the original unknown creation outcome', async () => {
       vi.useFakeTimers();
       const lifetime = new AbortController();
-      vi.mocked(axios.post).mockRejectedValue(new axios.AxiosError('Committed creation response lost', 'ECONNRESET'));
+      const entered = Promise.withResolvers<void>();
+      vi.mocked(axios.post).mockImplementation(async () => {
+        entered.resolve();
+        throw new axios.AxiosError('Committed creation response lost', 'ECONNRESET');
+      });
       const pending = create({ signal: lifetime.signal }).catch((error: unknown) => error);
       try {
+        await entered.promise;
         await vi.advanceTimersByTimeAsync(0);
         expect(axios.post).toHaveBeenCalledTimes(1);
         lifetime.abort(new Error('Caller cancelled'));
