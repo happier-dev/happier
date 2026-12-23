@@ -9,7 +9,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { renderHook, renderScreen, standardCleanup, teamSummaryFixture, createRootLayoutFeaturesResponse, createMachineFixture } from '@/dev/testkit';
+import { renderHook, renderScreen as renderAppScreen, standardCleanup, teamSummaryFixture, createRootLayoutFeaturesResponse, createMachineFixture } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, createProviderModelProjectionFixture,
     installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -25,6 +25,11 @@ const rpc = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(rpc);
 installBundledProviderDeclarationsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+
+function renderScreen(element: React.ReactElement) {
+    return renderAppScreen(<InjectedAuthProvider credentials={account.credentials}>{element}</InjectedAuthProvider>);
+}
 const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringEnginePicker');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 afterEach(async () => { await standardCleanup(); await account.reset(); });

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen as renderAppScreen, standardCleanup } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary,
@@ -23,6 +23,11 @@ const { t } = await import('@/text');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { resetDynamicModelProbeCacheForTests } = await import('@/sync/domains/models/dynamicModelProbeCache');
 const account = createProviderSettingsAccountHarness();
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+
+function renderScreen(element: React.ReactElement) {
+    return renderAppScreen(<InjectedAuthProvider credentials={account.credentials}>{element}</InjectedAuthProvider>);
+}
 afterEach(async () => { await standardCleanup(); await account.reset(); rpc.reset(); });
 
 async function restoreModelProbeMachine(machineId: string) {

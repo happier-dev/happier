@@ -678,6 +678,7 @@ export function createProviderSettingsAccountHarness() {
     return {
         home,
         get serverId() { return serverId; },
+        get credentials() { return connection?.credentials ?? null; },
         catalogMutations: catalogMutations as ProviderConnectionsRowMutationV1[],
         readCatalogRow() { return catalogRow; },
         interceptCatalogMutation(interceptor: NonNullable<typeof catalogMutationInterceptor>) {
