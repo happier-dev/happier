@@ -5,6 +5,9 @@ import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
 import { readLaunchProfileArtifactV1 } from './launchProfileArtifactV1.js';
 import { readAiLaunchProfileRecords } from '../profiles/read.js';
 
+/** Publishing keeps the person's imported secret on their own row; the shared definition never names it. */
+const ownSecretRef = 'happier:shared-secret:v1:11111111-1111-4111-8111-111111111111';
+
 describe('entity-row launch profile publication', () => {
   it('uses the row revision and preserves private stack and secret attachments', async () => {
     let record = ProfileRecordV1Schema.parse({ v: 1, id: 'work', definition: { kind: 'inline', profile: {
@@ -12,7 +15,7 @@ describe('entity-row launch profile publication', () => {
       envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
     } }, enabled: false,
       promptStack: [{ id: 'private-entry', ref: { kind: 'doc', artifactId: 'private-doc' }, enabled: true, placement: 'system_append' }],
-      secretBindings: { DEPLOY_TOKEN: 'private-secret' } });
+      secretBindings: { DEPLOY_TOKEN: ownSecretRef } });
     let revision = 7;
     const artifacts = new Map<string, { artifactId: string; header: Readonly<Record<string, unknown>>; body: string }>();
     // The record transaction and Artifact transport are persistent system boundaries.
@@ -30,7 +33,7 @@ describe('entity-row launch profile publication', () => {
     } } });
     const result = await publisher.publish({ profileId: 'work' });
     expect(record).toMatchObject({ id: 'work', enabled: false, definition: { kind: 'artifact', artifactId: result.artifactId },
-      secretBindings: { DEPLOY_TOKEN: 'private-secret' }, promptStack: [{ ref: { artifactId: 'private-doc' } }] });
+      secretBindings: { DEPLOY_TOKEN: ownSecretRef }, promptStack: [{ ref: { artifactId: 'private-doc' } }] });
     const content = JSON.parse(artifacts.get(result.artifactId)!.body);
     expect(content.secretBindings).toEqual({});
     expect(content).not.toHaveProperty('promptStack');
@@ -46,7 +49,7 @@ describe('entity-row launch profile publication', () => {
     let record = ProfileRecordV1Schema.parse({ v: 1, id, definition: { kind: 'inline', profile: {
       v: SESSION_PRESET_BODY_VERSION, id, name, createdAt: 1, updatedAt: 2, extraEnvironmentVariables: [],
       envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
-    } }, enabled: false, secretBindings: { DEPLOY_TOKEN: 'private-secret' },
+    } }, enabled: false, secretBindings: { DEPLOY_TOKEN: ownSecretRef },
       promptStack: [{ id: 'private-entry', ref: { kind: 'doc', artifactId: 'private-doc' }, enabled: true, placement: 'system_append' }] });
     let revision = 7;
     const artifacts = new Map<string, { artifactId: string; header: Readonly<Record<string, unknown>>; body: string }>();
@@ -73,7 +76,7 @@ describe('entity-row launch profile publication', () => {
       recordRevisionsById: new Map([[id, revision]]) });
     expect(opened.diagnostics).toEqual([]);
     expect(opened.entries).toMatchObject([{ profile: { id, name, enabled: false,
-      promptStack: record.promptStack, secretBindings: { DEPLOY_TOKEN: 'private-secret' } } }]);
+      promptStack: record.promptStack, secretBindings: { DEPLOY_TOKEN: ownSecretRef } } }]);
     expect(await publisher.publish({ profileId: id })).toEqual(result);
     expect(artifacts.size).toBe(1);
   });

@@ -62,6 +62,14 @@ function harness(candidate: unknown = profile) {
 }
 
 describe('launch_profiles.publish', () => {
+  it('publishes only Profiles without a personal Saved Secret reference', async () => {
+    const state = harness();
+    state.changeRecord({ ...state.readRecord(), secretBindings: { DEPLOY_TOKEN: 'not-imported-yet' } });
+    await expect(state.publisher.publish({ profileId: 'work' })).rejects.toMatchObject({ code: 'profile-secret-promotion-required' });
+    expect(state.create).not.toHaveBeenCalled();
+    expect(state.readRecord().definition.kind).toBe('inline');
+  });
+
   it('shares a retained v2 Artifact with the same closed admission as current content', async () => {
     const state = harness();
     const { artifactId } = await state.publisher.publish({ profileId: 'work' });

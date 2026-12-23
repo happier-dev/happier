@@ -8,6 +8,8 @@ import type { ActionExecutorContext } from '../actions/executor/types.js';
 import type { ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
 import type { ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
 import type { LaunchProfileV2 } from '../profiles/v2/schema.js';
+import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { ProfileSecretPromotionRequiredError } from '../profiles/profileRecordV1.js';
 import { ProfileRecordIdV1Schema, StoredProfileRecordV1Schema, type ProfileRecordV1 } from '../profiles/profileRecordSchemaV1.js';
 import {
   LaunchProfileArtifactReferenceV1Schema, LaunchProfileArtifactV1Schema,
@@ -49,6 +51,9 @@ export function createLaunchProfilePublisherV1(deps: LaunchProfilePublisherDepsV
         signal?.throwIfAborted();
         if (!artifact || readLaunchProfileArtifactV1(artifact)?.profile.id !== profileId) return fail('profile_artifact_unavailable');
         return { artifactId: record.definition.artifactId };
+      }
+      if (Object.values(record.secretBindings).some(ref => ref !== null && parseSavedSecretRefV1(ref).kind === 'personal')) {
+        return fail(new ProfileSecretPromotionRequiredError().code);
       }
       const profile = createStoredReadSchema(PublishableLaunchProfileV1Schema).parse(record.definition.profile);
       const content = preparePublishedContent(profile);
