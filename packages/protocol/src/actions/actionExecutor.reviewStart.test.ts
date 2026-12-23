@@ -1340,6 +1340,7 @@ describe('createActionExecutor (review.start)', () => {
       sessionId: null, machineId: 'machine-1', includeDisabled: true, scope: 'worktree',
       includeNarrationCapabilities: false,
       engineIds: ['agent:happier.agent.codex/codex'],
+      requireNativeStartReadiness: false,
     });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({ intent: 'review', cwd: '/repo' }),
       expect.objectContaining({ workflowRunId: 'workflow-1', targetMachineId: 'machine-1', actionRequestId: 'review-request',
@@ -1735,6 +1736,7 @@ describe('createActionExecutor (review.start)', () => {
       scope: 'paths',
       engineIds: ['coderabbit'],
       includeNarrationCapabilities: false,
+      requireNativeStartReadiness: false,
     });
     expect(res).toMatchObject({
       ok: true,

@@ -81,10 +81,6 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
   context: ActionExecutorContext, targetMachineId?: string | null): Promise<
     Readonly<{ ok: true; inventory: unknown }> | Readonly<{ ok: false; result: ActionExecuteResult }>> {
   const detached = input.target?.kind === 'detached' || context.actionCaller?.kind === 'workflowRun';
-  const signedRoot = context.externalActionExecutionAuthorization?.binding;
-  // The signed detached route checks Run readiness through Describe before Start.
-  const usesPassiveRunReadiness = detached && signedRoot?.actionId === REVIEW_START_ACTION_ID_V1
-    && signedRoot.target.kind === 'machine' && signedRoot.machineId === targetMachineId;
   const reviewers = input.steps?.flatMap(step => step.reviewers) ?? input.reviewers;
   const composition = requiresReviewWorkflowCompositionV1(input);
   const profileSelections = reviewers.flatMap((selection, index) => {
@@ -103,7 +99,9 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
       engineIds: [...engineIds],
       ...(profileSelections.length > 0 ? { profileSelections } : {}), scope: reviewScopeForInput(input),
       includeNarrationCapabilities,
-      ...(usesPassiveRunReadiness ? { requireNativeStartReadiness: false } : {}),
+      // The Run start refuses known missing prerequisites and its launch decides the rest. Asking here too
+      // would turn a readiness that could not be read into a refusal.
+      requireNativeStartReadiness: false,
     };
     const read = (selection: ReviewEngineInventoryQuery) => deps.reviewEnginesList!(selection, context);
     const inventory = context.reviewEngineAdmissionReads

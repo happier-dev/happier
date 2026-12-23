@@ -326,6 +326,16 @@ describe('buildReviewEngineInventoryItems', () => {
     }, context);
     expect(decoderInventory).toMatchObject({ ok: true, result: { items: agents.map(agent => ({ engineId: agent.id, enabled: true })) } });
     expect(machinesAgentsList).toHaveBeenCalledTimes(1);
+
+    // The Run start owns the prerequisites: an unreadable observation never refuses the Review.
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => ({
+      ok: true, runId: 'run-1', callId: 'call-1', sidechainId: 'side-1' }));
+    const starter = createActionExecutor({ reviewEnginesList: args => buildReviewEngineInventory({ ...inventoryInput, ...args }), executionRunStart });
+    const started = await starter.execute('review.start', { sessionId: 'review-session', scope: 'repository', cwd: '/repo',
+      instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: agents[0]!.id }],
+      reviewRound: { reviewId: 'review-1', roundOrdinal: 1 } }, context);
+    expect(started).toMatchObject({ ok: true, result: { results: [expect.objectContaining({ ok: true })] } });
+    expect(executionRunStart).toHaveBeenCalledTimes(1);
   });
 
   it('projects the Account model resolved by the Run launch owner and omits the bare Agent default', async () => {
