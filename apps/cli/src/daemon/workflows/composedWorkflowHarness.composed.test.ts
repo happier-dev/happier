@@ -3515,10 +3515,16 @@ describe('composed Automation workflow claim and optional receipt', () => {
       origin: { kind: 'automation', automationId: row.id } });
     freshSessionRecords.set(sessionId, createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
       machineId, metadata: JSON.stringify({ machineId, path: directory }) }));
-    vi.mocked(axios.get).mockImplementation(async url =>
-      new URL(url, 'http://workflow-home.test').pathname.endsWith(`/v1/sessions/${sessionId}/turns`)
-        ? { status: 200, data: buildSessionTurnsProjectionV1({ sessionId, updatedAt: 1, turns: [] }) }
-        : await readSessionReadiness(url));
+    const readInstalledHome = vi.mocked(axios.get).getMockImplementation();
+    if (!readInstalledHome) throw new Error('Missing installed Machine Home fixture');
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      const path = new URL(url, 'http://workflow-home.test').pathname;
+      if (path === `/v1/sessions/${sessionId}/turns`) {
+        return { status: 200, data: buildSessionTurnsProjectionV1({ sessionId, updatedAt: 1, turns: [] }) };
+      }
+      if (path === `/v2/sessions/${sessionId}`) return await readSessionReadiness(url);
+      return await readInstalledHome(url, options);
+    });
     const coordinate = workflowDaemonProcess({ directory, machineId, accountId, credentials, storage,
       conversationSessionId: sessionId, originAgentTarget: target,
       ...(teamModelSelection ? { originRuntimeSnapshot: {
