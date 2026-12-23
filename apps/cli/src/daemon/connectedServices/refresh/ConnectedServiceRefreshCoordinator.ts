@@ -1192,10 +1192,7 @@ export class ConnectedServiceRefreshCoordinator {
     if (!stored) {
       return { status: 'credential_missing', credential: null, diagnostic: diagnose('credential_missing') };
     }
-    if (
-      stored.revisionSemantics !== 'revisioned'
-      || stored.credentialRevision === observed.credentialRevision
-    ) return observed;
+    if (stored.revisionSemantics !== 'revisioned') return observed;
     const { credentialRevision } = stored;
     if (await this.credentialHealthRequiresReconnect(binding, options, false)) {
       return {
@@ -1208,7 +1205,7 @@ export class ConnectedServiceRefreshCoordinator {
     // The credential can expire while its health is being read.
     const now = this.params.now();
     if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt <= now) {
-      // Another machine owns this revision, so its next rotation does too.
+      // The next rotation belongs to the pending refresh or to the machine that wrote this revision.
       return {
         status: 'lease_not_acquired',
         credential: null,
@@ -1216,6 +1213,7 @@ export class ConnectedServiceRefreshCoordinator {
         diagnostic: diagnose('lease_not_acquired', now),
       };
     }
+    if (credentialRevision === observed.credentialRevision) return observed;
     return { status: 'refreshed', credential: stored.record, credentialRevision, diagnostic: diagnose('refreshed', now) };
   }
 
