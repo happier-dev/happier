@@ -234,7 +234,7 @@ export const ForegroundAgentRuntimeClaimResponseV1Schema =
     }),
     z.strictObject({
       ok: z.literal(false),
-      error: ProviderErrorV1Schema,
+      error: z.union([ProviderErrorV1Schema, SessionSpawnLaunchErrorV1Schema]),
       profileSecretRecovery: z.optional(z.strictObject({
         requirementNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
       })),

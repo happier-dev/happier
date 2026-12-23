@@ -76,10 +76,9 @@ describe('validateAgentCliSpawn', () => {
     if (result.ok) throw new Error('expected validation failure');
     expect(result.errorMessage.toLowerCase()).toContain('gemini');
     expect(result.errorMessage).toContain('HAPPIER_GEMINI_PATH');
-    expect(result.errorMessage.toLowerCase()).toContain('managed install');
-    expect(result.errorMessage.toLowerCase()).toContain('system install');
+    expect(result.errorMessage.toLowerCase()).toContain('agents install');
     expect(result.errorMessage.toLowerCase()).not.toContain('daemon path');
-    expect(result.errorMessage.match(/restart the daemon/gi)).toHaveLength(1);
+    expect(result.errorMessage).not.toContain('restart');
   });
 
   it('fails closed when an explicit override is set but invalid', async () => {

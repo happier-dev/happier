@@ -873,6 +873,25 @@ describe('foreground Agent runtime admission', () => {
     await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1));
   });
 
+  it.each([
+    { name: 'a refused claim', claim: async () => ({ ok: false as const, error: createProviderErrorV1('provider_authorization_changed', {}) }) },
+    { name: 'a failed claim', claim: async () => { throw new Error('claim failed'); } },
+  ])('answers $name while its release still waits for the runner to end', async ({ claim }) => {
+    // The release archives the Session it created, and that waits for the runner, which waits for this answer.
+    let runnerEnded!: () => void;
+    const cleanup = vi.fn(() => new Promise<void>((resolve) => { runnerEnded = resolve; }));
+    const owner = createForegroundAgentRuntimeAdmissionOwner({
+      prepare: async () => ({ ok: true, prepared: createPrepared(cleanup, new AbortController(), vi.fn(claim)) }),
+    });
+
+    await owner.admit(admissionRequest);
+    const answer = owner.claimEnvironment(claimRequest()).then((result) => result.ok, () => 'failed');
+    await expect(Promise.race([answer, new Promise((resolve) => setTimeout(() => resolve('no answer'), 500))]))
+      .resolves.not.toBe('no answer');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    runnerEnded();
+  });
+
   it('returns a late typed refusal and releases all admission custody', async () => {
     const cleanup = vi.fn(async () => undefined);
     const retirement = new AbortController();

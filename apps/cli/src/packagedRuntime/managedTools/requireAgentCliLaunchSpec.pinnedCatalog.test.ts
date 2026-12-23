@@ -69,7 +69,7 @@ describe('Agent CLI resolution from the admitted catalog', () => {
       const { agent, catalogSnapshot } = pinnedCatalog();
       const options = { catalogSnapshot, processEnv: { PATH: '', HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: home } };
       expect(() => requireAgentCliLaunchSpec(agent.id, options)).toThrow(ReferenceError);
-      expect(() => requireAgentCliCommand(agent.id, options)).toThrow(/not available from any configured source/);
+      expect(() => requireAgentCliCommand(agent.id, options)).toThrow(/not installed on this computer/);
       for (const requireCli of [requireAgentCliCommand, requireAgentCliLaunchSpec]) {
         let failure: unknown;
         try { requireCli(agent.id, options); } catch (error) { failure = error; }

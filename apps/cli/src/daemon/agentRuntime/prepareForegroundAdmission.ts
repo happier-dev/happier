@@ -5,6 +5,7 @@ import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
 import { projectSessionCommandSecretCustody } from '../sessions/sessionSecretRequests';
+import { readSettledMachineIsolationPolicy } from '../agentIsolation/sessionPreparation';
 import { projectAgentIsolationSessionBootstrap, selectManagedHappierBinaryPath } from '../agentIsolation/agentIsolationSessionContext';
 import { join } from 'node:path';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
@@ -372,6 +373,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   directory: string;
   backendTarget: ForegroundAgentRuntimeAdmissionOwnerRequestV1['backendTarget'];
   environment: Readonly<Record<string, string>>;
+  processEnv: NodeJS.ProcessEnv;
 }>): Promise<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>> {
   return await resolveSpawnChildEnvironment({
     agentIsolation: params.agentIsolation,
@@ -584,7 +586,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
     return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
   }
   if (!request.existingSessionId && !request.vendorResumeId && dependencies.readMachineMetadataSnapshot) {
-    const snapshot = dependencies.readMachineMetadataSnapshot();
+    // The first command after sign-in can arrive before this Machine is connected. A Session birth has
+    // room to wait for that; the short control deadline of another start does not.
+    const snapshot = await readSettledMachineIsolationPolicy({
+      read: dependencies.readMachineMetadataSnapshot,
+      isUnread: read => read.status !== 'ready',
+      ...(request.sessionBirth ? { awaitReadable: dependencies.agentIsolation?.awaitReadable } : {}),
+      signal: dependencies.signal,
+    });
     if (snapshot.status !== 'ready') {
       return refuseUnreadMachineIsolationPolicy(
         'Machine isolation policy is unavailable. Wait for the Machine to reconnect and try again. If it still fails, ask the Machine manager to check the daemon.',
@@ -1834,15 +1843,11 @@ export async function prepareForegroundAgentRuntimeAdmission(
             if (!finalSpawnEnvironment.ok) {
               return {
                 ok: false as const,
-                error: finalSpawnEnvironment.providerError ?? unsupportedForegroundRuntime(
-                  'foreground.final_spawn_environment',
-                  {
-                    connectionId:
-                      (request.selection ? readSessionModelSelectionProviderConnectionId(request.selection) : null)
-                      ?? undefined,
-                    machineId: request.machineId,
-                  },
-                ),
+                error: finalSpawnEnvironment.providerError ?? {
+                  kind: 'launch_error',
+                  code: finalSpawnEnvironment.errorCode,
+                  message: connectedServiceLaunchScope.sanitize(finalSpawnEnvironment.errorMessage),
+                },
               };
             }
 

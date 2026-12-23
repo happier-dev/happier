@@ -456,8 +456,9 @@ describe('foreground Codex Connected Account lifecycle through real materializat
           process.kill(fixture.foregroundPid);
           expect(await waitForProcessExit(fixture.foregroundPid)).toBe(true);
           await expectClaimRefused();
-          await expect(stat(admitted.capability.admissionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
-          await expect(stat(admitted.capability.bootstrapFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+          // The answer goes first; the release follows it.
+          await vi.waitFor(() => expect(stat(admitted.capability.admissionFilePath)).rejects.toMatchObject({ code: 'ENOENT' }));
+          await vi.waitFor(() => expect(stat(admitted.capability.bootstrapFilePath)).rejects.toMatchObject({ code: 'ENOENT' }));
           await expectClaimRefused();
           await expect(stat(nativeHome)).resolves.toBeTruthy();
         } finally {

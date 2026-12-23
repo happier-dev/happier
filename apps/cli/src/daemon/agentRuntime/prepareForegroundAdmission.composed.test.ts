@@ -502,6 +502,20 @@ describe('foreground admission composed real Provider authorization seam', () =>
       expect(await fixture.bootstrapFiles()).toEqual([]);
     });
   });
+  it('waits for the Machine to connect before it admits the Session birth of a first start', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      const connected = Promise.withResolvers<void>();
+      let ready = false;
+      const admission = fixture.prepare({ profileId: undefined, selection: undefined, sessionBirth: {} as never }, {
+        readMachineMetadataSnapshot: () => ready ? { status: 'ready', metadataVersion: 1, metadata: {} } : { status: 'unavailable' },
+        agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }), awaitReadable: () => connected.promise },
+      });
+      await Promise.resolve();
+      ready = true;
+      connected.resolve();
+      expect(await admission).toMatchObject({ ok: true });
+    });
+  });
   it.each(['setup_pending', 'off', 'unread'] as const)('answers a fresh foreground Codex start with %s Machine policy while binding is pending', async state => {
     await withForegroundProviderFixture({}, async fixture => {
       const binding = Promise.withResolvers<void>();

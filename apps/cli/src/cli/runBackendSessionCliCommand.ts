@@ -925,7 +925,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               || startedBy === 'daemon'
               || !isInteractiveTerminal()
             ) {
-              throw new DirectProviderLaunchError(claimed.error);
+              throw createForegroundAdmissionError(claimed.error);
             }
             const canonicalRequiredSecretNames = new Set(
               (selectedProfile.envVarRequirements ?? [])
@@ -1012,11 +1012,11 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             applyForegroundRuntimeEnvironment(foregroundAdmissionClaim);
             claimed = await claim();
             if (!claimed.ok && claimed.profileSecretRecovery) {
-              throw new DirectProviderLaunchError(claimed.error);
+              throw createForegroundAdmissionError(claimed.error);
             }
           }
           if (!claimed.ok) {
-            throw new DirectProviderLaunchError(claimed.error);
+            throw createForegroundAdmissionError(claimed.error);
           }
           const finalized = finalizeEnvironment(
             claimed.environment,

@@ -445,7 +445,7 @@ describe('W87 A14 CLI Top-7 non-protocol flame cost contracts', () => {
         expect(res.status).toBe(1);
         expect(res.stdout).toContain('Happier session options:');
         expect(res.stdout).toContain('Provider CLI Options:');
-        expect(res.stderr).toContain('Claude CLI (claude) is not available from any configured source');
+        expect(res.stderr).toContain('Claude is not installed on this computer');
         expect(res.probe.ajv).toBe(0);
         expect(res.probe.zod).toBe(0);
         expect(res.probe.loadedBootstrap).toBe(false);

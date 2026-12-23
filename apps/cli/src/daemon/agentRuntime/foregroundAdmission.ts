@@ -1,4 +1,6 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 import {
   verifyAgentRuntimeSessionBridgeToken,
   type ForegroundAgentRuntimeBootstrapAuthorization,
@@ -14,6 +16,7 @@ import type {
 } from '@/daemon/agentRuntime/foregroundAdmissionContract';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import type {
   RunnerManagedDependencyRetentionV1,
@@ -93,7 +96,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
       }>
     | Readonly<{
         ok: false;
-        error: ProviderErrorV1;
+        error: ProviderErrorV1 | SessionSpawnLaunchErrorV1;
         profileSecretRecovery?: Readonly<{
           requirementNames: readonly string[];
         }>;
@@ -259,6 +262,14 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       await admission.cleanup(outcome);
     })();
     await admission.releasePromise;
+  };
+
+  // The runner is still connected to its Session while it waits for the answer to its claim, and the
+  // release may wait for that Session to end. So the answer goes first.
+  const releaseAfterAnswer = (admission: Admission): void => {
+    releaseAdmission(admission).catch((error: unknown) => {
+      logger.warn('[foreground admission] Release after a refused claim failed', { error: projectActionFailureCauseV1(error, 'foreground.claim') });
+    });
   };
 
   return Object.freeze({
@@ -526,7 +537,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         }
         admission.claimState = 'claimed';
         if (!claimed.ok) {
-          await releaseAdmission(admission);
+          releaseAfterAnswer(admission);
           return {
             ok: false,
             error: claimed.error,
@@ -624,7 +635,6 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
               invocationContext,
             });
           if (!promoted) {
-            await releaseAdmission(admission);
             throw new Error(
               'Foreground Agent runtime authority promotion is unavailable',
             );
@@ -675,7 +685,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         };
       } catch (error) {
         admission.claimPromise = null;
-        await releaseAdmission(admission);
+        releaseAfterAnswer(admission);
         throw error;
       }
     },

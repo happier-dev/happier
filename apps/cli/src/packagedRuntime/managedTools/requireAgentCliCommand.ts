@@ -8,6 +8,7 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import { AgentCliNotFoundError } from './agentCliNotFoundError';
+import { describeMissingAgentCli } from './describeMissingAgentCli';
 import { readAgentCliOverrideForRuntime, resolveAgentCliCommandForRuntime } from './agentCliResolution';
 
 export type AgentCliResolutionOptions = Readonly<{
@@ -42,17 +43,8 @@ export function buildMissingAgentCliCommandErrorMessage(
 ): string {
   const processEnv = opts.processEnv ?? sessionProcessEnvironment();
   const runtimeSpec = resolveAgentCliRuntimeSpecForLookupId(agentId, opts);
-  const envKey = resolveAgentCliOverrideEnvKey(runtimeSpec.id);
-  if (readAgentCliOverrideForRuntime(runtimeSpec, processEnv)) {
-    return (
-      `${capitalize(agentId)} CLI (${agentId}) is unavailable because ${envKey} is set ` +
-      `but does not point to a supported CLI entrypoint. Fix ${envKey} or unset it, then restart the daemon.`
-    );
-  }
-  return (
-    `${capitalize(agentId)} CLI (${agentId}) is not available from any configured source. ` +
-    `Install a system install of ${agentId}, use a managed install, or set ${envKey}, then restart the daemon.`
-  );
+  return describeMissingAgentCli({ agentId, overrideEnvKey: resolveAgentCliOverrideEnvKey(runtimeSpec.id),
+    overrideSet: Boolean(readAgentCliOverrideForRuntime(runtimeSpec, processEnv)) });
 }
 
 export function requireAgentCliCommand(
@@ -65,9 +57,4 @@ export function requireAgentCliCommand(
   });
   if (resolved) return resolved.command;
   throw new AgentCliNotFoundError(agentId, buildMissingAgentCliCommandErrorMessage(agentId, opts));
-}
-
-function capitalize(value: string): string {
-  if (!value) return value;
-  return `${value[0]!.toUpperCase()}${value.slice(1)}`;
 }
