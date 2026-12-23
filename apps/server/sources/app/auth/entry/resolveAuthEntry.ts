@@ -17,6 +17,7 @@ import { listProviderDescriptorsInTx } from '@/app/auth/providers/identityProvid
 import { selectAuthAutomaticStart } from '@/app/features/authFeature';
 import { resolveFeaturesFromEnv } from '@/app/features/registry';
 import {
+    resolveSpentTeamInvitationAuthEntryContextInTx,
     resolveTeamInvitationAuthEntryContextInTx,
     resolveTeamInvitationAuthEntryReferenceContextInTx,
     previewTeamInvitationByReferenceInTx,
@@ -762,10 +763,17 @@ async function resolveInvitationAuthEntry(
             ? await previewTeamInvitationByReferenceInTx(tx, { ...held.stored, home })
             : null;
         if (held && !preview) return unavailableInvitationProjection('invitation_unavailable');
+        const spent = !invitation && principal && 'token' in scope
+            ? await resolveSpentTeamInvitationAuthEntryContextInTx(tx, { token: scope.token })
+            : null;
+        const memberEntry = spent && await resolveEffectiveTeamMemberInTx(tx, { teamId: spent.team.teamId, principal })
+            ? spent
+            : null;
+        const entry = invitation ?? memberEntry;
         // The bearer is the proof of visibility here: naming a spent, revoked or
         // unknown invitation tells a holder what to do next and names no Team.
-        return invitation
-            ? await resolveInvitationAuthEntryInTx(tx, invitation, env, emailDeliveryReady, principal, home, preview ?? undefined)
+        return entry
+            ? await resolveInvitationAuthEntryInTx(tx, entry, env, emailDeliveryReady, principal, home, preview ?? undefined)
             : unavailableInvitationProjection('invitation_unavailable');
     });
 }

@@ -922,6 +922,26 @@ describe('resolveAuthEntry', () => {
         expect(after.actions).not.toContainEqual({ kind: 'switch_account' });
     });
 
+    it('opens the Team for a member whose link was already used, and names no Team to anybody else', async () => {
+        const team = await activeInvitation();
+        const account = await member(team.id);
+        const suspended = await member(team.id, { status: 'suspended' });
+        const stranger = await db.account.create({
+            data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' },
+        });
+        await db.teamInvitation.updateMany({ where: { teamId: team.id }, data: { acceptedAt: new Date() } });
+        const read = async (accountId?: string) => await resolveAuthEntry(
+            { v: 1, scope: { kind: 'invitation', token: INVITATION_TOKEN } },
+            { env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' }, ...(accountId ? { principal: { accountId } } : {}) },
+        );
+
+        expect(await read(account.id)).toMatchObject({ state: 'already_member', team: { teamId: team.id } });
+        for (const projection of [await read(stranger.id), await read(suspended.id), await read()]) {
+            expect(projection).toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
+            expect(JSON.stringify(projection)).not.toContain('Acme');
+        }
+    });
+
     it('projects an unqualified effective member as already admitted without consuming the invitation', async () => {
         const team = await activeInvitation({ v: 1, mode: 'restricted', accepted: [] });
         const account = await member(team.id);

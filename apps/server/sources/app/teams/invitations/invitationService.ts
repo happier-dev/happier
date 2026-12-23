@@ -648,6 +648,24 @@ export async function resolveTeamInvitationAuthEntryContextInTx(
 }
 
 /**
+ * The Team behind a link that can no longer be used. Accept answers `already_member` for its members, so a
+ * member who opens the link again is shown their Team; the caller must prove that membership before using this.
+ */
+export async function resolveSpentTeamInvitationAuthEntryContextInTx(
+    tx: Tx,
+    input: Readonly<{ token: unknown }>,
+): Promise<TeamInvitationAuthEntryContext | null> {
+    const tokenHash = tryDigestTeamInvitationToken(input.token);
+    const record = tokenHash === null ? null : await readTeamInvitationByTokenHashInTx(tx, tokenHash);
+    if (record === null) return null;
+    const team = await tx.team.findUnique({
+        where: { id: record.teamId },
+        select: { id: true, name: true, logo: true, authenticationPolicy: true, archivedAt: true },
+    });
+    return team && team.archivedAt === null ? projectTeamInvitationAuthEntryContext(record, team) : null;
+}
+
+/**
  * Resolves the same bounded auth-entry context from a server-held verification
  * operation's exact invitation reference. The reference never crosses the
  * public boundary; current invitation and Team state are re-read here.
