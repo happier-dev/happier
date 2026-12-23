@@ -261,7 +261,7 @@ describe('RPC completion diagnostics', () => {
 
     it.each(['requestId', 'traceId'] as const)('retains the admitted %s root through asynchronous handler phases', async field => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
-        const sink = vi.spyOn(fileLogger, 'warnLocalFile').mockImplementation(() => undefined);
+        const sink = vi.spyOn(fileLogger, 'debugLocalFile').mockImplementation(() => undefined);
         const requestId = '23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
         const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger() {} });
         rpc.registerHandler('demo', async () => {
