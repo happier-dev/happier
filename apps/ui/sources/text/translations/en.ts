@@ -10900,9 +10900,7 @@ const enSession = {
     resources: {
       measuring: 'Measuring…',
       partial: 'Partial',
-      missing: 'couldn’t be measured',
       linked: 'Linked processes',
-      openInMachines: 'Open in Machines',
       notApplicable: 'Not applicable',
       linkedDescription: "Shown separately from this Session’s resources.",
       linkedWord: "Linked",

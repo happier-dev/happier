@@ -10607,9 +10607,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       resources: {
         measuring: 'Измерение…',
         partial: 'Частично',
-        missing: 'не удалось измерить',
         linked: 'Связанные процессы',
-        openInMachines: 'Открыть в «Машины»',
         notApplicable: 'Неприменимо',
         linkedDescription: "Показаны отдельно от ресурсов этой сессии.",
         linkedWord: "Связано",

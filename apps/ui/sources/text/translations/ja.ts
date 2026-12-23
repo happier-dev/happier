@@ -10366,9 +10366,7 @@ localTailscale: {
       resources: {
         measuring: '測定中…',
         partial: '一部のみ',
-        missing: '件を測定できませんでした',
         linked: '関連プロセス',
-        openInMachines: 'マシンで開く',
         notApplicable: '対象外',
         linkedDescription: "このセッションのリソースとは別に表示されます。",
         linkedWord: "リンク",

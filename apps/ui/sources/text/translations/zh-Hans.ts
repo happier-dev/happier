@@ -9744,9 +9744,7 @@ export const zhHans: TranslationStructure = {
       resources: {
         measuring: '正在测量…',
         partial: '部分',
-        missing: '无法测量',
         linked: '关联进程',
-        openInMachines: '在机器中打开',
         notApplicable: '不适用',
         linkedDescription: "与此会话的资源分开显示。",
         linkedWord: "已关联",

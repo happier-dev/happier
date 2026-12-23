@@ -8473,9 +8473,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               resources: {
                   measuring: '正在測量…',
                   partial: '部分',
-                  missing: '無法測量',
                   linked: '關聯程序',
-                  openInMachines: '在機器中開啟',
                   notApplicable: '不適用',
                   linkedDescription: "與此工作階段的資源分開顯示。",
                   linkedWord: "已連結",
