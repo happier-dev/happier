@@ -35,6 +35,18 @@ function launchStrings(launch: ObservedAgentLaunch): string[] {
     return strings;
 }
 
+/** A structured launch value can carry a native selector that disables the named skill. */
+function launchDisablesSkill(launch: ObservedAgentLaunch, name: string): boolean {
+    const disables = (value: unknown): boolean => {
+        if (Array.isArray(value)) return value.some(disables);
+        if (!value || typeof value !== 'object') return false;
+        const entries = Object.values(value);
+        return (Reflect.get(value, 'enabled') === false && entries.some(entry => typeof entry === 'string' && entry.includes(name)))
+            || entries.some(disables);
+    };
+    return disables(launch.acpSessionNew) || launch.appServerRequests.some(request => disables(request.params));
+}
+
 function isWithin(path: string, root: string): boolean {
     const child = relative(root, path);
     return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`));
@@ -275,7 +287,7 @@ export function runAgentSkillDeliveryContract(input: AgentSkillDeliveryContractI
             const disabled = observed.includes('contract-native-blocked');
             expect(disabled).toBe(capability?.nativeDisable === 'supported');
             if (disabled) {
-                expect(strings.some(value => value.includes('contract-native-blocked')
+                expect(launchDisablesSkill(launch, 'contract-native-blocked') || strings.some(value => value.includes('contract-native-blocked')
                     && (/"(?:off|deny)"/.test(value) || /enabled\s*[=:]\s*false/.test(value)
                         || /"disabled(?:Extensions)?"/.test(value))), 'K3: a native selector must actually disable the skill').toBe(true);
             }
