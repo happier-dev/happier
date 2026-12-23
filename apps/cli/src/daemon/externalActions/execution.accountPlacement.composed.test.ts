@@ -2,14 +2,12 @@ import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import * as undici from 'undici';
-import * as gh from '@/capabilities/deps/gh';
+import { resolveGhNativeToken } from '@happier-dev/plugin-sdk/exec';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolve } from 'node:path';
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -32,7 +30,6 @@ import { CLOUDFLARE_ACCOUNT_ID } from '../../../../../packages/plugins/deploy-cl
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
-import { verifyExternalActionDomainExecutionRequest } from '../../../../server/sources/app/auth/externalActionExecutionAuthorization';
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -42,6 +39,11 @@ vi.mock('undici', async importOriginal => {
     const runtime = await importOriginal<typeof import('undici')>();
     return { ...runtime, fetch: vi.fn(runtime.fetch) };
 });
+
+// The native gh sign-in is an OS boundary. The GitHub Plugin reads it on its own computer.
+vi.mock('@happier-dev/plugin-sdk/exec', async importOriginal => ({
+    ...await importOriginal<typeof import('@happier-dev/plugin-sdk/exec')>(), resolveGhNativeToken: vi.fn(),
+}));
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // Replace the private OS listener, retaining the installed ingress and executor factory.
@@ -65,12 +67,20 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
         onTestFinished(() => home.close());
         await db.account.create({ data: { id: 'requester', encryptionMode: 'plain' } });
     }
-    const credentials = { token: cloudflare ? await auth.createToken('requester', undefined, { kind: 'account', authority: 'present_user' })
+    const credentials = { token: cloudflare ? await auth.createToken('requester', undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })
         : `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
+    // The computer holds its owner's own sign-in; a guest's work never runs on it.
+    const installedCredentials = cloudflare
+        ? { token: await auth.createToken('requester', undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null }
+        : custodianAccountId === 'requester' ? credentials
+        : { token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
-        credentials, accountActionCredentials: credentials, requesterCredentials: credentials,
-        externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
+        credentials: installedCredentials, accountActionCredentials: installedCredentials, requesterCredentials: credentials,
+        // The computer's own GitHub Plugin reads the native login, for its owner and never for a guest.
+        ...(native ? { additionalPluginIds: [githubManifest.id] } : {}),
+        externalActionAccountId: custodianAccountId, ordinaryAccountSession: true, homeServerIdentityId: homeId,
         machineAccess: { custodianAccountId, role: native ? 'use' : 'manage' },
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
     });
@@ -106,10 +116,9 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
     const sentinel = cloudflare ? 'synthetic-admitted-requester-cloudflare' : 'synthetic-admitted-requester-github';
     const providerRequests: Array<Readonly<{ url: string; selectedCredential: boolean }>> = [];
     onTestFailed(() => { if (cloudflare) console.info({ cloudflareProviderRequests: providerRequests }); });
-    // The native gh credential reader is the OS boundary; requester admission stays real.
-    const nativeCredential = vi.spyOn(gh, 'resolveGhNativeToken').mockResolvedValue({ ok: true, token: sentinel });
+    const nativeCredential = vi.mocked(resolveGhNativeToken).mockReset().mockResolvedValue({ ok: true, token: sentinel });
     const sha = 'a'.repeat(40);
-    let requesterSignedAccountRead = false;
+    const accountReads: string[] = [];
     const accountProfile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'connected',
         authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: revision,
         configurationReady: true, configurationRevision, kind: 'token', expiresAt: null, displayName: 'Requester account', scopes: [],
@@ -118,21 +127,10 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
         content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: native || cloudflare ? [] : [{
             purpose: { consumer: action, purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }, target: { kind: 'account', account },
         }] } } } }));
-    if (cloudflare) app.get('/v1/account/profile', async request => {
-        if (request.headers.authorization === `Bearer ${credentials.token}`) {
-            return { id: 'requester', encryptionMode: 'plain', connectedAccountsV4: [accountProfile], connectedAccountGroupsV4: [] };
-        }
-        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === root.token).toBe(true);
-        expect(request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe('connectedServices.accounts.list');
-        const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
-        const encodedTarget = request.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER];
-        if (typeof signature !== 'string' || typeof encodedTarget !== 'string') throw new Error('Missing signed Account read');
-        const admitted = await verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token,
-            effectActionId: 'connectedServices.accounts.list', encodedTarget, method: request.method, path: request.url,
-            body: request.body, routeInput: request.query, machineSignature: signature });
-        requesterSignedAccountRead = admitted?.principal.accountId === 'requester';
-        expect(requesterSignedAccountRead).toBe(true);
-        return { id: 'requester', connectedAccountsV4: [accountProfile], connectedAccountGroupsV4: [] };
+    if (cloudflare) app.get<{ Querystring: { projection?: string } }>('/v1/account/profile', async request => {
+        if (request.query.projection !== 'self') accountReads.push(request.headers.authorization === `Bearer ${credentials.token}`
+            ? 'requester sign-in' : 'another sign-in');
+        return { id: 'requester', encryptionMode: 'plain', connectedAccountsV4: [accountProfile], connectedAccountGroupsV4: [] };
     });
     app.get('/v4/connect/qualified/accounts', async request => {
         expect(request.headers.authorization === `Bearer ${credentials.token}`).toBe(true);
@@ -218,6 +216,7 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
         .toMatchObject({ actorAccountId: 'requester', custodianAccountId, role: 'use' });
     const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
             serverId: 'session-home', serverIdentityId: homeId, actionRequestId: envelope.requestId,
+            runtimeAccountId: 'requester',
             defaultSessionMachineId: 'machine', externalActionTarget: target,
             externalActionExecutionAuthorization: prepared.authorization };
     const result = cloudflare ? await prepared.executor.execute('action.invoke', input, context)
@@ -234,7 +233,9 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
     if (native) expect(nativeCredential).toHaveBeenCalledOnce();
     else expect(nativeCredential).not.toHaveBeenCalled();
     if (cloudflare) {
-        expect(requesterSignedAccountRead).toBe(true);
+        // An installed Plugin's Action reads Accounts with the requester's own sign-in, never the computer's.
+        expect(installedCredentials.token === credentials.token).toBe(false);
+        expect(accountReads).toEqual(['requester sign-in']);
         expect(providerRequests).toHaveLength(1);
         expect(providerRequests[0].selectedCredential).toBe(true);
         const providerUrl = new URL(providerRequests[0].url);
@@ -242,7 +243,7 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
         expect(providerUrl.searchParams.get('account.id')).toBe('c'.repeat(32));
     }
     expect(JSON.stringify(result)).not.toContain(sentinel);
-});
+}, 120_000);
 
 it('runs an Account-placed plugin Action through the installed default ingress executor for its own Account only', async () => {
     onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });

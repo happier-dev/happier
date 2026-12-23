@@ -678,7 +678,9 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
     prepareRequesterAccountActionContext({ authorization: root, purpose: purpose ?? { kind: 'external_action' },
       machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey,
       serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://bob-home.test', signal,
-      ownCredentials: credentials,
+      // A computer holds its owner's own sign-in: Alice's for Bob as a guest, Bob's for his own.
+      ownCredentials: root.binding.custodianAccountId === 'bob' ? credentials
+        : { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`, encryption: null },
       isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: root,
         effectActionId: root.binding.actionId, target: root.binding.target, installationId: 'installation',
         privateKey: installation.secretKey, serverHttpBaseUrl: 'https://bob-home.test', signal }),
@@ -724,7 +726,9 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
       machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey,
       includeInvocation: true });
     expect(opened?.invocation).toEqual(invocation);
-    expect(opened?.credentials).toEqual({ token: credentials.token });
+    // The Account's public key travels so an Ask can be sealed to it; no private key does.
+    expect(opened?.credentials).toEqual({ token: credentials.token,
+      ...(mode === 'e2ee' ? { accountXWingPublicKey: encodedCredentials.accountXWingPublicKey } : {}) });
     return await root.requesterAccountExecutor.execute('machines.managed.list', args, { surface: 'ui',
       authority: context?.callerAuthority, serverId: 'profile', runtimeAccountId: 'bob',
       externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target, actionRequestId: root.binding.requestId });
@@ -2056,17 +2060,18 @@ describe('RpcHandlerManager.handleRequest (plaintext)', () => {
   it.each([
     { error: 'discussion_post_denied', outcomeCode: 'discussion_post_denied' },
     { error: 'Private publication details must not enter diagnostics', outcomeCode: 'unclassified_error' },
-  ])('classifies a returned domain refusal without logging error prose ($outcomeCode)', async ({ error, outcomeCode }) => {
+    { error: undefined, status: 'restart_required', outcomeCode: 'restart_required' },
+  ])('classifies a returned domain refusal without logging error prose ($outcomeCode)', async ({ outcomeCode, ...refusal }) => {
     const logger = vi.fn();
     const rpc = new RpcHandlerManager({ scopePrefix: 'sess_1', encryptionMode: 'plain', logger });
-    rpc.registerHandler('demo.domain-refusal', async () => ({ v: 1, ok: false, error }));
+    rpc.registerHandler('demo.domain-refusal', async () => ({ v: 1, ok: false, ...refusal }));
 
     await expect(rpc.handleRequest({ method: 'sess_1:demo.domain-refusal', params: {} }))
-      .resolves.toEqual({ v: 1, ok: false, error });
+      .resolves.toEqual({ v: 1, ok: false, ...refusal });
     expect(logger.mock.calls).toEqual([['[RPC] Request completed', expect.objectContaining({
       method: 'demo.domain-refusal', outcomeCode,
     })]]);
-    if (outcomeCode === 'unclassified_error') expect(JSON.stringify(logger.mock.calls)).not.toContain(error);
+    if (outcomeCode === 'unclassified_error') expect(JSON.stringify(logger.mock.calls)).not.toContain(refusal.error);
   });
 
   it.each(['plain', 'e2ee'] as const)('preserves RPC codes and native causes through redacted %s responses', async mode => {
@@ -2839,7 +2844,7 @@ describe('RpcHandlerManager external Action cancellation', () => {
     const installationId = 'test-installation';
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
-    const credentials = { token: 'test-credential', encryption: { ...material,
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { ...material,
       publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } };
     const binding = { actionId: 'browser.diagnostics.snapshot', target, accountId,
       requestId: 'external-action-request', serverIdentityId: 'srv_requester',
