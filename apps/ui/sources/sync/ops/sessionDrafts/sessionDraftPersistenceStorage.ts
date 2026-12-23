@@ -41,9 +41,9 @@ function isRecognizedDraftRecord(raw: string): boolean {
     }
 }
 
-/** Another tab stored a newer copy of a draft; this tab's edits stay in memory, unsaved. */
+/** Another tab stored a newer copy of these drafts; this tab's edits of them stay in memory, unsaved. Every other draft was saved. */
 export class SessionDraftChangedInAnotherTabError extends Error {
-    constructor() {
+    constructor(readonly recordKeys: ReadonlySet<string>) {
         super('This draft changed in another tab. Stored drafts and your unsaved edits were preserved.');
         this.name = 'SessionDraftChangedInAnotherTabError';
     }
@@ -139,8 +139,10 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
             return;
         }
         flushing = (async () => {
-            while (dirty.size) {
-                const batch = new Map(dirty);
+            const withheld = new Set<string>();
+            for (;;) {
+                const batch = new Map([...dirty].filter(([key]) => !withheld.has(key)));
+                if (batch.size === 0) break;
                 await records.updateMany([...batch.keys()], (current) => {
                     const changes = new Map<string, string | undefined>();
                     for (const [key, value] of batch) {
@@ -150,18 +152,21 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                         // draft over the one this tab last saw.
                         if (!sessionDraftStoredRecordsEqual(stored, previousRequested.get(key))
                             && !sessionDraftStoredRecordsEqual(stored, value)) {
-                            throw new SessionDraftChangedInAnotherTabError();
+                            withheld.add(key);
+                            continue;
                         }
                         changes.set(key, value);
                     }
                     return { values: changes, result: undefined };
                 });
                 for (const [key, value] of batch) {
+                    if (withheld.has(key)) continue;
                     if (value === undefined) previousRequested.delete(key);
                     else previousRequested.set(key, value);
                     if (dirty.get(key) === value) dirty.delete(key);
                 }
             }
+            if (withheld.size > 0) throw new SessionDraftChangedInAnotherTabError(withheld);
         })().finally(() => { flushing = undefined; });
         return flushing;
     }

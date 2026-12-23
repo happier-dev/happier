@@ -486,7 +486,8 @@ type ScopeState = {
     replicas: Map<string, PersistedReplica>;
     /** The replica object each draft record last held; a persist writes only the replicas that differ. */
     persisted: Map<string, PersistedReplica>;
-    persistenceError?: boolean;
+    /** The drafts another tab holds a newer copy of, by record key; `true` when storage itself failed. */
+    persistenceError?: true | ReadonlySet<string>;
     unreadableRetainedContent?: boolean;
 };
 type Listener = () => void;
@@ -1314,28 +1315,43 @@ export class SessionDraftRepository {
         }
     }
 
-    private setPersistenceError(scope: SessionDraftRepositoryScope, failed: boolean): void {
+    private setPersistenceError(scope: SessionDraftRepositoryScope, failure: true | ReadonlySet<string> | undefined): void {
         const scopeKey = this.scopeKey(scope);
         const state = this.scopeStates.get(scopeKey);
-        if (!state || Boolean(state.persistenceError) === failed) return;
-        state.persistenceError = failed;
+        if (!state) return;
+        const previous = state.persistenceError;
+        if (previous === failure || (previous instanceof Set && failure instanceof Set
+            && previous.size === failure.size && [...failure].every((key) => previous.has(key)))) return;
+        state.persistenceError = failure;
         const addresses = [...state.replicas.values()].map((replica) => replica.address);
         if (addresses.some(isNewSessionListAddress)) this.newListProjectionCache.delete(scopeKey);
         this.notifyBatch(scope, addresses);
     }
 
-    private async flushStorage(scope: SessionDraftRepositoryScope): Promise<void> {
+    /** With an `address`, only that draft has to be saved: a copy another tab holds of a different one is no failure here. */
+    private async flushStorage(scope: SessionDraftRepositoryScope, address?: SessionDraftAddressV2): Promise<void> {
         try {
             await this.storage.flush?.();
-            this.setPersistenceError(scope, false);
+            this.setPersistenceError(scope, undefined);
         } catch (error) {
-            this.setPersistenceError(scope, true);
+            const withheld = error instanceof SessionDraftChangedInAnotherTabError ? error.recordKeys : undefined;
+            this.setPersistenceError(scope, withheld ?? true);
+            if (address && withheld && !withheld.has(this.recordKey(scope, address))) return;
             throw error;
         }
     }
 
+    private isUnsaved(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): boolean {
+        const failure = this.getScopeState(scope).persistenceError;
+        return failure === true || failure?.has(this.recordKey(scope, address)) === true;
+    }
+
+    private recordKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {
+        return sessionDraftRowKey(this.storageKey(scope), canonicalSessionDraftAddressV2(address));
+    }
+
     private projectedStatus(scope: SessionDraftRepositoryScope, replica: PersistedReplica): SessionDraftStatus {
-        return this.getScopeState(scope).persistenceError ? 'error' : replica.status;
+        return this.isUnsaved(scope, replica.address) ? 'error' : replica.status;
     }
 
     private notify(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): void {
@@ -1510,7 +1526,7 @@ export class SessionDraftRepository {
         const cached = this.snapshotCache.get(replica);
         const status = this.projectedStatus(scope, replica);
         const errorReason = status !== 'error' ? undefined
-            : this.getScopeState(scope).persistenceError ? 'storage' : replica.errorReason;
+            : this.isUnsaved(scope, replica.address) ? 'storage' : replica.errorReason;
         if (cached?.snapshot.status === status && cached.snapshot.errorReason === errorReason) return cached;
         const snapshot: SessionDraftSnapshot = {
             address: replica.address,
@@ -2147,7 +2163,7 @@ export class SessionDraftRepository {
             if (this.runtime.syncEnabled) return false;
             this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope);
+            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
             return true;
         }
         return this.deleteSessionDraftWithScopedRuntime({
@@ -2198,7 +2214,7 @@ export class SessionDraftRepository {
         }
         await this.awaitDraftRemovalCleanup(params.scope, params.address);
         if (!params.isCurrent()) return false;
-        if (this.storage.flush) await this.flushStorage(params.scope);
+        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
         return result.status === 'updated';
     }
 
@@ -2277,7 +2293,7 @@ export class SessionDraftRepository {
             updatedAt: committedTargetRecord.updatedAt,
             deleteWhenEmpty: false,
         });
-        if (this.storage.flush) await this.flushStorage(params.targetScope);
+        if (this.storage.flush) await this.flushStorage(params.targetScope, address);
 
         if (this.readReplica(params.sourceScope, address) !== source) {
             return { status: 'source_changed' };
@@ -2297,7 +2313,7 @@ export class SessionDraftRepository {
                 source,
                 sourceDelete.current,
             );
-            if (this.storage.flush) await this.flushStorage(params.sourceScope);
+            if (this.storage.flush) await this.flushStorage(params.sourceScope, address);
             return { status: 'source_changed' };
         }
         if (this.readReplica(params.sourceScope, address) !== source) {
@@ -2315,13 +2331,13 @@ export class SessionDraftRepository {
                     conflict: null,
                 });
             }
-            if (this.storage.flush) await this.flushStorage(params.sourceScope);
+            if (this.storage.flush) await this.flushStorage(params.sourceScope, address);
             return { status: 'source_changed' };
         }
         // The draft still exists under the target Account. Do not publish an
         // authoritative removal that would discard its local attachment custody.
         this.deleteReplica(params.sourceScope, address);
-        if (this.storage.flush) await this.flushStorage(params.sourceScope);
+        if (this.storage.flush) await this.flushStorage(params.sourceScope, address);
         return { status: 'moved' };
     }
 
@@ -2333,7 +2349,7 @@ export class SessionDraftRepository {
             const currentness = this.captureSessionDraftCurrentness(params);
             await this.clearSessionDraftCurrentness({ ...params, currentness });
         } else this.deleteReplica(params.scope, params.address);
-        if (this.storage.flush) await this.flushStorage(params.scope);
+        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
     flushSessionDraft(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2;
@@ -2346,7 +2362,7 @@ export class SessionDraftRepository {
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
         const promise = this.flushLoop(params).then(async (result) => {
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope);
+            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
             return result;
         }).finally(() => { this.flushInFlight.delete(key); this.flushRequestedDuringFlight.delete(key); });
         this.flushInFlight.set(key, promise);
@@ -2394,7 +2410,7 @@ export class SessionDraftRepository {
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
         const promise = this.flushLoop(params, { runtime: params.runtime, isCurrent: params.isCurrent, onTransportError: params.onTransportError }).then(async (result) => {
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope);
+            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
             return result;
         }).finally(() => { this.flushInFlight.delete(key); this.flushRequestedDuringFlight.delete(key); });
         this.flushInFlight.set(key, promise);
@@ -2439,7 +2455,7 @@ export class SessionDraftRepository {
             });
             this.persist(params.scope);
             // Preserve the pending recovery document before sending or clearing it.
-            if (this.storage.flush) await this.flushStorage(params.scope);
+            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
             let content: SessionDraftStoredContentEnvelopeV2 | null;
             try {
                 content = shouldTombstone ? null : await runtime.cipher.seal(params.address, submittedDocument!);
@@ -2723,7 +2739,7 @@ export class SessionDraftRepository {
         ) {
             this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope);
+            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
             return;
         }
         this.writeReplica(params.scope, {
@@ -2736,7 +2752,7 @@ export class SessionDraftRepository {
             updatedAt: this.now(),
         });
         if (remainingConflicts.length === 0 && pending.length > 0) await this.flushSessionDraft({ scope: params.scope, address: params.address });
-        if (this.storage.flush) await this.flushStorage(params.scope);
+        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
     /**
@@ -2921,7 +2937,7 @@ export class SessionDraftRepository {
         await this.awaitDraftRemovalCleanup(params.scope, params.address);
         if (shouldFlush) await params.flushRebasedLocalMutations?.();
         if (!params.isCurrent()) return;
-        if (this.storage.flush) await this.flushStorage(params.scope);
+        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
     private async openRequiredDocument(

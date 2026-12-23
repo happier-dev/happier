@@ -17,7 +17,7 @@ import {
     captureSessionDraftCurrentness,
     clearSessionDraftCurrentnessLocal,
     flushSessionDraft,
-    flushSessionDraftLocally,
+    saveSessionDraftsForSend,
     getSessionComposerDraftSnapshot,
     getSessionDraftSnapshot,
     materializeExactSessionDraft,
@@ -564,7 +564,7 @@ export function useDiscussionDraft(params: Readonly<{
             }
         }
         writeSessionDraftLocalSupplement({ scope, address, patch: { discussionMutationAttempt: null } });
-        await flushSessionDraftLocally({ scope });
+        await saveSessionDraftsForSend({ scope });
         // The canonical draft synchronizer retains the pending clear on failure.
         // It is independent of opening the committed resource.
         void flushSessionDraft({ scope, address }).catch(() => undefined);

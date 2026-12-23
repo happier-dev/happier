@@ -184,14 +184,21 @@ describe('browser draft persistence', () => {
         expect(env.storage.getString(draftKey)).toBe(replica('my stale edit'));
     });
 
-    it('commits nothing from a batch when one of its drafts was changed by another tab', async () => {
+    it('withholds only the draft another tab changed and commits the rest of its batch', async () => {
         const env = setup();
         await env.storage.prepare();
         env.durable.set(draftKey, replica('other tab edit'));
         env.storage.set(siblingKey, replica('my new sibling'));
         env.storage.set(draftKey, replica('my stale edit'));
-        await expect(env.storage.flush()).rejects.toThrow();
-        expect(env.durable.has(siblingKey)).toBe(false);
+        await expect(env.storage.flush()).rejects.toThrow('This draft changed in another tab');
+        expect(env.durable.get(siblingKey)).toBe(replica('my new sibling'));
+        expect(env.durable.get(draftKey)).toBe(replica('other tab edit'));
+        // The withheld edit stays unsaved and never holds back the next edit of another draft.
+        env.storage.set(siblingKey, replica('my next sibling edit'));
+        await expect(env.storage.flush()).rejects.toThrow('This draft changed in another tab');
+        expect(env.durable.get(siblingKey)).toBe(replica('my next sibling edit'));
+        expect(env.durable.get(draftKey)).toBe(replica('other tab edit'));
+        expect(env.storage.getString(draftKey)).toBe(replica('my stale edit'));
     });
 
     it('keeps unrelated concurrent drafts across repeated writes and writes only the changed record', async () => {

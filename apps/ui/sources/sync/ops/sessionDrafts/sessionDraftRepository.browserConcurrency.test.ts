@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionDraftPrivatePayloadV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createBrowserRecordStorageModuleMock } from '@/dev/testkit/mocks/browserRecordStorage';
 import { createSessionDraftPersistenceStorage } from './sessionDraftPersistenceStorage';
-import { createSessionDraftRepository, type SessionDraftRepositoryCipher } from './sessionDraftRepository';
+import { createSessionDraftRepository, type SessionDraftRepositoryCipher, type SessionDraftRepositoryTransport } from './sessionDraftRepository';
 
 vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
     (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
@@ -14,7 +14,7 @@ const cipher: SessionDraftRepositoryCipher = {
 };
 const records = createBrowserRecordStorageModuleMock();
 
-async function openTab() {
+async function openTab(transport?: SessionDraftRepositoryTransport) {
     const storage = createSessionDraftPersistenceStorage({
         legacy: { getAllKeys: () => [], getString: () => undefined, delete: () => {} },
         records: {
@@ -24,7 +24,7 @@ async function openTab() {
         },
     });
     await storage.prepare();
-    const repository = createSessionDraftRepository({ storage, cipher, syncEnabled: false });
+    const repository = createSessionDraftRepository({ storage, cipher, scope, ...(transport ? { transport, syncEnabled: true } : { syncEnabled: false }) });
     return { repository, storage };
 }
 
@@ -121,6 +121,42 @@ describe('Sessions sharing browser draft storage', () => {
         expect(main.repository.getSessionDraftSnapshot(scope, address)?.status).toBe('error');
         const reopened = (await openTab()).repository;
         expect(reopened.getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe('Other tab');
+    });
+
+    it.each(['this device only', 'with the Home'] as const)('keeps what was typed in another Session after a conflict when the page is reloaded (saving %s)', async saving => {
+        const atHome: string[] = [];
+        const home: SessionDraftRepositoryTransport = {
+            read: async () => ({ status: 'absent' }),
+            list: async () => ({ records: [], nextCursor: null }),
+            mutate: async ({ address, content }) => {
+                atHome.push(address.kind === 'session' ? address.sessionId : address.kind);
+                return { status: 'updated', record: { address, content, createdAt: 1, updatedAt: 1, revision: 1 } };
+            },
+        };
+        const seed = await openTab();
+        seed.repository.writeExistingSessionDraft({ scope, sessionId: 'a', patch: { text: 'Before' } });
+        await seed.repository.flushSessionDraftLocally({ scope });
+        const tab = await openTab(saving === 'with the Home' ? home : undefined);
+        const other = await openTab();
+        const a = { kind: 'session', sessionId: 'a' } as const;
+        const b = { kind: 'session', sessionId: 'b' } as const;
+        tab.repository.getSessionDraftSnapshot(scope, a);
+        other.repository.getSessionDraftSnapshot(scope, a);
+        other.repository.writeExistingSessionDraft({ scope, sessionId: 'a', patch: { text: 'Other tab' } });
+        await other.repository.flushSessionDraftLocally({ scope });
+        tab.repository.writeExistingSessionDraft({ scope, sessionId: 'a', patch: { text: 'My unsent text' } });
+        await vi.waitFor(() => expect(tab.repository.getSessionDraftSnapshot(scope, a)?.status).toBe('error'));
+
+        tab.repository.writeExistingSessionDraft({ scope, sessionId: 'b', patch: { text: 'Typed after the conflict' } });
+        await tab.repository.flushSessionDraft({ scope, address: b }).catch(() => undefined);
+
+        const reloaded = (await openTab()).repository;
+        expect(reloaded.getSessionComposerDraftSnapshot(scope, b)?.composer.text.value).toBe('Typed after the conflict');
+        expect(reloaded.getSessionComposerDraftSnapshot(scope, a)?.composer.text.value).toBe('Other tab');
+        // Only the withheld draft reads as unsaved, and only it stays away from the Home.
+        expect(tab.repository.getSessionDraftSnapshot(scope, b)?.status).toBe('clean');
+        expect(tab.repository.getSessionDraftSnapshot(scope, a)?.status).toBe('error');
+        expect(atHome).toEqual(saving === 'with the Home' ? ['b'] : []);
     });
 
     it('removes exactly the deleted draft record and restores the rest after reload', async () => {
