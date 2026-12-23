@@ -239,7 +239,7 @@ const PHONE_COLUMN = Platform.OS === 'ios';
  */
 const COLUMN_TITLE_ROW_HEIGHT_PX = 36;
 /** A navigation row's floor and a group label's row (see `rowMinHeight`, `groupLabelHeight`). */
-// The sidebar's one row pitch: between Linear's 28 + 1 + 1 and Capy's 32 (owner, 2026-12-10: 32 read loose).
+// The sidebar's one row pitch: 30, the row and its gaps together (owner, 2026-12-10: 32 read loose).
 const COLUMN_ROW_MIN_HEIGHT_PX = 30;
 const COLUMN_GROUP_LABEL_HEIGHT_PX = 28;
 /** A column row's fill gutter (see `rowInset`). */
@@ -341,7 +341,7 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
     directoryColumnGap: 40,
   }),
   /**
-   * A column row's glyph: one 14 px glyph beside the 13 px row text (owner, 2026-12-10, as Linear's sidebar), the same
+   * A column row's glyph: one 14 px glyph beside the 13 px row text (owner, 2026-12-10), the same
    * size for every row's mark. The phone keeps its page row's mark.
    */
   rowGlyph: PHONE_COLUMN ? 16 : 14,
@@ -439,8 +439,8 @@ export const HAPPIER_COLLECTION_LIST_TEXT: Readonly<Record<HappierCollectionList
   count: collectionTextStep('body'),
   // The line under the title (whose list, who sees it): the quiet body step.
   subtitle: collectionTextStep('body'),
-  // A navigation column's group label is a quiet title on the meta step in a muted ink (owner, 2026-12-10, as Linear's
-  // and Capy's section headers), a step under its 13 px rows, so the rows lead and the labels part them.
+  // A navigation column's group label is a quiet title on the meta step in a muted ink (owner, 2026-12-10),
+  // a step under its 13 px rows, so the rows lead and the labels part them.
   groupTitle: collectionTextStep('meta', 'medium'),
   // On a phone a list is the whole screen, so its group labels are section labels (phone-system lab D4): the
   // heading role, as a Settings section title. Hosts select it with the touch-compact row decision.
@@ -902,7 +902,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const toolsLed = showHeader || (search !== null && searchOpen) || props.strip != null || props.stripLines != null;
   const SearchToggle = host.SearchToggle;
   const surfaceStyle = host.useSurfaceStyle ? host.useSurfaceStyle() : host.surfaceStyle;
-  // A collapsible search opens in the title row in place of the title (owner 2026-12-10, as Linear's sidebar): the field
+  // A collapsible search opens in the title row in place of the title (owner 2026-12-10): the field
   // fills the row up to New, with its close in the well; Escape, the close, or leaving it empty gives the title back.
   // The row keeps its height, so nothing under it moves.
   const searchInTitleRow = searchCollapses && searchOpen;

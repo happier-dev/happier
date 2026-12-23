@@ -72,7 +72,7 @@ export function useDictationRecoveryFailure(
 }
 
 /**
- * Dictation's one recovery look, a quiet line beside the field for every failure (Paseo rank 1).
+ * Dictation's one recovery look, a quiet line beside the field for every failure.
  * A missing daemon model adds the existing pack installer beside the kept recording's Retry.
  *
  * A failure whose recording was kept names the cause and offers Retry, with Discard after it; a cause

@@ -52,8 +52,8 @@ type RunningGlanceProps = Readonly<{
 }>;
 
 /**
- * The Running section (lab crows B): the plan's step, the agents working now with their running clock
- * (Conductor's Lineage), and the pushed services count. Named services and their live feeds belong to
+ * The Running section (lab crows B): the plan's step, the agents working now with their running clock,
+ * and the pushed services count. Named services and their live feeds belong to
  * the Services pane or the explicit Local services glance; this default section acquires no daemon watch.
  */
 export function RunningGlance(props: RunningGlanceProps) {

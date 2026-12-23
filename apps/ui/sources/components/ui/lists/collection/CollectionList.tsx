@@ -579,7 +579,7 @@ function orderCollectionColumnRows(children: React.ReactNode): React.ReactNode {
  * shell's sidebar column leaves out.
  */
 export function CollectionRowOrder(props: Readonly<{ followed: boolean; precedesSelected: boolean; children: React.ReactNode }>) {
-    // The app shell's sidebar column parts its rows by space alone (owner 2026-12-10, as Linear's and Capy's sidebars):
+    // The app shell's sidebar column parts its rows by space alone (owner 2026-12-10):
     // its rows are left unordered, so none draws the list-row rule. Pages and phone lists keep it.
     const sidebarColumn = React.useContext(CollectionShellColumnSurfaceContext) !== undefined;
     return (
@@ -599,7 +599,7 @@ function CollectionPhonePageBack(props: Readonly<{ backTestID: string }>) {
 
 /**
  * The column header's New: the list's create action, the one raised round control that ends every column's title row
- * (owner 2026-12-10, as Linear's sidebar New): a fill a step lighter than the plane in a hairline ring. Sessions' New
+ * (owner 2026-12-10): a fill a step lighter than the plane in a hairline ring. Sessions' New
  * draws it too, and a page that is not a list draws the same one on its title row (People).
  */
 export function CollectionCreateButton(props: Readonly<{ create: PageCreateAction }>) {

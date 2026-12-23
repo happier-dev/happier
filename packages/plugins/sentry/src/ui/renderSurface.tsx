@@ -832,7 +832,7 @@ function OverviewPanel({
   );
 
   if (story) {
-    // The story (lab c7 error, as PostHog's): what happened leads as the exception itself, then the issue's
+    // The story (lab c7 error): what happened leads as the exception itself, then the issue's
     // status and the fact a reader triages by; Sentry's own times, its caveat and the reference facts wait behind
     // one Facts line, so the chapter's preview never cuts a fact in half. Writes are the frame's `actions` panel.
     const lead = factEntries.filter(({ id }) => STORY_LEAD_FACT_IDS.has(id)).map(({ entry }) => entry);

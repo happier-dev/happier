@@ -11,7 +11,7 @@ export const HAPPIER_ICON_BUTTON_WELL_SIZE = 34;
 /**
  * `plain` is a rounded square with no resting fill (toolbars, rails, headers, menus); `outlined` is a round
  * bordered well; `well` is a round resting fill whose fill is its own edge (a call's Mute · End, a phone
- * toolbar's Filters and ⋯); `raised` is a column's one create control (owner 2026-12-10, as Linear's sidebar New): a
+ * toolbar's Filters and ⋯); `raised` is a column's one create control (owner 2026-12-10): a
  * round fill a step lighter than its plane inside a hairline ring, the adapter adding its control-level shadow.
  */
 export type HappierIconButtonVariant = 'plain' | 'outlined' | 'well' | 'raised';

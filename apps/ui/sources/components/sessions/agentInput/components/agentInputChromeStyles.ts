@@ -161,7 +161,7 @@ export const AGENT_INPUT_FIELD_CONTAINER_STYLE = {
 /**
  * The field row's vertical rhythm, by primary pointer: its inset around the field, its one-line floor, and the step
  * from it to the first chip rail. A finger keeps the roomy field (the phone composer as designed); a precise pointer
- * gets the compact desktop card, one text line close over its chips, as Capy's empty composer (owner, 2026-12-01;
+ * gets the compact desktop card, one text line close over its chips (owner, 2026-12-01;
  * supersedes 11-10's "text-to-chips up" on the desktop). The card's top padding follows from it.
  */
 export type AgentInputFieldRhythm = Readonly<{ containerPaddingY: number; containerMinHeight: number; chipRailGap: number }>;

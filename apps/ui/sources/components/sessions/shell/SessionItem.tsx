@@ -390,7 +390,7 @@ function resolveSessionItemEffectiveSession(input: Readonly<{
 
 /** Further than any row's vertical inset reaches; the row's container clips the rail to the row's own box. */
 const REPORTS_RAIL_OVERREACH_PX = 64;
-/** The guide's fade at the first report's top and the last report's bottom (Linear's sidebar guide). */
+/** The guide's fade at the first report's top and the last report's bottom. */
 const REPORTS_RAIL_FADE_PX = 16;
 
 const styles = StyleSheet.create((theme) => ({
