@@ -21,7 +21,7 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 
 export type ToolCallsGroupChromeVariant = 'cards' | 'feed' | 'feed_background';
 export type ToolCallsGroupUnitPosition = 'header' | 'middle' | 'footer';
-export type ToolCallsGroupStatus = 'running' | 'completed' | 'error';
+export type ToolCallsGroupStatus = 'running' | 'completed' | 'error' | 'unknown';
 
 export function resolveToolCallsGroupChromeVariant(
     toolChromeCommon: TranscriptToolChromeCommon,
@@ -52,7 +52,7 @@ export function resolveToolCallsGroupStatus(params: Readonly<{
     toolMessages: readonly ToolCallMessage[];
     permissionDisabledReason?: TranscriptInteraction['permissionDisabledReason'];
 }>): ToolCallsGroupStatus {
-    let sawError = false;
+    let status: ToolCallsGroupStatus = 'completed';
     for (const message of params.toolMessages) {
         const tool = resolveInactiveSessionToolCallFailure({
             tool: message.tool,
@@ -60,9 +60,9 @@ export function resolveToolCallsGroupStatus(params: Readonly<{
         });
         const kind = resolveToolStatusIndicatorKind(tool);
         if (kind === 'running' || kind === 'permission_pending') return 'running';
-        if (kind === 'error') sawError = true;
+        if (kind === 'error' || (kind === 'unknown' && status === 'completed')) status = kind;
     }
-    return sawError ? 'error' : 'completed';
+    return status;
 }
 
 export function resolveToolCallsGroupUnitContainerStyle(
@@ -176,9 +176,9 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                         <ActivitySpinner size={iconMatchedSpinnerSize(GROUP_STATUS_ICON_SIZE_PX)} color={theme.colors.text.secondary} />
                     ) : props.status === 'error' ? (
                         <Icon name="warning-circle" size={GROUP_STATUS_ICON_SIZE_PX} color={theme.colors.state.danger.foreground} />
-                    ) : (
+                    ) : props.status === 'completed' ? (
                         <Icon name="check-circle" size={GROUP_STATUS_ICON_SIZE_PX} color={theme.colors.state.success.foreground} />
-                    )}
+                    ) : null}
                 </View>
                 <Icon
                     name={props.expanded ? 'caret-up' : 'caret-down'}

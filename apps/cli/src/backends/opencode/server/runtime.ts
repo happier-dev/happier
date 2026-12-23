@@ -2078,7 +2078,7 @@ export function createOpenCodeServerRuntime(params: {
     readonly description?: string;
     readonly calls: Map<string, NativeChildCall>;
     callRevision: number;
-    runId?: string;
+    run?: { callId: string; observationLost: boolean };
   };
   const nativeChildByRemoteSessionId = new Map<string, NativeChildSession>();
   const activeNativeChildren = new Set<NativeChildSession>();
@@ -2099,9 +2099,10 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const startNativeChildRun = (child: NativeChildSession): string => {
-    if (child.runId) return child.runId;
+    if (child.run && !child.run.observationLost) return child.run.callId;
+    if (child.run) retireNativeChildAttention(child.remoteSessionId);
     const callId = randomUUID();
-    child.runId = callId;
+    child.run = { callId, observationLost: false };
     child.callRevision += 1;
     params.session.sendAgentMessage(provider, {
       type: 'tool-call', callId, name: 'SubAgent', id: callId,
@@ -2116,15 +2117,18 @@ export function createOpenCodeServerRuntime(params: {
     status: 'completed' | 'failed' | 'cancelled' | 'unknown',
     error?: unknown,
   ): Promise<void> => {
-    const callId = child.runId;
-    child.runId = undefined;
+    const run = child.run;
+    if (status !== 'unknown') child.run = undefined;
+    if (!run || run.observationLost) return;
+    // Losing the outcome witness does not revoke a native request the user can still answer.
+    if (status === 'unknown') run.observationLost = true;
     await flushStreamWritersForSidechainBoundary(child.sidechainId).catch((flushError) => {
       logger.infoFile('[OpenCodeServer] opencode_child_settlement_flush_failed');
       logger.debug('[OpenCodeServer] child settlement transcript flush failed', flushError);
     });
-    if (!callId || nativeChildByRemoteSessionId.get(child.remoteSessionId) !== child) return;
+    if (nativeChildByRemoteSessionId.get(child.remoteSessionId) !== child) return;
     params.session.sendAgentMessage(provider, {
-      type: 'tool-result', callId, id: randomUUID(), ...(error ? { isError: true } : {}),
+      type: 'tool-result', callId: run.callId, id: randomUUID(), ...(error ? { isError: true } : {}),
       output: {
         sidechainId: child.sidechainId,
         status,
@@ -3164,6 +3168,7 @@ export function createOpenCodeServerRuntime(params: {
     const isBashLike = part.tool === 'bash' || part.tool === 'Bash' || part.tool === 'execute' || part.tool === 'Terminal';
     const commandHint = isBashLike ? extractBashCommandHint(rawInput) : '';
     let callForwarding = toolCallForwardingByCallKey.get(callKey);
+    const forwardingIsCurrent = () => toolCallForwardingByCallKey.get(callKey) === callForwarding;
     if (!callForwarding && ((provenance.source === 'provider-live-subscription' && provenance.inputComplete)
       || hasMeaningfulInput || commandHint || isTerminalStatus)) {
       // SSE handlers can overlap. Register the call before awaiting the stream flush so
@@ -3178,6 +3183,7 @@ export function createOpenCodeServerRuntime(params: {
           });
         })
         .then(() => {
+          if (!forwardingIsCurrent()) return;
           params.session.sendAgentMessage(
             provider,
             { type: 'tool-call', callId, name: toolNameForAcp, input: rawInput, id: randomUUID(), ...(sidechainId ? { sidechainId } : null) },
@@ -3202,6 +3208,7 @@ export function createOpenCodeServerRuntime(params: {
     };
     if (isBackgroundLaunch && child && childCall) {
       await callForwarding;
+      if (!forwardingIsCurrent()) return;
       // V1 has no execution-start frame. Its successful background Task result
       // establishes a running child unless that child already finished.
       if (!child.usesExecutionEvents && getActiveNativeChild(child.remoteSessionId) === child) startNativeChildRun(child);
@@ -3209,7 +3216,7 @@ export function createOpenCodeServerRuntime(params: {
     } else if (isTerminalStatus) {
       if (child?.calls.delete(callKey)) child.callRevision += 1;
       await callForwarding;
-      if (toolResultSentByCallId.has(callKey)) return;
+      if (!forwardingIsCurrent() || toolResultSentByCallId.has(callKey)) return;
       if (status === 'completed') {
         const output = {
           output: normalizeString(part.state.output),
@@ -3310,8 +3317,8 @@ export function createOpenCodeServerRuntime(params: {
   const handleQuestionAsked = async (req: OpenCodeQuestionRequest) => {
     if (req.sessionID !== sessionId && !getActiveNativeChild(req.sessionID)) return;
     const child = getActiveNativeChild(req.sessionID);
-    const childRunId = child?.runId;
-    const questionIsStillCurrent = () => !child || (getActiveNativeChild(req.sessionID) === child && child.runId === childRunId);
+    const childRun = child?.run;
+    const questionIsStillCurrent = () => !child || (getActiveNativeChild(req.sessionID) === child && child.run === childRun);
 
     const rejectionKey = `${req.sessionID}\u0000${req.id}`;
     const rejectionKeysForOwningTurn = pendingFailClosedQuestionRejectionKeys ?? new Set<string>();
@@ -3471,8 +3478,8 @@ export function createOpenCodeServerRuntime(params: {
   const handlePermissionAsked = async (req: OpenCodePermissionRequest) => {
     if (req.sessionID !== sessionId && !getActiveNativeChild(req.sessionID)) return;
     const child = getActiveNativeChild(req.sessionID);
-    const childRunId = child?.runId;
-    const permissionIsStillCurrent = () => !child || (getActiveNativeChild(req.sessionID) === child && child.runId === childRunId);
+    const childRun = child?.run;
+    const permissionIsStillCurrent = () => !child || (getActiveNativeChild(req.sessionID) === child && child.run === childRun);
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
       setThinking(false);
@@ -3845,7 +3852,9 @@ export function createOpenCodeServerRuntime(params: {
       const interruptedObservations = [];
       if (options.reconcileTranscriptOnConnect !== false) {
         for (const child of activeNativeChildren) {
-          if (child.usesExecutionEvents && child.runId) interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
+          if (child.usesExecutionEvents && child.run && !child.run.observationLost) {
+            interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
+          }
         }
       }
       return Promise.all([

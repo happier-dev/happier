@@ -88,7 +88,7 @@ describe('resolveToolHeaderTextPresentation', () => {
         const tool = makeToolCall({ name: 'SubAgent', result: { status: 'unknown', sidechainId: 'native-child' } });
         const { resolveToolStatusIndicatorKind } = await import('./resolveToolStatusIndicatorKind');
         expect(resolveToolHeaderTextPresentation({ tool, metadata: null }).statusText).toBe('Unknown');
-        expect(resolveToolStatusIndicatorKind(tool)).toBe('none');
+        expect(resolveToolStatusIndicatorKind(tool)).toBe('unknown');
     });
 
     it('uses MCP title and subtitle for mcp__ tools', async () => {

@@ -11444,6 +11444,79 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it('delivers a retained child question and permission decision after reconnect', async () => {
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({ overrides: {
+      sessionId: session.sessionId,
+      getAgentStateSnapshot: () => agentState,
+      updateAgentState: async (updater) => { agentState = updater(agentState); },
+      updateAgentStateRequestSettlement: async (updater) => { agentState = updater(agentState); },
+    } });
+    const register = vi.spyOn(permissionSession.rpcHandlerManager, 'registerHandler');
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const reply = register.mock.calls.find(([method]) => method === 'permission')?.[1];
+    if (!reply) throw new Error('Permission RPC was not registered');
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ permissionHandler, session });
+    const childId = 'retained-attention-child';
+    const emit = (type: string, properties: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    try {
+      await emit('message.part.updated', { part: {
+        id: 'retained-launch', type: 'tool', sessionID: 'ses_1', messageID: 'retained-parent', callID: 'retained-launch', tool: 'subagent',
+        state: { status: 'completed', input: { background: true }, metadata: { sessionID: childId, status: 'running' } },
+      } });
+      await client.__emitAndWait({ directory: '/tmp', payload: normalizeOpenCodeV2Event('session.execution.started', { sessionID: childId }) });
+      const questionWork = emit('question.asked', {
+        id: 'retained-question', sessionID: childId, questions: [{ question: 'Continue?', header: 'Question', options: [] }],
+      });
+      const permissionWork = emit('permission.asked', {
+        id: 'retained-permission', sessionID: childId, permission: 'bash', patterns: ['echo child'],
+      });
+      await expect.poll(() => Object.keys(agentState.requests ?? {}).sort()).toEqual(['retained-permission', 'retained-question']);
+      await emit('server.connected', {});
+      await reply({ id: 'retained-question', approved: false, decision: 'denied' });
+      await reply({ id: 'retained-permission', approved: true, decision: 'approved' });
+      await Promise.all([questionWork, permissionWork]);
+      expect(client.questionReject).toHaveBeenCalledExactlyOnceWith({ requestId: 'retained-question' });
+      expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ requestId: 'retained-permission', reply: 'once' });
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('drops a background tool call and receipt when reset invalidates its waiting transcript flush', async () => {
+    const session = createFakeSession();
+    const flushStarted = createDeferred();
+    const releaseFlush = createDeferred();
+    session.sendAgentMessageCommitted = vi.fn(async () => {
+      flushStarted.resolve();
+      await releaseFlush.promise;
+    });
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const emit = (type: string, properties: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    const callId = 'discarded-background-launch';
+    try {
+      await emit('message.part.updated', { part: { id: 'part_before_reset', type: 'text', sessionID: 'ses_1' } });
+      await emit('message.part.delta', { sessionID: 'ses_1', messageID: 'parent_before_reset', partID: 'part_before_reset', delta: 'Working' });
+      const launch = emit('message.part.updated', { part: {
+        id: callId, type: 'tool', sessionID: 'ses_1', messageID: 'parent_tool_before_reset', callID: callId, tool: 'subagent',
+        state: { status: 'completed', input: { background: true }, metadata: { sessionID: 'discarded-child', status: 'running' } },
+      } });
+      await flushStarted.promise;
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ callId }));
+      await runtime.reset();
+      releaseFlush.resolve();
+      await launch;
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ callId }));
+      expect(sentAgentMessagesOfType(session, 'tool-result')).not.toContainEqual(expect.objectContaining({ callId }));
+    } finally {
+      releaseFlush.resolve();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
   it('retires only a terminal child’s pending attention through the real permission owner', async () => {
     let agentState: AgentState = { requests: {}, completedRequests: {} };
     const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };

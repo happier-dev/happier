@@ -72,6 +72,22 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
         expect(screen.findByTestId('icon:caret-up')).toBeNull();
     });
 
+    it('keeps a group neutral when a child run has an unknown outcome', async () => {
+        const screen = await renderHeaderRow({
+            toolMessages: [
+                createToolCallMessageFixture({ id: 'm1', createdAt: 1, tool: { state: 'completed' } }),
+                createToolCallMessageFixture({
+                    id: 'm2', createdAt: 2,
+                    tool: { name: 'SubAgent', state: 'completed', result: { status: 'unknown', sidechainId: 'child' } },
+                }),
+            ],
+        });
+
+        expect(screen.findByTestId('icon:check-circle')).toBeNull();
+        expect(screen.findByTestId('icon:warning-circle')).toBeNull();
+        expect(screen.findAllByType(ActivitySpinner)).toHaveLength(0);
+    });
+
     it('derives a running status spinner when any tool is still running', async () => {
         const screen = await renderHeaderRow({
             toolMessages: [
