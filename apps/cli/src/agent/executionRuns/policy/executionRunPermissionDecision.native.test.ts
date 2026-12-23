@@ -189,9 +189,19 @@ it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
     .getImmediateDecision('listed', tool, input, { nativeChoices: offered, source: 'native_tool_approval_once' });
   expect(decide('yolo', nativeChoices)).toEqual(once);
   expect(decide('yolo', lasting)).toEqual(once);
-  // Stricter modes still ask.
-  expect(decide('safe-yolo', nativeChoices)).toBeNull();
   expect(decide('default', nativeChoices)).toBeNull();
+});
+
+it.each([
+  ['Bash', { command: 'git add notes.txt' }, 'approved'],
+  ['Write', { file_path: 'notes.txt', content: 'x' }, 'approved'],
+  ['think', {}, 'approved'],
+  ['Bash', { command: 'git push' }, undefined],
+] as const)('answers %s %j in an Auto Run the same whether or not the Run lists it', (tool, input, decision) => {
+  const decide = (allowedTools?: string[]) => fixture('safe-yolo', allowedTools).handler
+    .getImmediateDecision('auto', tool, input, { nativeChoices, source: 'native_tool_approval_once' });
+  expect(decide([tool])?.decision).toBe(decision);
+  expect(decide()?.decision).toBe(decision);
 });
 
 it('keeps native questions pending for an actual structured answer under automatic tool mode', async () => {

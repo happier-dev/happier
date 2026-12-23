@@ -189,9 +189,10 @@ export function resolveImmediateToolPermission(input: Readonly<{
     }
     return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
   }
-  // Being listed never makes full auto ask: every tool takes the Agent's one-time choice.
-  if (mode === 'yolo' && context?.nativeChoices) return native({ decision: 'approved' }, 'execution_run');
-  if (isSharedPermissionSafeToolName(toolName)) return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
+  const automatic = mode === 'yolo' || mode === 'safe-yolo';
+  // With the Agent's own choices, an automatic mode decides a listed tool like an unlisted one.
+  const ignoresList = automatic && Boolean(context?.nativeChoices);
+  if (!ignoresList && isSharedPermissionSafeToolName(toolName)) return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
   const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';
   if (mode === 'read-only' || mode === 'plan') {
     if (listed && lower.startsWith('mcp__')) return native({ decision: 'approved_for_session' });
@@ -200,8 +201,8 @@ export function resolveImmediateToolPermission(input: Readonly<{
     return native({ decision: !lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)
       ? 'denied' : 'approved' });
   }
-  if (listed) return native({ decision: 'approved_for_session' });
-  if (mode === 'yolo' || mode === 'safe-yolo') {
+  if (!ignoresList && listed) return native({ decision: 'approved_for_session' });
+  if (automatic) {
     if (mode === 'safe-yolo' && shell) {
       const command = extractShellCommand(toolInput);
       if (!command || isOutwardOrDestructiveShellCommand(command)) return null;
