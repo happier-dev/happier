@@ -4916,7 +4916,11 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller').length).toBeGreaterThan(0);
         await act(async () => { await publishMachineInventoryForTest(machineScope, [{ ...controller, installationId: 'replacement-installation',
             seq: controller.seq + 1, updatedAt: controller.updatedAt + 1 }]); });
-        // Online presence for a same-id replacement does not prove the required installation is available.
+        // Online presence for a same-id replacement does not prove the required installation is available, and the page
+        // says what happened there instead of asking for a computer that is already online.
+        expect(screen.getTextContent()).toContain(t('managedMachines.controller.reinstalledLocal', { controller: '\u0000' }).split('\u0000')[1]!);
+        expect(screen.tree.findByType(MachineConfigurationReceipt).props.model.secondary
+            ?.every((action: { disabled?: boolean; disabledReason?: string }) => action.disabled && action.disabledReason)).toBe(true);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller')).toHaveLength(0);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller-unavailable').length).toBeGreaterThan(0);
         await flushHookEffects({ cycles: 25 });
@@ -5028,7 +5032,7 @@ describe('managed Machine detail', () => {
         const checking = await renderScreen(<ManagedCreationProgress machine={stopped} handlers={{ checkNow: () => {} }} checking />);
         expect(check(checking)?.props.loading).toBe(true);
     });
-    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced', 'runtime-unavailable'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
+    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced', 'runtime-unavailable', 'machine-offline'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
         const target = await upsertAndActivateServer({ serverUrl: `https://retained-setup-${outcome}.test`, scope: 'tab' });
         const homeId = `srv_retained_setup_${outcome}`;
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -5122,6 +5126,7 @@ describe('managed Machine detail', () => {
                     const effects = MachineSetupPlanInputV1Schema.parse(request.input).mode === 'effects';
                     return Response.json({ v: 1, requestId: request.requestId, actionId, execution: outcome === 'plan-failed'
                         ? { ok: false, errorCode: 'unavailable', error: 'unavailable' }
+                        : outcome === 'machine-offline' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
                         : effects && outcome === 'effects-changed' ? { ok: false, errorCode: 'plan_changed', error: 'plan_changed' }
                         : { ok: true, result: effects ? MachineSetupPlanResultV1Schema.parse({ ...current, sources, recipePlans: [],
                             review: {
@@ -5209,6 +5214,10 @@ describe('managed Machine detail', () => {
                 });
             } else {
                 expect(applies).toEqual([]);
+                if (outcome === 'machine-offline') await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(screen.getTextContent()).toContain(t('errors.machineNotAnsweringNamed', { machine: '' }).trim());
+                });
                 if (outcome === 'plan-failed') await waitForHomeGovernance(async () => {
                     await flushHookEffects();
                     expect(screen.tree.findAllByType(SurfaceStateCard).filter(node => node.props.testID === 'managed-machine.control-error')

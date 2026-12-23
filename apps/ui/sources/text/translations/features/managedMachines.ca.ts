@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `El teu compte de ${provider} és a ${controller}, que està fora de línia. ${name} es crearà quan torni.`,
             required: ({ controller }: { controller: string }) => `${controller} gestiona aquesta màquina i ha d’estar en línia.`,
             requiredUnnamed: "La màquina que gestiona aquesta màquina ha d’estar en línia.",
+            reinstalledMovable: ({ controller }: { controller: string }) => `Happier s’ha tornat a instal·lar a ${controller} i per això ja no gestiona aquesta màquina. Tria «Mou…» per gestionar-la des d’allà o des d’una altra màquina.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier s’ha tornat a instal·lar a ${controller} i per això ja no pot gestionar aquesta màquina. Suprimeix-la tu a ${controller} i després treu-la d’aquí.`,
         },
         creation: {
             setup: "Configura",
+            setupRunning: ({ name }: { name: string }) => `S’està configurant ${name}…`,
             setupFailed: ({ name }: { name: string }) => `La configuració ha fallat a ${name}. Es torna a intentar a la mateixa màquina.`,
             retrySetup: "Torna a intentar la configuració",
             skipSetup: "Continua sense configurar",

@@ -337,6 +337,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const supportedIntents = policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [];
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);
+    // The installation that managed it is gone: the computer left the Account, or Happier was installed again on it.
+    // Nothing it is asked reaches the machine, so its controls say why instead of sending a request nobody can run.
+    const controllerGone = Boolean(machine.controller) && !creatorScoped && requiredController === null && controllerName !== null;
     const canMutate = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
         && canManage && pending === null && !approval.approvalPending;
     // Home admits Delete for the member who created this resource as well as for Manage
@@ -457,7 +460,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             if (!binding.isCurrent() || interest.signal.aborted) return;
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
                 resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
-                    t('common.requestFailed'), { closedCodesOnly: true }) ?? undefined,
+                    t('common.requestFailed'), { closedCodesOnly: true, ...(actionId === 'machines.setup.apply'
+                        ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) }) ?? undefined,
                 actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip');
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
@@ -565,7 +569,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // The saved admission can offer Move while the old controller is offline;
     // the destination catalog/check still decides actual reachability.
     const billing = policyParent?.billing ?? machine.reviewedFacts?.billing;
-    const canMove = canMutate && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
+    const movable = billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
+    const canMove = canMutate && movable;
+    const controllerReinstalled = controllerGone && Boolean(controller?.installationId);
+    const controllerReason = controllerReinstalled && controllerName
+        ? t(movable ? 'managedMachines.controller.reinstalledMovable' : 'managedMachines.controller.reinstalledLocal', { controller: controllerName })
+        : controllerRequired(controllerName);
     const reviewMove = () => {
         if (!canMove || moveCheckingRef.current) return;
         setError(null);
@@ -731,10 +740,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         ...(canManage && machine.creationState === 'active' && supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
-        ...(supportedIntents.includes('delete') ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
+        // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.
+        ...(supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: reviewDependencies }] : []),
-    ] : [];
+    ].map(action => controllerGone ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
@@ -803,10 +813,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const keep: ManagedKeepProps = { policy, inherited: false, defaultPolicy: policyParent?.policy,
         // The reviewed facts already say whether it is finite, so the read-only rule keeps the shape it will have.
         finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
-        capabilitiesAvailable: policyParent !== null,
-        unavailableReason: policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
+        capabilitiesAvailable: policyParent !== null && !controllerGone,
+        unavailableReason: controllerGone ? controllerReason : policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
             ? t('managedRetention.waitsForProvider', { provider: providerName ?? t('common.machine') }) : undefined),
-        unavailableDetails: policyFailurePresentation?.technicalDetails,
+        unavailableDetails: controllerGone ? undefined : policyFailurePresentation?.technicalDetails,
         nativeExpiry: nativeExpiryDescription,
         effects: supportedMachineRetentionEffectsV1(supportedIntents), parking,
         canWake: isMachineRetainedWakeEligibleV1(policy.retention, { supportedIntents }),
@@ -814,7 +824,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         costs: describeKeepCosts(machine.observation?.prices ?? machine.reviewedFacts?.prices),
         // A live machine is where an explicit, reviewed deadline is set (plan 52); the Action still asks first.
         deadline: true,
-        consequence, disabled: !canMutate || !policyParent, onChange: changePolicy,
+        consequence, disabled: !canMutate || !policyParent || controllerGone, onChange: changePolicy,
         onCancel: () => { submittedPolicyRef.current = null; setProposedPolicy(null); },
         onReset: resetPolicy };
     const keepChannel = useLiveValueChannel(keep);
@@ -1007,7 +1017,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             : controllerName === null ? <ItemGroup title={t('managedMachines.config.managedFrom')} description={controllerRequired(null)}>
                 <ItemLoadStateRows state={PENDING_READ} rows={1} lines={2} testID="managed-machine.controller.pending" /></ItemGroup>
             : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={controllerName ?? t('common.unavailable')}
-                subtitle={controllerRequired(controllerName)} mode="info" showChevron={false}
+                subtitle={controllerReason} subtitleLines={0} mode="info" showChevron={false}
                 testID="managed-machine.controller-unavailable" accessoryLayout="adaptive" rightElement={canMove ?
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"
                         testID="managed-machine.controller-unavailable:move"

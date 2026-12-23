@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `Il tuo account ${provider} è su ${controller}, che è offline. ${name} verrà creata quando tornerà online.`,
             required: ({ controller }: { controller: string }) => `${controller} gestisce questa macchina e deve essere online.`,
             requiredUnnamed: "La macchina che gestisce questa macchina deve essere online.",
+            reinstalledMovable: ({ controller }: { controller: string }) => `Happier è stato reinstallato su ${controller} e quindi non gestisce più questa macchina. Scegli «Sposta…» per gestirla da lì o da un’altra macchina.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier è stato reinstallato su ${controller} e quindi non può più gestire questa macchina. Eliminala tu su ${controller}, poi rimuovila qui.`,
         },
         creation: {
             setup: "Configura",
+            setupRunning: ({ name }: { name: string }) => `Configurazione di ${name}…`,
             setupFailed: ({ name }: { name: string }) => `La configurazione su ${name} non è riuscita. Un nuovo tentativo usa la stessa macchina.`,
             retrySetup: "Riprova configurazione",
             skipSetup: "Continua senza configurazione",

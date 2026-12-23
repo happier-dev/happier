@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `Ваш аккаунт ${provider} находится на ${controller}, который не в сети. ${name} будет создана, когда он вернётся.`,
             required: ({ controller }: { controller: string }) => `${controller} управляет этой машиной и должен быть в сети.`,
             requiredUnnamed: "Машина, которая управляет этой машиной, должна быть в сети.",
+            reinstalledMovable: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не управляет этой машиной. Выберите «Перенести…», чтобы управлять ею оттуда или с другой машины.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не может управлять этой машиной. Удалите её на ${controller} сами, а затем уберите здесь.`,
         },
         creation: {
             setup: "Настроить",
+            setupRunning: ({ name }: { name: string }) => `Настройка ${name}…`,
             setupFailed: ({ name }: { name: string }) => `Не удалось настроить ${name}. Повторная попытка использует ту же машину.`,
             retrySetup: "Повторить настройку",
             skipSetup: "Продолжить без настройки",

@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `Ton compte ${provider} se trouve sur ${controller}, qui est hors ligne. ${name} sera créée à son retour.`,
             required: ({ controller }: { controller: string }) => `${controller} gère cette machine et doit être en ligne.`,
             requiredUnnamed: "La machine qui gère cette machine doit être en ligne.",
+            reinstalledMovable: ({ controller }: { controller: string }) => `Happier a été réinstallé sur ${controller} et ne gère donc plus cette machine. Choisis « Transférer… » pour la gérer depuis là ou depuis une autre machine.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier a été réinstallé sur ${controller} et ne peut donc plus gérer cette machine. Supprime-la toi-même sur ${controller}, puis retire-la ici.`,
         },
         creation: {
             setup: "Configurer",
+            setupRunning: ({ name }: { name: string }) => `Configuration de ${name}…`,
             setupFailed: ({ name }: { name: string }) => `La configuration a échoué sur ${name}. Une nouvelle tentative utilise la même machine.`,
             retrySetup: "Réessayer la configuration",
             skipSetup: "Continuer sans configuration",

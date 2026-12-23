@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `你的 ${provider} 账户在 ${controller} 上，而它目前离线。它恢复在线后将创建 ${name}。`,
             required: ({ controller }: { controller: string }) => `${controller} 管理这台机器，需要保持在线。`,
             requiredUnnamed: "管理这台机器的机器需要在线。",
+            reinstalledMovable: ({ controller }: { controller: string }) => `${controller} 上重新安装了 Happier，因此它不再管理这台机器。选择“移动…”，即可从那里或另一台机器管理它。`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安装了 Happier，因此它无法再管理这台机器。请自行在 ${controller} 上删除它，然后在这里移除。`,
         },
         creation: {
             setup: "设置",
+            setupRunning: ({ name }: { name: string }) => `正在设置 ${name}…`,
             setupFailed: ({ name }: { name: string }) => `${name} 设置失败。重试会使用同一台机器。`,
             retrySetup: "重试设置",
             skipSetup: "不设置，继续",

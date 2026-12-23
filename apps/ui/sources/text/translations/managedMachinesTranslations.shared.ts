@@ -373,6 +373,8 @@ export const managedMachinesEn = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `Your ${provider} account is on ${controller}, which is offline. ${name} is created when it’s back.`,
             required: ({ controller }: { controller: string }) => `${controller} manages this machine and needs to be online.`,
             requiredUnnamed: "The machine that manages this one needs to be online.",
+            reinstalledMovable: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it no longer manages this machine. Choose Move… to manage it from there or from another machine.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it can no longer manage this machine. Delete it on ${controller} yourself, then remove it here.`,
         },
         creation: {
             allow: "Allow creating machines",
@@ -399,6 +401,7 @@ export const managedMachinesEn = {
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Starting ${name} · ${current} of ${total}`,
             join: ({ home }: { home: string }) => `Join ${home}`,
             setup: "Set up",
+            setupRunning: ({ name }: { name: string }) => `Setting up ${name}…`,
             setupFailed: ({ name }: { name: string }) => `Setup failed on ${name}. Retrying uses this same machine.`,
             retrySetup: "Retry setup",
             skipSetup: "Continue without setup",

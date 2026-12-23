@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `Dein ${provider}-Konto liegt auf ${controller}, und das ist offline. ${name} wird erstellt, sobald es wieder da ist.`,
             required: ({ controller }: { controller: string }) => `${controller} verwaltet diesen Rechner und muss online sein.`,
             requiredUnnamed: "Der Rechner, der diesen Rechner verwaltet, muss online sein.",
+            reinstalledMovable: ({ controller }: { controller: string }) => `Happier wurde auf ${controller} neu installiert und verwaltet diesen Rechner deshalb nicht mehr. Wähle „Verschieben…“, um ihn von dort oder von einem anderen Rechner aus zu verwalten.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier wurde auf ${controller} neu installiert und kann diesen Rechner deshalb nicht mehr verwalten. Lösche ihn selbst auf ${controller} und entferne ihn dann hier.`,
         },
         creation: {
             setup: "Einrichten",
+            setupRunning: ({ name }: { name: string }) => `${name} wird eingerichtet…`,
             setupFailed: ({ name }: { name: string }) => `Die Einrichtung auf ${name} ist fehlgeschlagen. Ein erneuter Versuch verwendet denselben Rechner.`,
             retrySetup: "Einrichtung erneut versuchen",
             skipSetup: "Ohne Einrichtung fortfahren",

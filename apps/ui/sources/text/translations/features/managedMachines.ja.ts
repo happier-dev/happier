@@ -358,9 +358,12 @@ export const managedMachines: ManagedMachinesTranslations = {
             waitingDetail: ({ provider, controller, name }: { provider: string; controller: string; name: string }) => `${provider} アカウントはオフラインの ${controller} にあります。${controller} が戻ると ${name} が作成されます。`,
             required: ({ controller }: { controller: string }) => `このマシンは ${controller} が管理しており、${controller} がオンラインである必要があります。`,
             requiredUnnamed: "このマシンを管理しているマシンがオンラインである必要があります。",
+            reinstalledMovable: ({ controller }: { controller: string }) => `${controller} に Happier が再インストールされたため、このマシンを管理しなくなりました。「移動…」を選ぶと、そこまたは別のマシンから管理できます。`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} に Happier が再インストールされたため、このマシンを管理できなくなりました。${controller} 上で自分で削除してから、ここで一覧から外してください。`,
         },
         creation: {
             setup: "セットアップ",
+            setupRunning: ({ name }: { name: string }) => `${name} をセットアップしています…`,
             setupFailed: ({ name }: { name: string }) => `${name} のセットアップに失敗しました。再試行では同じマシンを使用します。`,
             retrySetup: "セットアップを再試行",
             skipSetup: "セットアップせずに続行",

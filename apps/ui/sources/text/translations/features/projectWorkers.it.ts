@@ -1,8 +1,9 @@
+import { plural } from '../englishPlural';
 import type { ProjectWorkersTranslations } from '../projectWorkersTranslations.shared';
 
 export const projectWorkers: ProjectWorkersTranslations = {
   projectWorkers: {
-    offlineMachines: ({ count }: { count: number }) => `${count} macchine offline`,
+    offlineMachines: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'macchina offline', plural: 'macchine offline' })}`,
     draftKept: 'La modifica non è ancora salvata.',
     draftRetry: 'Riprova a salvare',
     draftDiscard: 'Scarta la modifica',

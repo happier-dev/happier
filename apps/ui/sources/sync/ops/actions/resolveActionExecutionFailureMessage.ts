@@ -147,6 +147,8 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     outcomeUnknownMessage?: string;
     reviewStart?: boolean;
     retryIntent?: 'send-question-answer';
+    /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
+    targetUnavailableMessage?: string;
     detailsAudience?: 'recipient';
     /** Where a typed Session-start refusal puts its code: `details` when the caller shows it behind Technical details. */
     spawnCodePlacement?: SessionSpawnFailureCodePlacement;
@@ -504,7 +506,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (teardownPreviewCopy) return teardownPreviewCopy;
     // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
     if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
-    if (code === 'target_unavailable') return t('errors.actionTargetUnavailable');
+    if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
     // A read or run that needs a Machine nobody chose (no Session to run in, and no Machine named).
     if (code === 'machine_not_selected') return t('workflows.page.unavailable.machine_not_selected');
     // A read or run that needs a Session nobody chose (a walkthrough's Narrator choices come from its Session).
