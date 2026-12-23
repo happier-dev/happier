@@ -235,9 +235,13 @@ export async function reviewTeamArtifactReferencesV1(input: Readonly<{
   });
 }
 
-/** Changes the content offered by the maker. The kind still validates its own candidate before create. */
+/**
+ * Changes the content offered by the maker. The kind still validates its own candidate before create.
+ * A Crew row that loses its Role is titled by what it is: the Team never reads the name of a Role it can't open.
+ */
 export function applyTeamArtifactReferenceChoicesV1<T>(
   body: T, references: readonly UnreadableTeamReferenceV1[], selections: readonly (TeamReferenceChoice | null)[],
+  rowTitles: Readonly<Record<CrewRowV1['as'], string>>,
 ): unknown {
   let next: unknown = body;
   // Resolve replacements first. Remove descendants before parents and siblings in reverse order to preserve array indices.
@@ -259,7 +263,8 @@ export function applyTeamArtifactReferenceChoicesV1<T>(
       next = replaceAt(next, reference.path.slice(0, -1), current => {
         if (typeof current !== 'object' || current === null || !('roleId' in current)) return current;
         const { roleId: _removed, ...row } = current;
-        return { ...row, label: 'label' in row && row.label ? row.label : reference.title ?? 'Role' };
+        return { ...row, label: 'label' in row && row.label ? row.label
+          : rowTitles['as' in row && row.as === 'subagent' ? 'subagent' : 'session'] };
       });
     } else if (reference.repair?.edit === 'secretBinding') {
       next = replaceAt(next, reference.repair.omit, current => {

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { CREW_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
-import { applyTeamArtifactReferenceChoicesV1, collectPresetTeamReferencesV1, collectRoleTeamReferencesV1, collectWorkflowTeamReferencesV1, reviewTeamArtifactReferencesV1, type TeamArtifactReferenceV1 } from './teamArtifactReferenceV1.js';
+import { applyTeamArtifactReferenceChoicesV1, collectCrewTeamReferencesV1, collectPresetTeamReferencesV1, collectRoleTeamReferencesV1, collectWorkflowTeamReferencesV1, reviewTeamArtifactReferencesV1, type TeamArtifactReferenceV1 } from './teamArtifactReferenceV1.js';
 
 describe('Team artifact reference review', () => {
+    const rowTitles = { session: 'Session', subagent: 'Subagent' };
+
     it('uses the exact kind and logical Preset ID from the whole-Team Home list', async () => {
         const references: TeamArtifactReferenceV1[] = [
             { path: ['roleId'], what: 'role', document: { kind: ROLE_ARTIFACT_KIND_V1, id: 'group-role' } },
@@ -63,7 +65,7 @@ describe('Team artifact reference review', () => {
         expect(references).toHaveLength(2);
         const copy = RoleArtifactV1Schema.parse(applyTeamArtifactReferenceChoicesV1(role, references, [
             references[0]!.replacements[0]!, null,
-        ]));
+        ], rowTitles));
         expect(copy.instructions).toEqual([
             { kind: 'reference', id: 'release-notes', scope: 'user_prompt', enabled: true, required: true,
                 ref: { kind: 'doc', artifactId: 'old-notes' } },
@@ -71,6 +73,24 @@ describe('Team artifact reference review', () => {
         ]);
         expect(role.instructions).toHaveLength(3);
         expect(role.instructions[0]).toMatchObject({ ref: { serverId: 'other-home' } });
+    });
+
+    it('keeps no name of a Role left out of a Crew', async () => {
+        const { CrewArtifactV1Schema } = await import('../sessions/crews/crewArtifactV1.js');
+        const crew = CrewArtifactV1Schema.parse({ name: 'Release crew', members: [
+            { rowId: 'a', as: 'session', roleId: 'private-role', job: '' },
+            { rowId: 'b', as: 'session', roleId: 'private-role', job: '', label: 'Checks the notes' },
+            { rowId: 'c', as: 'subagent', roleId: 'private-role', job: '' },
+        ] });
+        const review = await reviewTeamArtifactReferencesV1({
+            teamId: 'team-release', references: collectCrewTeamReferencesV1(crew, 'team-release'),
+            list: async ({ sharedWithTeamId }) => ({ items: sharedWithTeamId ? [] : [
+                { artifactId: 'private-role', header: { kind: ROLE_ARTIFACT_KIND_V1, name: 'Acquisition lawyer' } }] }),
+        });
+        expect(review.map(({ title }) => title)).toEqual(['Acquisition lawyer', 'Acquisition lawyer', 'Acquisition lawyer']);
+        const copy = CrewArtifactV1Schema.parse(applyTeamArtifactReferenceChoicesV1(crew, review, [null, null, null], rowTitles));
+        expect(copy.members.map(({ label }) => label)).toEqual(['Session', 'Checks the notes', 'Subagent']);
+        expect(JSON.stringify(copy)).not.toContain('Acquisition lawyer');
     });
 
     it('leaves out only the Workflow maker’s private connection and secret bindings', async () => {
@@ -102,7 +122,7 @@ describe('Team artifact reference review', () => {
         });
         expect(review).toHaveLength(5);
         expect(list).not.toHaveBeenCalled();
-        const copy = WorkflowDefinitionV1Schema.parse(applyTeamArtifactReferenceChoicesV1(definition, review, review.map(() => null)));
+        const copy = WorkflowDefinitionV1Schema.parse(applyTeamArtifactReferenceChoicesV1(definition, review, review.map(() => null), rowTitles));
         expect(copy.defaults.connectedServices?.bindingsByServiceId).toEqual({ 'external.auth/native': { source: 'native' } });
         expect(copy.defaults.secretReferenceOverlay).toEqual({ v: 1, bindings: { SHARED_TOKEN: sharedSecret } });
         expect(copy.defaults.environmentVariables).toEqual({});
@@ -124,7 +144,7 @@ describe('Team artifact reference review', () => {
             list: async () => ({ items: [] }),
         });
         expect(review).toHaveLength(1);
-        const copy = LaunchProfileV2Schema.parse(applyTeamArtifactReferenceChoicesV1(preset, review, [null]));
+        const copy = LaunchProfileV2Schema.parse(applyTeamArtifactReferenceChoicesV1(preset, review, [null], rowTitles));
         expect(copy.extraEnvironmentVariables).toEqual([]);
         expect(copy.envVarRequirements).toEqual(preset.envVarRequirements);
         expect(preset.extraEnvironmentVariables).toHaveLength(1);

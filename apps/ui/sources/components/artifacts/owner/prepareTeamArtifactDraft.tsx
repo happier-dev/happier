@@ -131,7 +131,8 @@ export async function prepareTeamArtifactDraft<T>(input: Readonly<{
         const chosen = await askForChoices(review, signal);
         if (!chosen || !isCurrent() || signal?.aborted) return null;
         try {
-            return parse(applyTeamArtifactReferenceChoicesV1(body, review, chosen));
+            return parse(applyTeamArtifactReferenceChoicesV1(body, review, chosen,
+                { session: t('crews.session'), subagent: t('crews.subagent') }));
         } catch {
             Modal.alert(t('artifacts.teamReferences.title'), t('artifacts.teamReferences.invalid'));
             return null;
