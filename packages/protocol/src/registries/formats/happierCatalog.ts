@@ -66,6 +66,8 @@ export async function detectHappierCatalogV1(ctx: RegistryFetchContextV1, url: s
     try {
       const catalog = parseHappierCatalogV1(response.value);
       const kinds = [...new Set(catalog.items.map(item => item.summary.kind))];
+      // An empty Index is still an Index: one saved kind admits it, and the shared kind check answers the rest.
+      if (kinds.length === 0 && isCommunityIndexCatalogUrlV1(url)) return { format: 'happier-catalog', kinds: ['workflow'], title: new URL(url).hostname };
       return { format: 'happier-catalog', kinds, title: new URL(url).hostname, itemCount: catalog.items.length };
     } catch { return null; }
   }

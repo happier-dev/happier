@@ -222,6 +222,38 @@ describe('RegistrySourcesView through real registry Actions', () => {
         expect(onStale).not.toHaveBeenCalled();
     });
 
+    it('adds a Community Index that holds no listing yet', async () => {
+        const url = 'https://index.acme.test/v1/community-index/catalog.json';
+        const { home } = await createRegistrySourcesUiHome('empty-index', {
+            external: async candidate => candidate === url ? Response.json({ v: 1, kind: 'happier-catalog', items: [] }) : null });
+        const screen = await renderScreen(<RegistrySourcesView initialIntent="add" testID="registries" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:link')).not.toBeNull());
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId('registries:add:link', url); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('registries:add:submit');
+        await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(true));
+    });
+
+    it('takes over the kinds a catalog gained since it was added when the person refreshes it', async () => {
+        const url = 'https://registry.acme.test/catalog.json';
+        const id = deriveMarketplaceSourceId(url);
+        const summary = (kind: string) => ({ summary: { sourceId: 'acme', kind, itemId: `${kind}-one`, title: kind, version: '1' } });
+        const { home } = await createRegistrySourcesUiHome('refresh-kinds', {
+            source: { id, url, title: 'Acme', format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 },
+            external: async candidate => candidate === url
+                ? Response.json({ v: 1, kind: 'happier-catalog', items: [summary('workflow'), summary('theme')] }) : null });
+        const screen = await renderScreen(<RegistrySourcesView testID="registries"
+            selection={{ value: id, onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:enabled')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('registries:detail:refresh-now');
+        await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(home.read().record.value).sources
+            .find(source => source.id === id)?.kinds).toEqual(['workflow', 'theme']));
+    });
+
     it.each(['allowed', 'ask'] as const)('removes a registry after one in-place confirmation and keeps it when declined under %s policy', async policy => {
         const { home, sourceId } = await createRegistrySourcesUiHome(`remove-confirmation-${policy}`);
         const { storage } = await import('@/sync/domains/state/storage');
