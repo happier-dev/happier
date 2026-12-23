@@ -24,7 +24,12 @@ describe('contributed download through the mounted Action dispatcher and platfor
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
         (await fs).files.clear(); platform.saveFile.mockReset().mockResolvedValue({ canceled: false });
         (await fs).writes.mockClear();
-        vi.mocked(Modal.show).mockClear(); vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.show).mockReset().mockImplementation(config => {
+            // The dialog is the native boundary: the person accepts the question it offers.
+            (config as unknown as { props: { onConfirm(): void } }).props.onConfirm();
+            return 'download-question';
+        });
+        vi.mocked(Modal.confirm).mockClear();
     });
     afterEach(async () => { await harness?.reset(); vi.restoreAllMocks();
         Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform }); });
@@ -58,7 +63,7 @@ describe('contributed download through the mounted Action dispatcher and platfor
                     || typeof input.destination.destinationId !== 'string') throw new Error('Missing host destination');
                 seenDestinations.push(input.destination.destinationId);
                 expect(invocation.executionSurface).toBe('ui');
-                expect(invocation.presentUserIntent).toBeUndefined();
+                expect(invocation.presentUserIntent).toBe('confirmed');
                 if (outcome === 'retired') { current = false; lifetime.abort(); }
                 if (outcome === 'originReplaced') current = false;
                 if (outcome === 'accountRetired') await harness.switchAccount();
@@ -86,7 +91,9 @@ describe('contributed download through the mounted Action dispatcher and platfor
                     return;
                 }
                 expect(actionCalls, JSON.stringify(result)).toBe(1); expect(seenDestinations[0]).toBeTruthy();
-                expect(Modal.show).not.toHaveBeenCalled(); expect(Modal.confirm).not.toHaveBeenCalled();
+                // A download runs on the Machine, so the page's own press still asks once: the presentUserUi
+                // exemption covers a page's Account Actions only (docs/plugin-platform.md).
+                expect(Modal.show).toHaveBeenCalledTimes(1); expect(Modal.confirm).not.toHaveBeenCalled();
                 expect(harness.rpcRequests.some(request => request.method === 'daemon.filesystem.download')).toBe(false);
                 if (outcome === 'completed') { expect(result).toMatchObject({ success: true, status: 'completed', destinationId: seenDestinations[0], sizeBytes: 3 });
                     expect((await fs).writes).toHaveBeenCalledWith(expect.any(String), new Uint8Array([0, 255, 42]));
