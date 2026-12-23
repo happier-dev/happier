@@ -23,7 +23,8 @@ export const TeamCredentialDirectMaterialReconcileOutputV1Schema = lazyZodSchema
       DirectMaterialUnavailableReasonSchema,
       ProviderErrorCodeV1Schema,
       TeamCredentialErrorCodeV1Schema,
-      z.enum(['source_unavailable', 'recipient_unavailable', 'upload_failed', 'cancelled', 'access_only_expiry_unavailable']),
+      z.enum(['source_unavailable', 'recipient_unavailable', 'upload_failed', 'cancelled', 'access_only_expiry_unavailable',
+        'share_again_required', 'share_record_unavailable', 'unencrypted_recipient_not_shared']),
     ]),
   })),
 }));

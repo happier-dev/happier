@@ -191,6 +191,11 @@ export type TeamCredentialSourceCandidateListInputV1 = z.infer<
 export const TeamCredentialSourceCandidateListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   candidates: z.array(TeamCredentialSourceCandidateV1Schema),
   supportedKinds: z.array(z.enum(['connected_account', 'connected_pool', 'provider_connection'])),
+  /** Members whose Account is Plain: direct delivery would give them a readable copy. Empty for a Plain sharer. */
+  unencryptedMembers: z._default(z.array(z.strictObject({
+    teamMembershipId: z.string().check(z.minLength(1)),
+    displayName: z.nullable(z.string().check(z.minLength(1))),
+  })), []),
   brokerPresentation: z._default(TeamCredentialBrokerPresentationV1Schema, {
     selectedTarget: null,
     eligibleTargets: [],

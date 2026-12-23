@@ -67,6 +67,8 @@ import {
 } from './teamCredentialDirectMaterialHttp';
 import { commitActiveConnectedAccountCatalog } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
+
 const ACCOUNT_ID = 'custodian';
 
 it.each(['connection', 'account-grant', 'machine-grant', 'binding', 'gateway'] as const)(
@@ -207,7 +209,7 @@ const sourceSnapshot = {
 
 function reconciler(homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>) {
   return createDaemonTeamCredentialDirectMaterialReconciler({
-    token: 'token',
+    shareAdmission: plainShareAdmission(), token: 'token',
     accountId: ACCOUNT_ID,
     homeDomainAction,
     establishedRuntimeOwner: { readMaterialSnapshot: vi.fn() },
@@ -287,7 +289,7 @@ describe('daemon Team credential direct-material reconciler', () => {
           nextCursor: cursor + 50 < selected.length ? String(cursor + 50) : null,
           viewer: { manageCredentials: false, offerOwnCredential: true } });
       };
-      const owner = createDaemonTeamCredentialDirectMaterialReconciler({ token: 'synthetic', accountId: ACCOUNT_ID,
+      const owner = createDaemonTeamCredentialDirectMaterialReconciler({ shareAdmission: plainShareAdmission(), token: 'synthetic', accountId: ACCOUNT_ID,
         homeDomainAction, establishedRuntimeOwner,
         listAccounts: async () => ({ accounts: connected ? [{ revisionSemantics: 'revisioned', credentialRevision,
           ref: account, status: 'connected', authenticationModeId: 'api-key', configurationReady: true, configurationRevision: null, scopes: [] }] : [] }),
@@ -344,7 +346,7 @@ describe('daemon Team credential direct-material reconciler', () => {
     const passLog = vi.spyOn(logger, 'debug');
     const passRecords = () => passLog.mock.calls.filter(([message]) => message === '[DAEMON RUN] Team credential direct-material pass');
     const owner = createDaemonTeamCredentialDirectMaterialReconciler({
-      token: 'token', accountId: ACCOUNT_ID, homeDomainAction, listAccounts,
+      shareAdmission: plainShareAdmission(), token: 'token', accountId: ACCOUNT_ID, homeDomainAction, listAccounts,
       isAccountChangesObserverCurrent: () => observerCurrent,
       // Unavailable accounts must never reach material admission; the real
       // reconciliation path below stops at the HTTP account-list boundary.
@@ -714,7 +716,7 @@ describe('daemon Team credential direct-material wake economy', () => {
     preparationFor(resources);
     const passLog = vi.spyOn(logger, 'debug');
     const owner = createDaemonTeamCredentialDirectMaterialReconciler({
-      token, accountId: ACCOUNT_ID, homeDomainAction: pageFor(resources),
+      shareAdmission: plainShareAdmission(), token, accountId: ACCOUNT_ID, homeDomainAction: pageFor(resources),
       establishedRuntimeOwner: { readMaterialSnapshot: vi.fn() },
       listAccounts: async () => ({ accounts: [] }), readGroup: async () => null,
       // Provider direct preparation admits its source's Saved Secret at the

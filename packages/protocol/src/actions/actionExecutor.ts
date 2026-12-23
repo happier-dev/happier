@@ -30,12 +30,13 @@ import {
   type TeamCredentialCreateActionInputV1, type TeamCredentialExternalKeyCreateActionInputV1,
 } from '../teams/credentials/actionsV1.js';
 import {
-  TeamCredentialResourceSummaryV1Schema, type TeamCredentialUpdateActionInputV1,
+  TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceDeleteInputV1Schema, type TeamCredentialUpdateActionInputV1,
 } from '../teams/credentials/resourceV1.js';
 import {
-  TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_DELETE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
   TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
 } from '../teams/credentials/actionIdsV1.js';
+import { executeTeamCredentialShareAction } from './executor/teamCredentialShare.js';
 import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.js';
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
@@ -7730,48 +7731,60 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         const homeDomainAction = deps.homeDomainAction;
-        const readCredentialTeam = async (resourceId: string) => {
+        const readCredentialResource = async (resourceId: string) => {
           const result = await homeDomainAction({
             actionId: TEAM_CREDENTIAL_GET_ACTION_ID_V1, input: { resourceId }, context: ctx,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           const failure = readActionFailureEnvelope(result);
           if (failure) throw createActionExecuteFailureError(failure);
-          return TeamCredentialResourceSummaryV1Schema.parse(result).teamId;
+          return TeamCredentialResourceSummaryV1Schema.parse(result);
         };
-        let homeInput = parsed.data;
-        switch (actionId) {
-          case TEAM_GROUP_CREATE_ACTION_ID_V1:
-            homeInput = await prepareTeamGroupCreateActionInput(parsed.data as TeamGroupCreateActionInputV1, deps.privateLabelPrepare, ctx);
-            break;
-          case TEAM_GROUP_UPDATE_ACTION_ID_V1:
-            homeInput = await prepareTeamGroupUpdateActionInput(parsed.data as TeamGroupUpdateActionInputV1, deps.privateLabelPrepare, ctx);
-            break;
-          case TEAM_CREDENTIAL_CREATE_ACTION_ID_V1:
-            homeInput = await prepareTeamCredentialCreateActionInput(parsed.data as TeamCredentialCreateActionInputV1, deps.privateLabelPrepare, ctx);
-            break;
-          case TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1:
-            homeInput = await prepareTeamCredentialUpdateActionInput(parsed.data as TeamCredentialUpdateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialTeam);
-            break;
-          case TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1:
-            homeInput = await prepareTeamCredentialExternalKeyCreateActionInput(parsed.data as TeamCredentialExternalKeyCreateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialTeam);
-            break;
-        }
-        const result = await deps.homeDomainAction({
-          actionId,
-          input: homeInput,
-          context: ctx,
-          ...(actionId === 'session.folders.archive' ? { archiveSession: async (sessionId: string) => {
-            const childContext = { ...ctx, bypassApprovals: false, approvedActionReplay: undefined,
-              presentUserConfirmation: undefined, sessionTargetsV1: undefined };
-            const archived = await executeHostChild('session.archive', { sessionId, alsoArchiveReports: false }, childContext);
-            // Membership carries no live status. Let ordinary archive admission
-            // decide, then use the same confirmed Stop child as report archive.
-            return !archived.ok && archived.errorCode === 'session_active'
-              ? await stopThenArchiveSession(sessionId, childContext) : archived;
-          } } : {}),
-          ...(ctx.signal ? { signal: ctx.signal } : {}),
-        });
+        const readCredentialTeam = async (resourceId: string) => (await readCredentialResource(resourceId)).teamId;
+        const callHome = async (homeActionInput: unknown): Promise<unknown> => {
+          let homeInput: unknown = homeActionInput;
+          switch (actionId) {
+            case TEAM_GROUP_CREATE_ACTION_ID_V1:
+              homeInput = await prepareTeamGroupCreateActionInput(homeActionInput as TeamGroupCreateActionInputV1, deps.privateLabelPrepare, ctx);
+              break;
+            case TEAM_GROUP_UPDATE_ACTION_ID_V1:
+              homeInput = await prepareTeamGroupUpdateActionInput(homeActionInput as TeamGroupUpdateActionInputV1, deps.privateLabelPrepare, ctx);
+              break;
+            case TEAM_CREDENTIAL_CREATE_ACTION_ID_V1:
+              homeInput = await prepareTeamCredentialCreateActionInput(homeActionInput as TeamCredentialCreateActionInputV1, deps.privateLabelPrepare, ctx);
+              break;
+            case TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1:
+              homeInput = await prepareTeamCredentialUpdateActionInput(homeActionInput as TeamCredentialUpdateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialTeam);
+              break;
+            case TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1:
+              homeInput = await prepareTeamCredentialExternalKeyCreateActionInput(homeActionInput as TeamCredentialExternalKeyCreateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialTeam);
+              break;
+          }
+          return await homeDomainAction({
+            actionId,
+            input: homeInput,
+            context: ctx,
+            ...(actionId === 'session.folders.archive' ? { archiveSession: async (sessionId: string) => {
+              const childContext = { ...ctx, bypassApprovals: false, approvedActionReplay: undefined,
+                presentUserConfirmation: undefined, sessionTargetsV1: undefined };
+              const archived = await executeHostChild('session.archive', { sessionId, alsoArchiveReports: false }, childContext);
+              // Membership carries no live status. Let ordinary archive admission
+              // decide, then use the same confirmed Stop child as report archive.
+              return !archived.ok && archived.errorCode === 'session_active'
+                ? await stopThenArchiveSession(sessionId, childContext) : archived;
+            } } : {}),
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+        };
+        const share = actionId === TEAM_CREDENTIAL_CREATE_ACTION_ID_V1
+          ? { kind: 'create' as const, input: parsed.data as TeamCredentialCreateActionInputV1, callHome }
+          : actionId === TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1
+            ? { kind: 'update' as const, input: parsed.data as TeamCredentialUpdateActionInputV1, callHome }
+            : actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
+              ? { kind: 'delete' as const, input: parsed.data as z.infer<typeof TeamCredentialResourceDeleteInputV1Schema>, callHome } : null;
+        const result = share ? await executeTeamCredentialShareAction({ ...share, readResource: readCredentialResource,
+          openRecord: async () => await deps.teamCredentialShareRecord?.({ actionId }, ctx) ?? { mode: 'needs_key' },
+        }) : await callHome(parsed.data);
         const failure = readActionFailureEnvelope(result);
         return failure ?? { ok: true, result };
       }

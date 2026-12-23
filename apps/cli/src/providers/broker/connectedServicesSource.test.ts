@@ -1,3 +1,4 @@
+import { plainShare } from './teamCredentialShareAdmission.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
@@ -36,6 +37,7 @@ const source = Object.freeze({
 function request(signal = new AbortController().signal) {
   return {
     source,
+    share: plainShare(source),
     resourceId: 'resource-1',
     resourceRevision: 7,
     brokerMachineId: 'broker-machine',

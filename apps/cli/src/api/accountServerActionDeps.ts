@@ -95,6 +95,7 @@ import { configuration } from '@/configuration';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import {
   materializeSessionAccessGrantEnvelope,
@@ -156,7 +157,7 @@ export type AccountServerActionDeps = Pick<
   | 'homeDomainAction'
   | 'readAccountErasureReview'
   | 'privateLabelOpen'
-  | 'privateLabelPrepare'
+  | 'privateLabelPrepare' | 'teamCredentialShareRecord'
   | 'sessionAccessAction'
   | 'machineAccessAction'
   | 'projectWorkerAction'
@@ -799,6 +800,31 @@ export function createAccountServerActionDeps(input: Readonly<{
     });
   };
   const deps: AccountServerActionDeps = {
+    teamCredentialShareRecord: async ({ actionId }, context) => {
+      // Work received for somebody else on this computer never writes this Account's record.
+      if (resolveReceivedSessionRequester(context) !== null) return { mode: 'needs_key' };
+      const accountId = readAccountIdFromToken(credentials.token);
+      const requesterAccountId = context.externalActionExecutionAuthorization?.binding.accountId;
+      if (!accountId || requesterAccountId && requesterAccountId !== accountId) return { mode: 'needs_key' };
+      const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) =>
+        requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId: actionId, ...request }));
+      let storage: Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+      try {
+        storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl, signal: context.signal,
+          authorizationHeaders: resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' }) });
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return { mode: 'needs_key' };
+        throw error;
+      }
+      if (storage.mode === 'plain') return { mode: 'plain' };
+      // This computer's stored key opens the record but can't seal the Account's current writes.
+      if (storage.admittedWritePolicy.writeRule === 'current' && !('contentRoot' in storage.material && storage.material.contentRoot)) return { mode: 'needs_key' };
+      const { createTeamCredentialShareStoreV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } =
+        await import('@happier-dev/protocol/teams/credentials/shareRecordV1');
+      return { mode: 'e2ee', accountId, store: createTeamCredentialShareStoreV1(createCliAccountKvJsonTransport({ credentials,
+        key: TEAM_CREDENTIAL_SHARES_KV_KEY_V1, serverBaseUrl: serverHttpBaseUrl, signal: context.signal, readStorage: storage,
+        resolveAuthorizationHeaders })) };
+    },
     privateLabelPrepare: async (request, context) => {
       const mismatch = await accountServerTargetMismatch(context);
       if (mismatch) throw Object.assign(new Error(mismatch.errorCode), { code: mismatch.errorCode });

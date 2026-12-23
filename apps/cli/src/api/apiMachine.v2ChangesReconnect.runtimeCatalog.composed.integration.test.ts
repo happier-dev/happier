@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -3522,7 +3523,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                     return (await request('POST', transport.path, action.input)).data;
                 });
                 const materialOwner = createDaemonTeamCredentialDirectMaterialReconciler({
-                    token: 'token', accountId: custodian.id, homeDomainAction, establishedRuntimeOwner,
+                    shareAdmission: plainShareAdmission(), token: 'token', accountId: custodian.id, homeDomainAction, establishedRuntimeOwner,
                     listAccounts: (currentService, signal) => listQualifiedConnectedAccountsV4({ token: 'token', service: currentService, signal }),
                     readGroup: async () => null, resolveProviderSource: async () => null,
                     isAccountChangesObserverCurrent: () => client.hasCurrentAccountChangesObserver(),
@@ -3814,7 +3815,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 const homeDomainAction = vi.fn(async () => ({ resources: [], nextCursor: null,
                     viewer: { manageCredentials: false, offerOwnCredential: true } }));
                 const materialOwner = createDaemonTeamCredentialDirectMaterialReconciler({
-                    token: 'token', accountId: account.id, homeDomainAction,
+                    shareAdmission: plainShareAdmission(), token: 'token', accountId: account.id, homeDomainAction,
                     establishedRuntimeOwner: { readMaterialSnapshot: async () => { throw new Error('Empty custodian selection must not read material'); } },
                     listAccounts, readGroup: async () => null, resolveProviderSource: async () => null,
                     isAccountChangesObserverCurrent: () => true,

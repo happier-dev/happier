@@ -64,7 +64,7 @@ import {
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { projectSourceAuthenticationReadiness } from './sourceReadiness';
 import { projectMachinePoolPrivateLabelForRecipient } from '@/app/machines/pools/privateLabels';
-import { projectTeamCredentialBrokerSourceRefusal,
+import { projectTeamCredentialBrokerSourceRefusal, projectTeamCredentialShareRefusal,
     readTeamCredentialBrokerReadiness, readTeamCredentialBrokerSourceEligibility, type TeamCredentialBrokerEligibility } from './brokerReadiness';
 import {
     prepareTeamCredentialRecipientMaterialInTx,
@@ -613,8 +613,8 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
         machineIds: readonly string[],
     ) => await Promise.all([...new Set(machineIds)].map(machineId => {
         // Home enforces resource policy and audience before this projection.
-        // Resources with the same immutable source share one Machine observation.
-        const key = `${resource.custodianAccountId}\u0000${machineId}\u0000${JSON.stringify(source)}`;
+        // The answer names one share: the owner's record decides per resource, even for the same source.
+        const key = `${resource.id}\u0000${machineId}`;
         const existing = brokerEligibilityPromises.get(key);
         if (existing) return existing;
         const promise = readTeamCredentialBrokerSourceEligibility(app, {
@@ -1206,6 +1206,7 @@ export function registerTeamCredentialResourceRoutes(
         return reply.send(TeamCredentialSourceCandidateListOutputV1Schema.parse({
             candidates: result.candidates,
             supportedKinds: result.supportedKinds,
+            unencryptedMembers: result.unencryptedMembers,
             brokerPresentation: {
                 selectedTarget: null,
                 selectedPool: null,
@@ -1299,7 +1300,11 @@ export function registerTeamCredentialResourceRoutes(
             ...body.data,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
-        if (!authorized.ok) return fail(reply, authorized.error);
+        if (!authorized.ok) {
+            if (authorized.error !== "brokered_route_absent") return fail(reply, authorized.error);
+            return sendResult({ result: "needs_attention", readiness: { kind: "broker_unavailable" },
+                recovery: "This share has no brokered route. Test uses that route." });
+        }
         if (authorized.authenticationFailure) return sendResult({
             result: "needs_attention", code: authorized.authenticationFailure,
             readiness: { kind: "source_unavailable", reason: authorized.authenticationFailure },
@@ -1343,6 +1348,8 @@ export function registerTeamCredentialResourceRoutes(
         const successfulIds = new Set(candidateResults.flatMap(({ machineId, candidate }) => (
             candidate?.status === "success" ? [machineId] : []
         )));
+        const shareRefusal = successfulIds.size ? null : projectTeamCredentialShareRefusal(candidateResults.map(({ candidate }) => candidate));
+        if (shareRefusal) return sendResult({ result: "needs_attention", readiness: shareRefusal });
         let brokerMachineId = snapshot.candidateMachineIds.find(machineId => successfulIds.has(machineId)) ?? null;
         if (snapshot.brokerPoolId) {
             const currentPresence = await getMachineDaemonPresenceInventory({

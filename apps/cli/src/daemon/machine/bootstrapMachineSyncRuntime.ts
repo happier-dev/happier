@@ -722,6 +722,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   openTeamDirect?: Parameters<
     typeof createRuntimeProviderModelManagementServices
   >[0]['openTeamDirect'];
+  teamCredentialShareAdmission?: Pick<import('@/providers/broker/teamCredentialShareAdmission').TeamCredentialShareAdmission, 'admit'>;
   teamCredentialNativeSource?: import('@/providers/modelManagement/nativeProviderSource').TeamCredentialNativeSourceContext;
   listProviderConnectedAccountProfiles?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountProfiles'];
   readConnectedPoolBrokerSelection?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['readConnectedPoolBrokerSelection'];
@@ -1302,6 +1303,7 @@ export async function bootstrapMachineSyncRuntime(
           }
         : {}),
       ...(params.openTeamDirect ? { openTeamDirect: params.openTeamDirect } : {}),
+      ...(params.teamCredentialShareAdmission ? { teamCredentialShareAdmission: params.teamCredentialShareAdmission } : {}),
       ...(params.teamCredentialNativeSource ? { teamCredentialNativeSource: params.teamCredentialNativeSource } : {}),
     });
     providerLocalInstallationReader = createProviderLocalInstallationReader({

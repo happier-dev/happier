@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
     ProviderConnectionIdSchema,
@@ -336,7 +337,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts", () => {
 
         const uploadedOrder: string[] = [];
         const result = await reconcileTeamCredentialDirectMaterial({
-            teamId: "team-1",
+            shareAdmission: plainShareAdmission(), teamId: "team-1",
             resourceId: "res-1",
             sourceMemberKey,
             fetchPreparation: async () => page,

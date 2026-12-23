@@ -20101,6 +20101,11 @@ const japanese: TeamsTranslationRoot = {
             retry: '再試行',
         },
         credentials: {
+            share: {
+                againWaiting: "もう一度共有する必要があります。",
+                askAgain: "共有した人に、もう一度共有するよう依頼してください",
+                memberCheckFailed: "まだ共有されているか確認できませんでした。もう一度お試しください。",
+            },
             unavailableShort: {
                 brokerOffline: 'ブローカーがオフライン',
                 sourceRemoved: 'ソースが削除されました',

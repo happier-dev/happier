@@ -22,6 +22,7 @@ import {
   TeamCredentialResourceDiscoveryPageV1Schema,
   TeamCredentialResourceSummaryV1Schema,
   TeamCredentialResourceCreateInputV1Schema,
+  TeamCredentialShareInputV1Schema,
   teamCredentialDisplayNamePrivateLabelBindingV1,
   type TeamCredentialResourceCreateInputV1,
   TeamCredentialResourceUpdateInputV1Schema, TeamCredentialUpdateActionInputV1Schema, type TeamCredentialUpdateActionInputV1,
@@ -67,6 +68,7 @@ import { TeamCredentialBrokerApplicationFailureCodeV1Schema, TeamCredentialExter
 export const TeamCredentialCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamCredentialResourceCreateInputV1Schema.shape,
   displayName: z.union([z.string(), TeamCredentialResourceCreateInputV1Schema.shape.displayName]),
+  share: z.optional(TeamCredentialShareInputV1Schema),
 }));
 export type TeamCredentialCreateActionInputV1 = z.infer<typeof TeamCredentialCreateActionInputV1Schema>;
 

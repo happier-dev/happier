@@ -10,15 +10,17 @@ import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJs
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readProviderAccountUsageQuotaV4 } from '@/daemon/connectedServices/accountUsage/readQuota';
 import type { StoredCredentials } from '@/persistence';
+import { TeamCredentialShareRefusedError, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
-const QuotaSources = z.array(z.discriminatedUnion('kind', [
+const QuotaSources = z.array(z.strictObject({ teamId: z.string(), resourceId: z.string(), source: z.discriminatedUnion('kind', [
     TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialConnectedPoolSourceBindingV1Schema,
-])).check(z.minLength(1));
+]) })).check(z.minLength(1));
 
 export function createTeamCredentialQuotaContributionReader(input: Readonly<{
     credentials: StoredCredentials;
     admit(authority: SignedProviderBrokerQuotaRouteGrantV4, signal: AbortSignal): Promise<ProviderBrokerQuotaAdmissionResponseV4>;
     readInstallationPrivateKey(): Uint8Array | null;
+    shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
     now?: () => number;
 }>) {
     return async ({ authority, signal }: Readonly<{
@@ -43,7 +45,12 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
             if (storage.mode !== 'e2ee') return { ok: false, reasonCode: 'quota_unavailable' };
             const recoveryReader = createProviderAccountUsageRecoveryReader(storage.readPredecessorHistory);
             const nowMs = input.now?.() ?? Date.now();
-            const readingsBySource = await Promise.all(decoded.data.map(async source => {
+            const readingsBySource = await Promise.all(decoded.data.map(async ({ teamId, resourceId, source }) => {
+                const share = await input.shareAdmission.admit({ teamId, resourceId, source, route: 'brokered' }).catch((error: unknown) => {
+                    if (error instanceof TeamCredentialShareRefusedError) return null;
+                    throw error;
+                });
+                if (!share) return [];
                 const group = source.kind === 'connected_pool'
                     ? await readQualifiedConnectedAccountGroupV4({
                         token: input.credentials.token, group: { service: source.target.service, groupId: source.target.groupId }, signal,
@@ -54,7 +61,7 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                     : (group?.members ?? []).flatMap(member => member.enabled && 'connectedAccountId' in member
                         ? [{ ref: { service: source.target.service, accountId: member.connectedAccountId },
                             bindingKind: 'group_member' as const, groupId: source.target.groupId }] : []);
-                return await Promise.all(usageSources.map(async usageSource => {
+                return await Promise.all(usageSources.filter(({ ref }) => share.names(ref)).map(async usageSource => {
                     const result = await readProviderAccountUsageQuotaV4({ source: usageSource }, {
                         credentials: input.credentials, accountMode: storage.mode, material: storage.material,
                         recoveryReader, signal, nowMs, includePendingWork: false,

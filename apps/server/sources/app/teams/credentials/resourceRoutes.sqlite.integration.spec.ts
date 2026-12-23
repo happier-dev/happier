@@ -899,12 +899,13 @@ describe("Team credential resource routes (SQLite integration)", () => {
             data: { clientType: "machine-scoped", userId: owner.id, machineId: broker.id },
         }] }) };
         let sourceAvailable = false;
+        let refusal = "source_unavailable";
         app.forwardRpcForUser = async ({ params }: Parameters<FastifyInstance["forwardRpcForUser"]>[0]) => {
             const isSourceCredential = typeof params === "object" && params !== null
                 && "scope" in params && params.scope === "source_credential";
             return { ok: true, result: isSourceCredential && sourceAvailable
                 ? { status: "eligible" }
-                : { status: "unavailable", reason: "source_unavailable" } };
+                : { status: "unavailable", reason: refusal } };
         };
         try {
             for (const kind of ["source_unavailable", "available"] as const) {
@@ -918,6 +919,39 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 expect(catalog.statusCode, catalog.body).toBe(200);
                 expect(catalog.json().resources).toContainEqual(expect.objectContaining(expected));
                 expect(catalog.body).not.toContain(credential.id);
+            }
+            sourceAvailable = false;
+            for (const reason of ["share_again_required", "share_record_unavailable"]) {
+                refusal = reason;
+                const readiness = { kind: "source_unavailable", reason };
+                expect((await post("/v1/teams/credential-resources/get", owner.id, { resourceId: resource.id })).json())
+                    .toMatchObject({ id: resource.id, readiness });
+                expect((await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id, resourceId: resource.id }))
+                    .json().resources).toContainEqual(expect.objectContaining({ id: resource.id, readiness }));
+                const tested = await post("/v1/teams/credential-resources/test", owner.id, { teamId: team.id, resourceId: resource.id });
+                expect(tested.statusCode, tested.body).toBe(200);
+                expect(tested.json()).toEqual({ result: "needs_attention", readiness, requestId: expect.any(String) });
+            }
+            // The owner's record names each share, so one share's answer never stands for another share of the same account.
+            const second = await db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: owner.id, displayName: "Second Boat share",
+                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", brokerMachineId: broker.id,
+                sourceBindingJson: JSON.stringify(source),
+            } });
+            app.forwardRpcForUser = async ({ params }: Parameters<FastifyInstance["forwardRpcForUser"]>[0]) => ({ ok: true,
+                result: typeof params === "object" && params !== null && "resourceId" in params && params.resourceId === second.id
+                    ? { status: "eligible" } : { status: "unavailable", reason: "share_again_required" } });
+            const shares = (await post("/v1/teams/credential-resources/list", owner.id, { teamId: team.id })).json().resources;
+            expect(shares).toContainEqual(expect.objectContaining({ id: second.id, readiness: { kind: "available" } }));
+            expect(shares).toContainEqual(expect.objectContaining({ id: resource.id,
+                readiness: { kind: "source_unavailable", reason: "share_again_required" } }));
+            // Test runs brokered; a share without that route needs another route tested, not a new share.
+            for (const brokerMachineId of [broker.id, null]) {
+                await db.teamCredentialResource.update({ where: { id: resource.id }, data: { brokerMachineId,
+                    disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["direct"] } }) } });
+                expect((await post("/v1/teams/credential-resources/test", owner.id, { teamId: team.id, resourceId: resource.id })).json())
+                    .toEqual({ result: "needs_attention", readiness: { kind: "broker_unavailable" }, requestId: expect.any(String),
+                        recovery: "This share has no brokered route. Test uses that route." });
             }
         } finally {
             app.machineDaemonPresence = previousPresence;
@@ -2377,7 +2411,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         ]);
     });
 
-    it("deduplicates list readiness work by exact Pool and Provider source target", async () => {
+    it("asks each computer once per share and describes a shared Provider source once", async () => {
         const owner = await createAccount();
         const team = await db.team.create({ data: { name: "Batched credential readiness" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
@@ -2481,7 +2515,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         });
         const eligibilityCalls = rpc.mock.calls.filter(([input]) => input.method.endsWith("teamCredentialBroker.eligibility"));
         const descriptionCalls = rpc.mock.calls.filter(([input]) => input.method.endsWith("providers.connections.describe"));
-        expect(eligibilityCalls).toHaveLength(2);
+        // The owner's record answers per share: four shares on two computers. The source itself is described once per computer.
+        expect(eligibilityCalls).toHaveLength(8);
         expect(descriptionCalls).toHaveLength(2);
     });
 

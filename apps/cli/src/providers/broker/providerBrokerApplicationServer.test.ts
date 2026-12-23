@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { connect } from 'node:net';
 import { createServer } from 'node:http';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -208,7 +209,7 @@ describe('Provider broker target application integration', () => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
       connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' });
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => 'broker-source-refusal',
@@ -282,7 +283,7 @@ describe('Provider broker target application integration', () => {
       modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) } };
     let quotaVisible = true;
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => requestPolicy,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => requestPolicy,
       createRequestId: () => 'broker-quota-visibility',
       admit: async () => ({ ok: true, quotaVisible, access: {
         endpointUrl: () => 'http://127.0.0.1:43120/v1',
@@ -352,7 +353,7 @@ describe('Provider broker target application integration', () => {
       },
     } });
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => requestPolicy,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => requestPolicy,
       resolveExternalRequestPolicy: async () => ({ kind: 'application', ...requestPolicy }),
       createRequestId: () => 'broker-quota-visibility',
       admit,
@@ -439,7 +440,7 @@ describe('Provider broker target application integration', () => {
     if (!address || typeof address === 'string') throw new Error('upstream did not listen');
     const upstreamUrl = `http://127.0.0.1:${address.port}`;
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application,
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
           connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
@@ -492,7 +493,7 @@ describe('Provider broker target application integration', () => {
     // The Home policy/admission and Provider HTTP boundary are external systems;
     // keep the broker's real policy, signature verification and HTTP wiring.
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => `broker-request-${++requestIdsCreated}`,
@@ -540,7 +541,7 @@ describe('Provider broker target application integration', () => {
       openProviderConnectionSource: async () => null,
     });
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => null, createRequestId: () => 'broker-request',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => null, createRequestId: () => 'broker-request',
       admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
     }) });
     try {
@@ -630,7 +631,7 @@ describe('Provider broker target application integration', () => {
   });
   it('parses complete external carrier envelopes above retired local caps before enforcing carrier admission', async () => {
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => null,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => null,
       createRequestId: () => 'unused', admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
     }) });
     try {
@@ -827,7 +828,7 @@ describe('Provider broker target application integration', () => {
       },
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({
         resourceRevision: 7, sourceRevision: payload.sourceRevision, application: payload.application,
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
           connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
@@ -972,7 +973,7 @@ describe('Provider broker target application integration', () => {
       retire,
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(async () => null),
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(async () => null),
       createRequestId: () => 'request-1',
       admit: vi.fn(async () => ({ ok: false as const, reasonCode: 'resource_unavailable' as const })),
     });
@@ -1050,7 +1051,7 @@ describe('Provider broker target application integration', () => {
     };
     const admit = vi.fn(async () => ({ ok: true as const, access }));
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({
         resourceRevision: 7,
         sourceRevision: 'source-revision-7',
         application: payload.application,
@@ -1107,7 +1108,7 @@ describe('Provider broker target application integration', () => {
     let accessRemoved = false;
     const upstreamRequest = vi.fn(async () => ({ status: 204, ok: true, statusText: '', headers: {}, body: null }));
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision, application,
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision, application,
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc_source',
           connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
         policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) },
@@ -1141,7 +1142,7 @@ describe('Provider broker target application integration', () => {
     };
     const admit = vi.fn(async () => ({ ok: true as const, access }));
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: async () => ({
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => ({
         resourceRevision: 7,
         sourceRevision: 'source-revision-7',
         application: payload.application,

@@ -20204,6 +20204,11 @@ const russian: TeamsTranslationRoot = {
             retry: 'Повторить',
         },
         credentials: {
+            share: {
+                againWaiting: "Этим нужно поделиться снова.",
+                askAgain: "Попросите того, кто поделился, сделать это снова",
+                memberCheckFailed: "Не удалось проверить, открыт ли ещё доступ. Попробуйте ещё раз.",
+            },
             unavailableShort: {
                 brokerOffline: 'Брокер не в сети',
                 sourceRemoved: 'Источник удалён',

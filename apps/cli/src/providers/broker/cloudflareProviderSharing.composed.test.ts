@@ -1,3 +1,4 @@
+import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connect } from 'node:net';
 import { createServer } from 'node:http';
@@ -48,7 +49,7 @@ import { resolveTeamCredentialResourceSourceCatalogs, resolveTeamCredentialResou
 import { CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/provider/contribution';
 import { CLOUDFLARE_AI_CATALOG_FORMAT, parseCloudflareAccountCatalog } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/provider/catalog';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
-import { resolveTeamCredentialExternalRequestPolicy } from './externalRequestPolicy';
+import { resolveTeamCredentialExternalRequestPolicy, resolveTeamCredentialResourceTestRequestPolicy } from './externalRequestPolicy';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_cloudflare_team');
 const contributionKey = 'happier.provider.cloudflare-ai-gateway/cloudflare-ai-gateway';
@@ -167,7 +168,7 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     const runtimeLease = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue(lease);
     onTestFinished(() => { runtimeLease.mockRestore(); });
   }
-  const models = createRuntimeProviderModelManagementServices({ machineId, registry, runtimeStore, client,
+  const models = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId, registry, runtimeStore, client,
     getAccountSettingsSnapshot: snapshot, featureGate: { isEnabled: () => true },
     resolveAddresses: async () => ['1.1.1.1'], acquireRuntimeLease: async () => heldLease ?? lease,
     modelSettingsMutation: async () => { throw new Error('Source read must not mutate settings'); } });
@@ -271,6 +272,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       brokerPlacement: { kind: 'machine' as const, machineId }, source: fixture.source, requestPolicy: null };
     let sourceReads = 0;
     const resolve = (request: ManagedServiceRequest) => resolveTeamCredentialExternalRequestPolicy({ machineId, binding, request,
+      shareAdmission: plainShareAdmission(),
       readResource: async () => resource,
       readSourceModelCatalogs: (request, signal) => { sourceReads += 1; return fixture.models.readSourceModelCatalogs(request, signal); },
     });
@@ -290,6 +292,32 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       failure: { reasonCode: 'provider_connection_disabled' },
     });
     expect(fixture.probeRequests()).toBe(0);
+  });
+  it('contacts the vendor for an external key or a Test only when the owner recorded the share', async () => {
+    const fixture = await sourceFixture(machineId, false, false, 'openai-chat');
+    fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, manualModelsByConnectionId: {} }));
+    const resource = { id: 'resource', teamId: 'team', revision: 1, enabled: true,
+      brokerPlacement: { kind: 'machine' as const, machineId }, source: fixture.source, requestPolicy: null };
+    const share = recordedShareAdmission();
+    const readSourceModelCatalogs = vi.fn(fixture.models.readSourceModelCatalogs);
+    const shared = { machineId, shareAdmission: share, readResource: async () => resource,
+      readSourceModelCatalogs };
+    const external = { v: 1, kind: 'external_api_key', teamId: 'team', resourceId: 'resource', requestId: 'external-request',
+      externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000', operationId: null,
+      brokerPlacementFingerprint: 'a'.repeat(64), assignedAccountId: 'recipient', assignedTeamMembershipId: 'membership' } as const;
+    const list = () => resolveTeamCredentialExternalRequestPolicy({ ...shared, binding: external,
+      request: { method: 'GET', pathAndQuery: '/v1/models' } });
+    const infer = () => resolveTeamCredentialExternalRequestPolicy({ ...shared, binding: external,
+      request: { method: 'POST', pathAndQuery: '/v1/chat/completions' } });
+    const test = () => resolveTeamCredentialResourceTestRequestPolicy({ ...shared,
+      binding: { teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source,
+        application: { implementationIdentity: application.implementationIdentity, endpointTemplateId: 'cloudflare-chat', protocol: 'openai-chat' } },
+      request: { method: 'POST', pathAndQuery: '/v1/chat/completions' } });
+    for (const use of [list, infer, test]) await expect(use()).rejects.toMatchObject({ code: 'share_again_required' });
+    expect(readSourceModelCatalogs).not.toHaveBeenCalled();
+    share.replace([shareEntry({ teamId: 'team', resourceId: 'resource', source: fixture.source })]);
+    for (const use of [list, infer, test]) await use().catch(error => expect(error).not.toMatchObject({ code: 'share_again_required' }));
+    expect(readSourceModelCatalogs).toHaveBeenCalledTimes(3);
   });
   it('uses the route source for resource Test even when the broker has no registered Agent', async () => {
     const fixture = await sourceFixture(machineId, false, false);
@@ -552,7 +580,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     if (!modelCatalog) throw new Error('Expected request-policy models');
     let sequence = 0;
     const trustRoots = [{ keyId: 'cf-u3-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
-    const runtime = await startDaemonProviderBrokerRuntime({ machineId: home.broker.id,
+    const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: home.broker.id,
       sourceOwner, nowMs: () => 150, createRequestId: () => `cf-u3-${++sequence}`,
       resolveTrustRoots: () => trustRoots,
       resolveRequestPolicy: async () => ({ resourceRevision: resource.revision, sourceRevision: catalog.sourceRevision,

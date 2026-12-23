@@ -1104,6 +1104,11 @@ export const english = {
             retry: 'Try again',
         },
         credentials: {
+            share: {
+                againWaiting: "This needs to be shared again.",
+                askAgain: "Ask the person who shared this to share it again",
+                memberCheckFailed: "Couldn’t check whether this is still shared. Try again.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker offline',
                 sourceRemoved: 'Source removed',

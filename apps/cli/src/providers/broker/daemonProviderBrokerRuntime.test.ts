@@ -1,3 +1,4 @@
+import { plainShare, plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -80,6 +81,8 @@ import {
 } from './connectedServicesSource';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createTeamCredentialBrokerWatcherRead } from './teamCredentialBrokerWatcherRead';
+import { createTeamCredentialShareAdmission } from './teamCredentialShareAdmission';
+import { projectTeamCredentialShareSourceV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import {
   createTeamCredentialBrokerSourceOwner,
   type TeamCredentialBrokerOperation,
@@ -159,7 +162,10 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
   const finiteAuthority = { payload, signature: { alg: 'Ed25519' as const, keyId: 'finite-home',
     valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createCanonicalJsonSigningInput(payload)), key.secretKey)).toString('base64url') } };
   const executed: Array<{ requester: string; input: unknown }> = [];
+  const share = shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source });
+  const shareAdmission = recordedShareAdmission([share]);
   const input = {
+    shareAdmission,
     machineId: 'broker-machine', resolveTrustRoots: () => [{ keyId: 'finite-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }], nowMs: () => 150,
     resolveRequestPolicy: async () => { throw new Error('finite Actions do not enter inference'); },
     admitRequest: async () => { throw new Error('finite Actions do not enter inference'); },
@@ -213,6 +219,12 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
     expect(response).toContain('200 OK');
     expect(response).toContain('"execution":{"ok":true,"result":{"options":["small"]}}');
     expect(executed).toEqual([{ requester: 'worker-account', input: { region: 'eu' } }]);
+    // An admitted Action whose owner has no record of the share.
+    shareAdmission.replace([]);
+    const refused = await rawRequestThroughApplicationTarget({ ...(await open()), method: 'POST',
+      path: '/v1/_happier/provider-broker/action', headers: { 'content-type': 'application/json' }, body });
+    expect(refused).toContain('share_again_required');
+    expect(executed).toHaveLength(1);
   } else {
     expect(response).not.toContain('200 OK');
     expect(executed).toEqual([]);
@@ -223,7 +235,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
   const custodianInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
   const roots = [{ keyId: 'quota-home', publicKey: Buffer.from(key.publicKey).toString('base64url'), expiresAt: null }];
-  const sealedSources = Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([source])),
+  const sealedSources = Buffer.from(sealBoxBundle({ plaintext: Buffer.from(JSON.stringify([{ teamId: 'team-1', resourceId: 'resource-1', source }])),
     recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(custodianInstallation.publicKey),
     randomBytes: length => new Uint8Array(length).fill(13),
   })).toString('base64');
@@ -265,7 +277,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
   });
   onTestFinished(() => http.mockRestore());
   const inference = async () => { throw new Error('Quota must never open inference'); };
-  const runtime = await startDaemonProviderBrokerRuntime({ machineId: payload.target.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
+  const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: payload.target.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
     resolveRequestPolicy: inference, admitRequest: inference, authorizeModelCatalog: inference,
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: payload.target.machineId, custody: { retire: async () => true },
       selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
@@ -274,6 +286,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
         expect(presented).toEqual(signed);
         return quotaVisible ? { ok: true, sealedSources } : { ok: false, reasonCode: 'quota_hidden' };
       },
+      shareAdmission: recordedShareAdmission([shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source })]),
       readInstallationPrivateKey: () => custodianInstallation.secretKey,
       now: () => 150 }),
     createRequestId: () => 'unused',
@@ -728,7 +741,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       created: true,
     }));
     const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
+      shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => [],
       nowMs: () => 150,
       resolveRequestPolicy: vi.fn(),
@@ -829,7 +842,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
     };
     const retireExternalApiKey = vi.fn(async () => true);
     const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
+      shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => [],
       nowMs: () => 150,
       resolveRequestPolicy: vi.fn(),
@@ -979,7 +992,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       openProviderConnectionSource: async () => null,
     });
     const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
+      shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => 150,
       resolveRequestPolicy: async () => {
@@ -1105,7 +1118,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
     });
     try {
       await expect(lifetime.acquireSource({
-        source, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+        share: plainShare(source), resourceId: 'resource-1', brokerMachineId: 'broker-machine',
         operation: authority.payload.consumer, expectedResourceRevision: 7,
         application: authority.payload.application, modelId: 'gpt-5', sourceRevision: authority.payload.sourceRevision,
       })).resolves.toMatchObject({ ok: false, reasonCode: 'broker_unavailable' });
@@ -1143,7 +1156,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       quotaVisible: true,
     };
     const acquireInput = {
-      source: admitted.source,
+      share: plainShare(admitted.source),
       resourceId: admitted.resourceId,
       brokerMachineId: admitted.brokerMachineId,
       operation: admitted.operation,
@@ -1234,7 +1247,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       operation: authority.payload.consumer,
     });
     const acquireInput = {
-      source: poolSource,
+      share: plainShare(poolSource),
       resourceId: 'resource-1',
       brokerMachineId: 'broker-machine',
       operation: authority.payload.consumer,
@@ -1325,7 +1338,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       operation: authority.payload.consumer,
     });
     const acquireInput = {
-      source,
+      share: plainShare(source),
       resourceId: 'resource-1',
       brokerMachineId: 'broker-machine',
       operation: authority.payload.consumer,
@@ -1396,7 +1409,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       operation: authority.payload.consumer,
     });
     const acquired = await lifetime.acquireSource({
-      source,
+      share: plainShare(source),
       resourceId: 'resource-1',
       brokerMachineId: 'broker-machine',
       operation: authority.payload.consumer,
@@ -1633,8 +1646,13 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
   let upstreamCancelled!: () => void;
   const waitingForCancellation = new Promise<void>(resolve => { upstreamCancelled = resolve; });
   let nowMs = 150;
+  let shared = true;
+  const shareAdmission = createTeamCredentialShareAdmission({ read: async () => ({ mode: 'e2ee', shares: {
+    v: 1, kind: 'team_credential_shares', shares: shared ? [{ statement: { v: 1, teamIds: [grant.payload.teamId] },
+      resourceId: grant.payload.resourceId, source: projectTeamCredentialShareSourceV1(source), routes: ['brokered'],
+      unencryptedRecipients: false }] : [] } }) });
   const runtime = await startDaemonProviderBrokerRuntime({
-    machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => nowMs,
+    machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => nowMs, shareAdmission,
     resolveRequestPolicy: refuseModelPath, admitRequest: refuseModelPath, authorizeModelCatalog: refuseModelPath,
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine',
       custody: { retire: async () => true }, selectConnectedServicesSourceMember: refuseModelPath,
@@ -1765,6 +1783,15 @@ it('serves only finite GitHub watcher reads through the signed machine/1 broker 
   cancellation.abort();
   await pending;
   await waitingForCancellation;
+  // Every watcher read checks the owner's record, on an open connection too.
+  const readsBeforeEnd = upstream.length;
+  const ended = await keepAliveRequestsThroughApplicationTarget({ ...(await admit()), steps: [
+    { method: 'GET', path, body: '', headers },
+    { method: 'GET', path, body: '', headers, before: () => { shared = false; shareAdmission.invalidate(); } },
+  ] });
+  expect(ended.map(response => /^HTTP\/1\.1 (\d+)/u.exec(response)?.[1])).toEqual(['200', '403']);
+  expect(ended[1]).toContain('share_again_required');
+  expect(upstream).toHaveLength(readsBeforeEnd + 1);
   nowMs = 200;
   expect((await admit()).statusCode).toBe(403);
 });
@@ -1794,7 +1821,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       actorAccountId: 'custodian-account', requestId: 'source-refusal', expectedResourceRevision: 7,
       application: authority.payload.application, source };
     const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => 150,
+      shareAdmission: plainShareAdmission(), machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots, nowMs: () => 150,
       createRequestId: () => 'source-refusal', resolveRequestPolicy: async () => ({ resourceRevision: 7,
         sourceRevision: authority.payload.sourceRevision, application: binding.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
@@ -1876,7 +1903,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
         return true;
       },
     });
-    const runtime = await startDaemonProviderBrokerRuntime({ machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots,
+    const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => 150, createRequestId: () => 'request-1', resolveRequestPolicy: async () => null,
       admitRequest: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
       authorizeModelCatalog: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
@@ -1935,7 +1962,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       projectModels: async () => { throw new Error('release projected models'); },
       admitConsumer: async () => { throw new Error('release sought fresh Home admission'); },
     });
-    const runtime = await startDaemonProviderBrokerRuntime({ machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots,
+    const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: 'broker-machine', resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => nowMs, createRequestId: () => 'request-1', resolveRequestPolicy: async () => null,
       admitRequest: async () => ({ ok: false, reasonCode: 'resource_unavailable' }), authorizeModelCatalog: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine', custody: { retire: async () => false },
@@ -1971,7 +1998,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
     const resolveRequestPolicy = vi.fn(async () => null);
     const admitRequest = vi.fn();
     const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
+      shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => nowMs,
       resolveRequestPolicy,
@@ -2291,6 +2318,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       };
     })() : null;
     const runtimeInput = {
+      shareAdmission: plainShareAdmission(),
       machineId: 'broker-machine', resolveTrustRoots: () => { trustRootReads++; return trustRootsAvailable ? homeTrustRoots : []; }, nowMs: () => 150,
       createRequestId: () => 'retained-request',
       ...(personalConnection ? { accountConnection: personalConnection } : {}),
@@ -2613,6 +2641,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       sourceReconnectRequired?: () => boolean;
       sourceCustodyUnavailable?: boolean;
       borrowed?: Readonly<{ memberKey: string; endpointUrl: string }>;
+      shareAdmission?: ReturnType<typeof recordedShareAdmission>;
       catalogError?: ProviderErrorV1;
       sourceError?: ProviderErrorV1;
       sourceCatalogError?: ProviderErrorV1;
@@ -2690,7 +2719,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       };
     });
     const runtime = await startDaemonProviderBrokerRuntime({
-      machineId: 'broker-machine',
+      shareAdmission: options.shareAdmission ?? plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => homeTrustRoots,
       nowMs: () => 150,
       resolveRequestPolicy: options.catalogError ? async ({ authority, request }) => await resolveTeamCredentialBrokerRequestPolicy({
@@ -2888,6 +2917,53 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     const response = await target.infer();
     expect(response).toContain('x-happier-provider-broker-error-code: source_unavailable');
     expect(target.upstreamHits()).toBe(0);
+  });
+
+  it.each([
+    ['nobody shared the account', []],
+    ['the account was shared with another Team', [shareEntry({ teamId: 'team-2', resourceId: 'resource-1', source })]],
+    ['another account was shared', [shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source: { ...source,
+      target: { ...source.target, account: { ...source.target.account, accountId: 'other-account' } } } })]],
+    ['only direct delivery was shared', [shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source, routes: ['direct'] })]],
+  ])('opens nothing for a model request when %s', async (_name, entries) => {
+    const target = await startTarget(async request => admittedFor(request), { shareAdmission: recordedShareAdmission(entries) });
+    expect(await target.infer()).toMatch(/^HTTP\/1\.1 403[^]*share_again_required/u);
+    expect(await target.readEndpoint()).toContain('share_again_required');
+    expect(target.order).toEqual([]);
+    expect(target.upstreamHits()).toBe(0);
+  });
+
+  it('serves the pool accounts that were shared and refuses one added later', async () => {
+    let member = source.target.account.accountId;
+    const target = await startTarget(async () => ({ ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+      source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true }), {
+      pool: { source: connectedPoolSource, currentMember: () => member },
+      shareAdmission: recordedShareAdmission([shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source: connectedPoolSource,
+        poolAccountIds: [member] })]),
+    });
+    expect(await target.infer()).toContain('HTTP/1.1 200');
+    member = 'added-later';
+    expect(await target.infer()).toContain('share_again_required');
+    expect(target.upstreamHits()).toBe(1);
+  });
+
+  it('leaves a borrowed pool account to the record of the person it belongs to', async () => {
+    const poolShare = recordedShareAdmission([shareEntry({ teamId: 'team-1', resourceId: 'resource-1', source: connectedPoolSource,
+      poolAccountIds: [source.target.account.accountId] })]);
+    // The pool's owner opens nothing for the borrowed account; the member goes on to its real owner.
+    const pool = await startTarget(async () => ({ ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+      source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-1', quotaVisible: true }), {
+      pool: { source: connectedPoolSource, currentMember: () => source.target.account.accountId },
+      borrowed: { memberKey: 'opaque-member', endpointUrl: 'http://127.0.0.1:8317/v1' }, shareAdmission: poolShare });
+    expect(await pool.infer()).toMatch(/^HTTP\/1\.1 2/u);
+    expect(pool.order).toEqual(['home-admission']);
+    const realOwner = await startTarget(async request => admittedFor(request), { shareAdmission: recordedShareAdmission([]) });
+    expect(await realOwner.infer()).toContain('share_again_required');
+    expect(realOwner.upstreamHits()).toBe(0);
+    const ownAccount = await startTarget(async () => ({ ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+      source: connectedPoolSource, operation: authority.payload.consumer, usageEventId: 'usage-2', quotaVisible: true }), {
+      pool: { source: connectedPoolSource, currentMember: () => source.target.account.accountId }, shareAdmission: poolShare });
+    expect(await ownAccount.infer()).toContain('HTTP/1.1 200');
   });
 
   it('opens endpoint metadata for a borrowed active pool and admits inference without local custody', async () => {

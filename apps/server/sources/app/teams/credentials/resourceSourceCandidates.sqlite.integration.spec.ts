@@ -234,6 +234,23 @@ describe("Team credential source candidates", () => {
         }));
     });
 
+    it("names the active members with a Plain Account to an encrypted sharer only", async () => {
+        const [encrypted, plain, suspended] = await Promise.all([
+            db.account.create({ data: { encryptionMode: "e2ee", username: "encrypted-sharer" } }),
+            db.account.create({ data: { encryptionMode: "plain", username: "plain-member" } }),
+            db.account.create({ data: { encryptionMode: "plain", username: "suspended-member" } }),
+        ]);
+        const team = await db.team.create({ data: { name: "Mixed team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: encrypted.id, role: "member" } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: plain.id, role: "member" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: suspended.id, role: "member", status: "suspended" } });
+        const list = (actorAccountId: string) => inTx(tx => listTeamCredentialSourceCandidatesInTx(tx, {
+            actorAccountId, teamId: team.id, authentication: TEST_AUTHENTICATION }));
+        await expect(list(encrypted.id)).resolves.toMatchObject({ ok: true,
+            unencryptedMembers: [{ teamMembershipId: member.id, displayName: "plain-member" }] });
+        await expect(list(plain.id)).resolves.toMatchObject({ ok: true, unencryptedMembers: [] });
+    });
+
     it("refuses a viewer this Team does not let offer their own credential", async () => {
         const guest = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Guarded team" } });

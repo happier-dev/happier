@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyRequest } from 'fastify';
 import { createConnectedAccountEstablishedRuntimeOwner } from '@happier-dev/cli-common/connectedAccounts';
@@ -274,7 +275,7 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
         };
 
         const reconciler = createDaemonTeamCredentialDirectMaterialReconciler({
-          token: 'custodian',
+          shareAdmission: plainShareAdmission(), token: 'custodian',
           accountId: custodian!.id,
           homeDomainAction,
           establishedRuntimeOwner: established,
@@ -388,7 +389,7 @@ describe('Team credential direct delivery for static-token Cloudflare, Vercel & 
           }),
         });
         const secondaryReconciler = createDaemonTeamCredentialDirectMaterialReconciler({
-          token: 'custodian',
+          shareAdmission: plainShareAdmission(), token: 'custodian',
           accountId: custodian!.id,
           homeDomainAction,
           establishedRuntimeOwner: secondaryEstablished,

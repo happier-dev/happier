@@ -1,3 +1,4 @@
+import { plainShare } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
 import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
@@ -452,7 +453,7 @@ it('rejoins one admitted Run source through real registry custody', async () => 
         resolveBindingIntentSelection: gateway.purposeBindingOwner.resolveBindingIntentSelection }),
       openProviderConnectionSource: async () => { throw new Error('Unexpected Provider Connection source'); },
     });
-    const request = { source, resourceId: 'resource-1', resourceRevision: 7,
+    const request = { share: plainShare(source), resourceId: 'resource-1', resourceRevision: 7,
       brokerMachineId: fixture.machineId, operation: { kind: 'execution_run' as const, executionRunId: 'retained-run' },
       application, sourceRevision: 'source-revision-1', signal: new AbortController().signal };
     const invoke = async (opened: Awaited<ReturnType<typeof sourceOwner.acquire>>) => {

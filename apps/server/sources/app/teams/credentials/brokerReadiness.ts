@@ -56,6 +56,15 @@ export async function readTeamCredentialBrokerSourceEligibility(
     }));
 }
 
+/** Every computer of the sharer reads the same record, so one answer that the person has to share again settles it. */
+export function projectTeamCredentialShareRefusal(
+    answers: readonly (Readonly<{ status: string; reason?: string }> | null)[],
+): Extract<TeamCredentialResourceReadinessV1, { kind: 'source_unavailable' }> | null {
+    const reason = (['share_again_required', 'share_record_unavailable'] as const)
+        .find(refusal => answers.some(answer => answer?.status === 'unavailable' && answer.reason === refusal));
+    return reason ? { kind: 'source_unavailable', reason } : null;
+}
+
 export function projectTeamCredentialBrokerSourceRefusal(
     candidates: readonly Readonly<{ eligibility: TeamCredentialBrokerEligibility | null }>[],
 ): Extract<TeamCredentialResourceReadinessV1, { kind: 'source_unavailable' }> | null {
@@ -66,6 +75,8 @@ export function projectTeamCredentialBrokerSourceRefusal(
         && eligibility.reason === 'connected_service_credential_reconnect_required')) {
         return { kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' };
     }
+    const shareRefusal = projectTeamCredentialShareRefusal(candidates.map(({ eligibility }) => eligibility));
+    if (shareRefusal) return shareRefusal;
     return candidates.every(({ eligibility }) => eligibility?.status === 'unavailable'
         && (eligibility.reason === 'source_changed' || eligibility.reason === 'source_unavailable'))
         ? { kind: 'source_unavailable' }

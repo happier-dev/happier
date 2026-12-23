@@ -8,6 +8,8 @@ import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRep
 import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
 import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
+import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
+import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { readMachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1, refreshCliActionAutomationsFromChangesV1 } from './actionAutomations';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
@@ -8542,6 +8544,12 @@ export class ApiMachineClient {
                 // its snapshot subscription, while retained checks consume `all`.
                 if (hasTeamChange || connectedServicesChanges.some(change => change.sharedSource === true)) facts.push('teams');
                 if (hasTeamCredentialMaterialChange) facts.push('team-credential-material');
+                // The Account's own row reports its mode, which decides whether a record of Team shares applies.
+                if (changes.some(change => {
+                    if (change.kind === 'account' && change.entityId === 'self') return true;
+                    const hint = change.kind === 'kv' ? AccountKvChangeHintV1Schema.safeParse(change.hint) : null;
+                    return hint !== null && (!hint.success || 'full' in hint.data || hint.data.keys.includes(TEAM_CREDENTIAL_SHARES_KV_KEY_V1));
+                })) facts.push('team-credential-shares');
                 if (hasConnectedServicesChange) facts.push('connected-services');
                 if (!facts.includes('all')) {
                     if (hasConnectedAccountCatalogChange) facts.push('connected-catalog');

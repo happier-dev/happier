@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import type { TeamCredentialDirectMaterialPreparationResponseV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialDirectMaterialPreparationResponseV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialDirectMaterialUpsertResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -9,6 +9,8 @@ import type { TeamCredentialDirectMaterialReconcileOutputV1 } from '@happier-dev
 
 import { logger } from '@/utils/logger';
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedError, type AdmittedTeamCredentialSource,
+  type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
 import { prepareTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialProducer';
 import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
@@ -47,6 +49,7 @@ const NON_AUTHORITATIVE_MATERIAL_ERROR_CODES = new Set<string>([
  * existing Home publication.
  */
 function shouldWithdrawOnSourceResolutionError(error: unknown): boolean {
+  if (error instanceof TeamCredentialShareRecordUnavailableError) return false;
   if (error instanceof QualifiedConnectedAccountMaterialError) {
     return !NON_AUTHORITATIVE_MATERIAL_ERROR_CODES.has(error.code);
   }
@@ -61,16 +64,18 @@ function shouldWithdrawOnSourceResolutionError(error: unknown): boolean {
 
 /**
  * Reconstructs the derived recipient projection from the Home's current
- * census. The Home owns audience/key/resource admission; the source adapter
- * owns plaintext and sourceVersion. This orchestration owns neither decision.
+ * census. The Home owns audience/key/resource admission, the owner's record
+ * decides whether the source was shared, and the source adapter owns plaintext
+ * and sourceVersion. This orchestration owns neither decision.
  */
 export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
   teamId: string;
   resourceId: string;
   sourceMemberKey: string;
   fetchPreparation(input: PreparationInput): Promise<TeamCredentialDirectMaterialPreparationResponseV1>;
+  shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   resolveSourceSnapshot(input: Readonly<{
-    source: TeamCredentialSourceBindingV1;
+    source: AdmittedTeamCredentialSource;
     sourceMember: TeamCredentialSourceMemberV1;
     sourceCredentialIncarnation: string | null;
     signal?: AbortSignal;
@@ -85,7 +90,8 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
 }>): Promise<TeamCredentialDirectMaterialReconcileResult> {
   let cursor: string | undefined;
   let prepared = 0;
-  do {
+  let skippedUnencryptedRecipient = false;
+  for (;;) {
     try {
       input.signal?.throwIfAborted();
       const readPage = () => input.fetchPreparation({
@@ -104,24 +110,28 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         return { ok: false, reason: 'source_changed', prepared };
       }
       let publishedSourceVersion = page.publishedSourceVersion;
-      const withdrawPublication = async () => {
-        if (publishedSourceVersion === null || input.signal?.aborted) return;
+      const withdrawPublication = async (): Promise<boolean> => {
+        if (publishedSourceVersion === null || input.signal?.aborted) return false;
         try {
           const withdrawn = await input.withdrawPublication({
             sourceMemberKey: input.sourceMemberKey,
             expectedResourceRevision: page.resourceRevision,
             expectedPublishedSourceVersion: publishedSourceVersion,
           });
-          if (withdrawn.ok) return;
+          if (withdrawn.ok) return true;
         } catch {
           // A withdrawal failure cannot replace the original refusal.
         }
         logger.debug('[DAEMON RUN] Team credential direct-material withdrawal failed');
+        return false;
       };
       let sourceSnapshot: TeamCredentialSourceSnapshot | null;
+      let share: AdmittedTeamCredentialSource;
       try {
+        share = await input.shareAdmission.admit({ teamId: page.teamId, resourceId: page.resourceId, source: page.source, route: 'direct' });
+        share.requireMember(page.sourceMember);
         sourceSnapshot = await input.resolveSourceSnapshot({
-          source: page.source,
+          source: share,
           sourceMember: page.sourceMember,
           sourceCredentialIncarnation: page.sourceCredentialIncarnation,
           ...(input.signal ? { signal: input.signal } : {}),
@@ -132,7 +142,9 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
           await withdrawPublication();
         }
         const providerError = ProviderErrorV1Schema.safeParse(error);
-        const reason = error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
+        const reason = error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError
+          ? error.code
+          : error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
           ? error.code
           : providerError.success ? providerError.data.code : 'source_unavailable';
         return { ok: false, reason, prepared };
@@ -211,7 +223,20 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
       // L10D-R13): a tuple the Home reports current for the version this
       // snapshot would produce is already delivered, and re-sealing it would
       // only publish a Team change that restarts this reconciliation.
-      const recipientsToPrepare = page.recipients.filter((recipient) => !(
+      const servedRecipients = page.recipients.filter(recipient => recipient.recipientMode === 'e2ee' || share.unencryptedRecipients);
+      if (servedRecipients.length < page.recipients.length) {
+        skippedUnencryptedRecipient = true;
+        // The owner turned readable copies off after one was stored. Withdrawal covers every copy of this account,
+        // so the census starts over and seals the other members again.
+        if (page.publishedSourceVersion !== null && page.recipients.some(recipient => recipient.recipientMode !== 'e2ee'
+          && !share.unencryptedRecipients && recipient.expectedStoredSourceVersion !== null)
+          && await withdrawPublication()) {
+          cursor = undefined;
+          prepared = 0;
+          continue;
+        }
+      }
+      const recipientsToPrepare = servedRecipients.filter((recipient) => !(
         recipient.storedTupleCurrent && page.publishedSourceVersion === sourceSnapshot.currentness.sourceVersion
       ));
       const preparedResults = await Promise.all(recipientsToPrepare.map((recipient) => (
@@ -254,13 +279,14 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
       }
       const reason = await flush();
       if (reason) return await fail(reason);
-      cursor = page.nextCursor ?? undefined;
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
     } catch (error) {
       if (!input.signal?.aborted && error instanceof TeamCredentialDirectMaterialHttpContractError) throw error;
       return input.signal?.aborted
         ? { ok: false, reason: 'cancelled', prepared }
         : { ok: false, reason: 'source_unavailable', prepared };
     }
-  } while (cursor);
-  return { ok: true, prepared };
+  }
+  return skippedUnencryptedRecipient ? { ok: false, reason: 'unencrypted_recipient_not_shared', prepared } : { ok: true, prepared };
 }

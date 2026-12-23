@@ -1,3 +1,4 @@
+import { plainShareAdmission, recordedShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, formatSharedSavedSecretRefV1,
   sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -15,6 +16,7 @@ export async function createTeamCredentialNativeProviderSourceFixture(input: Rea
   catalogModels?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['catalogModels'];
   experimental?: boolean;
   onSourceRead?: (count: number) => void;
+  shareAdmission?: ReturnType<typeof recordedShareAdmission>;
 }> = {}) {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, catalogModels: input.catalogModels, experimental: input.experimental });
@@ -49,7 +51,7 @@ export async function createTeamCredentialNativeProviderSourceFixture(input: Rea
   let dnsReads = 0;
   let providersEnabled = true;
   let resource: Awaited<ReturnType<TeamCredentialNativeSourceContext['readResource']>> = {
-    resourceId: 'team-resource', resourceRevision: 2, custodianAccountId: 'controller-account', enabled: true,
+    teamId: 'team', resourceId: 'team-resource', resourceRevision: 2, custodianAccountId: 'controller-account', enabled: true,
     deliveryPolicy: { preferredAllowedModes: ['vendor-native'] },
     source: { v: 1, kind: 'provider_connection', connectionId,
       connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, credentialSlotId: 'apiKey' },
@@ -61,7 +63,7 @@ export async function createTeamCredentialNativeProviderSourceFixture(input: Rea
       if (!lease) throw new Error('Expected current runtime');
       return lease;
     }, resolveAddresses: async () => { dnsReads++; return ['1.1.1.1']; },
-    teamCredentialNativeSource: { controllerAccountId: 'controller-account', readResource: async () => {
+    teamCredentialNativeSource: { controllerAccountId: 'controller-account', shareAdmission: input.shareAdmission ?? plainShareAdmission(), readResource: async () => {
       sourceReads++;
       input.onSourceRead?.(sourceReads);
       return resource;

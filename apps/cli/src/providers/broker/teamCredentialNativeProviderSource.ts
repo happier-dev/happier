@@ -9,6 +9,7 @@ import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/
 import { resolveProviderSpawnAuthorization, type ResolveProviderSpawnAuthorizationInput } from '@/providers/spawn/resolve';
 import { projectProviderBindingAuthorizationTicketReference } from '@/providers/spawn/ticket';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { readTeamCredentialShareProviderError, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 import {
   materializeProviderConnectionBrokerSource,
   resolveAdmittedProviderConnectionSourceSnapshot,
@@ -19,6 +20,7 @@ import {
 
 /** Host-private current Home/source facts; never accepted from an Action operand. */
 export type TeamCredentialNativeProviderSourceAuthority = Readonly<{
+  teamId: string;
   resourceId: string;
   resourceRevision: number;
   custodianAccountId: string;
@@ -35,7 +37,7 @@ export function projectTeamCredentialNativeProviderSourceAuthority(
 ): Omit<TeamCredentialNativeProviderSourceAuthority, 'sourceRevision'> | null {
   if (resource.custodianAccountId !== controllerAccountId || resource.source?.kind !== 'provider_connection'
     || !resource.deliveryPolicy) return null;
-  return { resourceId: resource.id, resourceRevision: resource.revision,
+  return { teamId: resource.teamId, resourceId: resource.id, resourceRevision: resource.revision,
     custodianAccountId: resource.custodianAccountId, enabled: resource.enabled,
     deliveryPolicy: resource.deliveryPolicy, source: resource.source };
 }
@@ -57,6 +59,7 @@ export type PrepareTeamCredentialNativeProviderSourceInput = Readonly<{
   }>): Promise<ResolveProviderSpawnAuthorizationInput['dnsEvidenceByEndpointUrl']>;
   getAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot | null;
   savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+  shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   readCurrentResource(signal: AbortSignal): Promise<TeamCredentialNativeProviderSourceAuthority | null>;
   expectedProviderTicket?: string;
   signal: AbortSignal;
@@ -91,7 +94,7 @@ export async function prepareTeamCredentialNativeProviderSource(
   const expectedSourceRevision = input.resource.sourceRevision;
   const expectedSource = JSON.stringify(input.resource.source);
   const fail = (code: ProviderErrorV1['code'] = 'provider_authorization_changed', cause?: unknown) => ({
-    ok: false as const, error: createProviderErrorV1(code, { machineId: input.controllerMachineId }, cause),
+    ok: false as const, error: readTeamCredentialShareProviderError(cause) ?? createProviderErrorV1(code, { machineId: input.controllerMachineId }, cause),
   });
   let closed = false;
   const leases: Extract<Awaited<ReturnType<typeof materializeProviderConnectionBrokerSource>>, { ok: true }>['lease'][] = [];
@@ -104,6 +107,7 @@ export async function prepareTeamCredentialNativeProviderSource(
       || !resource.deliveryPolicy.preferredAllowedModes.includes('vendor-native')
       || JSON.stringify(resource.source) !== expectedSource) return fail();
     if (resource.source.kind !== 'provider_connection') return fail('provider_credential_transport_unavailable');
+    await input.shareAdmission.admit({ teamId: resource.teamId, resourceId: resource.resourceId, source: resource.source, route: 'vendor-native' });
     if (readSessionModelSelectionProviderConnectionId(input.binding.selection) !== resource.source.connectionId
       || input.binding.agentTargetKey !== input.application.agentTargetKey) return fail();
     const initial = input.getAccountSettingsSnapshot();
@@ -175,6 +179,9 @@ export async function prepareTeamCredentialNativeProviderSource(
     async readRenderedHeaders() {
       if (closed || input.signal.aborted) return fail();
       const material = await input.withRegistry(async registry => {
+        // The key opens here, possibly long after the ticket was prepared.
+        await input.shareAdmission.admit({ teamId: input.resource.teamId, resourceId: expectedResourceId,
+          source: captured.snapshot.source, route: 'vendor-native' });
         // New installation admits the selected key against Home even when its
         // AccountChange withdrawal hint was missed. Metadata never opens it.
         const admitted = await resolveAdmittedProviderConnectionSourceSnapshot({

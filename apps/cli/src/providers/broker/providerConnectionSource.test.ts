@@ -1,3 +1,4 @@
+import { plainShare } from './teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
 import { encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -225,7 +226,7 @@ describe('Provider Connection Team broker source', () => {
       resolveAddresses,
       openProviderConnectionTransport: transport.open,
     });
-    const opening = open({ source, resourceId: 'team-resource', brokerMachineId: 'machine-a',
+    const opening = open({ source, share: plainShare(source), resourceId: 'team-resource', brokerMachineId: 'machine-a',
       resourceRevision: 1, operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'test' },
       application: { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
@@ -321,7 +322,7 @@ describe('Provider Connection Team broker source', () => {
     const operation = { kind: 'session', sessionId: 'member-opencode' } as const;
     const lifetime = createPrivateProviderBrokerStreamLifetime({ sourceOwner, application, operation });
     try {
-      const result = await lifetime.acquireSource({ source, resourceId: 'team-resource', brokerMachineId: 'machine-a',
+      const result = await lifetime.acquireSource({ share: plainShare(source), resourceId: 'team-resource', brokerMachineId: 'machine-a',
         expectedResourceRevision: 4, application, operation, modelId: 'openai/gpt-4.1-mini', sourceRevision: scenario === 'selection' ? 'catalog-r162-stale' : catalog.sourceRevision });
       if (reason) {
         expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', sourceOpenFailureReason: reason });
@@ -345,7 +346,7 @@ describe('Provider Connection Team broker source', () => {
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
       openProviderConnectionTransport: async () => { throw new Error('Missing secret must not start a gateway'); },
     });
-    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+    await expect(open({ source, share: plainShare(source), resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
       operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
       application: { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -379,7 +380,7 @@ describe('Provider Connection Team broker source', () => {
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
       openProviderConnectionTransport: async () => { throw new Error('Retired catalog must not open a gateway'); },
     });
-    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+    await expect(open({ source, share: plainShare(source), resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
       operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
       application: { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -402,7 +403,7 @@ describe('Provider Connection Team broker source', () => {
         brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }), getAccountSettingsSnapshot: () => snapshot(settings),
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl, openProviderConnectionTransport: throwTransportFailure,
     });
-    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+    await expect(open({ source, share: plainShare(source), resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
       operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
       application: { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -640,7 +641,7 @@ describe('Provider Connection Team broker source', () => {
     const access = await streamLifetime.acquireSource({
       resourceId: 'resource-a',
       brokerMachineId: 'machine-a',
-      source: sourceBinding,
+      share: plainShare(sourceBinding),
       operation: { kind: 'session', sessionId: 'session-a' },
       expectedResourceRevision: 7,
       application,
@@ -670,7 +671,7 @@ describe('Provider Connection Team broker source', () => {
     await expect(staleLifetime.acquireSource({
       resourceId: 'resource-a',
       brokerMachineId: 'machine-a',
-      source: sourceBinding,
+      share: plainShare(sourceBinding),
       operation: { kind: 'session', sessionId: 'session-stale' },
       expectedResourceRevision: 7,
       application,
@@ -711,7 +712,7 @@ describe('Provider Connection Team broker source', () => {
     await expect(streamLifetime.acquireSource({
       resourceId: 'resource-a',
       brokerMachineId: 'machine-a',
-      source: sourceBinding,
+      share: plainShare(sourceBinding),
       operation: { kind: 'session', sessionId: 'session-a' },
       expectedResourceRevision: 8,
       application,
@@ -765,7 +766,7 @@ describe('Provider Connection Team broker source', () => {
       openProviderConnectionTransport,
     });
     await expect(open({
-      source: resourceSource(settings),
+      source: resourceSource(settings), share: plainShare(resourceSource(settings)),
       resourceId: 'resource-a',
       resourceRevision: 7,
       brokerMachineId: 'machine-a',
@@ -830,7 +831,7 @@ describe('Provider Connection Team broker source', () => {
     });
 
     const opened = await open({
-      source: resourceSource(settings),
+      source: resourceSource(settings), share: plainShare(resourceSource(settings)),
       resourceId: 'resource-a',
       resourceRevision: 7,
       brokerMachineId: 'machine-a',
@@ -1255,7 +1256,7 @@ describe('Provider Connection Team broker source', () => {
     const access = await lifetime.acquireSource({
       resourceId: 'resource-composed',
       brokerMachineId: 'machine-a',
-      source,
+      share: plainShare(source),
       operation: { kind: 'session', sessionId: 'session-composed' },
       expectedResourceRevision: 7,
       application: {
@@ -1323,7 +1324,7 @@ describe('Provider Connection Team broker source', () => {
     });
 
     const externalRequest = { resourceId: 'resource-composed', resourceRevision: 7, brokerMachineId: 'machine-a',
-      source, operation: { kind: 'external_api_key' as const, externalApiKeyId: 'external-key', operationId: 'operation-1',
+      share: plainShare(source), operation: { kind: 'external_api_key' as const, externalApiKeyId: 'external-key', operationId: 'operation-1',
         assignedAccountId: 'actor', assignedTeamMembershipId: 'member' },
       application: { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },

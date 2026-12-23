@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -185,7 +186,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             const { catalog } = splitProviderSettingsV1(ProviderSettingsV1Schema.parse(DEFAULT_PROVIDER_SETTINGS_V1));
             const snapshot = { ...worker.snapshot, providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog } };
             let installedAtBroker = true;
-            const runtime = createRuntimeProviderModelManagementServices({ machineId, happyHomeDir: home,
+            const runtime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir: home,
                 featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
                 acquireRuntimeLease: async () => ({ registry: installedAtBroker ? registry : sourceOnlyRegistry,
                     source: 'active', durableRevision: -1, release: async () => {} }),
@@ -326,7 +327,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 confirmedAt: 1 }] });
             const providerSourceSnapshot = { ...worker.snapshot, providerConnectionsCatalog: { status: 'ready' as const,
                 revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog } };
-            const providerSourceRuntime = createRuntimeProviderModelManagementServices({ machineId, happyHomeDir: home,
+            const providerSourceRuntime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir: home,
                 featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => providerSourceSnapshot,
                 resolveAddresses: async () => ['1.1.1.1'], acquireRuntimeLease: async () => ({
                     registry: { ...sourceOnlyRegistry, contributes: { ...sourceOnlyRegistry.contributes,
@@ -419,7 +420,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 },
                 materializeAccount: unused, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
             });
-            const runtime = createRuntimeProviderModelManagementServices({ machineId, happyHomeDir: home,
+            const runtime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir: home,
                 featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
                 runtimeStore: createProviderRuntimeStateStore({ happyHomeDir: home, machineId }),
                 acquireRuntimeLease: async () => ({ registry: executable, source: 'active', durableRevision: -1, release: async () => {} }),

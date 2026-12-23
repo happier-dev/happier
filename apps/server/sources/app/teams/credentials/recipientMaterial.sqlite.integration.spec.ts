@@ -273,7 +273,7 @@ describe("Team credential recipient material", () => {
         }
     });
 
-    it('withdraws only the source owner’s exact publication and preserves other members and newer replacements', async () => {
+    it('withdraws every stored copy of the source owner’s published member and preserves other members and newer replacements', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
         const other = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
         const team = await db.team.create({ data: { name: 'Withdrawal' } });
@@ -284,9 +284,11 @@ describe("Team credential recipient material", () => {
             disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'personal_allowed',
             sourceBindingJson: '{}', directSourceVersionsJson: JSON.stringify({ member: 'new', sibling: 'sibling-version' }),
         } });
-        for (const [sourceMemberKey, sourceVersion] of [['member', 'new'], ['sibling', 'sibling-version']]) {
+        // The owner still has a copy of an older version that no later publication replaced.
+        for (const [sourceMemberKey, sourceVersion, recipientAccountId] of [['member', 'new', other.id],
+            ['member', 'old', owner.id], ['sibling', 'sibling-version', other.id]] as const) {
             await db.teamCredentialRecipientMaterial.create({ data: {
-                resourceId: resource.id, recipientAccountId: other.id, sourceMemberKey, sourceVersion,
+                resourceId: resource.id, recipientAccountId, sourceMemberKey, sourceVersion,
                 recipientMode: 'plain', storedMaterial: Buffer.from('{}'),
             } });
         }
@@ -300,7 +302,7 @@ describe("Team credential recipient material", () => {
             .resolves.toMatchObject({ ok: false, reason: 'source_changed' });
         await expect(inTx(tx => withdrawTeamCredentialRecipientMaterialInTx(tx, { ...input, expectedResourceRevision: resource.revision + 1 })))
             .resolves.toMatchObject({ ok: false, reason: 'resource_changed' });
-        expect(await db.teamCredentialRecipientMaterial.count({ where: { resourceId: resource.id } })).toBe(2);
+        expect(await db.teamCredentialRecipientMaterial.count({ where: { resourceId: resource.id } })).toBe(3);
         await expect(inTx(tx => withdrawTeamCredentialRecipientMaterialInTx(tx, input))).resolves.toMatchObject({ ok: true, changed: true });
         expect((await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).directSourceVersionsJson)
             .toBe(JSON.stringify({ sibling: 'sibling-version' }));

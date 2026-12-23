@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceSummaryV1Schema,
@@ -15,9 +14,6 @@ import { openCliPrivateLabel } from './privateLabels';
 
 const accountId = 'credential-author';
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-const accountKey = new Uint8Array(32).fill(8);
-const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-const encryption = { type: 'dataKey' as const, machineKey: accountKey, publicKey };
 const draft = {
   teamId: 'team-1', resourceId: 'resource-1', displayName: 'Shared CLI provider',
   source: { v: 1, kind: 'provider_connection', connectionId: 'connection-1',
@@ -82,20 +78,37 @@ describe('Team credential create label intent through captured Account Actions',
     expect(writes).toBe(1);
   });
 
-  it('refuses unavailable E2EE material before sending an authored label', async () => {
+  it('refuses an encrypted Account without its key before sending an authored label', async () => {
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
     let writes = 0;
     app.post('/v1/teams/credential-resources/create', async () => { writes++; return {}; });
     const executor = createActionExecutor(createAccountServerActionDeps({ token, credentials: { token, encryption: null },
       serverId: 'home', serverHttpBaseUrl: 'https://account.test' }));
     await expect(executor.execute('teams.credentials.create', draft, { surface: 'agent', bypassApprovals: true }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'account_storage_currentness_unavailable' });
+      .resolves.toMatchObject({ ok: false, errorCode: 'share_requires_account_key' });
     expect(writes).toBe(0);
   });
 
+  it('keeps the record of shared accounts closed to work received for another person', async () => {
+    let reads = 0;
+    app.get('/v1/account/encryption/currentness', async () => {
+      reads++;
+      return createAccountEncryptionCurrentnessFixture({ mode: 'plain', contentKeyFingerprint: null });
+    });
+    const { teamCredentialShareRecord } = createAccountServerActionDeps({ token, credentials: { token, encryption: null },
+      serverId: 'home', serverHttpBaseUrl: 'https://account.test' });
+    const open = (actorAccountId: string) => teamCredentialShareRecord!({ actionId: 'teams.credentials.create' }, { surface: 'rpc',
+      machineAdmission: { actorAccountId, custodianAccountId: accountId, machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } });
+    await expect(open('guest')).resolves.toEqual({ mode: 'needs_key' });
+    expect(reads).toBe(0);
+    await expect(open(accountId)).resolves.toEqual({ mode: 'plain' });
+  });
+
   it('requires the captured private-label client for authored text', async () => {
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain',
+      contentKeyFingerprint: null }));
     const { privateLabelPrepare: _prepare, ...deps } = createAccountServerActionDeps({ token,
-      credentials: { token, encryption }, serverId: 'home', serverHttpBaseUrl: 'https://account.test' });
+      credentials: { token, encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://account.test' });
     const executor = createActionExecutor(deps);
     await expect(executor.execute('teams.credentials.create', draft, { surface: 'agent', bypassApprovals: true }))
       .resolves.toMatchObject({ ok: false, errorCode: 'client_required' });
@@ -104,6 +117,8 @@ describe('Team credential create label intent through captured Account Actions',
   it('preserves prepared UI labels and native disclosure approval for authored text', async () => {
     const displayName = sealPrivateLabelV1({ mode: 'plain',
       binding: teamCredentialDisplayNamePrivateLabelBindingV1(draft.resourceId), value: draft.displayName });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain',
+      contentKeyFingerprint: null }));
     let received: unknown;
     app.post('/v1/teams/credential-resources/create', async request => {
       received = TeamCredentialResourceCreateInputV1Schema.parse(request.body).displayName;

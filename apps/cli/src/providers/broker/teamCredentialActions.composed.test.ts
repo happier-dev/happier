@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -399,7 +400,7 @@ export function activate(api) {
     const recipient = await createRuntime(recipientCredentials, shared.machine.id, 'requester-plugin', true);
     const custodian = await createRuntime(custodianCredentials, shared.broker.id, 'custodian-plugin', false);
     const unreachable = async (): Promise<never> => { throw new Error('V3 must not invoke the unrelated V1 inference port'); };
-    const broker = await startDaemonProviderBrokerRuntime({ machineId: shared.broker.id, resolveTrustRoots: () => trustRoots,
+    const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: shared.broker.id, resolveTrustRoots: () => trustRoots,
       nowMs: Date.now, createRequestId: crypto.randomUUID, resolveRequestPolicy: unreachable, admitRequest: unreachable,
       authorizeModelCatalog: unreachable,
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: shared.broker.id, custody: { retire: unreachable },

@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
@@ -40,7 +41,7 @@ describe('Provider broker external authenticated context', () => {
         + 'data: [DONE]\n\n';
       const facts: unknown[] = [];
       const handler = createProviderBrokerRequestHandler({
-        resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+        shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
         resolveExternalRequestPolicy: async () => ({ kind: 'application', resourceRevision: 4, policy: null,
           modelCatalog: { models: [{ id: 'model' }], resolveModel: (id) => ({ id: id }) },
           application: { agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -103,7 +104,7 @@ describe('Provider broker external authenticated context', () => {
     )).toBe(false);
 
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => receiverAcceptsResource()
         ? {
             kind: 'application' as const,
@@ -160,7 +161,7 @@ describe('Provider broker external authenticated context', () => {
       })),
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
         resourceRevision: 4,
@@ -223,7 +224,7 @@ describe('Provider broker external authenticated context', () => {
       })),
     };
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
         resourceRevision: 4,
@@ -293,7 +294,7 @@ describe('Provider broker external authenticated context', () => {
     const sse = 'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-sonnet-4-6",'
       + '"stop_reason":null,"usage":{"input_tokens":25,"output_tokens":1}}}\n\n' + ending;
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
         resourceRevision: 4,
@@ -345,7 +346,7 @@ describe('Provider broker external authenticated context', () => {
   it('records one failed terminal fact when the admitted Provider response is lost', async () => {
     const recordTerminal = vi.fn(async () => {});
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
         resourceRevision: 4,
@@ -381,7 +382,7 @@ describe('Provider broker external authenticated context', () => {
   it('records one failed terminal fact when the Provider stream truncates', async () => {
     const recordTerminal = vi.fn(async () => {});
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
         resourceRevision: 4,
@@ -443,7 +444,7 @@ describe('Provider broker external authenticated context', () => {
     >>(async () => ({ ok: true as const }));
     const admitExternal = vi.fn();
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'model_catalog' as const,
         resourceRevision: 4,
@@ -495,7 +496,7 @@ describe('Provider broker external authenticated context', () => {
       } satisfies ManagedProviderEndpointHttpAccess,
     }));
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: async () => ({
         kind: 'application' as const,
         resourceRevision: 4,
@@ -533,7 +534,7 @@ describe('Provider broker external authenticated context', () => {
 
   it('rejects attribution changed after relay authorization', async () => {
     const handler = createProviderBrokerRequestHandler({
-      resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
+      shareAdmission: plainShareAdmission(), resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
       resolveExternalRequestPolicy: vi.fn(), admitExternal: vi.fn(),
     });
     await expect(handler({

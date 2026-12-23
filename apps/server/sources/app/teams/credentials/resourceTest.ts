@@ -1,6 +1,7 @@
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { resolveTeamCredentialResourceSourceInTx } from './resourceSourceResolver';
+import { readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
 
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import type { Tx } from "@/storage/inTx";
@@ -100,6 +101,7 @@ export async function authorizeTeamCredentialResourceTestInTx(
             enabled: true,
             revision: true,
             sourceBindingJson: true,
+            disclosureCeiling: true,
             brokerMachineId: true,
             brokerPoolId: true,
         },
@@ -123,6 +125,11 @@ export async function authorizeTeamCredentialResourceTestInTx(
         custodianAccountId: resource.custodianAccountId, source: source.data,
     });
     const authenticationFailure = currentSource.status === 'current' ? currentSource.authenticationFailure : undefined;
+    const delivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
+    if (!delivery.success) return { ok: false as const, error: "resource_corrupt" as const };
+    if (!delivery.data.policy.preferredAllowedModes.includes("brokered")) {
+        return { ok: false as const, error: "brokered_route_absent" as const };
+    }
     const placement = readTeamCredentialBrokerPlacement(resource);
     if (!placement.ok || placement.placement === null) {
         return { ok: false as const, error: "resource_corrupt" as const };

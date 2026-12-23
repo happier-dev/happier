@@ -20193,6 +20193,11 @@ const polish: TeamsTranslationRoot = {
             retry: 'Spróbuj ponownie',
         },
         credentials: {
+            share: {
+                againWaiting: "Trzeba to udostępnić ponownie.",
+                askAgain: "Poproś osobę, która to udostępniła, o ponowne udostępnienie",
+                memberCheckFailed: "Nie udało się sprawdzić, czy to nadal jest udostępnione. Spróbuj ponownie.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker niedostępny',
                 sourceRemoved: 'Źródło usunięte',

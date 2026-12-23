@@ -126,6 +126,7 @@ import {
   type AccountScopedProviderReadInput,
 } from './remoteProjection';
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
+import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedError, type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/providers/broker/teamCredentialNativeProviderSource';
@@ -341,6 +342,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   resolveRegistry?: () => ProviderContributionRegistryView | Promise<ProviderContributionRegistryView>;
   getAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   teamCredentialNativeSource?: TeamCredentialNativeSourceContext;
+  /** Absent only where no Home can name one of this Account's shares. */
+  teamCredentialShareAdmission?: Pick<TeamCredentialShareAdmission, 'admit'>;
   runtimeStore?: ProviderRuntimeStateStore;
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   localCandidateUrlsByConnectionId?: Parameters<typeof createRuntimeProviderServices>[0]['localCandidateUrlsByConnectionId'];
@@ -1573,6 +1576,20 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     }
   };
 
+  /** A Home request that names a share gets the same answer the share's use would get. */
+  const readShareRefusal = async (request: Readonly<{ teamId: string; resourceId: string;
+    source: TeamCredentialSourceBindingV1 }>, route: 'brokered' | null): Promise<'share_again_required' | 'share_record_unavailable' | 'source_unavailable' | null> => {
+    if (!input.teamCredentialShareAdmission) return 'source_unavailable';
+    try {
+      await input.teamCredentialShareAdmission.admit({ teamId: request.teamId, resourceId: request.resourceId,
+        source: request.source, route });
+      return null;
+    } catch (error) {
+      if (error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError) return error.code;
+      throw error;
+    }
+  };
+
   const resolveResourceTestCandidate = async (
     request: DaemonProviderTeamCredentialResourceTestCandidateRequestV1,
     signal?: AbortSignal,
@@ -1580,6 +1597,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     if (!input.featureGate.isEnabled('providers') || request.machineId !== input.machineId) {
       return { status: 'unavailable', reason: 'source_unavailable' };
     }
+    const refusal = await readShareRefusal(request, 'brokered');
+    if (refusal) return { status: 'unavailable', reason: refusal };
     const candidate = await resolveTeamCredentialResourceTestCandidate({
       machineId: request.machineId,
       teamId: request.teamId,
@@ -1617,6 +1636,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     if (!input.featureGate.isEnabled('providers') || request.machineId !== input.machineId) {
       return { status: 'unavailable', reason: 'source_unavailable' };
     }
+    // Readiness describes the share over whichever routes it has; each use admits its own route.
+    const refusal = await readShareRefusal(request, null);
+    if (refusal) return { status: 'unavailable', reason: refusal };
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     // Saved Provider eligibility consumes one current catalog observation.
     // Connected sources retain their purpose owner's independent currentness.

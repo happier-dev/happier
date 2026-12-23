@@ -20165,6 +20165,11 @@ const italian: TeamsTranslationRoot = {
             retry: 'Riprova',
         },
         credentials: {
+            share: {
+                againWaiting: "Va condivisa di nuovo.",
+                askAgain: "Chiedi a chi l’ha condivisa di condividerla di nuovo",
+                memberCheckFailed: "Impossibile verificare se è ancora condivisa. Riprova.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker non raggiungibile',
                 sourceRemoved: 'Fonte rimossa',

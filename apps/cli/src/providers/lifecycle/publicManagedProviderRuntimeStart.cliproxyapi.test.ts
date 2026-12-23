@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -272,7 +273,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
       };
       const upstream = vi.fn(async () => ({ ok: true, status: 200, statusText: 'OK', headers: {}, body: null }));
       let current = true;
-      const handler = createProviderBrokerRequestHandler({ resolveRequestPolicy: async () => null, createRequestId: () => 'unused',
+      const handler = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), resolveRequestPolicy: async () => null, createRequestId: () => 'unused',
         admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }) });
       const context = { kind: 'account_connection' as const, authority: opened.authority,
         authenticatedRemoteEndpointId: opened.authority.payload.initiator.endpointId,

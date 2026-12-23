@@ -201,8 +201,13 @@ describe("Resource Test relay composition (SQLite integration)", () => {
         const address = upstream.address();
         if (!address || typeof address === "string") throw new Error("Provider application not listening");
         const proxy = await startFirstBytesLocalCapabilityProxy({ targetPort: address.port });
+        // Loaded at runtime so the server compile stays inside its own source root.
+        const shareAdmissionTestkit = "../../../../../cli/src/providers/broker/teamCredentialShareAdmission.testkit";
+        const { plainShareAdmission } = await import(shareAdmissionTestkit) as {
+            plainShareAdmission(): Parameters<typeof createProviderBrokerRequestHandler>[0]["shareAdmission"] };
         const applicationServer = realApplication ? await startProviderBrokerApplicationServer({
             handler: createProviderBrokerRequestHandler({
+                shareAdmission: plainShareAdmission(),
                 createRequestId: () => "initial-resource-test",
                 resolveRequestPolicy: async () => null,
                 admit: async () => ({ ok: false, reasonCode: "resource_unavailable" }),

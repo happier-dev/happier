@@ -44,6 +44,8 @@ const ERROR_SUMMARIES = {
   provider_model_config_option_unsupported: 'The selected Provider model or Agent does not support the requested reasoning effort.',
   provider_model_unloaded: 'The Provider model is not loaded.',
   provider_authorization_changed: 'Provider authorization changed during the request.',
+  share_again_required: 'The person who shared this account has to share it again.',
+  share_record_unavailable: 'Whether this account is still shared could not be checked. Try again.',
   provider_binding_changed: 'The persisted Provider binding no longer matches.',
   provider_switch_unsupported: 'The running session cannot switch Provider bindings.',
   provider_agent_runtime_unsupported: 'The Agent runtime cannot use this Provider binding.',

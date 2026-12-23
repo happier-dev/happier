@@ -144,6 +144,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
     ));
     if (!chosen || 'borrowedMemberKey' in chosen) return { unavailable: 'source_selection_unavailable' };
     const { family, purpose, selection, sourceMember, quotaTelemetry } = chosen;
+    request.share.requireAccount(selection.resolved.account);
     const exactTarget = Object.freeze({
       kind: 'account' as const,
       account: Object.freeze({

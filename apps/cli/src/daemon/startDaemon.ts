@@ -354,10 +354,9 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { projectMachineRequesterDisplayIdentities } from '@/api/machine/machineRequesterDisplayIdentities';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
-import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderBrokerApplicationBindingV1, ProviderBrokerRelayApplicationBindingV1 } from '@happier-dev/protocol';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { resolveTeamCredentialExternalRequestPolicy } from '@/providers/broker/externalRequestPolicy';
+import { resolveTeamCredentialExternalRequestPolicy, resolveTeamCredentialResourceTestRequestPolicy } from '@/providers/broker/externalRequestPolicy';
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 import {
   revalidateExternalProviderBrokerAuthorization,
@@ -372,14 +371,9 @@ import {
 } from '@/providers/broker/connectedServicesSource';
 import {
   createTeamCredentialBrokerSourceOwner,
-  teamCredentialBrokerResourceAcceptsMachine,
 } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
 import { resolveTeamCredentialBrokerRequestPolicy } from '@/providers/broker/requestPolicySnapshot';
-import { preserveBrokerSourceHealthFailure } from '@/providers/broker/sourceFailure';
-import {
-  resolveTeamCredentialBrokerSourceCatalog,
-} from '@/providers/broker/resourceTestCandidate';
 import {
   createProviderConnectionBrokerSourceOpen,
   isProviderConnectionDirectSourceCurrent,
@@ -387,6 +381,8 @@ import {
   resolveAdmittedProviderConnectionDirectSourceSnapshot,
 } from '@/providers/broker/providerConnectionSource';
 import { createProviderConnectionTeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import { createTeamCredentialShareAdmission, subscribeTeamCredentialShareChanges } from '@/providers/broker/teamCredentialShareAdmission';
+import { readTeamCredentialShares } from '@/providers/broker/readTeamCredentialShares';
 import { createProviderConnectionHttpTransport } from '@/providers/broker/providerConnectionHttpTransport';
 import { createAccountConnectionBrokerSourceOpen, retireAccountConnectionBrokerSource } from '@/providers/broker/accountConnectionSource';
 import { openAccountConnectionProviderBrokerAccess, reportAccountConnectionProviderBrokerOpenFailure } from '@/providers/broker/accountConnectionClient';
@@ -2532,12 +2528,17 @@ export async function startDaemon(
       ? (...args: Parameters<NonNullable<ReturnType<typeof createAccountServerActionDeps>['homeDomainAction']>>) =>
           createDaemonAccountServerActions().homeDomainAction!(...args)
       : undefined;
+    const teamCredentialShareAdmission = createTeamCredentialShareAdmission({
+      read: () => readTeamCredentialShares({ credentials, serverBaseUrl: readDaemonHomeServerHttpBaseUrl(),
+        signal: homeTransportCancellation.signal }),
+    });
     if (externalActionAccountId && homeDomainAction) {
         const reconciler = createDaemonTeamCredentialDirectMaterialReconciler({
           token: credentials.token,
           accountId: externalActionAccountId,
           signal: homeTransportCancellation.signal,
           homeDomainAction,
+          shareAdmission: teamCredentialShareAdmission,
           isAccountChangesObserverCurrent: () => apiMachine?.hasCurrentAccountChangesObserver() === true,
           establishedRuntimeOwner: establishedConnectedAccountRuntimeOwner,
           async listAccounts(service, signal) {
@@ -4420,31 +4421,6 @@ export async function startDaemon(
                   signal: AbortSignal,
                 ): Promise<TeamCredentialResourceSummaryV1 | null> =>
                   await readTeamCredentialBrokerResource(api, resourceId, signal);
-                // The broker serves its own source, so its catalog is that
-                // source's canonical current projection — not the recipient
-                // catalog, which would require the custodian to be an audience
-                // member of the resource it offers to others. The Home decides
-                // the requester's entitlement per request; request policy is
-                // intersected by the broker's request-policy owner.
-                const resolveCatalog = async (input: Readonly<{
-                  resource: TeamCredentialResourceSummaryV1;
-                  application: ProviderBrokerSourceApplicationBindingV1;
-                  signal: AbortSignal;
-                }>) => {
-                  const producer = providerOperationsProducer;
-                  const source = input.resource.source;
-                  if (!producer || !source) return null;
-                  return await resolveTeamCredentialBrokerSourceCatalog({
-                    machineId: registeredMachineId,
-                    teamId: input.resource.teamId,
-                    resourceId: input.resource.id,
-                    expectedResourceRevision: input.resource.revision,
-                    source,
-                    application: input.application,
-                    readSourceModelCatalogs: (request, signal) => producer.machineServices.readSourceModelCatalogs(request, signal),
-                    signal: input.signal,
-                  });
-                };
                 const brokerManagedProviderCustody = createManagedProviderExplicitStartCustody({
                   machineId: registeredMachineId,
                   happyHomeDir: configuration.happyHomeDir,
@@ -4542,8 +4518,10 @@ export async function startDaemon(
                 }, input.signal ? { signal: input.signal } : undefined);
                 const runtimeInput: Parameters<typeof startDaemonProviderBrokerRuntimeWithCustody>[0]['runtime'] = {
                   machineId: registeredMachineId,
+                  shareAdmission: teamCredentialShareAdmission,
                   quotaRead: createTeamCredentialQuotaContributionReader({
                     credentials,
+                    shareAdmission: teamCredentialShareAdmission,
                     admit: (authority, signal) => api.admitTeamCredentialProviderBrokerRequest({ v: 4, authority }, { signal }),
                     readInstallationPrivateKey: () => {
                       const installation = readInstallationIdentityIfExistsSync();
@@ -4662,7 +4640,7 @@ export async function startDaemon(
                     const producer = providerOperationsProducer;
                     if (!producer) return null;
                     return resolveTeamCredentialExternalRequestPolicy({ machineId: registeredMachineId, binding, request,
-                      readResource, readSourceModelCatalogs: (catalogRequest, signal) =>
+                      shareAdmission: teamCredentialShareAdmission, readResource, readSourceModelCatalogs: (catalogRequest, signal) =>
                         producer.machineServices.readSourceModelCatalogs(catalogRequest, signal) });
                   },
                   admitExternalRequest: async (request) => await api.admitTeamCredentialExternalProviderRequest({
@@ -4686,33 +4664,12 @@ export async function startDaemon(
                   recordExternalTerminalUsage: async (request) =>
                     await api.recordTeamCredentialExternalProviderTerminalUsage(request),
                   resolveResourceTestRequestPolicy: async ({ binding, request }) => {
-                    const signal = request.signal ?? new AbortController().signal;
-                    const resource = await readResource(binding.resourceId, signal);
-                    if (
-                      !teamCredentialBrokerResourceAcceptsMachine(resource, registeredMachineId)
-                      || resource.teamId !== binding.teamId
-                      || resource.revision !== binding.expectedResourceRevision
-                      || !pluginJsonValuesEqual(resource.source, binding.source)
-                    ) return null;
-                    const catalog = await resolveCatalog({
-                      resource,
-                      application: binding.application,
-                      signal,
-                    }).catch(preserveBrokerSourceHealthFailure);
-                    return catalog
-                      ? {
-                          resourceRevision: resource.revision,
-                          policy: resource.requestPolicy,
-                          application: binding.application,
-                          modelCatalog: {
-                            models: catalog.rows.map((row) => ({
-                              id: row.descriptor.id,
-                              ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }),
-                            })),
-                            resolveModel: catalog.resolveModel,
-                          },
-                        }
-                      : null;
+                    const producer = providerOperationsProducer;
+                    if (!producer) return null;
+                    return resolveTeamCredentialResourceTestRequestPolicy({ machineId: registeredMachineId, binding, request,
+                      shareAdmission: teamCredentialShareAdmission, readResource,
+                      readSourceModelCatalogs: (catalogRequest, signal) =>
+                        producer.machineServices.readSourceModelCatalogs(catalogRequest, signal) });
                   },
                   admitResourceTestRequest: async (request) => await api.admitTeamCredentialResourceTestRequest({
                     v: 1,
@@ -5053,8 +5010,10 @@ export async function startDaemon(
         observeConnectedAccountTargetAvailability:
           connectedAccountPurposeBindingRuntime.observeTargetAvailability,
         readConnectedPoolBrokerSelection: connectedAccountPurposeBindingRuntime.readBrokerSelection,
+        teamCredentialShareAdmission,
         ...(externalActionAccountId ? { teamCredentialNativeSource: {
           controllerAccountId: externalActionAccountId,
+          shareAdmission: teamCredentialShareAdmission,
           async readResource(resourceId: string, signal: AbortSignal) {
             if (isDaemonQuiescing() || homeTransportCancellation.signal.aborted) return null;
             const resource = await readTeamCredentialBrokerResource(api, resourceId, signal);
@@ -5331,12 +5290,15 @@ export async function startDaemon(
           // (grant, recipient, Team and connected-service changes) and by every
           // reconnect, whose census reconstructs missing work (teams-lane-10 06 §11).
           teamCredentialDirectMaterialAccountChangeCleanup?.();
-          teamCredentialDirectMaterialAccountChangeCleanup = attemptedApiMachine
-            ? subscribeTeamCredentialDirectMaterialAccountChanges(
-                attemptedApiMachine,
-                wakeReason => reconcileTeamCredentialDirectMaterialAfterSourceChange(wakeReason),
-              )
-            : null;
+          if (attemptedApiMachine) {
+            // Drop the kept share record before direct delivery acts on the same change.
+            const stopShareChanges = subscribeTeamCredentialShareChanges(attemptedApiMachine, teamCredentialShareAdmission);
+            const stopDirectChanges = subscribeTeamCredentialDirectMaterialAccountChanges(
+              attemptedApiMachine,
+              wakeReason => reconcileTeamCredentialDirectMaterialAfterSourceChange(wakeReason),
+            );
+            teamCredentialDirectMaterialAccountChangeCleanup = () => { stopShareChanges(); stopDirectChanges(); };
+          } else teamCredentialDirectMaterialAccountChangeCleanup = null;
           if (attemptedApiMachineForSessions) {
             attemptedApiMachineForSessions.registerManagedFiniteWake({
               readCurrent: readCurrentManagedMachinePolicy,

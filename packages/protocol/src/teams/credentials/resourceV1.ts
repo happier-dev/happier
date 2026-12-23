@@ -319,40 +319,51 @@ export const TeamCredentialResourceReplacementV1Schema = lazyZodSchema(() => z.s
   })),
 }));
 
-function teamCredentialResourceUpdateInputSchema<T extends z.ZodMiniType>(label: T) {
-  return z.strictObject({
-    resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
-    enabled: z.optional(z.boolean()),
-    quotaVisible: z.optional(z.boolean()),
-    displayName: z.optional(label),
-    deliveryPolicy: z.optional(TeamCredentialDeliveryPolicyV1Schema),
-    sessionUsePolicy: z.optional(TeamCredentialSessionUsePolicyV1Schema),
-    brokerPlacement: z.optional(z.nullable(TeamCredentialBrokerPlacementV1Schema)),
-    requestPolicy: z.optional(z.nullable(TeamCredentialRequestPolicyV1Schema)),
-    /** Omitted fields retain storage values; custodians need not restate masked manager fields. */
-    replacement: z.optional(z.partial(z.extend(TeamCredentialResourceReplacementV1Schema, { displayName: label }))),
-  }).check(z.superRefine((value, context) => {
-    if (value.replacement === undefined) return;
-    const legacyKeys = [
-      'enabled',
-      'displayName',
-      'deliveryPolicy',
-      'sessionUsePolicy',
-      'brokerPlacement',
-      'requestPolicy',
-    ] as const;
-    for (const key of legacyKeys) {
-      if (value[key] !== undefined) {
-        context.addIssue({ code: "custom", path: [key], message: 'legacy patch fields cannot be mixed with replacement' });
-      }
-    }
-  }));
+const teamCredentialResourceUpdateShape = <T extends z.ZodMiniType>(label: T) => ({
+  resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
+  enabled: z.optional(z.boolean()),
+  quotaVisible: z.optional(z.boolean()),
+  displayName: z.optional(label),
+  deliveryPolicy: z.optional(TeamCredentialDeliveryPolicyV1Schema),
+  sessionUsePolicy: z.optional(TeamCredentialSessionUsePolicyV1Schema),
+  brokerPlacement: z.optional(z.nullable(TeamCredentialBrokerPlacementV1Schema)),
+  requestPolicy: z.optional(z.nullable(TeamCredentialRequestPolicyV1Schema)),
+  /** Omitted fields retain storage values; custodians need not restate masked manager fields. */
+  replacement: z.optional(z.partial(z.extend(TeamCredentialResourceReplacementV1Schema, { displayName: label }))),
+});
+
+const LEGACY_RESOURCE_PATCH_KEYS = ['enabled', 'displayName', 'deliveryPolicy', 'sessionUsePolicy', 'brokerPlacement', 'requestPolicy'] as const;
+
+/** The legacy patch fields that a complete replacement must not be mixed with. */
+function mixedLegacyResourcePatchKeys(value: Readonly<{ replacement?: unknown } & Partial<Record<typeof LEGACY_RESOURCE_PATCH_KEYS[number], unknown>>>) {
+  return value.replacement === undefined ? [] : LEGACY_RESOURCE_PATCH_KEYS.filter(key => value[key] !== undefined);
 }
+const MIXED_LEGACY_PATCH_MESSAGE = 'legacy patch fields cannot be mixed with replacement';
 
 export const TeamCredentialResourceUpdateInputV1Schema = lazyZodSchema(() =>
-  teamCredentialResourceUpdateInputSchema(PrivateLabelStoredV1Schema));
+  z.strictObject(teamCredentialResourceUpdateShape(PrivateLabelStoredV1Schema)).check(z.superRefine((value, context) => {
+    for (const key of mixedLegacyResourcePatchKeys(value)) context.addIssue({ code: 'custom', path: [key], message: MIXED_LEGACY_PATCH_MESSAGE });
+  })));
+/** What only the sharer decides about a share; the captured Account host records it and never sends it to the Home. */
+export const TeamCredentialShareInputV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Every account of the person's own in a shared pool, switched-off ones too. */
+  poolAccountIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+  /** Whether recipients whose Account is Plain may receive a readable copy by direct delivery. */
+  unencryptedRecipients: z.optional(z.boolean()),
+}));
+export type TeamCredentialShareInputV1 = z.infer<typeof TeamCredentialShareInputV1Schema>;
+
+/** Sharing an existing share again also names its Team, as the person saw it. */
+export const TeamCredentialReshareInputV1Schema = lazyZodSchema(() => z.extend(TeamCredentialShareInputV1Schema, {
+  teamId: z.optional(z.string().check(z.minLength(1))),
+}));
+export type TeamCredentialReshareInputV1 = z.infer<typeof TeamCredentialReshareInputV1Schema>;
+
 export const TeamCredentialUpdateActionInputV1Schema = lazyZodSchema(() =>
-  teamCredentialResourceUpdateInputSchema(z.union([z.string(), PrivateLabelStoredV1Schema])));
+  z.strictObject({ ...teamCredentialResourceUpdateShape(z.union([z.string(), PrivateLabelStoredV1Schema])),
+    share: z.optional(TeamCredentialReshareInputV1Schema) }).check(z.superRefine((value, context) => {
+    for (const key of mixedLegacyResourcePatchKeys(value)) context.addIssue({ code: 'custom', path: [key], message: MIXED_LEGACY_PATCH_MESSAGE });
+  })));
 export type TeamCredentialUpdateActionInputV1 = z.infer<typeof TeamCredentialUpdateActionInputV1Schema>;
 
 export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.strictObject({

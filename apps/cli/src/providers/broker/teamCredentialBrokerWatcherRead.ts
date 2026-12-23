@@ -23,7 +23,7 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
   httpAdapter?: PluginHttpRuntimeAdapter;
 }>): WatcherRead {
   const http = createPluginHttpService({ adapter: input.httpAdapter ?? createGlobalFetchRuntime() });
-  return async ({ authority, requestId, request }) => {
+  return async ({ authority, source: admitted, requestId, request }) => {
     // The sender owns exact repository admission under its decrypted Event
     // definition. The carrier can spend the grant only on these watcher reads.
     const { preview } = authority.payload;
@@ -40,7 +40,8 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
       : !preview && !GITHUB_WATCHER_READ_PATH.test(url.pathname) && !GITHUB_WATCHER_PAGE_PATH.test(url.pathname)) {
       return { ok: false, reasonCode: 'route_not_allowed' };
     }
-    const { source, consumer } = authority.payload;
+    const { consumer } = authority.payload;
+    const source = admitted.binding;
     if (source.kind === 'provider_connection') return { ok: false, reasonCode: 'resource_unavailable' };
     const github = GITHUB_BROKER_WATCHER_V1;
     const service = source.target.kind === 'account' ? source.target.account.service : source.target.service;
@@ -59,6 +60,7 @@ export function createTeamCredentialBrokerWatcherRead(input: Readonly<{
     const selection = await input.purposeBindings.resolveBindingIntentSelection({
       purpose, target: source.target, serviceRefs, signal,
     });
+    admitted.requireAccount(selection.resolved.account);
     if (source.kind === 'connected_pool' && selection.resolved.observation?.group?.incarnation !== source.poolIncarnation) {
       return { ok: false, reasonCode: 'resource_unavailable' };
     }

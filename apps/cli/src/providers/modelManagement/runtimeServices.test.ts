@@ -1,3 +1,5 @@
+import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
+import { TeamCredentialShareRecordUnavailableError } from '@/providers/broker/teamCredentialShareAdmission';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -115,7 +117,7 @@ it('reads the CLI-refreshed Provider catalog through all three Machine-selected 
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
     const resolveAddresses = async () => ['93.184.216.34'];
     const services = createRuntimeProviderModelManagementServices({
-      machineId, happyHomeDir, featureGate, registry: contributes, getAccountSettingsSnapshot: () => snapshot,
+      teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir, featureGate, registry: contributes, getAccountSettingsSnapshot: () => snapshot,
       acquireRuntimeLease: async () => ({ ...fixture.lease, release: async () => undefined }),
       resolveAddresses, client: createProviderProbeHttpClient({ resolveAddresses, transport: async request => {
         expect(new URL(request.url).pathname).toBe('/models');
@@ -235,7 +237,7 @@ it('reconciles an admitted binding for a credentialless external connection on t
     };
     const resolveAddresses = async () => ['93.184.216.34'];
     const services: ReturnType<typeof createRuntimeProviderModelManagementServices> = createRuntimeProviderModelManagementServices({
-      machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
+      teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
       featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
       acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }),
       modelSettingsMutation: async () => { throw new Error('Binding status is read-only'); },
@@ -274,7 +276,7 @@ it('reconciles an admitted binding for a credentialless external connection on t
 it('retains a remote model projection transport cause during binding reconciliation', async () => {
   const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
   const failureCause = { phase: 'provider.model_projection', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
-  const services = createRuntimeProviderModelManagementServices({ machineId: 'worker', happyHomeDir: fixture.happyHomeDir,
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'worker', happyHomeDir: fixture.happyHomeDir,
     featureGate: { isEnabled: () => true }, registry: fixture.contributes,
     getAccountSettingsSnapshot: () => fixture.snapshot, acquireRuntimeLease: async () => fixture.lease,
     resolveManagedPurposeBindingIntent: async () => { throw new Error('No declared purpose'); },
@@ -324,6 +326,31 @@ it('projects private native source tickets through the real source catalog and r
   } finally { await fixture.cleanup(); }
 });
 
+it('puts a key on a managed Machine only while its owner shares it that way', async () => {
+  const shareAdmission = recordedShareAdmission();
+  const fixture = await createTeamCredentialNativeProviderSourceFixture({ shareAdmission });
+  try {
+    const { services, request, resource } = fixture;
+    if (!resource) throw new Error('Expected a shared resource');
+    const share = (routes: Parameters<typeof shareEntry>[0]['routes']) =>
+      shareEntry({ teamId: resource.teamId, resourceId: resource.resourceId, source: resource.source, routes });
+    shareAdmission.replace([share(['vendor-native'])]);
+    const projected = await services.projectModels(request);
+    if (projected.status !== 'success' || !projected.groups[0]?.rows[0]) throw new Error('Expected native source row');
+    const row = projected.groups[0].rows[0];
+    if (!('providerConnectionId' in row.ref)) throw new Error('Expected a connection model');
+    const selected = { ...request, currentSelection: row.ref, application: row.application };
+    const prepared = await services.prepareTeamCredentialNativeSource(selected);
+    if (!prepared.ok) throw new Error(prepared.error.code);
+    // The share ends between preparing the launch and opening the key.
+    shareAdmission.replace([share(['brokered', 'direct'])]);
+    await expect(prepared.source.readRenderedHeaders()).resolves.toMatchObject({ ok: false, error: { code: 'share_again_required' } });
+    await prepared.source.cleanup();
+    await expect(services.prepareTeamCredentialNativeSource(selected)).resolves.toMatchObject({ ok: false, error: { code: 'share_again_required' } });
+    await expect(services.projectModels(request)).resolves.toMatchObject({ status: 'error', error: { code: 'share_again_required' } });
+  } finally { await fixture.cleanup(); }
+});
+
 it('finishes an admitted native source projection and refuses the next one after feature withdrawal', async () => {
   const fixture = await createTeamCredentialNativeProviderSourceFixture({
     onSourceRead: count => { if (count === 2) fixture.setProvidersEnabled(false); },
@@ -365,7 +392,7 @@ it('returns a typed projection failure and content-free cause when the credentia
     scopeKey: resolveAccountSettingsScopeKeyForToken('projection-account'), providerConnectionsCatalog: undefined });
   vi.spyOn(persistence, 'readStoredCredentials').mockRejectedValue(Object.assign(new ReferenceError('private-credential-value'), { failureCause }));
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-  const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a',
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
     featureGate: { isEnabled: () => true },
     modelSettingsMutation: async (): Promise<never> => { throw new Error('No mutation during projection'); } });
   await expect(services.projectModels({ machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex' }))
@@ -435,7 +462,7 @@ it('settles steady source-any eligibility across three Agents without replaying 
   } as unknown as ResolvedExecutablePluginRuntimeRegistry;
   const lease: PluginRuntimeRegistryLease = { registry: executable, source: 'active', durableRevision: -1,
     release: async () => {} };
-  const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a',
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
     featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => {
       if (retireOnLease) {
         retireOnLease = false;
@@ -522,7 +549,7 @@ it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its 
     }
     throw new Error(`Unexpected cancelled eligibility HTTP boundary: ${path}`);
   });
-  const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a',
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
     acquireRuntimeLease: async () => runtime.lease,
     featureGate: { isEnabled: () => true },
     modelSettingsMutation: async (): Promise<never> => { throw new Error('No model mutation during eligibility'); } });
@@ -577,7 +604,7 @@ it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered 
     if (history) return history;
     throw new Error(`Unexpected cancelled Provider HTTP boundary: ${path}`);
   });
-  const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a',
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
     featureGate: { isEnabled: () => true }, modelSettingsMutation: async (): Promise<never> => {
       throw new Error('Cancelled catalog admission must not mutate');
     } });
@@ -622,7 +649,7 @@ it('preserves the RPC timeout when experimental confirmation outlives its curren
   const mutation = vi.fn(async (): Promise<never> => { throw new Error('Unverified confirmation must not mutate'); });
   const featureGate = { isEnabled: () => true };
   const services = createRuntimeProviderModelManagementServices({
-    machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
+    teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
     getAccountSettingsSnapshot: () => fixture.snapshot,
     acquireRuntimeLease: async () => {
       const lease = controller.tryAcquireRuntimeRegistry();
@@ -701,7 +728,7 @@ async function registeredProviderProjectionFixture(
   let snapshotReads = 0;
   let leaseRequests = 0;
   let snapshotAvailable = true;
-  const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
     featureGate: { isEnabled: () => true },
     getAccountSettingsSnapshot: () => { snapshotReads += 1; return snapshotAvailable ? fixture.snapshot : null; },
     acquireRuntimeLease: async () => { leaseRequests += 1; return fixture.lease; },
@@ -895,7 +922,7 @@ describe('runtime provider model-management composition', () => {
     const snapshot = providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1);
     try {
       const services = createRuntimeProviderModelManagementServices({
-        machineId: fixture.machineId,
+        teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true },
         acquireRuntimeLease: async () => fixture.lease,
         getAccountSettingsSnapshot: () => snapshot,
@@ -935,7 +962,7 @@ describe('runtime provider model-management composition', () => {
     const listProfiles = vi.fn(async (_signal?: AbortSignal, service?: typeof sourceService) =>
       service?.pluginId === sourceService.pluginId && service.localId === sourceService.localId ? [profile] : []);
     try {
-      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
         happyHomeDir: fixture.happyHomeDir, getAccountSettingsSnapshot: () => snapshot, resolveAddresses,
         resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
@@ -971,7 +998,7 @@ describe('runtime provider model-management composition', () => {
       const combinedWire = JSON.stringify(combined);
       expect(combinedWire.match(/"modelId":"model-a"/g) ?? []).toHaveLength(1);
       expect(combinedWire.match(/"modelId":"example"/g) ?? []).toHaveLength(1);
-      const sourceUnavailable = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      const sourceUnavailable = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
         happyHomeDir: fixture.happyHomeDir, getAccountSettingsSnapshot: () => snapshot, resolveAddresses,
         listProviderConnectedAccountProfiles: listProfiles,
@@ -989,7 +1016,7 @@ describe('runtime provider model-management composition', () => {
       });
       expect(listProfiles.mock.calls.some(([, service]) => service?.localId === sourceService.localId
         && service.pluginId === sourceService.pluginId)).toBe(false);
-      const savedUnavailable = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      const savedUnavailable = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
         getAccountSettingsSnapshot: () => ({ ...snapshot, providerConnectionsCatalog: { status: 'unavailable', reason: 'unreachable' } }),
         resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
@@ -1040,7 +1067,7 @@ describe('runtime provider model-management composition', () => {
     let snapshotReads = 0;
     const controller = new AbortController();
     const services = createRuntimeProviderModelManagementServices({
-      machineId: fixture.machineId,
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
       featureGate: { isEnabled: () => true },
       acquireRuntimeLease: async () => fixture.lease,
       happyHomeDir: fixture.happyHomeDir,
@@ -1104,7 +1131,7 @@ describe('runtime provider model-management composition', () => {
         upstream, { ...upstream, service: second, purpose: 'other-upstream' },
       ] } }] as const;
     }));
-    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+    const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
       featureGate: { isEnabled: () => true },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry: { ...registry,
         contributes: { ...registry.contributes, connectedAccountDescriptors, providersByContributionKey } } }),
@@ -1155,7 +1182,7 @@ describe('runtime provider model-management composition', () => {
         if (history) return history;
         throw new Error('Unexpected picker HTTP boundary: ' + path);
       });
-      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
         modelSettingsMutation: unexpectedModelSettingsMutation });
       const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, refreshPolicy: 'current_only' as const };
@@ -1195,7 +1222,7 @@ describe('runtime provider model-management composition', () => {
       let releaseFirstObservation!: () => void;
       const firstObservation = new Promise<void>(resolve => { releaseFirstObservation = resolve; });
       let snapshot = fixture.snapshot;
-      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
+      const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId, featureGate: { isEnabled: () => true },
         acquireRuntimeLease: async () => ({ ...fixture.lease, registry }), getAccountSettingsSnapshot: () => snapshot,
         resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
         // Only the installed source capability transport is replaced. The real
@@ -1323,7 +1350,7 @@ describe('runtime provider model-management composition', () => {
       selectTarget: unavailable, materializeAccount: unavailable, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
       resolveTarget,
     });
-    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
+    const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId, featureGate: { isEnabled: () => true },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
       getAccountSettingsSnapshot: (): never => { throw new Error('Source-only discovery must not read a personal catalog'); },
@@ -1413,7 +1440,10 @@ describe('runtime provider model-management composition', () => {
     });
     const registry = { ...fixture.lease.registry, contributes: { ...fixture.lease.registry.contributes,
       providersByContributionKey: createBrokerProviderRegistry().providersByContributionKey } };
-    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+    const shareAdmission = recordedShareAdmission();
+    let recordUnreadable = true;
+    const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: { admit: request => recordUnreadable
+      ? Promise.reject(new TeamCredentialShareRecordUnavailableError(new Error('offline'))) : shareAdmission.admit(request) }, machineId: fixture.machineId,
       featureGate: { isEnabled: () => true },
       getAccountSettingsSnapshot: (): never => { throw new Error('Action eligibility must not read the personal model catalog'); },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
@@ -1438,7 +1468,21 @@ describe('runtime provider model-management composition', () => {
       purpose: { consumer: { pluginId: service.pluginId, localId: 'boat' }, purpose: 'cloud-api' } };
     try {
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, request))
+        .resolves.toEqual({ status: 'unavailable', reason: 'share_record_unavailable' });
+      recordUnreadable = false;
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, request))
+        .resolves.toEqual({ status: 'unavailable', reason: 'share_again_required' });
+      shareAdmission.replace([shareEntry({ teamId: 'team', resourceId: 'resource', source: TeamCredentialSourceBindingV1Schema.parse(source) })]);
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, request))
         .resolves.toEqual({ status: 'eligible' });
+      // A share without the brokered route is ready for its own routes; Test runs brokered.
+      shareAdmission.replace([shareEntry({ teamId: 'team', resourceId: 'resource', routes: ['direct'],
+        source: TeamCredentialSourceBindingV1Schema.parse(source) })]);
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, request))
+        .resolves.toEqual({ status: 'eligible' });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_RESOURCE_TEST_CANDIDATE, {
+        machineId: fixture.machineId, teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source }))
+        .resolves.toEqual({ status: 'unavailable', reason: 'share_again_required' });
       const { purpose: _purpose, ...base } = request;
       const sourceRequest = { ...base, scope: 'source_credential' };
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, sourceRequest))
@@ -1483,7 +1527,7 @@ describe('runtime provider model-management composition', () => {
       } : null,
     });
     let snapshotReads = 0;
-    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+    const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
       featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => { snapshotReads += 1; return null; },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
@@ -1940,7 +1984,7 @@ describe('runtime provider model-management composition', () => {
     }));
     const modelSettingsMutation = unexpectedModelSettingsMutation;
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a', registry, runtimeStore,
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a', registry, runtimeStore,
       resolveRegistry: async () => preparedRegistry,
       resolveAddresses: async () => ['1.1.1.1'], acquireRuntimeLease: async () => currentLease,
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }),
@@ -2496,7 +2540,7 @@ describe('runtime provider model-management composition', () => {
   it('fails closed at the canonical feature decision before resolving provider authorization', async () => {
     const isEnabled = vi.fn(() => false);
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a',
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
       registry: { providersByContributionKey: new Map() },
       getAccountSettingsSnapshot: () => null,
       featureGate: { isEnabled },
@@ -2621,7 +2665,7 @@ describe('runtime provider model-management composition', () => {
       body: Buffer.from(JSON.stringify({ data: [{ id: 'cold-model' }] }), 'utf8'),
     }));
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a',
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
       registry,
       runtimeStore,
       resolveAddresses: async () => ['1.1.1.1'],
@@ -2956,7 +3000,7 @@ describe('runtime provider model-management composition', () => {
     });
     const resolveAddresses = vi.fn(async (_hostname: string) => ['1.1.1.1']);
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a',
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
       registry,
       runtimeStore,
       resolveAddresses,
@@ -3006,7 +3050,7 @@ describe('runtime provider model-management composition', () => {
 
   it('owns one shared probe/catalog runtime when the caller does not provide one', () => {
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a',
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
       registry: { providersByContributionKey: new Map() },
       getAccountSettingsSnapshot: () => null,
       featureGate: { isEnabled: () => false },
@@ -3027,7 +3071,7 @@ describe('runtime provider model-management composition', () => {
     const state = createEmptyProviderRuntimeStateFileV1('machine-a');
     const runtimeStore = await runtimeStoreWithState(state);
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a',
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
       registry: { providersByContributionKey: new Map() },
       getAccountSettingsSnapshot: () => null,
       featureGate: { isEnabled: () => false },
@@ -3054,7 +3098,7 @@ describe('runtime provider model-management composition', () => {
       }],
     });
     const services = createRuntimeProviderModelManagementServices({
-      machineId: 'machine-a',
+      teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a',
       registry: { providersByContributionKey: new Map() },
       getAccountSettingsSnapshot: (() => { const snapshot = providerSnapshot(settings); return () => snapshot; })(),
       featureGate: { isEnabled: () => true },
@@ -3161,7 +3205,7 @@ describe('runtime provider model-management composition', () => {
       happyHomeDir: join(tmpdir(), 'provider-model-row-cas'), featureGate,
       runtimeSummary: runtime.summary, resolveRegistry: async () => registry,
       resolveAddresses: async () => ['1.1.1.1'], now: () => 100 });
-    const services = createRuntimeProviderModelManagementServices({ machineId: 'machine-a', registry, runtimeStore,
+    const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'machine-a', registry, runtimeStore,
       getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, featureGate,
       modelSettingsMutation: intent => connectionServices.service.mutateModelSettings(intent) });
     const intent = { action: 'manualAdd' as const, machineId: 'machine-a', connectionId,

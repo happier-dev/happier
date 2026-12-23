@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -85,7 +86,7 @@ it('cancels a background Team reconciliation when its containing daemon lifetime
     const controller = new AbortController();
     const homeDomainAction = createAccountServerActionDeps({ token: 'test-token', serverId: 'home', serverHttpBaseUrl: home.url }).homeDomainAction!;
     const unused = async (): Promise<never> => { throw new Error('No material may open before the Team list arrives'); };
-    const input = { token: 'test-token', accountId: 'account', homeDomainAction, signal: controller.signal,
+    const input = { shareAdmission: plainShareAdmission(), token: 'test-token', accountId: 'account', homeDomainAction, signal: controller.signal,
       establishedRuntimeOwner: { readMaterialSnapshot: unused }, listAccounts: unused, readGroup: unused, resolveProviderSource: unused };
     const reconciler = createDaemonTeamCredentialDirectMaterialReconciler(input);
     expect(await expectCancellation(reconciler.reconcile(), home.accepted, controller))

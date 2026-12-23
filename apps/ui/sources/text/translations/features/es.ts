@@ -20101,6 +20101,11 @@ const spanish: TeamsTranslationRoot = {
             retry: 'Reintentar',
         },
         credentials: {
+            share: {
+                againWaiting: "Hay que volver a compartirla.",
+                askAgain: "Pide a quien la compartió que vuelva a compartirla",
+                memberCheckFailed: "No se pudo comprobar si sigue compartida. Inténtalo de nuevo.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker sin conexión',
                 sourceRemoved: 'Fuente eliminada',

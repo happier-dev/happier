@@ -13,7 +13,13 @@ import {
     bindHomeDomainActionHttpRequestV1,
     isHomeDomainActionIdV1,
     readHomeDomainActionErrorV1,
+    type HomeDomainActionIdV1,
 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { readActionFailureEnvelope } from "@happier-dev/protocol/actions/executor/actionFailureEnvelope";
+import { executeTeamCredentialShareAction } from "@happier-dev/protocol/actions/executor/teamCredentialShare";
+import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
+import type { TeamCredentialCreateActionInputV1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
+import { TeamCredentialResourceSummaryV1Schema, type TeamCredentialUpdateActionInputV1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
 
 import type { Fastify } from "@/app/api/types";
 import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
@@ -91,6 +97,11 @@ export async function executeAdmittedHomeDomainAction(
             },
         });
     }
+    const shareKind = actionId === TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 ? "create" as const
+        : actionId === TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 ? "update" as const : null;
+    if (shareKind) {
+        return await executeTeamCredentialShareAtHome(app, request, shareKind, input, execution?.encryptionMode);
+    }
     let bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>;
     try {
         bound = bindHomeDomainActionHttpRequestV1(actionId, input);
@@ -129,6 +140,55 @@ export async function executeAdmittedHomeDomainAction(
         const code = ReviewHumanErrorCodeV1Schema.safeParse(error && typeof error === "object" && "code" in error ? error.code : undefined);
         const errorCode = code.success ? code.data : "outcome_unknown";
         return { ok: false, errorCode, error: errorCode };
+    }
+}
+
+/**
+ * A share the Home carries out itself, for a token or a remote MCP client. The Home can't write an
+ * encrypted Account's record of shares, so the caller learns that the share still waits for the person.
+ */
+async function executeTeamCredentialShareAtHome(
+    app: Fastify,
+    request: FastifyRequest,
+    kind: "create" | "update",
+    input: unknown,
+    encryptionMode: "plain" | "e2ee" | undefined,
+): Promise<HomeDomainActionResult | null> {
+    const call = async (homeActionId: HomeDomainActionIdV1, value: unknown): Promise<unknown> => {
+        let bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>;
+        try {
+            bound = bindHomeDomainActionHttpRequestV1(homeActionId, value);
+        } catch (error) {
+            return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters", message: error instanceof Error ? error.message : "Invalid action input" };
+        }
+        const effect = await executeBoundHomeDomainAction(app, request, homeActionId, bound);
+        if (!effect) throw new HomeShareCallEnded(null);
+        return effect.ok ? effect.result : effect;
+    };
+    const host = {
+        openRecord: async () => ({ mode: encryptionMode === "plain" ? "plain" as const : "no_record" as const }),
+        readResource: async (resourceId: string) => {
+            const resource = await call(TEAM_CREDENTIAL_GET_ACTION_ID_V1, { resourceId });
+            const failure = readActionFailureEnvelope(resource);
+            if (failure) throw new HomeShareCallEnded(failure);
+            return TeamCredentialResourceSummaryV1Schema.parse(resource);
+        },
+    };
+    try {
+        const result = await executeTeamCredentialShareAction(kind === "create"
+            ? { ...host, kind, input: input as TeamCredentialCreateActionInputV1, callHome: value => call(TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, value) }
+            : { ...host, kind, input: input as TeamCredentialUpdateActionInputV1, callHome: value => call(TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1, value) });
+        return readActionFailureEnvelope(result) ?? { ok: true, result };
+    } catch (error) {
+        if (error instanceof HomeShareCallEnded) return error.effect;
+        throw error;
+    }
+}
+
+/** The Home answered before the share could be changed; null when its routes aren't mounted here. */
+class HomeShareCallEnded extends Error {
+    constructor(readonly effect: HomeDomainActionResult | null) {
+        super("The share could not be read");
     }
 }
 

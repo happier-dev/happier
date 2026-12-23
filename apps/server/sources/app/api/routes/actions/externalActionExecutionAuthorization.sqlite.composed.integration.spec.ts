@@ -4788,6 +4788,10 @@ describe("external Action execution authorization", () => {
             const { resolveSessionStartupTimeoutMs } = await import('../../../../../../cli/src/daemon/spawn/waitForSessionWebhook');
             const { createSessionGrantConnectedAccounts } = await import('../../../../../../cli/src/daemon/connectedServices/sessionGrants/sessionGrantConnectedAccounts');
             const { reconcileTeamCredentialDirectMaterial } = await import('../../../../../../cli/src/daemon/connectedServices/directMaterial/reconcileTeamCredentialDirectMaterial');
+            // Loaded at runtime so the server compile stays inside its own source root.
+            const shareAdmissionTestkit = '../../../../../../cli/src/providers/broker/teamCredentialShareAdmission.testkit';
+            const { plainShareAdmission } = await import(shareAdmissionTestkit) as {
+                plainShareAdmission(): Parameters<typeof reconcileTeamCredentialDirectMaterial>[0]['shareAdmission'] };
             const { SessionSpawnNewActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
             const { TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema } = await import('@happier-dev/protocol/teams');
             const { PluginConnectedAccountDescriptorContributionV2Schema } = await import('@happier-dev/protocol/connect/plugin-connected-account-authentication-v2');
@@ -4927,7 +4931,7 @@ describe("external Action execution authorization", () => {
                         { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
                     const materialUrl = `${serverHttpBaseUrl}/v2/teams/${credentialTeam.team.id}/credential-resources/${resource.id}/direct-material`;
                     const custodianHeaders = { Authorization: `Bearer ${custodianToken}`, 'Content-Type': 'application/json' };
-                    const reconciled = await reconcileTeamCredentialDirectMaterial({ teamId: credentialTeam.team.id, resourceId: resource.id,
+                    const reconciled = await reconcileTeamCredentialDirectMaterial({ shareAdmission: plainShareAdmission(), teamId: credentialTeam.team.id, resourceId: resource.id,
                         sourceMemberKey: credentialTeam.sourceMemberKey,
                         fetchPreparation: async ({ cursor }) => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(await (await fetch(
                             `${materialUrl}?view=preparation&sourceMemberKey=${credentialTeam!.sourceMemberKey}${cursor ? `&cursor=${cursor}` : ''}`,

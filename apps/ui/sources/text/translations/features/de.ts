@@ -19975,6 +19975,11 @@ const german: TeamsTranslationRoot = {
             retry: 'Erneut versuchen',
         },
         credentials: {
+            share: {
+                againWaiting: "Dies muss erneut geteilt werden.",
+                askAgain: "Bitte die Person, die dies geteilt hat, es erneut zu teilen",
+                memberCheckFailed: "Es konnte nicht geprüft werden, ob dies noch geteilt ist. Versuche es erneut.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker nicht erreichbar',
                 sourceRemoved: 'Quelle entfernt',

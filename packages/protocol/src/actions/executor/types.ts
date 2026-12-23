@@ -1845,6 +1845,9 @@ export type ActionExecutorDeps = Readonly<{
     labels: readonly Readonly<{ binding: import('../../crypto/privateLabelV1.js').PrivateLabelBindingV1; value: string }>[];
     signal?: AbortSignal;
   }>, context: ActionExecutorContext) => Promise<readonly import('../../crypto/privateLabelV1.js').PrivateLabelStoredV1[]>;
+  /** The Account's own record of shared accounts; absent on hosts that cannot hold it. */
+  teamCredentialShareRecord?: (request: Readonly<{ actionId: ActionId }>, context: ActionExecutorContext) =>
+    Promise<import('./teamCredentialShare.js').TeamCredentialShareRecordHost>;
   /** Captured keyholding host opens recipient-projected content for semantic display consumers. */
   privateLabelOpen?: (request: Readonly<{
     binding: import('../../crypto/privateLabelV1.js').PrivateLabelBindingV1;

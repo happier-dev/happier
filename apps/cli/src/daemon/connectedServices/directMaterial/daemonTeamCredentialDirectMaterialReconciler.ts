@@ -19,6 +19,7 @@ import {
   createConnectedPoolMemberTeamCredentialSourceSnapshot,
   type TeamCredentialSourceSnapshot,
 } from '@/providers/broker/teamCredentialSourceSnapshot';
+import type { TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { sameProviderConnectionsDirectMaterial } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
 import {
@@ -113,7 +114,7 @@ export function subscribeTeamCredentialDirectMaterialAccountChanges(
     // same transaction; unrelated services cannot change Team material. Keep
     // service facts for retained authorization, and census only Team changes
     // and completeness recovery here; a live `all` is for retained checks.
-    if (change.facts.some(fact => fact === 'teams'
+    if (change.facts.some(fact => fact === 'teams' || fact === 'team-credential-shares'
       || fact === 'all' && change.source !== 'changes')) {
       listener(`account-${change.source}`);
     }
@@ -140,6 +141,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
   signal?: AbortSignal;
   isAccountChangesObserverCurrent?: () => boolean;
   homeDomainAction: HomeDomainAction;
+  shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   establishedRuntimeOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'readMaterialSnapshot'>;
   listAccounts(service: QualifiedConnectedAccountRef['service'], signal: AbortSignal): Promise<Readonly<{
     accounts: readonly QualifiedConnectedAccountProfileV4[];
@@ -266,8 +268,9 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
                 ...request,
               });
             },
+            shareAdmission: params.shareAdmission,
             resolveSourceSnapshot: async ({
-              source: currentSource,
+              source: { binding: currentSource },
               sourceMember,
               sourceCredentialIncarnation,
               signal: currentSignal,

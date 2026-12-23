@@ -20061,6 +20061,11 @@ const traditionalChinese: TeamsTranslationRoot = {
             retry: '再試一次',
         },
         credentials: {
+            share: {
+                againWaiting: "需要再次共用。",
+                askAgain: "請讓共用者再次共用",
+                memberCheckFailed: "無法檢查它是否仍在共用。請重試。",
+            },
             unavailableShort: {
                 brokerOffline: '代理離線',
                 sourceRemoved: '來源已移除',

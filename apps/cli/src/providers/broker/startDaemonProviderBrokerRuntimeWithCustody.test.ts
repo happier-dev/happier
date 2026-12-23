@@ -43,6 +43,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { logger } from '@/ui/logger';
 
 import { admitProviderBrokerTestStream, createBrokerProviderRegistry } from './providerBroker.testkit';
+import { plainShareAdmission } from './teamCredentialShareAdmission.testkit';
 import { createConnectedServicesBrokerSourceMemberSelect, createConnectedServicesBrokerSourceOpen } from './connectedServicesSource';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProviderBrokerRuntimeWithCustody';
@@ -220,7 +221,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
   const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
   const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
   const runtime = await startDaemonProviderBrokerRuntimeWithCustody({ apiMachine, custody, runtime: {
-    machineId: 'broker-machine', nowMs: () => 150, createRequestId: () => 'request-1', sourceOwner,
+    shareAdmission: plainShareAdmission(), machineId: 'broker-machine', nowMs: () => 150, createRequestId: () => 'request-1', sourceOwner,
     resolveTrustRoots: () => trustRoots,
     resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: 'source-revision-7', application, source,
       policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
@@ -391,7 +392,7 @@ it('keeps personal gateway custody after transport closes and retires it on daem
     };
     const unused = (): never => { throw new Error('Unexpected source effect for an unopened stream'); };
     const runtime = await startDaemonProviderBrokerRuntimeWithCustody({ apiMachine, custody, runtime: {
-      machineId: fixture.machineId, nowMs: () => 150, createRequestId: () => 'request-1',
+      shareAdmission: plainShareAdmission(), machineId: fixture.machineId, nowMs: () => 150, createRequestId: () => 'request-1',
       resolveTrustRoots: () => trustRoots,
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: fixture.machineId, custody,
         selectConnectedServicesSourceMember: unused, openConnectedServicesSource: unused, openProviderConnectionSource: unused }),

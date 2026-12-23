@@ -1,3 +1,4 @@
+import { plainShare, plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -184,7 +185,7 @@ describe('Hetzner custodian guest host key admission', () => {
       selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
     });
     const execute = createTeamCredentialBrokerActionExecutor({ purposeBindings, withRuntime: read => read(runtime.registry) });
-    await expect(execute({ authority, input, signal: new AbortController().signal,
+    await expect(execute({ authority, source: plainShare(payload.source), input, signal: new AbortController().signal,
       guestHostPrivateKey: key === 'valid' ? credential.guestHostPrivateKey : 'malformed SSH host key',
     })).rejects.toMatchObject({ failure: { ok: false, reasonCode: 'resource_forbidden' } });
     expect(provider.request).not.toHaveBeenCalled();
@@ -736,7 +737,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         expect(custodian.registry.activatedPluginIds).not.toContain(manifest.id);
         expect(custodian.registry.targetActionInvocations.has(manifest.id, 'options')).toBe(false);
         const unreachable = async (): Promise<never> => { throw new Error('Unrelated model broker port'); };
-        const broker = await startDaemonProviderBrokerRuntime({ machineId: brokerMachine.id, resolveTrustRoots: () => trustRoots,
+        const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: brokerMachine.id, resolveTrustRoots: () => trustRoots,
           nowMs: Date.now, createRequestId: crypto.randomUUID, resolveRequestPolicy: unreachable, admitRequest: unreachable,
           authorizeModelCatalog: unreachable,
           sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: brokerMachine.id, custody: { retire: unreachable },

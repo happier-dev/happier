@@ -35,6 +35,7 @@ import { REASONING_EFFORT_NOT_ALLOWED, ReasoningEffortValuesV1Schema } from '@ha
 import type { TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
+import type { AdmittedTeamCredentialSource, TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
 function teamPrivateEndpointUnavailable(errorCode: 'provider_catalog_unavailable' | 'provider_endpoint_unavailable') {
     return { ok: false as const, reasonCode: 'resource_unavailable' as const, failureCause: {
@@ -64,6 +65,7 @@ export type ProviderBrokerRequestAdmission = Readonly<{
     expectedResourceRevision: number;
     expectedSourceRevision: string;
     selectedSource: TeamCredentialSourceBindingV1;
+    share: AdmittedTeamCredentialSource;
     requestId: string;
     request: ManagedServiceRequest;
     requestFacts: Readonly<{
@@ -114,7 +116,7 @@ export type ProviderBrokerModelCatalogAuthorization =
 /** Host-private lifetime attached to one carrier-authenticated application stream. */
 export type ProviderBrokerApplicationStreamLifetime = Readonly<{
     acquireSource(input: Readonly<{
-        source: TeamCredentialSourceBindingV1;
+        share: AdmittedTeamCredentialSource;
         resourceId: string;
         brokerMachineId: string;
         /** The verified route grant's runtime consumer; Action operations use their own stream target. */
@@ -297,6 +299,7 @@ function routeMatchesApplicationProtocol(
 }
 
 export function createProviderBrokerRequestHandler(input: Readonly<{
+    shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
     readAdmittedRequestPolicy?(authority: ProviderBrokerModelRouteGrantPayloadV1): ProviderBrokerRequestPolicySnapshot | null;
     retainAdmittedRequestPolicy?(authority: ProviderBrokerModelRouteGrantPayloadV1, snapshot: ProviderBrokerRequestPolicySnapshot): void;
     resolveRequestPolicy: (input: Readonly<{
@@ -638,6 +641,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 authority.payload.application,
             )
         )) return { ok: false, reasonCode: 'resource_changed' };
+        const share = await input.shareAdmission.admit({ teamId: authority.payload.teamId,
+            resourceId: authority.payload.resourceId, source: policySnapshot.source, route: 'brokered' });
         if (resolvingEndpoint && streamLifetime) {
             const requestedModel = readProviderBrokerModelIdHeader(request.headers);
             const modelId = requestedModel ? policySnapshot.modelCatalog.resolveModel(requestedModel)?.id : undefined;
@@ -673,7 +678,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             // upstream credential disclosure or UsageEvent is performed.
             const selected = await runProviderBrokerApplicationPhase('source_open', requestId, () =>
                 streamLifetime.acquireSource({
-                    source: policySnapshot.source, resourceId: authority.payload.resourceId,
+                    share, resourceId: authority.payload.resourceId,
                     brokerMachineId: authority.payload.target.machineId,
                     operation: authority.payload.consumer,
                     expectedResourceRevision: policySnapshot.resourceRevision,
@@ -724,6 +729,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 expectedResourceRevision: policySnapshot.resourceRevision,
                 expectedSourceRevision: policySnapshot.sourceRevision,
                 selectedSource: policySnapshot.source,
+                share,
                 requestId,
                 request: evaluated.request,
                 requestFacts: {

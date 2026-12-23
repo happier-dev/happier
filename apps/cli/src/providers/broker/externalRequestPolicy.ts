@@ -1,30 +1,73 @@
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import type { ProviderBrokerRelayApplicationBindingV1 } from '@happier-dev/protocol';
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import type { ProviderBrokerExternalRequestPolicySnapshot } from './providerBrokerRequestHandler';
 import { teamCredentialBrokerResourceAcceptsMachine } from './teamCredentialBrokerSourceOwner';
-import { resolveTeamCredentialResourceSourceCatalogs } from './resourceTestCandidate';
+import { resolveTeamCredentialBrokerSourceCatalog, resolveTeamCredentialResourceSourceCatalogs } from './resourceTestCandidate';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import type { TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 import { createTeamCredentialExternalModelCatalog, type TeamCredentialModelCatalogResolver } from './teamCredentialModelCatalog';
 import { classifyTeamCredentialRequestRouteV1, evaluateTeamCredentialRequestPolicyV1 } from './requestPolicyV1';
 
 type SourceResource = Pick<TeamCredentialResourceSummaryV1,
   'id' | 'teamId' | 'revision' | 'enabled' | 'brokerPlacement' | 'source' | 'requestPolicy'>;
 
-/** External listing and inference consume one source observation. A coding
- * Agent is a downstream worker, never an input to this route's model set. */
-export async function resolveTeamCredentialExternalRequestPolicy(input: Readonly<{
+type SourcePolicyInput = Readonly<{
   machineId: string;
-  binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
   request: ManagedServiceRequest;
+  shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   readResource(resourceId: string, signal: AbortSignal): Promise<SourceResource | null>;
   readSourceModelCatalogs: RuntimeProviderModelManagementServices['readSourceModelCatalogs'];
-}>): Promise<ProviderBrokerExternalRequestPolicySnapshot | null> {
-  const signal = input.request.signal ?? new AbortController().signal;
+}>;
+
+/** A Home-named resource this Machine serves. The owner's record admits its source before a model list reads it. */
+async function readAdmittedResource(
+  input: SourcePolicyInput & Readonly<{ binding: Readonly<{ teamId: string; resourceId: string }> }>,
+  signal: AbortSignal,
+) {
   const resource = await input.readResource(input.binding.resourceId, signal);
   if (!teamCredentialBrokerResourceAcceptsMachine(resource, input.machineId)
     || resource.teamId !== input.binding.teamId) return null;
+  await input.shareAdmission.admit({ teamId: resource.teamId, resourceId: resource.id, source: resource.source, route: 'brokered' });
+  return resource;
+}
+
+/** The request policy of a resource Test: one named application of the source the Test was started for. */
+export async function resolveTeamCredentialResourceTestRequestPolicy(input: SourcePolicyInput & Readonly<{
+  binding: Pick<Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'resource_test' }>,
+    'teamId' | 'resourceId' | 'expectedResourceRevision' | 'source' | 'application'>;
+}>) {
+  const signal = input.request.signal ?? new AbortController().signal;
+  const resource = await readAdmittedResource(input, signal);
+  if (!resource || resource.revision !== input.binding.expectedResourceRevision
+    || !pluginJsonValuesEqual(resource.source, input.binding.source)) return null;
+  // The broker serves its own source, so its catalog is that source's current projection, not the recipient
+  // catalog: the custodian need not be an audience member of the resource it offers to others.
+  const catalog = await resolveTeamCredentialBrokerSourceCatalog({
+    machineId: input.machineId, teamId: resource.teamId, resourceId: resource.id,
+    expectedResourceRevision: resource.revision, source: resource.source, application: input.binding.application,
+    readSourceModelCatalogs: input.readSourceModelCatalogs, signal,
+  }).catch(preserveBrokerSourceHealthFailure);
+  return catalog ? { resourceRevision: resource.revision, policy: resource.requestPolicy, application: input.binding.application,
+    modelCatalog: projectRequestModelCatalog(catalog) } : null;
+}
+
+const projectRequestModelCatalog = (catalog: TeamCredentialModelCatalogResolver) => ({
+  models: catalog.rows.map(row => ({ id: row.descriptor.id,
+    ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }) })),
+  resolveModel: catalog.resolveModel,
+});
+
+/** External listing and inference consume one source observation. A coding
+ * Agent is a downstream worker, never an input to this route's model set. */
+export async function resolveTeamCredentialExternalRequestPolicy(input: SourcePolicyInput & Readonly<{
+  binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
+}>): Promise<ProviderBrokerExternalRequestPolicySnapshot | null> {
+  const signal = input.request.signal ?? new AbortController().signal;
+  const resource = await readAdmittedResource(input, signal);
+  if (!resource) return null;
   const catalogs = await resolveTeamCredentialResourceSourceCatalogs({
     machineId: input.machineId, teamId: resource.teamId, resourceId: resource.id,
     expectedResourceRevision: resource.revision, source: resource.source,
@@ -54,7 +97,5 @@ export async function resolveTeamCredentialExternalRequestPolicy(input: Readonly
   if (evaluatedCatalogs.length !== 1) return { kind: 'denied', reasonCode: 'route_not_allowed' };
   const catalog = evaluatedCatalogs[0]!;
   return { kind: 'application', resourceRevision: resource.revision, policy: resource.requestPolicy, application: catalog.application,
-    modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,
-      ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }) })),
-      resolveModel: catalog.resolveModel } };
+    modelCatalog: projectRequestModelCatalog(catalog) };
 }

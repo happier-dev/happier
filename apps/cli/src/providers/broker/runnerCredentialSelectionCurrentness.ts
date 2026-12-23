@@ -65,7 +65,8 @@ export async function resolveRunnerCredentialSelectionCurrentness(
   const eligibility = DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema.safeParse(rawEligibility);
   if (!eligibility.success) return { kind: 'source_unavailable' };
   if (eligibility.data.status === 'eligible') return { kind: 'available' };
-  if (eligibility.data.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+  if (eligibility.data.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+    || eligibility.data.reason === 'share_again_required' || eligibility.data.reason === 'share_record_unavailable') {
     return carryActionFailureDiagnostic({ kind: 'source_unavailable' as const, reason: eligibility.data.reason }, rawEligibility);
   }
   if (eligibility.data.reason === 'model_unavailable') {

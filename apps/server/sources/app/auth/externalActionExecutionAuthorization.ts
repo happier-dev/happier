@@ -45,7 +45,8 @@ import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/disc
 import { isExecutionRunStartRpcPurpose } from '@happier-dev/protocol/actions/actionSpecs';
 import { homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_GROUP_CREATE_ACTION_ID_V1, isTeamGroupUpdateActionIdV1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1,
+import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_DELETE_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1,
     TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -5248,6 +5249,22 @@ function isUsageHistoryHttpPurpose(verified: VerifiedSignedChildRequest, proof: 
     return proof.path === buildSessionMessagesPath({ sessionId, scope: 'all', roles: ['user', 'agent', 'event'], beforeSeq: Number(beforeSeq) });
 }
 
+/** A share Action also keeps the sharer's own encrypted record, and only on their own computer. */
+function isTeamCredentialShareRecordHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
+    const { binding, effectActionId } = verified;
+    if (binding.accountId !== binding.custodianAccountId || effectActionId !== binding.actionId
+        || (binding.actionId !== TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 && binding.actionId !== TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1
+            && binding.actionId !== TEAM_CREDENTIAL_DELETE_ACTION_ID_V1)) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
+    const key = TEAM_CREDENTIAL_SHARES_KV_KEY_V1;
+    if (proof.method.toUpperCase() === 'GET') return proof.body === undefined && proof.path === `/v1/kv/${encodeURIComponent(key)}`
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));
+    if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/kv'
+        || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, proof.body)) return false;
+    const request = KvMutationRequestSchema.safeParse(proof.body);
+    return request.success && request.data.mutations.length === 1 && request.data.mutations[0]!.key === key;
+}
+
 function isUsageCoachSuppressionsHttpRead(proof: ExternalActionExecutionRequestProof): boolean {
     const key = USAGE_COACH_SUPPRESSIONS_KV_KEY;
     return proof.method.toUpperCase() === 'GET' && proof.body === undefined
@@ -5400,6 +5417,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && preset.data.homeId === verified.binding.serverIdentityId
             && isAccountActionHttpOperation('machines.presets.get', proof);
     }
+    if (isTeamCredentialShareRecordHttpPurpose(verified, proof)) return true;
     const retainedCredentialLabel = isTeamCredentialRetainedLabelActionIdV1(root);
     const accountTokenLabel = isAccountApiTokenLabelActionIdV1(root);
     const machinePoolLabelWrite = root === MACHINE_POOL_CREATE_ACTION_ID_V1 || root === MACHINE_POOL_UPDATE_ACTION_ID_V1;

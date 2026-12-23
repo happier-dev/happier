@@ -20041,6 +20041,11 @@ const simplifiedChinese: TeamsTranslationRoot = {
             retry: '重试',
         },
         credentials: {
+            share: {
+                againWaiting: "需要再次共享。",
+                askAgain: "请让共享者再次共享",
+                memberCheckFailed: "无法检查它是否仍在共享。请重试。",
+            },
             unavailableShort: {
                 brokerOffline: '代理离线',
                 sourceRemoved: '来源已移除',

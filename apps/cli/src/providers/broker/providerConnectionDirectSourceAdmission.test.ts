@@ -1,3 +1,4 @@
+import { plainShare, plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import axios from 'axios';
 import {
   AccountSettingsSchema,
@@ -258,7 +259,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
       collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
       openProviderConnectionTransport: transport.open,
     });
-    const opening = open({ source, resourceId: 'resource-a', resourceRevision: 1, brokerMachineId: 'machine-a',
+    const opening = open({ source, share: plainShare(source), resourceId: 'resource-a', resourceRevision: 1, brokerMachineId: 'machine-a',
       operation: { kind: 'resource_test', actorAccountId: 'team-member', requestId: 'test-request' },
       application: { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
@@ -322,8 +323,8 @@ describe('Provider direct source admits its shared Saved Secret before preparati
         sourceMemberKey: item.sourceMemberKey, sourceVersion: item.sourceVersion })),
     }));
     const result = await reconcileTeamCredentialDirectMaterial({
-      teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey, fetchPreparation: async () => page,
-      resolveSourceSnapshot: async ({ source: preparedSource }) => {
+      shareAdmission: plainShareAdmission(), teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey, fetchPreparation: async () => page,
+      resolveSourceSnapshot: async ({ source: { binding: preparedSource } }) => {
         if (preparedSource.kind !== 'provider_connection') throw new Error('Expected Provider source');
         const admitted = await resolveAdmittedProviderConnectionDirectSourceSnapshot({
           ...facts, source: preparedSource, machineId: 'machine-a', expectedScopeKey: scopeKey,
@@ -395,7 +396,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtime.lease, agentId: runtime.agentId });
     if (!adapter) throw new Error('Expected registered Agent Provider adapter');
     let authority: TeamCredentialNativeProviderSourceAuthority = {
-      resourceId: 'team-resource', resourceRevision: 7, sourceRevision: 'source-current',
+      teamId: 'team', resourceId: 'team-resource', resourceRevision: 7, sourceRevision: 'source-current',
       custodianAccountId: 'controller-account', enabled: true, source,
       deliveryPolicy: { preferredAllowedModes: ['vendor-native'] },
     };
@@ -412,7 +413,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental Gateway');
     expect(readProviderSettingsForCli(current).settings.experimentalBindingConfirmations).toEqual([]);
     let sourceReadFailure: Error | null = null;
-    const input = { controllerAccountId: 'controller-account', controllerMachineId: 'machine-a', accountScopeKey: scopeKey,
+    const input = { shareAdmission: plainShareAdmission(), controllerAccountId: 'controller-account', controllerMachineId: 'machine-a', accountScopeKey: scopeKey,
       resource: authority, application: { agentTargetKey, implementationIdentity: contribution.identity,
         endpointTemplateId: 'responses', protocol: 'openai-responses' as const },
       binding: { selection: { v: 1 as const, ref: { agentTargetKey, providerConnectionId: connectionId,

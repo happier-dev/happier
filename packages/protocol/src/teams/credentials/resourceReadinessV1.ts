@@ -9,7 +9,8 @@ export const TeamCredentialResourceReadinessV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ kind: z.literal('resource_corrupt') }),
   z.strictObject({ kind: z.literal('resource_unavailable') }),
   z.strictObject({ kind: z.literal('source_unavailable'),
-    reason: z.optional(z.literal(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)),
+    reason: z.optional(z.enum([CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
+      'share_again_required', 'share_record_unavailable'])),
   }),
   z.strictObject({
     kind: z.literal('broker_unavailable'),

@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { request as requestHttp } from 'node:http';
 import { connect } from 'node:net';
@@ -93,7 +94,7 @@ describe('provider-broker machine/1 admission', () => {
         resolveBindingIntent: async () => { throw new Error('Unexpected credential lookup'); },
         projectModels: async () => { throw new Error('Unexpected model RPC'); },
       });
-      const runtime = await startDaemonProviderBrokerRuntime({ machineId: 'machine-b',
+      const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: 'machine-b',
         nowMs: () => 200, resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
         createRequestId: () => 'request', accountConnection: { homeId: 'home', accountId: 'account-b', open,
           retire: async () => { throw new Error('Unexpected retirement'); } },

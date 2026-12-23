@@ -12,6 +12,7 @@ import { supportsAccountPendingForSessionInput } from '@happier-dev/protocol/ses
 import { createUiPluginCollectionSharingActionDeps } from './pluginCollectionSharingActionDeps';
 import { requireActionSuccess } from './actionResult';
 import { createPrivateLabelActionOpener, createPrivateLabelActionPreparer } from '@/sync/ops/privateLabels/privateLabelClient';
+import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
 import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
 import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
@@ -4739,7 +4740,9 @@ function deferActionPort<T>(create: () => T): () => T {
     get skillMachineActionExecute() { return readCapturedFamilyPorts?.()?.skillMachineActionExecute; },
     get machineAccessAction() { return readMachineAccessAction(); },
     ...(homeDomainAction ? { homeDomainAction } : {}),
-    ...(accountContext ? { privateLabelOpen: createPrivateLabelActionOpener(accountContext),
+    ...(accountContext ? { teamCredentialShareRecord: (_request: unknown, context: ActionExecutorContext) =>
+      openTeamCredentialShareRecord(accountContext, context.signal),
+    privateLabelOpen: createPrivateLabelActionOpener(accountContext),
       privateLabelPrepare } : {}),
     ...(accountContext && homeDomainAction ? {
       teamCredentialUsageExport: createUiTeamCredentialUsageExportAction(accountContext, homeDomainAction),

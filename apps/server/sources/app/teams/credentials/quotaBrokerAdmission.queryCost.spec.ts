@@ -340,7 +340,8 @@ describe('quotaBrokerAdmission query cost', () => {
             recipientSecretKey: deriveBoxSecretKeyFromSeed(brokerKey.secretKey.subarray(0, 32)),
         });
         expect(sealed).not.toBeNull();
-        expect(JSON.parse(Buffer.from(sealed!).toString('utf8'))).toEqual(sources.map(source => source.binding));
+        expect(JSON.parse(Buffer.from(sealed!).toString('utf8'))).toEqual(sources.map(source => (
+            expect.objectContaining({ resourceId: source.resourceId, source: source.binding }))));
 
         await db.teamCredentialResource.update({
             where: { id: sources[1]!.resourceId }, data: { brokerPoolId: otherPlacement.id },

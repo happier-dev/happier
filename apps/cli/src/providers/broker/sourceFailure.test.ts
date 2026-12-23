@@ -6,6 +6,7 @@ import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { startProviderBrokerApplicationServer } from './providerBrokerApplicationServer';
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
 import { resolveTeamCredentialExternalRequestPolicy } from './externalRequestPolicy';
+import { plainShareAdmission } from './teamCredentialShareAdmission.testkit';
 
 describe('broker source failure projection', () => {
   it.each(['provider_incompatible_with_agent', 'provider_endpoint_rate_limited', 'connected_service_credential_reconnect_required'] as const)(
@@ -37,7 +38,7 @@ describe('external broker source failure projection', () => {
   it('preserves the source catalog refusal rather than reporting a forbidden route', async () => {
     const source = { v: 1, kind: 'connected_pool', target: { kind: 'group',
       service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool' }, poolIncarnation: 'incarnation' } as const;
-    await expect(resolveTeamCredentialExternalRequestPolicy({ machineId: 'custodian',
+    await expect(resolveTeamCredentialExternalRequestPolicy({ machineId: 'custodian', shareAdmission: plainShareAdmission(),
       binding: { v: 1, kind: 'external_api_key', teamId: 'team', resourceId: 'shared-resource', requestId: 'request',
         externalApiKeyId: '550e8400-e29b-41d4-a716-446655440000', operationId: null,
         brokerPlacementFingerprint: 'a'.repeat(64), assignedAccountId: 'recipient', assignedTeamMembershipId: 'member' },

@@ -303,6 +303,50 @@ private context is resealed when its outer audience metadata is missing; the
 execution target, schedule and trigger revision stay unchanged. Once the
 metadata matches, the same save does not reseal again.
 
+### The sharer's own record of Team shares (0.3 development contract)
+
+Sharing a connected account, a pool or a Provider key with a Team keeps one record in
+the sharer's Account. The sharer's daemon opens a shared source only for what that
+record allows; the Home decides who may use the share.
+
+The record is one encrypted Account KV document, `workspace:team-credential-shares:v1`
+([`shareRecordV1.ts`](../packages/protocol/src/teams/credentials/shareRecordV1.ts)),
+under the Key-value store envelope and Account conversion rules. Each entry contains the
+common [`ShareStatementV1`](../packages/protocol/src/teams/shareStatementV1.ts) with the
+exact source, the allowed delivery routes, and whether recipients with a Plain Account
+are included. That is off unless the sharer turns it on. A pool entry names every account
+of the sharer's own in the pool; an account added later needs a new share. An account
+borrowed from another share is decided by its own owner's record.
+
+- **Account mode.** `Account.encryptionMode` decides. A Plain Account keeps no record. An
+  encrypted Account shares from a device that has its key, and can end a share from any
+  device.
+- **Writing.** The Action executor writes the entry on the person's own App or computer
+  after the Home accepted a new or wider share, and narrows or removes it before it asks
+  the Home to do the same. A clear refusal restores the previous entry. After an unknown
+  outcome only what both versions allow stays. Two devices are reconciled with the KV
+  version check.
+- **Checking.** Model requests, model lists, plugin Actions, event watchers, quota reads,
+  external API keys, the Test of a share, Direct delivery and vendor-native delivery pass
+  `admitTeamCredentialShareV1` once per request, before the source or its model list is
+  read. Readiness asks the same decision about the share itself, over any recorded route;
+  Test runs over the brokered route and says so when a share has none. The daemon keeps the record in memory
+  until it changes, the Account changes or the connection is renewed. A computer that
+  receives the Account key starts a fresh daemon, and one paired again after a new
+  recovery key opens the record through the recovery history.
+- **Plain recipients.** Turning them off withdraws copies already stored for them. The
+  withdrawal covers every stored copy of that account, so the same reconciliation
+  seals it again for the other recipients.
+- **Refusal.** Without a matching entry the caller gets `share_again_required`.
+  `share_record_unavailable` means the record can't be read now.
+- **Shared through the Home alone.** A remote MCP client runs the Action on the Home. For
+  an encrypted Account the answer is `share_again_required` with the share's ID, and the
+  sharer completes it from the App or their own computer.
+- **What the Home enforces alone.** Ending a share from a device without the Account key
+  removes it on the Home and leaves the entry in the record, so then only the Home keeps
+  it ended. The Home stores the record and can return an older copy of it; the record's
+  encryption doesn't show that a newer one exists.
+
 ## Access-only Team subscription delivery (0.3 development contract)
 
 A subscription authentication mode can explicitly declare an access-only Direct

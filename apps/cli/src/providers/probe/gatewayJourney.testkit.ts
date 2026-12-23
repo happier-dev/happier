@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { once } from 'node:events';
 import { Agent, createServer, request as httpRequest, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
@@ -497,7 +498,7 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     target: { custodianAccountId: 'account', machineId: fixture.machineId, endpointId: 'b'.repeat(64) } };
   const authority: SignedProviderBrokerRouteGrantV2 = { payload, signature: { alg: 'Ed25519', keyId: 'home',
     valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
-  const broker = await startDaemonProviderBrokerRuntime({ machineId: fixture.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
+  const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: fixture.machineId, resolveTrustRoots: () => roots, nowMs: () => 150,
     createRequestId: () => 'journey-request', resolveRequestPolicy: async () => null,
     admitRequest: async () => ({ ok: false, reasonCode: 'resource_forbidden' }), authorizeModelCatalog: async () => ({ ok: false, reasonCode: 'resource_forbidden' }),
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: fixture.machineId, custody,

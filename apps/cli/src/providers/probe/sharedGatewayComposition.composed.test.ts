@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -245,7 +246,7 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                 const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }];
                 const custody = createManagedProviderExplicitStartCustody({ machineId: hubMachineId,
                   happyHomeDir: homeDir, controller: pluginReloadController });
-                const broker = await startDaemonProviderBrokerRuntime({ machineId: hubMachineId,
+                const broker = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: hubMachineId,
                   resolveTrustRoots: () => trustRoots, nowMs: Date.now, createRequestId: () => 'peer-request',
                   accountConnection: { homeId: 'home', accountId: 'account',
                     open: async ({ authority, signal }) => await openSource({ source: authority.payload.source,

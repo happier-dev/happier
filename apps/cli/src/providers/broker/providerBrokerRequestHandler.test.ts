@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import type { ProviderBrokerRequestPolicyProjectionV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -131,7 +132,7 @@ describe('createProviderBrokerRequestHandler', () => {
         if (!projection) throw new Error('Expected opened Provider transport');
         onTestFinished(() => projection.cleanup());
         const admit = vi.fn(async () => ({ ok: true as const, access: projection.access }));
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
 
         const result = await handle({ context, request: {
             ...request, pathAndQuery: '/v1/chat/completions?teamId=caller&trace=a&teamId=other&trace=b',
@@ -150,7 +151,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('retains a typed source failure through an Account connection request', async () => {
         const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity,
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
         });
         await expect(handle({ request, context: {
@@ -168,7 +169,7 @@ describe('createProviderBrokerRequestHandler', () => {
     });
 
     it('retains the managed carrier size refusal for the broker HTTP writer', async () => {
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity,
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: async () => ({ ok: true, access: { endpointUrl: () => 'http://127.0.0.1:1234',
                 request: async () => { throw new PluginError({ code: 'plugin_managed_service_request_too_large',
                     details: { resource: 'body_bytes', limit: 16 * 1024 * 1024, actual: 16 * 1024 * 1024 + 1 } }); } } }),
@@ -181,7 +182,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const admit = vi.fn();
         const authorizeModelCatalog = vi.fn(async () => ({ ok: true as const }));
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit,
             authorizeModelCatalog,
             resolveRequestPolicy: async () => ({
@@ -235,7 +236,7 @@ describe('createProviderBrokerRequestHandler', () => {
             },
         } satisfies ProviderBrokerRequestPolicyProjectionV1;
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
             authorizeModelCatalog: async () => authorized
                 ? { ok: true, requestPolicySnapshot } : { ok: false, reasonCode: 'session_not_active' },
@@ -301,7 +302,7 @@ describe('createProviderBrokerRequestHandler', () => {
             modelCatalog: modelCatalog((candidate) => candidate === modelId ? modelId : null, [modelId]),
         } satisfies ProviderBrokerRequestPolicyProjectionV1;
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
             authorizeModelCatalog: async () => ({ ok: true, requestPolicySnapshot }),
             resolveRequestPolicy: async ({ authorizedResource }) => ({
@@ -339,7 +340,7 @@ describe('createProviderBrokerRequestHandler', () => {
             access: { endpointUrl: () => null, request: requestProvider }, sourceMemberKey: 'member',
         };
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit,
             authorizeModelCatalog: async () => unavailable === 'authorized policy'
                 ? { ok: true } : { ok: true, requestPolicySnapshot },
@@ -380,7 +381,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('fails closed when current Home facts no longer authorize model-list metadata', async () => {
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
             authorizeModelCatalog: async () => ({ ok: false as const, reasonCode: 'session_not_active' as const }),
         });
@@ -410,7 +411,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const admitResourceTest = vi.fn(async () => ({ ok: true as const, access: endpoint }));
         const relayAuthorization = resourceTestRelayAuthorization(resourceTestBinding);
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
             resolveResourceTestRequestPolicy: async () => ({
                 resourceRevision: 7,
@@ -462,7 +463,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const admitResourceTest = vi.fn();
         const relayAuthorization = resourceTestRelayAuthorization(binding);
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
             resolveResourceTestRequestPolicy: async () => ({
                 resourceRevision: 7,
@@ -489,7 +490,7 @@ describe('createProviderBrokerRequestHandler', () => {
     it('uses carrier-admitted authority, checks Home activity, strips auth, and delegates', async () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
         await expect(handle({ context, request })).resolves.toEqual({ ok: true, response: expect.any(Object) });
         expect(admit).toHaveBeenCalledTimes(1);
         expect(admit).toHaveBeenCalledWith(expect.objectContaining({
@@ -511,13 +512,13 @@ describe('createProviderBrokerRequestHandler', () => {
 
     it('strips authentication headers case-insensitively while retaining ordinary provider headers', async () => {
         const endpoint = access();
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit: async () => ({ ok: true as const, access: endpoint }) });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit: async () => ({ ok: true as const, access: endpoint }) });
         await handle({ context, request: { ...request, headers: { Authorization: 'Bearer secret', 'X-API-KEY': 'secret', 'Content-Length': '999', 'X-Provider-Header': 'kept' } } });
         expect(vi.mocked(endpoint.request).mock.calls[0]![0].headers).toEqual({ 'x-provider-header': 'kept' });
     });
     it('does not call the managed provider when current Home admission denies the request', async () => {
         const endpoint = access();
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit: async () => ({ ok: false as const, reasonCode: 'resource_forbidden' as const }) });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit: async () => ({ ok: false as const, reasonCode: 'resource_forbidden' as const }) });
         await expect(handle({ context, request })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
         expect(endpoint.request).not.toHaveBeenCalled();
     });
@@ -525,7 +526,7 @@ describe('createProviderBrokerRequestHandler', () => {
     it('rejects a request route that does not match the signed application protocol', async () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
         await expect(handle({
             context,
             request: {
@@ -542,7 +543,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => null,
             admit,
         });
@@ -558,7 +559,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => ({
                 resourceRevision: 7,
                 sourceRevision: 'replacement-source-revision',
@@ -582,7 +583,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => ({
                 resourceRevision: 7,
                 sourceRevision: 'source-revision-7',
@@ -609,7 +610,7 @@ describe('createProviderBrokerRequestHandler', () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             resolveRequestPolicy: async () => ({
                 resourceRevision: 7,
                 sourceRevision: 'source-revision-7',
@@ -655,7 +656,7 @@ describe('createProviderBrokerRequestHandler', () => {
             ok: true as const,
             access: admitted.payload.resourceId === payload.resourceId ? firstAccess : secondAccess,
         }));
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
+        const handle = createProviderBrokerRequestHandler({ shareAdmission: plainShareAdmission(), ...handlerSecurity, admit });
         const secondExpected = {
             teamId: secondPayload.teamId,
             resourceId: secondPayload.resourceId,
@@ -687,7 +688,7 @@ describe('createProviderBrokerRequestHandler', () => {
             return { ok: true as const };
         });
         const handle = createProviderBrokerRequestHandler({
-            ...handlerSecurity,
+            shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
             admitExternal: vi.fn(),
             authorizeModelCatalog,

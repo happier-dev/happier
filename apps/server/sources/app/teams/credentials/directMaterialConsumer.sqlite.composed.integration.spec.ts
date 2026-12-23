@@ -5,6 +5,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountMaterialSnapshot,
     type ConnectedAccountEstablishedRuntimeRegistry, type ConnectedAccountEstablishedReadScope } from "@happier-dev/cli-common/connectedAccounts";
 import { PluginConnectedAccountDescriptorContributionV2Schema } from "@happier-dev/protocol/connect/plugin-connected-account-authentication-v2";
@@ -43,9 +44,13 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { auth } from '@/app/auth/auth';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { prepareCurrentE2eePrivateLabelForAccount, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
+import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/executeAdmittedHomeDomainAction';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { upsertTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
 
@@ -85,11 +90,14 @@ describe("Team credential direct material consumed boundary (SQLite integration)
     afterAll(async () => harness.close());
 
     it('creates a Direct Provider apiKey offer for Plain and E2EE members from authored and pre-sealed labels', async () => {
-        const machineKey = tweetnacl.randomBytes(32);
-        const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-        const author = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(publicKey) } });
+        const authorSecret = tweetnacl.randomBytes(32);
+        const { secretKey: machineKey, publicKey } = tweetnacl.box.keyPair();
+        const { id: authorId } = await db.account.create({ data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(publicKey, tweetnacl.sign.keyPair.fromSeed(authorSecret)) } });
+        await enrollE2eeFixtureAccount(authorId, authorSecret);
+        const author = await db.account.findUniqueOrThrow({ where: { id: authorId } });
         const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const encrypted = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const encrypted = await createEnrolledE2eeFixtureAccount();
         const team = await db.team.create({ data: { name: 'Mixed-mode Direct offer' } });
         const [, plainMember, encryptedMember] = await Promise.all([author, plain, encrypted].map((account, index) =>
             db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: index === 0 ? 'owner' : 'member' } })));
@@ -111,12 +119,17 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         registerAccountEncryptionRoutes(app);
         registerPrivateLabelRecipientCensusRoute(app);
         registerTeamCredentialResourceRoutes(app);
+        kvRoutes(app);
+        // The Home carries an Action out itself for a remote MCP client; this is that step after its admission.
+        app.post<{ Body: { actionId: ActionId; input: unknown } }>('/test/home-action', { preHandler: app.authenticate }, async (request, reply) =>
+            await reply.send(await executeAdmittedHomeDomainAction(app, request, request.body.actionId, request.body.input,
+                { encryptionMode: 'e2ee', signal: new AbortController().signal })));
         const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
         try {
             const { createAccountServerActionDeps } = await importTestModule<{
                 createAccountServerActionDeps(input: Readonly<{
                     token: string;
-                    credentials: { token: string; encryption: { type: 'dataKey'; machineKey: Uint8Array; publicKey: Uint8Array } };
+                    credentials: { token: string; encryption: { type: 'dataKey'; machineKey: Uint8Array; publicKey: Uint8Array; contentRoot: Uint8Array } };
                     serverId: string;
                     serverHttpBaseUrl: string;
                     serverIdentityId: string;
@@ -127,7 +140,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             const { requesterActionContext } = await importTestModule<{ requesterActionContext: symbol }>(
                 '../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
             const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-            const credentials = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey } };
+            const credentials = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey, contentRoot: deriveAccountContentRootV2(authorSecret) } };
             const executor = createActionExecutor(createAccountServerActionDeps({
                 token, credentials, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl,
                 externalActionMachineRequestPrivateKey: signingKey.secretKey,
@@ -158,7 +171,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     accountId: author.id, serverId: serverIdentityId, accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
                 };
                 Object.defineProperty(requesterAccountProjection, requesterActionContext, {
-                    value: { savedSecretOperationContext: { credentials, serverHttpBaseUrl } },
+                    value: { accountSettingsContext: {}, savedSecretOperationContext: { credentials, serverHttpBaseUrl } },
                 });
                 return await executor.execute(actionId, input, { surface: 'agent', bypassApprovals: true,
                     actionRequestId: requestId, externalActionTarget: target, externalActionContinuation: true,
@@ -166,16 +179,31 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 });
             };
             const authored = await create(authoredId, label);
-            const sealed = await create(sealedId, await prepareE2eePrivateLabelForAccount(author.id,
+            const sealed = await create(sealedId, await prepareCurrentE2eePrivateLabelForAccount(author.id,
                 teamCredentialDisplayNamePrivateLabelBindingV1(sealedId), label, { teamIds: [team.id] }));
-            expect({ authored, sealed, requests }).toMatchObject({
+            // Every request above carried the sharer's own signed Action, including those that kept their record.
+            expect(signedRequests).toEqual(requests);
+            const withoutRecord = (routes: readonly string[]) => routes.filter(route => !route.startsWith('/v1/kv')
+                && !route.startsWith('/v1/account/encryption/currentness'));
+            const record = await db.userKVStore.findFirst({ where: { accountId: author.id, key: TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } });
+            expect(record?.value, JSON.stringify({ authored, requests })).toBeTruthy();
+            expect(Buffer.from(record!.value!).toString('utf8')).not.toContain('apiKey');
+            expect({ authored, sealed, requests: withoutRecord(requests) }, JSON.stringify(authored)).toMatchObject({
                 authored: { ok: true, result: { id: authoredId, memberGrants: expect.arrayContaining(draft.memberGrants) } },
                 sealed: { ok: true, result: { id: sealedId, memberGrants: expect.arrayContaining(draft.memberGrants) } },
-                requests: [
-                    '/v1/account/encryption/currentness:200', '/v1/account/private-labels/recipient-census:200',
-                    '/v1/teams/credential-resources/create:200', '/v1/teams/credential-resources/create:200',
-                ],
+                requests: ['/v1/account/private-labels/recipient-census:200',
+                    '/v1/teams/credential-resources/create:200', '/v1/teams/credential-resources/create:200'],
             });
+            const homeOnlyId = crypto.randomUUID();
+            const homeOnly = await app.inject({ method: 'POST', url: '/test/home-action', headers: { authorization: `Bearer ${token}` },
+                payload: { actionId: 'teams.credentials.create', input: { ...draft, resourceId: homeOnlyId,
+                    displayName: await prepareCurrentE2eePrivateLabelForAccount(author.id,
+                        teamCredentialDisplayNamePrivateLabelBindingV1(homeOnlyId), label, { teamIds: [team.id] }) } } });
+            expect(homeOnly.json()).toMatchObject({ ok: false, errorCode: 'share_again_required',
+                details: { resourceId: homeOnlyId, actionId: 'teams.credentials.update' } });
+            expect(await db.teamCredentialResource.count({ where: { id: homeOnlyId } })).toBe(1);
+            requests.length = 0;
+            signedRequests.length = 0;
             const unready = await db.account.create({ data: { encryptionMode: 'e2ee' } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: unready.id, role: 'member' } });
             const refusedAuthoredId = crypto.randomUUID();
@@ -183,13 +211,10 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             const refusedAuthored = await create(refusedAuthoredId, label);
             const refusedSealed = await create(refusedSealedId, await prepareE2eePrivateLabelForAccount(author.id,
                 teamCredentialDisplayNamePrivateLabelBindingV1(refusedSealedId), label, { teamIds: [team.id] }));
-            expect({ refusedAuthored, refusedSealed, requests: requests.slice(4) }).toMatchObject({
-                refusedAuthored: { ok: false, errorCode: 'private_label_unavailable', effectAttempted: false },
+            expect({ refusedAuthored, refusedSealed, requests: withoutRecord(requests) }).toMatchObject({
+                refusedAuthored: { ok: false, errorCode: 'recipient_key_unavailable' },
                 refusedSealed: { ok: false, errorCode: 'invalid_resource_input' },
-                requests: [
-                    '/v1/account/encryption/currentness:200', '/v1/account/private-labels/recipient-census:200',
-                    '/v1/teams/credential-resources/create:400',
-                ],
+                requests: ['/v1/account/private-labels/recipient-census:200', '/v1/teams/credential-resources/create:400'],
             });
             expect(signedRequests).toEqual(requests);
             expect(await db.teamCredentialResource.count({ where: { id: { in: [refusedAuthoredId, refusedSealedId] } } })).toBe(0);
@@ -199,13 +224,13 @@ describe("Team credential direct material consumed boundary (SQLite integration)
     });
 
     it.each(["legacy", "dataKey"] as const)("keeps two %s E2EE recipients ready across runtime occurrences and opens rotated Connected Account material", async credentialKind => {
-        const identities = [7, 9].map(value => {
+        const identities = (credentialKind === "legacy" ? [7, 9] : [17, 19]).map(value => {
             const seed = new Uint8Array(32).fill(value);
-            const signing = tweetnacl.sign.keyPair();
+            const signing = tweetnacl.sign.keyPair.fromSeed(seed);
             const machineKey = credentialKind === "legacy" ? deriveAccountMachineKeyFromRecoverySecret(seed) : seed;
             const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
             const encryption = credentialKind === "legacy" ? { type: "legacy" as const, secret: seed }
-                : { type: "dataKey" as const, machineKey, publicKey: contentPublicKey };
+                : { type: "dataKey" as const, machineKey, publicKey: contentPublicKey, contentRoot: deriveAccountContentRootV2(seed) };
             return { seed, encryption, signing, contentPublicKey, signature: signAccountContentKeyBindingV1({
                 accountSigningSecretKey: signing.secretKey, contentPublicKey,
             }) };
@@ -214,7 +239,10 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             encryptionMode: "e2ee", publicKey: Buffer.from(identity.signing.publicKey).toString("hex"),
             contentPublicKey: Buffer.from(identity.contentPublicKey), contentPublicKeySig: Buffer.from(identity.signature),
         } })));
-        const custodian = accounts[0]!;
+        // A member receives a copy only for the current key its Account enrolled.
+        for (const [index, account] of accounts.entries()) await enrollE2eeFixtureAccount(account.id, identities[index]!.seed);
+        const custodian = await db.account.findUniqueOrThrow({ where: { id: accounts[0]!.id } });
+        const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: custodian.accountScopedWriteV2At?.getTime() ?? null });
         const recipient = accounts[1]!;
         const team = await db.team.create({ data: { name: "Reconciled direct team" } });
         await Promise.all(accounts.map((account, index) => db.teamMembership.create({ data: {
@@ -222,9 +250,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         } })));
         const account = { service: { pluginId: "example.accounts", localId: "service" }, accountId: "source" };
         let revision: string | null = null;
-        const cryptoMaterial = identities[0]!.encryption;
+        const cryptoMaterial = { ...identities[0]!.encryption, contentRoot: deriveAccountContentRootV2(identities[0]!.seed) };
         async function writeSource(value: string) {
-            const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), kind: "credential", accountMode: "e2ee",
+            const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy, kind: "credential", accountMode: "e2ee",
                 material: cryptoMaterial, payload: { v: 1, values: { token: value } },
                 randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
             const result = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id, ref: account,
@@ -255,8 +283,11 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 isPersistedSourceCurrent(): boolean;
             }>): Snapshot | null;
         }>("../../../../../cli/src/providers/broker/teamCredentialSourceSnapshot");
+        const { plainShareAdmission } = await importTestModule<{ plainShareAdmission(): unknown }>(
+            "../../../../../cli/src/providers/broker/teamCredentialShareAdmission.testkit");
         const { reconcileTeamCredentialDirectMaterial } = await importTestModule<{
             reconcileTeamCredentialDirectMaterial(input: Readonly<{
+                shareAdmission: unknown;
                 teamId: string; resourceId: string; sourceMemberKey: string;
                 fetchPreparation(): Promise<TeamCredentialDirectMaterialPreparationResponseV1>;
                 resolveSourceSnapshot(): Promise<Snapshot | null>;
@@ -344,7 +375,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 },
                 configuration: { read: async () => null, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
                 openContent: ({ kind, envelope }) => openQualifiedConnectedAccountContentEnvelope({ kind, envelope, accountMode: "e2ee", material: cryptoMaterial }),
-                sealCredentialContent: (_mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), kind: "credential", accountMode: "e2ee",
+                sealCredentialContent: (_mode, payload) => sealQualifiedConnectedAccountContentEnvelope({ writePolicy, kind: "credential", accountMode: "e2ee",
                     material: cryptoMaterial, payload, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
             });
             for (const value of ["initial", "rotated"]) {
@@ -354,7 +385,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 const snapshot = createConnectedAccountTeamCredentialSourceSnapshot({ source, authenticationKind: "manual",
                     material: await established.readMaterialSnapshot({ account }), isPersistedSourceCurrent: () => true });
                 let writes = 0;
-                const result = await reconcileTeamCredentialDirectMaterial({ teamId: team.id, resourceId: resource.id, sourceMemberKey,
+                const result = await reconcileTeamCredentialDirectMaterial({ shareAdmission: plainShareAdmission(), teamId: team.id, resourceId: resource.id, sourceMemberKey,
                     fetchPreparation: async () => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(
                         await (await fetch(`${url}?view=preparation&sourceMemberKey=${sourceMemberKey}`, { headers })).json()),
                     resolveSourceSnapshot: async () => snapshot,

@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -473,7 +474,7 @@ it.each(['account', 'group'] as const)('projects real %s reauthentication throug
   const application = { agentTargetKey: worker.agentTargetKey,
     implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
     endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const };
-  const services = createRuntimeProviderModelManagementServices({ machineId: worker.machineId,
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: worker.machineId,
     featureGate: { isEnabled: () => true },
     getAccountSettingsSnapshot: () => { throw new Error('Source projection must not read a personal Provider catalog'); },
     acquireRuntimeLease: async () => ({ ...worker.lease, registry }),

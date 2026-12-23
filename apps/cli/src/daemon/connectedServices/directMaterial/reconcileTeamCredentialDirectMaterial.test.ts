@@ -13,6 +13,7 @@ import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/te
 
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
 import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
+import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
 import { TeamCredentialDirectMaterialHttpContractError, upsertTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialHttp';
 import { createTeamCredentialDirectMaterialRecipientFixture } from './teamCredentialDirectMaterialRecipient.testkit';
@@ -85,6 +86,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     });
     let reads = 0;
     const result = await reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey,
       fetchPreparation: async () => {
         reads++;
@@ -139,6 +141,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       } }));
       let preparationReads = 0;
       const result = reconcileTeamCredentialDirectMaterial({
+        shareAdmission: plainShareAdmission(),
         teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey,
         fetchPreparation: async () => { preparationReads++; return page; },
         resolveSourceSnapshot: async () => sourceSnapshot,
@@ -176,6 +179,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       nextCursor: null,
     });
     const result = await reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: async () => page,
       resolveSourceSnapshot: async () => {
@@ -222,6 +226,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       return { ok: true as const };
     });
     const result = await reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: async () => page,
       resolveSourceSnapshot: async () => {
@@ -270,6 +275,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
 
     await expect(reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation,
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
@@ -304,6 +310,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     const withdrawPublication = vi.fn(async () => ({ ok: true }));
 
     await expect(reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: vi.fn(async () => page()),
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
@@ -332,6 +339,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
     const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
 
     await expect(reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: vi.fn(async () => page),
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
@@ -347,6 +355,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       return storedBatch(body);
     });
     await expect(reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey,
       fetchPreparation: vi.fn(async () => ({ ...page, publishedSourceVersion: published })),
       resolveSourceSnapshot: vi.fn(async () => ({
@@ -362,6 +371,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
   it('fails closed when the preparation source member differs from the canonical snapshot', async () => {
     const upsert = vi.fn();
     await expect(reconcileTeamCredentialDirectMaterial({
+      shareAdmission: plainShareAdmission(),
       teamId: 'team', resourceId: 'resource', sourceMemberKey: 'member',
       fetchPreparation: vi.fn(async () => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
         homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 1,
@@ -374,5 +384,69 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       withdrawPublication: async () => ({ ok: true }),
     })).resolves.toEqual({ ok: false, reason: 'source_changed', prepared: 0 });
     expect(upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct delivery of an account its owner shared', () => {
+  const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+    homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
+    source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId,
+      connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
+    sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'published',
+    recipients: [{ recipientAccountId: 'member', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null,
+      recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }], nextCursor: null,
+  });
+  const shared = (overrides: Partial<Parameters<typeof shareEntry>[0]> = {}) =>
+    shareEntry({ teamId: 'team', resourceId: 'resource', source: page.source, routes: ['direct'], ...overrides });
+  const deliver = async (shareAdmission: Parameters<typeof reconcileTeamCredentialDirectMaterial>[0]['shareAdmission']) => {
+    const resolveSourceSnapshot = vi.fn(async () => sourceSnapshot);
+    const upsert = vi.fn(async (body: TeamCredentialDirectMaterialUpsertRequestV1) => storedBatch(body));
+    const withdrawPublication = vi.fn(async () => ({ ok: true }));
+    const result = await reconcileTeamCredentialDirectMaterial({ teamId: 'team', resourceId: 'resource', sourceMemberKey,
+      shareAdmission, fetchPreparation: async () => page, resolveSourceSnapshot, upsert, withdrawPublication });
+    return { result, opened: resolveSourceSnapshot.mock.calls.length, sent: upsert.mock.calls.length,
+      withdrawn: withdrawPublication.mock.calls.length };
+  };
+
+  it.each([
+    ['nobody shared it', []],
+    ['only the broker was allowed', [shared({ routes: ['brokered'] })]],
+    ['it was shared with another Team', [shared({ teamId: 'other-team' })]],
+    ['another key slot was shared', [shared({ source: { ...page.source, credentialSlotId: 'other' } as typeof page.source })]],
+  ])('opens nothing and withdraws the copy when %s', async (_name, entries) => {
+    expect(await deliver(recordedShareAdmission(entries))).toEqual({
+      result: { ok: false, reason: 'share_again_required', prepared: 0 }, opened: 0, sent: 0, withdrawn: 1 });
+  });
+
+  it('sends a readable copy only when its owner turned that on', async () => {
+    expect(await deliver(recordedShareAdmission([shared()]))).toMatchObject({
+      result: { ok: false, reason: 'unencrypted_recipient_not_shared' }, sent: 0, withdrawn: 0 });
+    expect(await deliver(recordedShareAdmission([shared({ unencryptedRecipients: true })]))).toMatchObject({
+      result: { ok: true, prepared: 1 }, sent: 1 });
+  });
+
+  it.each(['source-v2', 'source-v1'])('withdraws a readable copy (%s) its owner turned off and seals the other members again', async plainVersion => {
+    const homeServerIdentityId = 'srv_team_direct';
+    const { census } = await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId, recipientAccountId: 'sealed-member' });
+    const version = sourceSnapshot.currentness.sourceVersion;
+    let published: string | null = version;
+    const stored = new Map([['member', plainVersion], ['sealed-member', version]]);
+    const withdrawPublication = vi.fn(async () => { published = null; stored.clear(); return { ok: true }; });
+    const reconcile = () => reconcileTeamCredentialDirectMaterial({ teamId: 'team', resourceId: 'resource', sourceMemberKey,
+      shareAdmission: recordedShareAdmission([shared()]), resolveSourceSnapshot: async () => sourceSnapshot, withdrawPublication,
+      fetchPreparation: async () => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({ ...page, homeServerIdentityId, publishedSourceVersion: published,
+        recipients: [page.recipients[0], census].map(recipient => { const expectedStoredSourceVersion = stored.get(recipient!.recipientAccountId) ?? null;
+          return { ...recipient, expectedStoredSourceVersion, storedTupleCurrent: published !== null && expectedStoredSourceVersion === published }; }) }),
+      upsert: async body => { published = version; body.items.forEach(item => stored.set(item.recipientAccountId, version)); return storedBatch(body); } });
+    await expect(reconcile()).resolves.toEqual({ ok: false, reason: 'unencrypted_recipient_not_shared', prepared: 1 });
+    expect([...stored.keys()]).toEqual(['sealed-member']);
+    await expect(reconcile()).resolves.toEqual({ ok: false, reason: 'unencrypted_recipient_not_shared', prepared: 0 });
+    expect(withdrawPublication).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps delivered copies while the record cannot be read', async () => {
+    const { TeamCredentialShareRecordUnavailableError } = await import('@/providers/broker/teamCredentialShareAdmission');
+    expect(await deliver({ admit: async () => { throw new TeamCredentialShareRecordUnavailableError(new Error('offline')); } }))
+      .toEqual({ result: { ok: false, reason: 'share_record_unavailable', prepared: 0 }, opened: 0, sent: 0, withdrawn: 0 });
   });
 });

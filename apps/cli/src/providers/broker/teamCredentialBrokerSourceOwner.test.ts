@@ -18,6 +18,7 @@ import {
 } from './teamCredentialBrokerSourceOwner';
 import { createConnectedServicesBrokerSourceOpen } from './connectedServicesSource';
 import { logger } from '@/ui/logger';
+import { plainShare } from './teamCredentialShareAdmission.testkit';
 import { createPrivateProviderBrokerStreamLifetime } from './daemonProviderBrokerRuntime';
 
 function sourceCustodyHarness(
@@ -98,7 +99,7 @@ function sourceCustodyHarness(
   return {
     managed, childRequest, childCleanup, owner, source, application,
     acquire: (signal: AbortSignal) => owner.acquire({
-      source, application, resourceId: 'resource-1', resourceRevision: 7, brokerMachineId: 'broker-machine',
+      share: plainShare(source), application, resourceId: 'resource-1', resourceRevision: 7, brokerMachineId: 'broker-machine',
       operation: { kind: 'session', sessionId: 'session-1' }, signal,
     }),
     removeSource() { sourceAvailable = false; },
@@ -172,7 +173,7 @@ function request(
   overrides: Partial<Parameters<ReturnType<typeof createTeamCredentialBrokerSourceOwner>['acquire']>[0]> = {},
 ) {
   return {
-    source,
+    share: plainShare(source),
     resourceId: 'resource-1',
     resourceRevision: 7,
     brokerMachineId: 'broker-machine',

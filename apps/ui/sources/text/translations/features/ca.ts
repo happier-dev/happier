@@ -20179,6 +20179,11 @@ const catalan: TeamsTranslationRoot = {
             retry: 'Torna-ho a provar',
         },
         credentials: {
+            share: {
+                againWaiting: "Cal tornar-la a compartir.",
+                askAgain: "Demana a qui la va compartir que la torni a compartir",
+                memberCheckFailed: "No s’ha pogut comprovar si encara es comparteix. Torna-ho a provar.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker fora de línia',
                 sourceRemoved: 'Font eliminada',

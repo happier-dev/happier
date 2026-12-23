@@ -148,7 +148,7 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
         const root = entitled[0]!;
         if (!root.ok) return root;
         const byId = new Map(resourceIds.map((resourceId, index) => [resourceId, entitled[index]!]));
-        const sources: Source[] = [];
+        const sources: Readonly<{ teamId: string; resourceId: string; source: Source }>[] = [];
         for (const { resourceId, revision } of witness.sources) {
             const source = byId.get(resourceId)!;
             if (!source.ok) return source;
@@ -156,7 +156,8 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
                 || source.resource.custodianAccount.encryptionMode !== 'e2ee') {
                 return { ok: false, reasonCode: 'quota_unavailable' } as const;
             }
-            sources.push(source.source);
+            // The custodian checks each source against the share its owner recorded.
+            sources.push({ teamId: source.resource.teamId, resourceId, source: source.source });
         }
         if (root.resource.revision !== witness.rootRevision) return { ok: false, reasonCode: 'quota_unavailable' } as const;
         return { ok: true, sources } as const;

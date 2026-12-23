@@ -10,6 +10,8 @@ export const ProviderBrokerAdmissionFailureCodeV1Schema = lazyZodSchema(() => z.
   'access_removed',
   'disabled',
   'resource_unavailable',
+  'share_again_required',
+  'share_record_unavailable',
   'resource_changed',
   'model_not_allowed',
   'session_not_active',

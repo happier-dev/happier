@@ -20151,6 +20151,11 @@ const portuguese: TeamsTranslationRoot = {
             retry: 'Tentar novamente',
         },
         credentials: {
+            share: {
+                againWaiting: "É preciso partilhar esta credencial novamente.",
+                askAgain: "Peça a quem a partilhou para a partilhar novamente",
+                memberCheckFailed: "Não foi possível verificar se continua partilhada. Tente novamente.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker indisponível',
                 sourceRemoved: 'Fonte removida',

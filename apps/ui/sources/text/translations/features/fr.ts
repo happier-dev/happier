@@ -20241,6 +20241,11 @@ const french: TeamsTranslationRoot = {
             retry: 'Réessayer',
         },
         credentials: {
+            share: {
+                againWaiting: "Cet identifiant doit être partagé à nouveau.",
+                askAgain: "Demande à la personne qui l’a partagé de le partager à nouveau",
+                memberCheckFailed: "Impossible de vérifier si ce partage est toujours actif. Réessaie.",
+            },
             unavailableShort: {
                 brokerOffline: 'Broker hors ligne',
                 sourceRemoved: 'Source supprimée',

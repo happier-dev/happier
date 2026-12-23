@@ -28,7 +28,7 @@ export const ProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'provider_endpoint_rate_limited', 'provider_endpoint_auth_required', 'provider_endpoint_unauthorized',
   'provider_probe_response_invalid', 'provider_model_not_found', 'provider_model_unloaded',
   'provider_model_config_option_unsupported',
-  'provider_authorization_changed', 'provider_binding_changed', 'provider_switch_unsupported',
+  'provider_authorization_changed', 'share_again_required', 'share_record_unavailable', 'provider_binding_changed', 'provider_switch_unsupported',
   'provider_agent_runtime_unsupported', 'provider_managed_requires_daemon', 'provider_materialization_failed',
   'runner_entrypoint_unavailable',
   'provider_probe_authorization_invalid', 'provider_settings_limit_exceeded',
@@ -100,6 +100,9 @@ const ERROR_DEFAULTS = {
   provider_model_config_option_unsupported: [false, 'choose_model'],
   provider_model_unloaded: [false, 'review_connection'],
   provider_authorization_changed: [true, 'retry'],
+  // The person who shared the account has to share it again; trying again here cannot help.
+  share_again_required: [false, 'choose_connection'],
+  share_record_unavailable: [true, 'retry'],
   provider_binding_changed: [false, 'review_and_restart'],
   provider_switch_unsupported: [false, 'review_and_restart'],
   provider_agent_runtime_unsupported: [false, 'review_connection'],

@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
 import { createServer } from 'node:http';
@@ -369,7 +370,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
         { pluginId: service.pluginId, localId: 'codex' },
       );
       if (!sourceAgentId) throw new Error('Expected the source Agent declaration');
-      const sourceRuntime = createRuntimeProviderModelManagementServices({ machineId: broker.id, happyHomeDir: source.happyHomeDir,
+      const sourceRuntime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: broker.id, happyHomeDir: source.happyHomeDir,
         featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => recipientSnapshot,
         acquireRuntimeLease: async () => ({ ...sourceLease, release: async () => {} }), modelSettingsMutation: unavailable,
         resolveManagedPurposeBindingIntentSelection: source.purposeBindingOwner.resolveBindingIntentSelection,

@@ -464,7 +464,7 @@ export async function withdrawTeamCredentialRecipientMaterialInTx(
     });
     if (updated.count !== 1) return { ok: false as const, reason: 'source_changed' as const };
     await tx.teamCredentialRecipientMaterial.deleteMany({
-        where: { resourceId: resource.id, sourceMemberKey: input.sourceMemberKey, sourceVersion: input.expectedPublishedSourceVersion },
+        where: { resourceId: resource.id, sourceMemberKey: input.sourceMemberKey },
     });
     return { ok: true as const, changed: true };
 }

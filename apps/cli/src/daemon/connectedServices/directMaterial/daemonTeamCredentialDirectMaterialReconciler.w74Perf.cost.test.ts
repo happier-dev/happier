@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import {
     NO_TEAM_CAPABILITIES_V1,
@@ -127,7 +128,7 @@ describe('daemonTeamCredentialDirectMaterialReconciler concurrency cost contract
         });
 
         const reconciler = createDaemonTeamCredentialDirectMaterialReconciler({
-            token: 'tok',
+            shareAdmission: plainShareAdmission(), token: 'tok',
             accountId: 'custodian',
             homeDomainAction: async (req) => (req.actionId === 'teams.list' ? teamsPage : resourcesPage),
             establishedRuntimeOwner: { readMaterialSnapshot: async () => { throw new Error('unused'); } },

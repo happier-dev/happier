@@ -1,3 +1,4 @@
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { describe, expect, it } from 'vitest';
 import {
   computeTeamCredentialSourceMemberKeyV1,
@@ -90,7 +91,7 @@ describe('Muse access-only Team delivery', () => {
       function publish(snapshot: ReturnType<typeof captureSource>) {
         const sourceMember = snapshot.currentness.sourceMember;
         return reconcileTeamCredentialDirectMaterial({
-          teamId: 'team-1',
+          shareAdmission: plainShareAdmission(), teamId: 'team-1',
           resourceId: 'muse-resource',
           sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember),
           fetchPreparation: async () => ({

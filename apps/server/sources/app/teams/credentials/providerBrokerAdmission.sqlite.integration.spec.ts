@@ -762,8 +762,9 @@ describe('Team credential Provider broker admission', () => {
                 const expectedSources = secondResourceId ? ['private-first-account', 'private-second-account'] : ['private-first-account'];
                 const decoded = JSON.parse(new TextDecoder().decode(sealed!));
                 expect(decoded).toHaveLength(expectedSources.length);
-                expect(decoded).toEqual(expect.arrayContaining(expectedSources.map(accountId => expect.objectContaining({
-                    kind: 'connected_account', target: expect.objectContaining({ account: { service, accountId } }),
+                expect(decoded).toEqual(expect.arrayContaining(expectedSources.map(accountId => ({
+                    teamId: resource.teamId, resourceId: expect.any(String), source: expect.objectContaining({
+                        kind: 'connected_account', target: expect.objectContaining({ account: { service, accountId } }) }),
                 }))));
                 expect((await admitQuota(token)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
 
@@ -4368,7 +4369,7 @@ describe('Team credential Provider broker admission', () => {
         } } });
         // The requester's password-authenticated credential, and the evidence
         // the Home verified on it.
-        const requesterToken = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
+        const requesterToken = await auth.createToken(fixture.requester.id, undefined, { signIn: 'new',
             kind: 'account',
             authority: 'present_user',
             authenticationEvidence: [...passwordEvidence],

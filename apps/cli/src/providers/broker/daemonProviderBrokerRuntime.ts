@@ -18,6 +18,7 @@ import { decodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGra
   type ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import type { AdmittedTeamCredentialSource, TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
 import {
   providerBrokerRouteGrantExpectedBindingV1 as expectedBinding,
@@ -233,8 +234,9 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   };
 
   return Object.freeze({
-    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, sourceCatalog, admittedSource }) {
+    async acquireSource({ share, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, sourceCatalog, admittedSource }) {
       if (retired) return null;
+      const source = share.binding;
       const admittedSourceMember = admittedSource?.sourceMember;
       // Home checks this admitted job's activity at each request. The model
       // remains a request fact evaluated against its admitted policy; the
@@ -269,7 +271,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             return;
           }
           let acquired = await input.sourceOwner.acquire({
-            source,
+            share,
             resourceId,
             resourceRevision: expectedResourceRevision,
             brokerMachineId,
@@ -296,7 +298,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             await releaseProjection(previous.acquired).catch(() => undefined);
             if (retired) return;
             acquired = await input.sourceOwner.acquire({
-              source,
+              share,
               resourceId,
               resourceRevision: expectedResourceRevision,
               brokerMachineId,
@@ -337,7 +339,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
       if (!projectionPromise) {
         bindingKey = nextBindingKey;
         projectionPromise = input.sourceOwner.acquire({
-          source,
+          share,
           resourceId,
           resourceRevision: expectedResourceRevision,
           brokerMachineId,
@@ -389,6 +391,8 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
  */
 export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   machineId: string;
+  /** Asked once per request, on open streams too. */
+  shareAdmission: TeamCredentialShareAdmission;
   /** Captured canonical Home/Account identity; personal ingress stays absent
    * until the private catalog and shared-custody producer are installed. */
   quotaRead?(input: Readonly<{
@@ -398,7 +402,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   actionOperations?: Readonly<{
     admit(request: Readonly<{ v: 3; authority: SignedProviderBrokerActionRouteGrantV3 }>, signal: AbortSignal): Promise<ProviderBrokerActionAdmissionResponseV3>;
     execute(request: Parameters<ProviderBrokerActionStreamContext['execute']>[0]
-      & Readonly<{ authority: SignedProviderBrokerActionRouteGrantV3 }>): Promise<ActionExecuteResult>;
+      & Readonly<{ authority: SignedProviderBrokerActionRouteGrantV3;
+        source: AdmittedTeamCredentialSource<SignedProviderBrokerActionRouteGrantV3['payload']['source']> }>): Promise<ActionExecuteResult>;
   }>;
   accountConnection?: Readonly<{
     homeId: string;
@@ -408,6 +413,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>;
   watcherReads?(request: Readonly<{
     authority: SignedProviderBrokerWatcherRouteGrantV1;
+    source: AdmittedTeamCredentialSource;
     requestId: string;
     request: ManagedServiceRequest;
   }>): Promise<ProviderBrokerRequestHandlerResult>;
@@ -465,6 +471,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>): Promise<TeamCredentialResourceReadinessV1>;
   createRequestId: () => string;
 }>): Promise<DaemonProviderBrokerRuntime> {
+  const admitShare = <T extends Parameters<TeamCredentialShareAdmission['admit']>[0]['source']>(
+    share: Readonly<{ teamId: string; resourceId: string }>, source: T,
+  ) => input.shareAdmission.admit({ teamId: share.teamId, resourceId: share.resourceId, source, route: 'brokered' });
   const retireExternalApiKey = async (request: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     application: ProviderBrokerSourceApplicationBindingV1;
@@ -479,6 +488,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   };
 
   const handler = createProviderBrokerRequestHandler({
+    shareAdmission: input.shareAdmission,
     readAdmittedRequestPolicy: input.sourceOwner.readAdmittedRequestPolicy,
     retainAdmittedRequestPolicy: input.sourceOwner.retainAdmittedRequestPolicy,
     resolveRequestPolicy: input.resolveRequestPolicy,
@@ -507,6 +517,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
       const unavailable = { ok: false as const, reasonCode: 'resource_unavailable' as const };
       const streamLifetime = request.streamLifetime;
       if (!streamLifetime) return unavailable;
+      const { share } = request;
       // Home admission precedes every source effect (L10/03 request path,
       // L10/11 BROKER-05): the member it attributes the request to is read
       // without starting or joining managed custody, so a refused request
@@ -519,6 +530,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         })).catch(preserveBrokerSourceHealthFailure);
       if (!selectedMember) return unavailable;
       const { sourceMemberKey } = selectedMember;
+      // A borrowed member opens nothing here; its own owner's record decides.
+      if (!('borrowedMemberKey' in selectedMember)) share.requireMember(selectedMember.sourceMember);
       const admitted = await runProviderBrokerApplicationPhase('home_admission', request.requestId, () =>
         input.admitRequest({ ...request, sourceMemberKey }));
       // Home liveness refuses this request at its natural boundary. Physical
@@ -537,7 +550,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
       }
       const selected = await runProviderBrokerApplicationPhase('source_open', request.requestId, () =>
         streamLifetime.acquireSource({
-          source: request.selectedSource,
+          share,
           resourceId: request.authority.payload.resourceId,
           brokerMachineId: request.authority.payload.target.machineId,
           operation: request.authority.payload.consumer,
@@ -604,8 +617,13 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
               },
             }
           : undefined;
+        const share = await admitShare({ teamId: request.binding.teamId, resourceId: admitted.resourceId }, admitted.source)
+          .catch(async (error: unknown) => {
+            await terminalUsage?.record({ outcome: 'failed', actualModelId: null, tokens: null }).catch(() => undefined);
+            throw error;
+          });
         const acquired = await input.sourceOwner.acquire({
-          source: admitted.source,
+          share,
           resourceId: admitted.resourceId,
           resourceRevision: request.expectedResourceRevision,
           brokerMachineId: admitted.brokerMachineId,
@@ -660,8 +678,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
       admitResourceTest: async (request) => {
         const admitted = await input.admitResourceTestRequest!(request);
         if (!admitted.ok) return admitted;
+        const share = await admitShare({ teamId: request.binding.teamId, resourceId: admitted.resourceId }, admitted.source);
         const acquired = await input.sourceOwner.acquire({
-          source: admitted.source,
+          share,
           resourceId: admitted.resourceId,
           resourceRevision: admitted.resourceRevision,
           brokerMachineId: admitted.brokerMachineId,
@@ -748,7 +767,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
             const admitted = await executor.admit({ v: 3, authority }, request.signal);
             if (!admitted.ok) throw new ProviderBrokerApplicationFailureError(admitted);
             request.signal.throwIfAborted();
-            return await executor.execute({ ...request, authority });
+            const source = await admitShare(authority.payload, authority.payload.source);
+            return await executor.execute({ ...request, authority, source });
           },
         }, request.signal);
       }
@@ -840,7 +860,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
             });
             if (!verified.valid) return { ok: false,
               reasonCode: verified.reasonCode === 'grant_expired' ? 'grant_expired' : 'transport_identity_mismatch' };
-            return await read({ authority: requestAuthority, requestId: input.createRequestId(), request: applicationRequest });
+            const source = await admitShare(signed.payload, signed.payload.source);
+            return await read({ authority: requestAuthority, source, requestId: input.createRequestId(), request: applicationRequest });
           },
         }, request.signal);
       }

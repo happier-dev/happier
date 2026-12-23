@@ -17,8 +17,11 @@ import { prepareTeamCredentialNativeProviderSource, type PrepareTeamCredentialNa
 
 type DnsEvidence = ReturnType<PrepareTeamCredentialNativeProviderSourceInput['collectDnsEvidence']>;
 
+import { readTeamCredentialShareProviderError, type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
+
 export type TeamCredentialNativeSourceContext = Readonly<{
   controllerAccountId: string;
+  shareAdmission: Pick<TeamCredentialShareAdmission, 'admit'>;
   readResource(resourceId: string, signal: AbortSignal): Promise<Omit<TeamCredentialNativeProviderSourceAuthority, 'sourceRevision'> | null>;
 }>;
 
@@ -37,7 +40,8 @@ export function createTeamCredentialNativeSourceServices(input: Readonly<{
   projectModels(request: DaemonProviderModelProjectionRequestV1, signal?: AbortSignal): Promise<DaemonProviderModelProjectionResponseV1>;
 }> {
   const fail = (cause?: unknown) => ({ ok: false as const,
-    error: createProviderErrorV1('provider_authorization_changed', { machineId: input.machineId }, cause) });
+    error: readTeamCredentialShareProviderError(cause)
+      ?? createProviderErrorV1('provider_authorization_changed', { machineId: input.machineId }, cause) });
   const sourceRequest = (request: DaemonProviderModelProjectionRequestV1): DaemonProviderModelProjectionRequestV1 => {
     const { nativeSource: _native, ...source } = request;
     return { ...source, includeDirectMaterialization: true, refreshPolicy: 'current_only', forceRefresh: undefined };
@@ -79,6 +83,7 @@ export function createTeamCredentialNativeSourceServices(input: Readonly<{
       binding: { selection: { v: 1, ref: selected, updatedAt: 0 }, agentTargetKey: request.agentTargetKey,
         agentId, lease, runtimeModelDescriptor: row.descriptor },
       getAccountSettingsSnapshot: input.getAccountSettingsSnapshot,
+      shareAdmission: input.context.shareAdmission,
       readCurrentResource: async () => ({ ...resource, sourceRevision: group.sourceRevision! }), signal,
       withRegistry: async read => {
         const current = await input.acquireRuntimeLease();
@@ -148,7 +153,11 @@ export function createTeamCredentialNativeSourceServices(input: Readonly<{
           if (!row.application || row.catalog.stale || !('providerConnectionId' in row.ref)) continue;
           const prepared = await createFromProjection({ ...request, currentSelection: row.ref, application: row.application },
             projection, resource, lease, agentId, signal, metadataDns);
-          if (!prepared.ok) continue;
+          if (!prepared.ok) {
+            // The share decides for the whole source, not for one model.
+            if (prepared.error.code === 'share_again_required' || prepared.error.code === 'share_record_unavailable') return { status: 'error', error: prepared.error };
+            continue;
+          }
           try {
             const { directMaterialization: _direct, ...metadata } = row;
             const { resolvedAddresses: _dns, ...endpoint } = prepared.source.endpoint;

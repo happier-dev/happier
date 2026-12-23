@@ -196,6 +196,14 @@ const PRESENTATIONS = Object.freeze({
         titleKey: 'settingsProviders.errors.accessChangedTitle',
         descriptionKey: 'settingsProviders.errors.accessChangedDescription',
     },
+    share_again_required: {
+        titleKey: 'teams.credentials.share.againWaiting',
+        descriptionKey: 'teams.credentials.share.askAgain',
+    },
+    share_record_unavailable: {
+        titleKey: 'teams.credentials.sessionDeniedTitle',
+        descriptionKey: 'teams.credentials.share.memberCheckFailed',
+    },
     provider_binding_changed: {
         titleKey: 'settingsProviders.errors.restartRequiredTitle',
         descriptionKey: 'settingsProviders.errors.restartRequiredDescription',

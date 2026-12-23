@@ -12,6 +12,7 @@ import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServ
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
+import type { AdmittedTeamCredentialSource } from './teamCredentialShareAdmission';
 
 export type TeamCredentialBrokerActionRuntime = Pick<ResolvedExecutablePluginRuntimeRegistry,
   'contributes' | 'targetActionInvocations'
@@ -25,15 +26,16 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
 }>) {
   return async (request: Readonly<ProviderBrokerActionExecuteRequestV3 & {
     authority: SignedProviderBrokerActionRouteGrantV3;
+    source: AdmittedTeamCredentialSource<SignedProviderBrokerActionRouteGrantV3['payload']['source']>;
     signal: AbortSignal;
   }>): Promise<ActionExecuteResult> => {
     request.signal.throwIfAborted();
     const grant = request.authority.payload;
     const action = parseQualifiedPluginActionId(grant.consumer.actionId);
-    if (!action || grant.source.kind === 'provider_connection') {
+    const source = request.source.binding;
+    if (!action || source.kind === 'provider_connection') {
       throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_unavailable' });
     }
-    const source = grant.source;
     return await dependencies.withRuntime(async runtime => {
       const declaration = runtime.contributes.pluginDeclarations?.find(entry => entry.pluginId === action.pluginId);
       const contribution = readResolvedActionContribution(runtime.contributes, action);
@@ -57,9 +59,16 @@ export function createTeamCredentialBrokerActionExecutor(dependencies: Readonly<
       }
       await runtime.activateContributionsOnDemand([{ pluginId: action.pluginId, family: 'actions', localId: action.localId }]);
       const service = source.target.kind === 'account' ? source.target.account.service : source.target.service;
-      const selection = await dependencies.purposeBindings.resolveBindingIntentSelection({
+      const chosen = await dependencies.purposeBindings.resolveBindingIntentSelection({
         purpose: grant.consumer.purpose, target: source.target, serviceRefs: [service], signal: request.signal,
       });
+      request.source.requireAccount(chosen.resolved.account);
+      // The Action gets the one account chosen for this call, not the rest of its pool.
+      const selection = source.target.kind === 'account' ? chosen
+        : await dependencies.purposeBindings.resolveBindingIntentSelection({
+            purpose: grant.consumer.purpose, target: { kind: 'account', account: chosen.resolved.account },
+            serviceRefs: [service], signal: request.signal,
+          });
       request.signal.throwIfAborted();
       const lease = dependencies.purposeBindings.activatePurposeBindings({
         subject: { kind: 'operation', operationId: grant.consumer.operationId, consumer: action,

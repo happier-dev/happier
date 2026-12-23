@@ -4,6 +4,8 @@ import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { TeamCredentialSourceCandidateV1Schema, teamCredentialSourceCandidateIdV1, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
 
 import type { Tx } from "@/storage/inTx";
+import { TeamMembershipStatus } from "@/storage/enums.generated";
+import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { listQualifiedConnectedAccountSourceOffersInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import {
@@ -37,6 +39,7 @@ export type ListTeamCredentialSourceCandidatesResult =
         ok: true;
         candidates: readonly TeamCredentialSourceCandidateV1[];
         supportedKinds: readonly ("connected_account" | "connected_pool" | "provider_connection")[];
+        unencryptedMembers: readonly Readonly<{ teamMembershipId: string; displayName: string | null }>[];
     }>
     | Readonly<{ ok: false; error: "not_found_or_not_visible" | "forbidden" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
@@ -184,5 +187,17 @@ export async function listTeamCredentialSourceCandidatesInTx(
         }));
     }
 
-    return { ok: true, candidates, supportedKinds: SUPPORTED_KINDS };
+    return { ok: true, candidates, supportedKinds: SUPPORTED_KINDS, unencryptedMembers: await listUnencryptedMembersInTx(tx, input) };
+}
+
+/** The members an encrypted sharer must be told about before allowing direct delivery to them. */
+async function listUnencryptedMembersInTx(tx: Tx, input: Readonly<{ actorAccountId: string; teamId: string }>) {
+    const sharer = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } });
+    if (sharer?.encryptionMode !== "e2ee") return [];
+    const members = await tx.teamMembership.findMany({
+        where: { teamId: input.teamId, status: TeamMembershipStatus.active, account: { encryptionMode: "plain" } },
+        select: { id: true, account: { select: { name: true, username: true } } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    return members.map(member => ({ teamMembershipId: member.id, displayName: resolveAccountDisplayLabelV1(member.account) }));
 }

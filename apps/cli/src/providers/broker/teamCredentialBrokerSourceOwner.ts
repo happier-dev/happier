@@ -17,6 +17,7 @@ import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicati
 import { logger } from '@/ui/logger';
 import { isConnectedAccountSourceReconnectRequiredError } from '@/daemon/connectedServices/purposeBindings/sourceHealth';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
+import type { AdmittedTeamCredentialSource } from './teamCredentialShareAdmission';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 type ConnectedServicesSource = Extract<
@@ -107,6 +108,8 @@ export type TeamCredentialBrokerOperation = Readonly<
 type ExactSourceOpenInput<TSource extends TeamCredentialSourceBindingV1> = Readonly<{
   retirementGroup?: import('@/providers/connections/publicManagedRuntimeStart').ManagedProviderExplicitStartCustodyRequest['retirementGroup'];
   source: TSource;
+  /** Proof that this Account's owner shared the source; `source` is its binding. */
+  share: AdmittedTeamCredentialSource;
   resourceId: string;
   resourceRevision: number;
   brokerMachineId: string;
@@ -128,6 +131,9 @@ type ExactSourceOpenInput<TSource extends TeamCredentialSourceBindingV1> = Reado
 export type TeamCredentialBrokerSourceOpenInput = ExactSourceOpenInput<
   TeamCredentialSourceBindingV1
 >;
+
+/** A caller supplies the admitted source only, so it cannot name another one beside it. */
+export type TeamCredentialBrokerSourceAcquireInput = Omit<TeamCredentialBrokerSourceOpenInput, 'source'>;
 
 /** Closed prerequisite codes safe for broker diagnostics and requester refusals.
  * Source identifiers, credentials and raw exception text remain private. */
@@ -174,7 +180,7 @@ export type TeamCredentialBrokerSourceOwner = Readonly<{
     Readonly<{ sourceMember: TeamCredentialSourceMemberV1 }> | BorrowedBrokerSourceMember
   ) | null>;
   acquire(
-    input: TeamCredentialBrokerSourceOpenInput,
+    input: TeamCredentialBrokerSourceAcquireInput,
   ): Promise<TeamCredentialBrokerSourceAcquireResult>;
   /** Drops host-private admission captures when this broker runtime closes. */
   clearAdmittedRequests(): void;
@@ -337,7 +343,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
         });
       }
       const source = TeamCredentialSourceBindingV1Schema.safeParse(
-        rawInput.source,
+        rawInput.share.binding,
       );
       if (
         !source.success
@@ -364,6 +370,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
       const exactInput = Object.freeze({
         ...(rawInput.retirementGroup ? { retirementGroup: rawInput.retirementGroup } : {}),
         source: source.data,
+        share: rawInput.share,
         resourceId: rawInput.resourceId,
         resourceRevision: rawInput.resourceRevision,
         brokerMachineId: input.machineId,
