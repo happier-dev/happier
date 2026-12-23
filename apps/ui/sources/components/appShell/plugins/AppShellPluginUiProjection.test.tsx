@@ -561,11 +561,7 @@ beforeEach(async () => {
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async () => ({
         token: `header.${Buffer.from(JSON.stringify({ sub: persistentStorage.getState().profileScope?.accountId ?? 'account-fixture' })).toString('base64url')}.signature`,
     }));
-    installActiveAccountScope(APP_SCOPE_FIXTURE.accountId);
-    expect(await resolveServerCredentialAccountScope(storageState.activeServer.serverId)).toEqual({
-        kind: 'bound', scope: { serverId: storageState.activeServer.serverId, accountId: APP_SCOPE_FIXTURE.accountId },
-        credentialKey: expect.any(String),
-    });
+    await admitActiveAccount(APP_SCOPE_FIXTURE.accountId);
 });
 
 afterEach(async () => {
@@ -847,6 +843,23 @@ function installActiveAccountScope(accountId: string): void {
     installActiveAccountLifetime(accountId);
 }
 
+/**
+ * Sign the applied Home in as this Account, in the order the connection owner uses: a credential of
+ * another Account withdraws the applied runtime, and only then does the new Account's runtime apply.
+ */
+async function admitActiveAccount(accountId: string): Promise<void> {
+    const serverId = storageState.activeServer.serverId;
+    persistentStorage.setState(state => ({
+        isDataReady: true,
+        profile: { ...state.profile, id: accountId },
+        profileScope: { serverId, accountId },
+    }));
+    expect(await resolveServerCredentialAccountScope(serverId)).toEqual({
+        kind: 'bound', scope: { serverId, accountId }, credentialKey: expect.any(String),
+    });
+    installActiveAccountLifetime(accountId);
+}
+
 async function activateFixtureHome(serverId: string, serverUrl: string): Promise<void> {
     const inventory = storageState.machines;
     await upsertServerProfile({ serverUrl, name: 'Test Home', source: 'manual' });
@@ -891,6 +904,8 @@ async function publishActiveAccountCredentials(): Promise<void> {
     }, {
         token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
     })).toBe(true);
+    // The changed credential withdrew the applied runtime; the connection owner applies its successor.
+    installActiveAccountLifetime(accountId);
 }
 
 function requireConversationDeclaration(
@@ -1059,6 +1074,7 @@ async function createAppShellClientActionFixture(input: Readonly<{
     }
     storageState.activeServer = getActiveServerSnapshot();
     expect(storageState.activeServer.serverId).toBe(APP_SCOPE_FIXTURE.serverIdentityId);
+    await admitActiveAccount(input.accountId ?? APP_SCOPE_FIXTURE.accountId);
     const { pluginId } = input;
     const actionId = 'open-client-action';
     const actionArtifactId = 'client-action-runtime';
@@ -1117,11 +1133,6 @@ async function createAppShellClientActionFixture(input: Readonly<{
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Artifact fixture requires an active Account lifetime');
     await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
-    expect(await resolveServerCredentialAccountScope(storageState.activeServer.serverId)).toEqual({
-        kind: 'bound',
-        scope: { serverId: storageState.activeServer.serverId, accountId: input.accountId ?? APP_SCOPE_FIXTURE.accountId },
-        credentialKey: expect.any(String),
-    });
     const baseProjection = pluginUiProjectionWithClientAction({
         generation,
         pluginId,
@@ -4858,7 +4869,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             retainedSettings.machineAdministrationSelectionsV1.pluginExecutionOriginsByPluginId[pluginId],
         );
         await act(async () => { persistentStorage.setState(state => ({ settingsScope: accountLifetime.scope, settings: { ...state.settings,
-            ...machineAdministrationTargetPreferencesFixture(clearPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId), accountLifetime),
+            ...machineAdministrationTargetPreferencesFixture(clearPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId), accountLifetime.scope),
         } })); });
         projectionDescribeSpy.mockImplementation(async (machineId: string) => {
             const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({
