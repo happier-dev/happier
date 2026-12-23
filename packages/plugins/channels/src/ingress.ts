@@ -2359,7 +2359,7 @@ function heldForBotPauseIngressObligationValue(
 function retryDueIngressObligationValue(input: Readonly<{
   obligation: IngressObligationRecord;
   now: number;
-  /** Non-replayable effects resume settlement, never another first dispatch. */
+  /** Resume a frozen attempt instead of starting another first dispatch. */
   phase?: 'attempting';
 }>): JsonRecord {
   const attemptCount = input.obligation.payload.lifecycle.attemptCount;
@@ -5416,9 +5416,10 @@ async function settleFailedIngressDueWork(input: Readonly<{
     });
     return 'checkpointSafe';
   }
-  // Retain a stop attempt: retryDue would authorize another non-idempotent
-  // cancellation. Its existing recovery deadline resumes custody only.
-  const value = current.value.payload.target?.kind === 'session' && current.value.payload.target.stop === true
+  // A lost response can hide a committed Workflow admission or a non-idempotent
+  // cancellation. Recover the frozen attempt with the existing backoff.
+  const target = current.value.payload.target;
+  const value = target?.kind === 'automation' || (target?.kind === 'session' && target.stop === true)
     ? retryDueIngressObligationValue({ obligation: current.value, now: Date.now(), phase: 'attempting' })
     : retryDueIngressObligationValue({ obligation: current.value, now: Date.now() });
   // A conflict here must reach the supervisor's existing retry deadline just

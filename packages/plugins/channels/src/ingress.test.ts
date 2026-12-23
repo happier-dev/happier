@@ -83,6 +83,7 @@ import {
   reportConversationTransportFactForInvocation,
   updateConversationConnectionForInvocation,
   createConversationThreadBindingForInvocation,
+  setConversationBindingEnabledForInvocation,
   updateConversationBindingForInvocation,
   createConversationPairingManagementHandlers,
 } from './management.js';
@@ -7728,7 +7729,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     expect(harness.send).toHaveBeenCalledTimes(2);
   });
 
-  it.each([false, true])('keeps one content owner while retrying the exact PR aggregate at Automation admission (CI: %s)', async ciOnly => {
+  it.each([false, true])('keeps one content owner while retrying the exact PR aggregate after its binding is paused (CI: %s)', async ciOnly => {
     const occurredAt = Date.now();
     const endpoint = { kind: 'githubPullRequest' as const, audience: 'shared' as const,
       id: 'github:repo:77:issue:5', parentId: '77', pullRequest: { repository: 'acme/widgets', number: 5 } };
@@ -7785,6 +7786,11 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
         observationActorPrincipalId: '99', actor: { principalId: '99', repositoryWriteAccess: true } })));
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined)!;
     expect(record(leader.value.payload).prEventActors).toEqual(record(record(admissions[0]).hostEvidence).eventActors);
+    // Pausing the binding prevents new admission. The response was lost for
+    // an already dispatched native request, which still needs to rejoin.
+    const activeBinding = harness.rows.get(binding.rowId)!;
+    await expect(setConversationBindingEnabledForInvocation({ bindingId: binding.rowId,
+      expectedRevision: activeBinding.revision, enabled: false }, harness.context)).resolves.toMatchObject({ kind: 'updated' });
     const lifecycle = record(record(leader.value.payload).lifecycle);
     const now = typeof lifecycle.dueAt === 'number' ? lifecycle.dueAt : Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
