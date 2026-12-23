@@ -1,4 +1,4 @@
-import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingRequestedActionV1, PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { SessionComposerMessageIntent } from '@/components/sessions/composer/sessionComposerMessaging';
 import type { PermissionRedirectTarget } from '@/components/sessions/composer/sessionPermissionComposer';
@@ -33,10 +33,18 @@ export type AgentInputSendMenuItem = Readonly<{
     options: AgentInputSendIntentOptions;
 }>;
 
-function getSendModeTitle(mode: MessageSendMode): string {
-    return mode === 'agent_queue' ? t('session.pendingMessages.actions.steerNow')
-        : mode === 'interrupt' ? t('session.pendingMessages.actions.sendNowInterrupt') : t('agentInput.sendOptions.queue');
+export function resolveComposerDeliveryLabel(kind: PendingRequestedActionV1['kind']): string {
+    if (kind === 'send_now') return t('settingsSessionPages.composer.stopAndSend');
+    if (kind === 'enqueue') return t('settingsSessionPages.composer.waitForTurn');
+    if (kind === 'steer_now') return t('session.pendingMessages.actions.steerNow');
+    return t('settingsSessionPages.composer.addToTurn');
 }
+
+const SESSION_SEND_MENU_ACTION = {
+    agent_queue: 'steer_now',
+    server_pending: 'enqueue',
+    interrupt: 'send_now',
+} as const satisfies Record<MessageSendMode, PendingRequestedActionV1['kind']>;
 
 /** The one list behind the send menu and its tooltip: delivery modes in a Session, what follows in a new one. */
 export function buildAgentInputSendMenuItems(input: Readonly<{
@@ -59,7 +67,7 @@ export function buildAgentInputSendMenuItems(input: Readonly<{
         id: mode,
         title: input.permissionRedirect && mode !== 'agent_queue'
             ? t(mode === 'interrupt' ? 'agentInput.permissionRedirect.stopAndSend' : 'agentInput.permissionRedirect.queueUntilAnswer')
-            : getSendModeTitle(mode),
+            : resolveComposerDeliveryLabel(SESSION_SEND_MENU_ACTION[mode]),
         shortcut: input.shortcuts?.[mode],
         options: { deliveryIntent: mode },
     }));
