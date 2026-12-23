@@ -672,8 +672,10 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
       // Never hand a raw consumer an older response after its admitted facts
       // changed in flight. Check before our own complete-topology publication;
       // an unrelated organization update does not retire a refs observation.
-      if (installedBeforeRead && bound.selection && (!active || active.scopeKey !== snapshot.scopeKey
-        || !isDeepStrictEqual(selectedProjection(active, bound.selection), installedBeforeRead.value))) return null;
+      if (installedBeforeRead && bound.selection) {
+        if (!active || active.scopeKey !== snapshot.scopeKey) return null;
+        if (!isDeepStrictEqual(selectedProjection(active, bound.selection), installedBeforeRead.value)) return 'outdated';
+      }
       const published = !bound.selection && canPublish(bound);
       const accepted = acceptSnapshot(bound, snapshot);
       // Follow the consumed rows, not unrelated organization changes. A finite
@@ -693,9 +695,12 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
           && isDeepStrictEqual(active.relationships, accepted.relationships);
       } };
   }));
+  // The rows moved on while this response was on its way, for example because a new
+  // computer published its folder: read them again instead of failing the caller.
+  if (observation === 'outdated' || observation && heldSlot && !heldSlot.isGenerationCurrent()) return await readProjectAccountRowsObservation(input);
   // Retirement is not an authentication/content failure: preserve any newer
   // admitted projection instead of withdrawing it through the failure policy.
-  if (!observation || heldSlot && !heldSlot.isGenerationCurrent()) throw rowError('project_account_rows_changed');
+  if (!observation) throw rowError('project_account_rows_changed');
   heldSlot?.store(observation.snapshot);
   return heldSlot ? { snapshot: observation.snapshot,
     isCurrent: async () => await observation.isCurrent() && heldSlot.current(observation.snapshot) } : observation;

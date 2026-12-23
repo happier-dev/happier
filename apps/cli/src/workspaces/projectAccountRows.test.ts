@@ -120,7 +120,7 @@ describe('Project snapshot refresh availability', () => {
     { event: 'withdrawn', read: readProjectAccountRowsObservation, reader: 'observation' },
     { event: 'changed', read: readProjectAccountRows, reader: 'raw' },
     { event: 'withdrawn', read: readProjectAccountRows, reader: 'raw' },
-  ] as const)('refuses a selected $reader when installed facts are $event during HTTP', async ({ event, read }) => {
+  ] as const)('never returns an outdated selected $reader when installed facts are $event during HTTP', async ({ event, read }) => {
     const rows: unknown[] = [createPlainProjectAccountRefRow(ref)];
     const post = boundary(rows);
     const installed = { credentials, serverId: ref.serverId, publication: 'installed' as const };
@@ -142,10 +142,15 @@ describe('Project snapshot refresh availability', () => {
       await readProjectAccountRows({ ...installed, changedKeys: [key] });
     } else withdrawActiveProjectAccountRowsSnapshot();
     releaseRead.resolve();
-    await expect(pending).rejects.toMatchObject({ code: 'project_account_rows_changed' });
-    if (event === 'changed') expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs)
-      .toEqual([{ ...ref, rootPath: '/changed-during-read' }]);
-    else expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
+    if (event === 'changed') {
+      // The caller asked for the rows as they are: a change on the way is read again, never reported as a failure.
+      const result = await pending;
+      expect(('snapshot' in result ? result.snapshot : result).workspaceRefs).toEqual([{ ...ref, rootPath: '/changed-during-read' }]);
+      expect(getActiveProjectAccountRowsSnapshot()?.workspaceRefs).toEqual([{ ...ref, rootPath: '/changed-during-read' }]);
+    } else {
+      await expect(pending).rejects.toMatchObject({ code: 'project_account_rows_changed' });
+      expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
+    }
   });
   it('keeps its own complete selected topology publication current without reopening organizations', async () => {
     const organizationKey = { kind: 'project-organization' as const, serverId: ref.serverId, projectKey: 'unrelated' };
