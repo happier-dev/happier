@@ -18,6 +18,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -143,9 +144,25 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       executionTarget = { serverId: placement.homeId, machineId: bound.input.controller.machineId };
     }
     if (!executionTarget) {
-      const machineId = params.explicitMachineId ?? params.sessionSpawnDirectTargetTransport?.machineId
+      let machineId = params.explicitMachineId ?? params.sessionSpawnDirectTargetTransport?.machineId
         ?? await readRegisteredMachineId(params.serverId ?? configuration.activeServerId,
           readAccountIdFromToken(custody.credentials.token)) ?? await readActiveMachineId();
+      if (!machineId && isOriginalCliActionContext(context) && canReadPrivateSessionDefaults(custody.credentials, context)) {
+        // A standalone terminal without a local Machine still has its Account's existing selector.
+        const { resolveCurrentAccountMachineTarget } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+        const selection = await resolveCurrentAccountMachineTarget({ token: custody.credentials.token,
+          serverHttpBaseUrl: requesterServerHttpBaseUrl, ...(context.signal ? { signal: context.signal } : {}) });
+        if (selection.kind === 'selection_required') {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'machine_selection_required',
+            error: 'Select a Machine with --machine-id.', details: { candidates: selection.candidates.map(candidate => candidate.machineId) },
+            effectAttempted: false });
+        }
+        if (selection.kind === 'unavailable') {
+          throw createActionExecuteFailureError({ ok: false, errorCode: selection.code, error: selection.message,
+            details: selection.details, effectAttempted: false });
+        }
+        machineId = selection.target.machineId;
+      }
       if (!machineId) return unavailable('machine_target_unavailable');
       executionTarget = { serverId: home.serverId, machineId };
     }

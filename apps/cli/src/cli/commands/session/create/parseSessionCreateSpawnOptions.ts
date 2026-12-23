@@ -34,6 +34,8 @@ export type SessionCreateSpawnRequest = Readonly<{
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   configOptions?: Readonly<Record<string, SpawnConfigOptionValue>>;
   profileId?: string;
+  projectContext?: SessionSpawnNewInputV2['projectContext'];
+  approvalProfileId?: SessionSpawnNewInputV2['approvalProfileId'];
   environmentVariables?: Readonly<Record<string, string>>;
   connectedServices?: ConnectedServiceBindingsV2;
   capabilitySelection?: SessionCapabilitySelectionV1;
@@ -198,6 +200,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     valueFlags: [
       '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
       '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
+      '--project-context-json', '--approval-profile',
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage', '--timeout',
       '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
       '--connected-services', '--auth-json', '--connected-services-json', '--mcp-selection-json',
@@ -208,6 +211,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     inlineValueFlags: [
       '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
       '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
+      '--project-context-json', '--approval-profile',
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage', '--timeout',
       '--reasoning-effort', '--config-overrides-json', '--auth', '--connected-services', '--auth-json',
       '--connected-services-json', '--mcp-selection-json', '--terminal-json',
@@ -222,6 +226,7 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     valueFlags: [
       '--path', '--title', '--message', '--prompt', '--backend', '--agent', '--model',
       '--provider-connection', '--permission-mode', '--mode', '--launch-profile', '--profile',
+      '--project-context-json', '--approval-profile',
       '--machine-id', '--server-id', '--spawn-attempt-id', '--transcript-storage',
       '--timeout',
       '--config-option', '--reasoning-effort', '--config-overrides-json', '--env', '--auth',
@@ -255,6 +260,13 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
     throw invalidCommandArguments('Choose only one of --launch-profile or --profile.');
   }
   const profileId = (launchProfileId ?? legacyProfileId ?? '').trim();
+  const projectContext = readParsedJsonFlag(argv, '--project-context-json',
+    value => SessionSpawnNewInputV2BaseSchema.shape.projectContext.parse(value));
+  const approvalProfileRaw = readFlagValue(argv, '--approval-profile');
+  const approvalProfile = SessionSpawnNewInputV2BaseSchema.shape.approvalProfileId.safeParse(
+    approvalProfileRaw === 'null' ? null : approvalProfileRaw ?? undefined,
+  );
+  if (!approvalProfile.success) throw invalidCommandArguments('Invalid --approval-profile.');
   const serverId = (readFlagValue(argv, '--server-id') ?? '').trim();
   // Request identities reuse the Protocol-owned opaque identifier schema at
   // this sole validation point: 1-128 code units, Unicode allowed, no local
@@ -333,6 +345,8 @@ export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedS
       ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
       ...(configOptions ? { configOptions } : {}),
       ...(profileId ? { profileId } : {}),
+      ...(projectContext ? { projectContext } : {}),
+      ...(approvalProfile.data !== undefined ? { approvalProfileId: approvalProfile.data } : {}),
       ...(environmentVariables ? { environmentVariables } : {}),
       ...(connectedServices ? { connectedServices } : {}),
       ...(capabilitySelection ? { capabilitySelection } : {}),

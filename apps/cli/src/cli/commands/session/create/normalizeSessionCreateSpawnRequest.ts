@@ -254,7 +254,7 @@ async function resolveAgentTarget(
 async function resolveExecutionTarget(
   request: SessionCreateSpawnRequest,
   deps: SessionCreateSpawnRequestNormalizerDeps,
-): Promise<SessionSpawnNewInputV2['executionTarget']> {
+): Promise<SessionSpawnNewInputV2['executionTarget'] | undefined> {
   const activeServerId = nonEmptyString(deps.activeServerId);
   if (!activeServerId) {
     invalidSessionCreateArgument('the active server is unavailable.');
@@ -266,7 +266,9 @@ async function resolveExecutionTarget(
       field: 'serverId', allowedValues: [...new Set([activeServerId, homeServerId])],
     });
   }
-  const machineId = nonEmptyString(request.machineId) ?? await deps.readMachineIdForHome(activeServerId);
+  const explicitMachine = nonEmptyString(request.machineId);
+  if (!explicitMachine && request.projectContext) return undefined;
+  const machineId = explicitMachine ?? await deps.readMachineIdForHome(activeServerId);
   if (!machineId) {
     throw new Error('Missing machine id. Start the local daemon or pass --machine-id.');
   }
@@ -295,7 +297,7 @@ export async function normalizeSessionCreateSpawnRequest(
   const builtInPreset = profileId ? readBuiltInSessionPreset(profileId) : undefined;
   const selectedProfile = profileId && !builtInPreset ? await (async () => {
     const credentials = await readStoredCredentials();
-    if (!credentials) throw new Error('Authentication required to select a launch Profile.');
+    if (!credentials) throw new Error('Authentication required to select a preset.');
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     const accountSettingsContext = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'auto' });
     return (await resolveAccountProfileForSessionStart({ query: profileId, credentials, accountSettingsContext })).profile;
@@ -306,10 +308,11 @@ export async function normalizeSessionCreateSpawnRequest(
   const effectiveRequest = preferredTarget
     ? { ...request, backendTargetKey: buildBackendTargetKeyV2(preferredTarget) } : request;
   const updatedAtMs = deps.now();
-  const deferPresetAgent = (builtInPreset !== undefined || modernPreset) && !request.backendTargetKey;
+  const deferAgent = !effectiveRequest.backendTargetKey
+    && (builtInPreset !== undefined || modernPreset || request.projectContext !== undefined);
   const [executionTarget, resolvedAgent] = await Promise.all([
     resolveExecutionTarget(request, deps),
-    deferPresetAgent ? null : resolveAgentTarget(effectiveRequest, deps),
+    deferAgent ? null : resolveAgentTarget(effectiveRequest, deps),
   ]);
   if (selectedProfile && !modernPreset && resolvedAgent) {
     assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
@@ -347,10 +350,12 @@ export async function normalizeSessionCreateSpawnRequest(
     }
   })();
   const candidate = {
-    executionTarget,
+    ...(executionTarget ? { executionTarget } : {}),
+    ...(request.projectContext ? { projectContext: request.projectContext } : {}),
+    ...(request.approvalProfileId !== undefined ? { approvalProfileId: request.approvalProfileId } : {}),
     directory: { kind: 'path', path: directory },
     ...(resolvedAgent ? { agentTarget: resolvedAgent.agentTarget } : {}),
-    ...(!resolvedAgent && modelId ? {
+    ...(modelId && !modelSelectionRef ? {
       modelSelectionInput: { modelId, updatedAt: updatedAtMs, ...(providerConnectionId ? { providerConnectionId } : {}) },
     } : {}),
     ...(modelSelectionRef

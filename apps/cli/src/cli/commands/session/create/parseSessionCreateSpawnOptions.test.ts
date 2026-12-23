@@ -12,6 +12,19 @@ describe('parseSessionCreateSpawnOptions', () => {
         },
     );
 
+  it('passes a qualified Project and explicit Approval Profile through the CLI options', () => {
+    const projectContext = { projectRef: { serverId: 'server-a', projectKey: 'release' } };
+    expect(parseSessionCreateSpawnOptions([
+      'create', '--project-context-json', JSON.stringify(projectContext), '--approval-profile', 'release-approval',
+    ]).spawnRequest).toMatchObject({ projectContext, approvalProfileId: 'release-approval' });
+  });
+
+  it('rejects a Project reference without its Home', () => {
+    expect(() => parseSessionCreateSpawnOptions([
+      'create', '--project-context-json', '{"projectRef":{"projectKey":"release"}}',
+    ])).toThrow('Invalid --project-context-json');
+  });
+
   it.each(['native', 'pc_work'])('normalizes provider connection %s through the shared flag contract', value => {
     const argv = ['create', '--model', 'model-a', '--provider-connection', value];
     expect(parseSessionCreateSpawnOptions(argv).spawnRequest.providerConnectionId)

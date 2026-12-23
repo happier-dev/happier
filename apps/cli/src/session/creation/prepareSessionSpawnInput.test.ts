@@ -33,6 +33,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { resolveSessionSpawnMultiProviderPool } from './resolveSessionSpawnMultiProviderPool';
@@ -63,6 +64,42 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
   expect(readDefaults).not.toHaveBeenCalled();
   await prepare({ ...input, projectContext: { projectRef: { serverId: 'home', projectKey: 'selected' } } }, context);
   expect(readDefaults).toHaveBeenCalled();
+});
+
+it('uses the Account Machine selector when a named Project has no placement and the terminal has no local Machine', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'project-session-machine-fallback-' }, async () => {
+    const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+    const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
+      isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+    vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+    const machine = (id: string) => ({ id, active: true, activeAt: Date.now(),
+      managedMachineRef: null, revokedAt: null, replacedByMachineId: null });
+    const machines = [machine('remote-one')];
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (url !== `${home.serverHttpBaseUrl}/v1/machines`) throw new Error(`Unexpected Machine inventory URL ${url}`);
+      return { status: 200, data: machines };
+    });
+    const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
+      sessionId: '', ctx: null, ...home, savedSecretOperationContext: operation }, home, {
+      spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
+    });
+    const input = { projectContext: { projectRef: { serverId: home.serverId, projectKey: 'selected' } },
+      directory: { kind: 'path', path: '/repo' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } } as const;
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+    await expect(prepare(input, context)).resolves.toMatchObject({ input: {
+      executionTarget: { serverId: home.serverId, machineId: 'remote-one' },
+    } });
+
+    machines.push(machine('remote-two'));
+    await expect(prepare(input, context)).rejects.toMatchObject({
+      errorCode: 'machine_selection_required', details: { candidates: ['remote-one', 'remote-two'] }, effectAttempted: false,
+    });
+  });
 });
 
 it.each([true, false])('uses the receiving Machine catalog to prepare a contributed Agent (listed: %s)', async listed => {

@@ -279,11 +279,13 @@ describe('normalizeSessionCreateSpawnRequest', () => {
 
     const nativeDefault = await normalizeSessionCreateSpawnRequest({
       directory: '/repo/project',
-      backendTargetKey: null,
+      projectContext: { projectRef: { serverId: 'server-1', projectKey: 'project-1' } },
+      backendTargetKey: 'backend:claude',
       modelId: 'default',
     }, createDeps());
 
     expect(nativeDefault.input.modelSelection).toBeUndefined();
+    expect(nativeDefault.input.modelSelectionInput).toEqual({ modelId: 'default', updatedAt: 100 });
   });
 
   it('emits one strict V2 request with the exact target and contributed external Agent identity', async () => {

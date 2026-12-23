@@ -97,6 +97,24 @@ hdev spawn --path /path/to/repo --title "Repo session"
   direct-to-daemon creation path, so it never enters server-visible creation
   state and is not available when a Session is started from the app or the API.
 
+### Start in a Project
+
+In the 0.3 Developer Preview, use `--project-context-json` with the Project's
+Home ID and Project key.
+
+```bash
+hdev session create --path /path/to/repo \
+  --project-context-json '{"projectRef":{"serverId":"home-id","projectKey":"project-key"}}'
+```
+
+Include `sourceRef` with the source's `serverId` and `sourceId` to use saved
+Project Source defaults, including defaults from the Team that owns the source.
+When signed in with `happier auth login`, omit `--agent` and `--machine-id` to
+use the applicable defaults. Pass either flag to choose that value explicitly.
+
+Use `--approval-profile <id>` to choose an Approval Profile for this Session.
+Use `--approval-profile null` to use your Account approval settings.
+
 ### Agent targeting (`--agent`)
 
 `--agent` accepts a friendly Agent id from the installed Agent catalog:
