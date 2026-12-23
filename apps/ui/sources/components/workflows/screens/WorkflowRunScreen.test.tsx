@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
@@ -928,12 +929,21 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
                 const detail = await detailActions.getRun.getMockImplementation()?.(summary.id, signal);
                 return detail ? acceptedStorage({ ...fixtureRecord(detail), run }) : null;
             }));
+            // Access is a fact of the caller, not of the content: a Run without content yet answers with it too.
+            const canEditByRunId = new Map(await Promise.all((page.runs as unknown[]).map(async run => {
+                const id = String(fixtureRecord(run).id);
+                const detail = await Promise.resolve(detailActions.getRun.getMockImplementation()?.(id, signal)).catch(() => null);
+                return [id, detail ? fixtureRecord(fixtureRecord(detail).callerAccess).canEdit !== false : true] as const;
+            })));
             return { runs: page.runs, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                 ...(page.heldProgressByRunId === undefined ? {} : { heldProgressByRunId: page.heldProgressByRunId }),
-                acceptedEnvelopesByRunId: Object.fromEntries(rows.filter(row => row !== null).map(row => [row.run.id, row.acceptedEnvelope])),
+                // The Home leaves the slot out only before a Machine could seal content; any other missing snapshot is an empty slot.
+                acceptedEnvelopesByRunId: Object.fromEntries((page.runs as unknown[]).map(fixtureRecord).flatMap(run =>
+                    run.workflowCustodyState === 'pending' && (run.state === 'queued' || run.state === 'claimed') ? []
+                        : [[run.id, rows.find(row => row?.run.id === run.id)?.acceptedEnvelope ?? null]])),
                 keyCensusByRunId: Object.fromEntries((page.runs as unknown[]).map(run => [fixtureRecord(run).id,
                     rows.find(row => row?.run.id === fixtureRecord(run).id)?.keyCensus
-                        ?? runKeyCensus(String(fixtureRecord(run).id), true, String(fixtureRecord(run).ownerAccountId))])) };
+                        ?? runKeyCensus(String(fixtureRecord(run).id), canEditByRunId.get(String(fixtureRecord(run).id)) ?? true, String(fixtureRecord(run).ownerAccountId))])) };
         }
         case 'invocations.list': {
             // Usage projection and public history read the same stored facts;
@@ -2036,8 +2046,8 @@ describe('WorkflowRunScreen', () => {
         routeState.runId = originalId;
         const roleId = 'accepted_reviewer';
         const acceptedRole: RoleArtifactV1 = {
-            name: 'Accepted reviewer', instructions: 'Review without modifying files',
-            engine: { agentTargetKey: 'happier.agent.test/test' }, runsAs: { kind: 'session' },
+            name: 'Accepted reviewer', instructions: roleInstructionsFromTextV1('Review without modifying files'),
+            engine: { agentTargetKey: 'agent:happier.agent.test/test' }, runsAs: { kind: 'session' },
             workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
         };
         let liveRoles: Readonly<Record<string, RoleArtifactV1>> = { [roleId]: acceptedRole };
@@ -2094,7 +2104,7 @@ describe('WorkflowRunScreen', () => {
 
         for (const sourceState of ['changed', 'deleted'] as const) {
             liveChild = sourceState === 'changed' ? createWorkflowDefinitionFixture({ blocks: [{ ...child.blocks[0], id: 'replacement' }] }) : null;
-            liveRoles = sourceState === 'changed' ? { [roleId]: { ...acceptedRole, instructions: 'New instructions', workspaceWrites: 'allow' } } : {};
+            liveRoles = sourceState === 'changed' ? { [roleId]: { ...acceptedRole, instructions: roleInstructionsFromTextV1('New instructions'), workspaceWrites: 'allow' } } : {};
             startResponse.mockImplementation(async (input: unknown) => owner.execute({ actionId: 'workflow.run.start',
                 input: WorkflowRunStartRequestV1Schema.parse(input), context }));
             const screen = await renderRunScreen({ definition: original.definition, acceptedContext: original.acceptedContext,

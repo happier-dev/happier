@@ -79,7 +79,8 @@ export async function answerExternalActionAccountForHome(homes: Pick<HomeGoverna
                 serverIdentityId, accountId: account.accountId, ...(encryption ? { encryption } : {}) })));
         for (const boundary of boundaries) {
             machines.set(boundary.machine.id, boundary.machine);
-            homes.answer(serverId, `GET /v1/machines/${encodeURIComponent(boundary.machine.id)}`, { select: async (_body, request) => {
+            const machinePath = `/v1/machines/${encodeURIComponent(boundary.machine.id)}`;
+            for (const path of [machinePath, `${machinePath}/access`]) homes.answer(serverId, `GET ${path}`, { select: async (_body, request) => {
                 const response = await boundary.handle(new URL(request.url), request.init);
                 if (!response) throw new Error('Expected external Action Machine HTTP boundary');
                 return { status: response.status, body: await response.json() };
@@ -235,6 +236,12 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             if (url.pathname === '/v1/machines') return Response.json([projectMachineRow(init)]);
             if (url.pathname === `/v1/machines/${encodeURIComponent(machine.id)}` && (init?.method ?? 'GET') === 'GET') {
                 return Response.json({ machine: projectMachineRow(init) });
+            }
+            // The App reads whose Machine this is before it reviews a start there.
+            if (url.pathname === `/v1/machines/${encodeURIComponent(machine.id)}/access` && (init?.method ?? 'GET') === 'GET') {
+                const { access } = projectMachineRow(init);
+                return access ? Response.json({ machineId: machine.id, custodian: access.custodian, access, canManage: access.role === 'manage',
+                    grants: [], ownDirectGrant: false, ownAccessSources: [] }) : Response.json({ error: 'not_found' }, { status: 404 });
             }
             if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                 id => id === machine.id ? projectMachineRow(init) : null);

@@ -186,7 +186,8 @@ describe('sync.persistSessionTranscriptMessage', () => {
             if (new URL(url).pathname === `/v2/sessions/${HISTORY_SESSION_ID}`) {
                 expect(init?.method).toBe('GET');
                 return new Response(JSON.stringify({
-                    session: V2SessionRecordSchema.parse({
+                    // A current Home always states who is responsible for the Session, or that nobody is.
+                    session: { ...V2SessionRecordSchema.parse({
                         id: HISTORY_SESSION_ID,
                         createdAt: 1,
                         updatedAt: 2,
@@ -205,7 +206,7 @@ describe('sync.persistSessionTranscriptMessage', () => {
                             v: 1, level: 'owner', sources: [{ kind: 'owner' }],
                             capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }),
                         },
-                    }),
+                    }), responsibleAccountId: null, responsibleAccount: null },
                 }), {
                     status: 200,
                     headers: { 'Content-Type': 'application/json' },

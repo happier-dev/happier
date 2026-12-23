@@ -80,7 +80,7 @@ describe('Sync ready notification dedupe', () => {
         vi.restoreAllMocks();
     });
 
-    it('dedupes projection ready notifications against later transcript catch-up for the same ready seq', async () => {
+    it('tells Voice once about a ready seq that a projection and a later transcript catch-up both carry for the same ready seq', async () => {
         const { sync } = await import('./sync');
         const { storage } = await import('./domains/state/storage');
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
@@ -93,11 +93,8 @@ describe('Sync ready notification dedupe', () => {
         expect(voiceOnReady).toHaveBeenCalledTimes(2);
         expect(voiceOnReady).toHaveBeenNthCalledWith(1, { serverId: homeA.id, sessionId: 's1' }, []);
         expect(voiceOnReady).toHaveBeenNthCalledWith(2, { serverId: homeA.id, sessionId: 's1' }, []);
-        expect(events).toEqual([2, 3].map((sequence) => ({
-            kind: 'ready', event: 'ready',
-            address: { serverId: homeA.id, sessionId: 's1' }, messages: [],
-            committedSequence: { sequenceDomain: 'session_transcript', sequence },
-        })));
+        // The Home's committed personal event tells the person (a991cf812df); a projection or catch-up never does.
+        expect(events).toEqual([]);
     });
 
     it('keeps equal Session ids on different Homes in separate ready frontiers', async () => {
@@ -110,10 +107,6 @@ describe('Sync ready notification dedupe', () => {
         expect(voiceOnReady).toHaveBeenCalledTimes(2);
         expect(voiceOnReady).toHaveBeenNthCalledWith(1, { serverId: homeA.id, sessionId: 'same-session' }, []);
         expect(voiceOnReady).toHaveBeenNthCalledWith(2, { serverId: homeB.id, sessionId: 'same-session' }, []);
-        expect(events).toEqual([homeA.id, homeB.id].map((serverId) => ({
-            kind: 'ready', event: 'ready',
-            address: { serverId, sessionId: 'same-session' }, messages: [],
-            committedSequence: { sequenceDomain: 'session_transcript', sequence: 2 },
-        })));
+        expect(events).toEqual([]);
     });
 });
