@@ -238,7 +238,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const decisionContextInFacts = pinned && hasDecisionContext && boundedMinHeight + decisionContextFootprint > (props.maxHeight ?? Infinity);
   const shouldRevealDecisionContext = props.decisionContext?.reveal === true && decisionContextInFacts;
   const revealDecisionContext = useCallback(() => {
-    const target = decisionContextRef.current;
+    const target: unknown = decisionContextRef.current;
     if (focusMovingToDecisionContext.current
       || (Platform.OS === 'web' && target instanceof HTMLElement && focusIsInDecisionContext(target.ownerDocument.activeElement))) return;
     revealFact(target as HappierFactsRevealTarget | null);
