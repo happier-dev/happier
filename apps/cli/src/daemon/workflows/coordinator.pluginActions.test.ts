@@ -271,7 +271,7 @@ describe('workflow contributed Action leaves', () => {
           return { ...services, secrets: { ...services.secrets, readSavedSecret: async () => 'owner-key' },
             http: { ...services.http, request: async request => {
               sent.push({ url: String(request.url), authorization: new Headers(request.headers).get('authorization') ?? undefined });
-              return { status: 200, headers: {}, body: new Uint8Array() };
+              return { status: 200, finalUrl: String(request.url), headers: {}, body: new Uint8Array() };
             } } };
         },
       }, 'writesRemote', undefined, { localId: httpAction.id, surfaces: ['agent', 'plugin'], changesAccount: httpAction.changesAccount,
