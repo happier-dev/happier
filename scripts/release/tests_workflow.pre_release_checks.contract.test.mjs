@@ -190,3 +190,12 @@ test('the Docker release check builds the native addon before it packs the npm p
   const validation = steps.findIndex((step) => step.run?.includes('--suite docker-release-assets'));
   assert.ok(native >= 0 && native < validation);
 });
+
+test('a newer push replaces an approved contributor run, while a push rerun keeps its own result', () => {
+  const group = (run) => workflow.concurrency.group.replace(/\$\{\{.*?\}\}/g, (expression) =>
+    evaluate(expression, { artifact_namespace: '' }, {}, { workflow: 'Tests', event_name: 'push', ref: 'refs/heads/dev', ...run }));
+  assert.notEqual(group({ run_attempt: '1', run_id: '20' }), group({ run_attempt: '2', run_id: '20' }));
+  // Approving a contributor's run counts as attempt 2.
+  const pullRequest = { event_name: 'pull_request', ref: 'refs/pull/7/merge' };
+  assert.equal(group({ ...pullRequest, run_attempt: '2', run_id: '30' }), group({ ...pullRequest, run_attempt: '1', run_id: '31' }));
+});

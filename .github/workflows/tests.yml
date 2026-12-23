@@ -229,10 +229,11 @@ on:
         value: ${{ jobs.ci_summary.outputs.suite_results }}
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}${{ github.run_attempt > 1 && github.event_name != 'pull_request' && format('-rerun-{0}', github.run_id) || '' }}
   # A running push CI always finishes so a busy branch still gets a result. GitHub keeps
   # one pending run per group, so a newer push replaces only the waiting run.
   # Keep a waiting rerun separate so its exact-SHA result survives later pushes.
+  # Pull requests share theirs: approving a contributor's run already counts as attempt 2.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -2338,8 +2339,6 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
-      - name: Gate deadline — 25 minutes
-        run: echo "The selected Server DB contract retains its 25-minute job timeout."
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
