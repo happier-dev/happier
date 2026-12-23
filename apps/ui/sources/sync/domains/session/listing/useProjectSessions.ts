@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { normalizeSessionListFilterV1, resolveSessionProjectScopeV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, normalizeSessionListFilterV1, resolveSessionProjectScopeV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildSessionListFilterQueryHomes, createSessionListViewFilterDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { useActiveServerAccountScope, useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
@@ -18,7 +18,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
-const DEFAULT_FILTER = normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ['you', 'agents', 'triggers'] });
+const DEFAULT_FILTER = normalizeSessionListFilterV1({ show: ['sessions'], startedBy: ALL_SESSION_LIST_STARTERS_V1 });
 const NO_ROWS: Readonly<Record<string, SessionListRenderableSession>> = Object.freeze({});
 
 /** The ordinary Session list's paging, visibility and row contracts, narrowed to an accepted Project. */

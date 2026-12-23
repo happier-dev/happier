@@ -238,7 +238,7 @@ describe('listSessions', () => {
     fetchSessionsPage.mockResolvedValue({ sessions: ['one', 'two'].map(id => createSessionRecordFixture({ id,
       ownerAccountId: 'owner', origin: { kind: 'none' }, metadata: encryptedMetadata({}) })), nextCursor: null, hasNext: false });
     const candidates: FollowRulePreviewCandidateV1[] = [];
-    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'],
+    const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'other_account', 'triggers', 'agents'],
       tagIds: { include: [{ serverId: 'home', tagId: 'current-tag' }], exclude: [] } });
     // Only HTTP is substituted; scoped request construction, assignment decoding
     // and canonical preview matching remain real.

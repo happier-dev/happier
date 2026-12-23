@@ -45,14 +45,14 @@ describe('sessionListViewFilters', () => {
         expect(normalizeSessionListViewFilters(defaults, view).show).toEqual(['sessions', 'runs']);
     });
 
-    it('starts the Sessions page with every starter even when My work starts with You', () => {
+    it('starts the Sessions page with every starter even when My work starts with people only', () => {
         const page = resolveSessionListViewContextDefaults({ kind: 'sessionsLibrary' }, ['home-a'], 'all').defaults;
         const myWork = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
         expect(page).toMatchObject({
             scope: 'all_accessible', includeInactive: true, show: ['sessions', 'runs'],
-            startedBy: ['you', 'triggers', 'agents'],
+            startedBy: ['you', 'other_account', 'triggers', 'agents'],
         });
-        expect(myWork.startedBy).toEqual(['you']);
+        expect(myWork.startedBy).toEqual(['you', 'other_account']);
     });
 
     it('shows a Team Session started by another Account until the viewer narrows to You', () => {
@@ -157,7 +157,7 @@ describe('sessionListViewFilters', () => {
         expect(resolved.contextKey).not.toBe('global');
         expect(resolved.defaults).toEqual({
             show: ['sessions', 'runs'],
-            startedBy: ['you', 'triggers', 'agents'],
+            startedBy: ['you', 'other_account', 'triggers', 'agents'],
             scope: 'all_accessible',
             attention: 'any',
             homeServerIds: ['home-b'],
@@ -300,7 +300,7 @@ describe('sessionListViewFilters', () => {
             ], exclude: [] },
         })).toEqual({
             show: ['sessions', 'runs'],
-            startedBy: ['you'],
+            startedBy: ['you', 'other_account'],
             scope: 'all_accessible',
             attention: 'any',
             homeServerIds: ['home-b', 'home-a'],

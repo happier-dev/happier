@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import {
+  ALL_SESSION_LIST_STARTERS_V1,
   normalizeSessionListFilterV1,
   type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -18,7 +19,7 @@ import { SessionTalkStepBack } from './SessionTalkStepBack';
 export function createSessionTalkMatchingFilter(serverId: string): SessionListFilterV1 {
   return normalizeSessionListFilterV1({
     show: ['sessions'],
-    startedBy: ['you', 'agents', 'triggers'],
+    startedBy: ALL_SESSION_LIST_STARTERS_V1,
     homeServerIds: [serverId],
   });
 }

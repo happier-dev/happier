@@ -345,12 +345,13 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         expect(foreign.startedBy).toBe('other_account');
         expect(own).toMatchObject({ startedBy: 'you', scopeMatches: { my_work: true, involving_me: true } });
         expect(unknownViewer.startedBy).toBeUndefined();
-        expect(foreign.scopeMatches?.my_work).toBeUndefined();
+        expect(foreign.scopeMatches?.my_work).toBe(false);
         expect(foreign.scopeMatches?.involving_me).toBeUndefined();
-        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', startedBy: ['you'] });
         expect(matchSessionListFilterV1(filter, foreign)).toBe('miss');
+        expect(matchSessionListFilterV1(normalizeSessionListFilterV1({ homeServerIds: ['home'] }), foreign)).toBe('miss');
         expect(matchSessionListFilterV1(filter, unknownViewer)).toBe('unavailable');
-        expect(matchSessionListFilterV1({ ...filter, scope: 'involving_me', startedBy: ['you', 'agents', 'triggers'] }, foreign)).toBe('unavailable');
+        expect(matchSessionListFilterV1({ ...filter, scope: 'involving_me', startedBy: ['you', 'other_account', 'triggers', 'agents'] }, foreign)).toBe('unavailable');
         const visible = computeVisibleSessionListIndex({ source: [], resolveSessionRow: () => null,
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
             presentation: { enabled: false, presentation: 'grouped' }, workFilter: { ...filter, show: ['runs'] },
@@ -384,12 +385,14 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             ?.filter(item => item.type === 'workflow_run').map(item => item.runId)).toEqual([run.id]);
     });
     it('uses protected starter identity for current rows without treating legacy list admission as rule proof', () => {
-        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible' });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', startedBy: ['you'] });
         const options = { nowMs: 1000, viewerAccountId: 'me' };
         const row = { ...resolveSessionRow('home', 'lead'), origin: { kind: 'none' as const }, ownerAccountId: 'me',
             metadata: { path: '/repo', bot: { kind: 'bot' as const } } };
         expect(matchSessionListRowLocalFilter(row, 'home', filter, options)).toBe('match');
         expect(matchSessionListRowLocalFilter({ ...row, ownerAccountId: 'other' }, 'home', filter, options)).toBe('miss');
+        // My work keeps what the Home says belongs there: a Session another person shared by name.
+        expect(matchSessionListRowLocalFilter({ ...row, ownerAccountId: 'other' }, 'home', normalizeSessionListFilterV1({ homeServerIds: ['home'] }), options)).toBe('match');
         const legacy = { ...row, ownerAccountId: undefined };
         expect(matchSessionListRowLocalFilter(legacy, 'home', filter, options)).toBe('match');
         expect(matchSessionListFilterV1(filter, buildSessionListRowFilterFacts(legacy, 'home', options))).toBe('unavailable');

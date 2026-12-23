@@ -132,7 +132,7 @@ describe('the Sessions filter menu', () => {
         await act(async () => owner!.updateFilters(filters => ({ ...filters, startedBy: ['you', 'triggers'] })));
         expect(screen.getTextContent()).toContain('Runs · You, Triggers');
         await screen.pressByTestIdAsync('session-list-filter-summary-reset');
-        expect(screen.getTextContent()).toContain('"show":["runs"],"startedBy":["you"]');
+        expect(screen.getTextContent()).toContain('"show":["runs"],"startedBy":["you","other_account"]');
         expect(screen.getTextContent()).toContain('Runs · You');
     });
     it('shows a quiet active-filter summary without search and Reset reaches the retained owner', async () => {
@@ -164,7 +164,7 @@ describe('the Sessions filter menu', () => {
         expect(screen.getTextContent()).toContain('Runs · You, Triggers');
         await screen.pressByTestIdAsync('session-list-filter-summary-reset');
         expect(screen.findByTestId('session-list-filter-summary')).toBeNull();
-        expect(screen.getTextContent()).toContain('"show":["sessions","runs"],"startedBy":["you"]');
+        expect(screen.getTextContent()).toContain('"show":["sessions","runs"],"startedBy":["you","other_account"]');
     });
 
     it('refreshes the mounted Sessions title and source filter when the locale changes', async () => {
@@ -212,7 +212,7 @@ describe('the Sessions filter menu', () => {
         // A fixed Run window says what it shows, and pressing that line opens the same filter menu.
         const runs = { ...controller, fixedShow: 'runs' as const, filters: { ...defaults, show: ['runs'] as const } };
         await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={runs} />));
-        expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityLabel).toBe('Runs · You');
+        expect(screen.findByTestId('session-list-filter-trigger')?.props.accessibilityLabel).toBe('Runs · You, Someone else');
         await screen.pressByTestIdAsync('session-list-filter-trigger');
         expect(chrome.setFilterOpen).toHaveBeenLastCalledWith(true);
         await act(async () => screen.update(<SessionListFilterControl spaceChrome={chrome} controller={{ ...runs, filters: { ...runs.filters, startedBy: [] } }} />));

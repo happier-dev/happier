@@ -200,6 +200,7 @@ export function buildSessionListConditionBindings(
       icon: 'action',
       valueOptions: [
         { value: 'you', label: labels.startedByYou },
+        { value: 'other_account', label: labels.startedByOtherAccount },
         { value: 'triggers', label: labels.startedByTriggers },
         { value: 'agents', label: labels.startedByAgents },
       ],

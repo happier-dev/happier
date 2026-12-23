@@ -128,7 +128,7 @@ describe('held Session filter facts', () => {
     });
 
     it('matches canonical Session and Run statuses including failure, hold, cancellation and offline with exclusions', () => {
-        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] });
+        const base = normalizeSessionListFilterV1({ homeServerIds: ['home'], scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] });
         const cases = [
             { expected: 'failed', group: 'failed', run: createWorkflowRunSummaryFixture({ startedBy: 'trigger', state: 'failed', failureUnseen: true, attentionRequired: true }) },
             { expected: 'waiting_for_review', group: 'needs_you', run: createWorkflowRunSummaryFixture({ startedBy: 'trigger', state: 'waiting_for_review', attentionRequired: true,

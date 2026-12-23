@@ -150,7 +150,7 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         const source = { ...changed, personalFollowRulesByServerId: { 'home-a': { status: 'ready' as const, accountId: 'alice', rules: [{
             ruleId: 'section', receiver: { kind: 'account' as const }, version: 0,
             definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const }, filter: normalizeSessionListFilterV1({
-                scope: 'all_accessible', homeServerIds: ['home-a'], startedBy: ['you', 'triggers', 'agents'],
+                scope: 'all_accessible', homeServerIds: ['home-a'], startedBy: ['you', 'other_account', 'triggers', 'agents'],
                 sections: { include: [{ serverId: 'home-a', sectionId: 'section-a' }], exclude: [] },
             }) },
         }] } } };
@@ -190,7 +190,7 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         const source = { ...changed, personalFollowRulesByServerId: { 'home-a': { status: 'ready' as const, accountId: 'alice', rules: [{
             ruleId: 'tagged', receiver: { kind: 'account' as const }, version: 0,
             definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const }, filter: normalizeSessionListFilterV1({
-                scope: 'all_accessible', homeServerIds: ['home-a'], startedBy: ['you', 'triggers', 'agents'],
+                scope: 'all_accessible', homeServerIds: ['home-a'], startedBy: ['you', 'other_account', 'triggers', 'agents'],
                 tagIds: { include: [{ serverId: 'home-a', tagId: 'urgent' }], exclude: [] },
             }) },
         }] } } };
@@ -270,7 +270,7 @@ describe('createActivityAttentionStoreSourceSelector', () => {
                 ruleId: 'all', receiver: { kind: 'account' as const }, version: 0,
                 definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home-a'],
-                        startedBy: ['you', 'triggers', 'agents'] }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'] }) },
             }] } },
         };
         const parse = vi.spyOn(linkedSessionMetadata, 'readNonAuthoritativeLinkedExternalSessionV1FromMetadata');

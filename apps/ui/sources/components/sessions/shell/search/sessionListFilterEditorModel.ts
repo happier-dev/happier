@@ -3,7 +3,7 @@ import type { SessionWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/a
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectPickerOption } from '@/components/projects/useProjectPickerOptions';
 import type { QualifiedSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { SESSION_LIST_KINDS_V1, SessionListKindV1Schema, sessionWorkFilterFields, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { SESSION_LIST_KINDS_V1, SessionListKindV1Schema, SessionListStartedByV1Schema, sessionWorkFilterFields, type SessionListKindV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { t } from '@/text';
 import type {
     SelectionListOption,
@@ -29,6 +29,7 @@ export type SessionListFilterEditorLabels = Readonly<{
     runs: string;
     startedBy: string;
     startedByYou: string;
+    startedByOtherAccount: string;
     startedByTriggers: string;
     startedByAgents: string;
     myWork: string;
@@ -369,6 +370,7 @@ export function buildSessionListFilterEditorModel(input: Readonly<{
                     title: input.labels.startedBy,
                     options: [
                         { id: 'started-by:you', label: input.labels.startedByYou },
+                        { id: 'started-by:other_account', label: input.labels.startedByOtherAccount },
                         { id: 'started-by:triggers', label: input.labels.startedByTriggers },
                         { id: 'started-by:agents', label: input.labels.startedByAgents },
                     ],
@@ -545,8 +547,9 @@ export function reduceSessionListFilterEditorSelection(
         return { ...field.conditions!.replace(filters, { operator: 'is', values }), searchQuery: filters.searchQuery };
     }
     if (optionId.startsWith('started-by:')) {
-        const starter = optionId.slice('started-by:'.length);
-        if (starter !== 'you' && starter !== 'triggers' && starter !== 'agents') return filters;
+        const parsed = SessionListStartedByV1Schema.safeParse(optionId.slice('started-by:'.length));
+        if (!parsed.success) return filters;
+        const starter = parsed.data;
         return {
             ...filters,
             startedBy: filters.startedBy.includes(starter)

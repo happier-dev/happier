@@ -48,7 +48,7 @@ describe('visible Session membership projection', () => {
             },
             workflowRuns: [{ serverId: 'home', summary: createWorkflowRunSummaryFixture({ id: 'run' }) }],
             workFilter: normalizeSessionListFilterV1({ homeServerIds: ['home'], show: ['sessions', 'runs'],
-                scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] }),
+                scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] }),
             hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {}, nowMs: 20,
             sessionListAttentionPlacementV1: 'inPlace' as const, presentation: { enabled: false, presentation: 'grouped' as const },
             conditionValueCountRequest: { fieldId: 'source', options: [{ value: 'direct' }, { value: 'persisted' }] },
@@ -90,7 +90,7 @@ describe('visible Session membership projection', () => {
         const row = createSessionListRenderableSessionFixture({ id: 'manual', active: true, ownerAccountId: 'me', metadata: null,
             viewer: { ...createSessionViewerFixture(), tagIds: ['member'] } });
         const source = [{ type: 'session' as const, serverId: 'home', sessionId: 'manual' }];
-        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'triggers', 'agents'] });
+        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'other_account', 'triggers', 'agents'] });
         const space = { filter: { ...filter, machines: { include: [{ serverId: 'home', machineId: 'unknown' }], exclude: [] } },
             membership: { mode: 'filter_or_manual' as const, tags: [{ serverId: 'home', accountId: 'me', tagId: 'member' }] } };
         const params = { source, resolveSessionRow: () => row, workFilter: filter, spaceMembership: space,

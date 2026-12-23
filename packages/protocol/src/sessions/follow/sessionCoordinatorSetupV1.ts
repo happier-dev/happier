@@ -28,8 +28,8 @@ export type SessionCoordinatorSetupV1 = Readonly<{
 function isHomeWide(filter: SessionListFilterV1, serverId: string): boolean {
   if (!filter.show.includes('sessions')) return false;
   const origins = new Set(filter.startedBy);
-  if (!(origins.size === 1 && origins.has('you'))
-    && !(origins.size === 3 && origins.has('you') && origins.has('triggers') && origins.has('agents'))) return false;
+  if (!origins.has('you') || origins.has('triggers') !== origins.has('agents')
+    || origins.has('triggers') && !origins.has('other_account')) return false;
   // Compare complete canonical filters so a facet cannot silently broaden into
   // Home-wide when the shared filter owner gains another restriction.
   const baseline = normalizeSessionListFilterV1({ show: filter.show, startedBy: filter.startedBy,

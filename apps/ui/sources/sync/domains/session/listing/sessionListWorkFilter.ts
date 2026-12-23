@@ -2,7 +2,7 @@ import type { SessionListFilterV1} from '@happier-dev/protocol/sessions/listFilt
 import type { SessionSpaceMembershipV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { matchSessionListFilterV1, readSessionListStartedByV1, sessionWorkFilterFields, SessionListStatusV1Schema, type SessionListFilterFactsV1, type SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, matchSessionListFilterV1, readSessionListStartedByV1, sessionWorkFilterFields, SessionListStatusV1Schema, type SessionListFilterFactsV1, type SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { compileEntityListFilterV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { QualifiedSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { projectSessionListFilterAfterHomeQueryV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterQueryV1';
@@ -24,7 +24,6 @@ import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 
-const ALL_STARTERS: SessionListFilterV1['startedBy'] = ['you', 'triggers', 'agents'];
 export type SessionListSpaceMembership = Readonly<{ filter: SessionListFilterV1; membership: SessionSpaceMembershipV1 }>;
 
 function buildSessionListWorkStatusFacts(status: WorkStatusPresentation): Pick<SessionListFilterFactsV1, 'status' | 'workStatus'> {
@@ -150,7 +149,7 @@ export function compileSessionListRowLocalFilter(
     const local = { ...(structuralProof ? projectSessionListFilterAfterHomeQueryV1(stored, serverId,
         querySectionIds === undefined ? undefined : { folderIds: [...querySectionIds] }) : stored), show: ['sessions'] as const };
     const match = compileEntityListFilterV1(sessionWorkFilterFields, local);
-    const legacyMatch = compileEntityListFilterV1(sessionWorkFilterFields, { ...local, startedBy: ALL_STARTERS });
+    const legacyMatch = compileEntityListFilterV1(sessionWorkFilterFields, { ...local, startedBy: ALL_SESSION_LIST_STARTERS_V1 });
     const includeStatus = Boolean(filter.statuses?.include.length || filter.statuses?.exclude.length);
     return (row, options) => {
         const facts = buildSessionListRowFilterFacts(row, serverId, { ...options,
@@ -245,7 +244,7 @@ export function buildWorkflowRunFilterFacts(
             kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(run),
         })) : {}),
         // Readability through a Team is not evidence of the viewer's participation.
-        scopeMatches: { ...(ownedByViewer ? { my_work: true, involving_me: true } : {}), following: false, assigned_to_me: false },
+        scopeMatches: { ...(ownedByViewer ? { my_work: true, involving_me: true } : ownedByViewer === false ? { my_work: false } : {}), following: false, assigned_to_me: false },
         audiences: run.visibleTeamId === null ? [{ kind: 'outside_teams' }]
             : [{ kind: 'team', teamId: run.visibleTeamId }],
         tagIds: [], source: 'persisted',
@@ -270,7 +269,7 @@ export function matchWorkflowRunSessionListFilter(
 export function compileWorkflowRunSessionListFilter(filter: SessionListFilterV1) {
     const { searchQuery: _searchQuery, ...stored } = filter as SessionListFilterV1 & Readonly<{ searchQuery?: string }>;
     const match = compileEntityListFilterV1(sessionWorkFilterFields, stored);
-    const attentionMatch = compileEntityListFilterV1(sessionWorkFilterFields, { ...stored, startedBy: ALL_STARTERS });
+    const attentionMatch = compileEntityListFilterV1(sessionWorkFilterFields, { ...stored, startedBy: ALL_SESSION_LIST_STARTERS_V1 });
     const includeStatus = Boolean(filter.statuses?.include.length || filter.statuses?.exclude.length);
     return (run: WorkflowRunSummaryV1, serverId: string, viewerAccountId?: string, underSessionMatches?: boolean,
         onUnavailable?: (fieldIds: readonly string[]) => void): SessionListFilterMatchV1 =>

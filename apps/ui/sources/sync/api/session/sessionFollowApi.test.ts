@@ -203,7 +203,7 @@ describe('Follow exact Home Action transport', () => {
             const acquired = await readSessionFollowRuleInputs(serverId);
             expect(acquired.status).toBe('ready');
             const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: ['sessions'],
-                scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] });
+                scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] });
             const read = (value: typeof filter) => executeSessionFollowAction({ actionId: 'follow.preview', input: {
                 receiver: { kind: 'session', sessionId: 'receiver' }, filter: value,
             }, serverId, sourceSessionId: 'source', readInputs: { rules: acquired } });
@@ -250,7 +250,7 @@ describe('Follow exact Home Action transport', () => {
             if (!binding) throw new Error('Missing preview fixture socket observation');
             await binding.read();
             const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId], scope: 'all_accessible',
-                startedBy: ['you', 'agents', 'triggers'] });
+                startedBy: ['you', 'other_account', 'triggers', 'agents'] });
             const session = createSessionFixture({ id: 'preview-member', serverId, metadata: { path: '/repo', host: 'test' } });
             homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [{ ruleId: 'private-other-rule',
                 receiver: { kind: 'session', sessionId: 'other-receiver' }, version: 1,

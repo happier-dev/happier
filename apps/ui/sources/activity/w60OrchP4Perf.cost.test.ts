@@ -221,7 +221,7 @@ describe('W60-ORCH-P4 UI orchestration, activity & workflow perf cost contracts'
                 filter: normalizeSessionListFilterV1({
                     scope: 'all_accessible',
                     homeServerIds: ['home-a'],
-                    startedBy: ['you', 'triggers', 'agents'],
+                    startedBy: ['you', 'other_account', 'triggers', 'agents'],
                 }),
             },
         }));

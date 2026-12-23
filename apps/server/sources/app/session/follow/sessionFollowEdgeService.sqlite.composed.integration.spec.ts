@@ -438,7 +438,7 @@ describe('SessionFollowEdge service', () => {
         if (privateQuiet) expect(await setAccountFollowRule({ accountId: owner.id, ruleId, authentication, mutation: {
             receiver: { kind: 'session', sessionId: destination.id }, expectedVersion: -1,
             content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({
-                homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'triggers', 'agents'] }),
+                homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'other_account', 'triggers', 'agents'] }),
                 policy: { preset: 'quiet' } } },
         } })).toMatchObject({ ok: true });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
@@ -522,7 +522,7 @@ describe('SessionFollowEdge service', () => {
         const ruleId = randomUUID();
         const rule = { accountId: owner.id, ruleId, authentication };
         const definition = { t: 'plain' as const, v: { v: 1 as const, enabled: true,
-            filter: normalizeSessionListFilterV1({ homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'triggers', 'agents'] }),
+            filter: normalizeSessionListFilterV1({ homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'other_account', 'triggers', 'agents'] }),
             policy: { preset: selectedDelivery === 'wake' ? 'important' as const : 'quiet' as const } } };
         expect(await setAccountFollowRule({ ...rule, mutation: { receiver: { kind: 'session', sessionId: destination.id },
             expectedVersion: -1, content: definition } })).toMatchObject({ ok: true });

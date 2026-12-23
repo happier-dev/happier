@@ -83,6 +83,7 @@ export function buildSessionListFilterEditorLabels(): SessionListFilterEditorPro
         runs: t('sessionsList.filtersShowRuns'),
         startedBy: t('sessionsList.filtersStartedBy'),
         startedByYou: t('sessionsList.filtersStartedByYou'),
+        startedByOtherAccount: t('sessionsList.library.starter.other_account'),
         startedByTriggers: t('sessionsList.filtersStartedByTriggers'),
         startedByAgents: t('sessionsList.filtersStartedByAgents'),
         runsNeedingYouAlwaysShow: t('sessionsList.filtersRunsNeedingYouAlwaysShow'),
@@ -199,6 +200,7 @@ export function readSessionListWorkFilterSummary(
     if (!filters.show.includes('runs')) return showLabel;
     const starterLabels = [
         ['you', labels.startedByYou],
+        ['other_account', labels.startedByOtherAccount],
         ['triggers', labels.startedByTriggers],
         ['agents', labels.startedByAgents],
     ] as const;

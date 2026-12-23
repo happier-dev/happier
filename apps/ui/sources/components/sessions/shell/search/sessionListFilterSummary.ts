@@ -1,5 +1,5 @@
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import { buildQualifiedTagAddressKey } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, buildQualifiedTagAddressKey } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import {
   listSessionPresentationStatesForWorkStatusFilterV1,
   SESSION_WORK_STATUS_FILTERS_V1,
@@ -41,11 +41,12 @@ export function describeSessionListFilterFacts(
   const starters = (
     [
       ['you', labels.startedByYou],
+      ['other_account', labels.startedByOtherAccount],
       ['triggers', labels.startedByTriggers],
       ['agents', labels.startedByAgents],
     ] as const
   ).filter(([starter]) => filter.startedBy.includes(starter));
-  if (starters.length < 3)
+  if (starters.length < ALL_SESSION_LIST_STARTERS_V1.length)
     facts.push(
       `${labels.startedBy}: ${starters.map(([, label]) => label).join(', ')}`,
     );

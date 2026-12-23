@@ -1178,7 +1178,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         if (route !== 'ordinary-only') expect(await setAccountFollowRule({ accountId: f.account.id, authentication: f.authentication, ruleId: randomUUID(), mutation: {
             receiver: { kind: 'session', sessionId: f.destination.id }, expectedVersion: -1,
             content: { t: 'plain', v: { v: 1, enabled: true,
-                filter: normalizeSessionListFilterV1({ homeServerIds: [homeId], startedBy: ['you', 'triggers', 'agents'] }),
+                filter: normalizeSessionListFilterV1({ homeServerIds: [homeId], startedBy: ['you', 'other_account', 'triggers', 'agents'] }),
                 policy: { preset: 'everything' } } },
         } })).toMatchObject({ ok: true });
         const intake = await f.originals(false, entry);
@@ -1228,7 +1228,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const ruleId = randomUUID();
         const ruleScope = { accountId: f.account.id, authentication: f.authentication, ruleId };
         const homeId = await getOrCreateServerIdentityId();
-        const unscopedFilter = normalizeSessionListFilterV1({ startedBy: ['you', 'triggers', 'agents'] });
+        const unscopedFilter = normalizeSessionListFilterV1({ startedBy: ['you', 'other_account', 'triggers', 'agents'] });
         const filterFacts = { serverId: homeId, kind: 'session' as const, startedBy: 'you' as const, scopeMatches: { my_work: true } };
         expect(matchSessionListFilterV1(unscopedFilter, filterFacts, 'daemonRule')).toBe('miss');
         const filter = normalizeSessionListFilterV1({ ...unscopedFilter, homeServerIds: [homeId] });
@@ -2468,7 +2468,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(await setAccountFollowRule({ accountId: f.account.id, authentication: f.authentication, ruleId,
             mutation: { receiver: { kind: 'session', sessionId: f.destination.id }, expectedVersion: -1,
                 content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset },
-                    filter: normalizeSessionListFilterV1({ homeServerIds: [homeId], startedBy: ['you', 'triggers', 'agents'] }) } } },
+                    filter: normalizeSessionListFilterV1({ homeServerIds: [homeId], startedBy: ['you', 'other_account', 'triggers', 'agents'] }) } } },
         })).toMatchObject({ ok: true });
         const intake = await f.originals(true);
         await f.offline();
@@ -2509,7 +2509,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const ruleId = randomUUID();
         const scope = { accountId: f.account.id, authentication: f.authentication, ruleId };
         const receiver = { kind: 'session' as const, sessionId: f.destination.id };
-        const filter = normalizeSessionListFilterV1({ homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'triggers', 'agents'] });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'other_account', 'triggers', 'agents'] });
         expect(await setAccountFollowRule({ ...scope, mutation: { receiver, expectedVersion: -1,
             content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' }, filter } } } })).toMatchObject({ ok: true });
         const intake = await f.originals(true);
@@ -2534,7 +2534,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const ruleId = randomUUID();
         const scope = { accountId: f.account.id, authentication: f.authentication, ruleId };
         const receiver = { kind: 'session' as const, sessionId: f.destination.id };
-        const filter = normalizeSessionListFilterV1({ homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'triggers', 'agents'] });
+        const filter = normalizeSessionListFilterV1({ homeServerIds: [await getOrCreateServerIdentityId()], startedBy: ['you', 'other_account', 'triggers', 'agents'] });
         expect(await setAccountFollowRule({ ...scope, mutation: { receiver, expectedVersion: -1,
             content: { t: 'plain', v: { v: 1, enabled: true, filter,
                 policy: { preset: 'custom', events: { finished: { delivery: 'interrupt' } } } } } } })).toMatchObject({ ok: true });

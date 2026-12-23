@@ -47,9 +47,10 @@ const SESSION_LIST_FACT_KINDS = {
     sessions: 'session', runs: 'run', discussions: 'discussion', reviews: 'review',
 } as const satisfies Record<SessionListKindV1, string>;
 type SessionListFactKind = typeof SESSION_LIST_FACT_KINDS[SessionListKindV1];
-const DEFAULT_STARTED_BY = ['you'] as const;
+/** People's own work by default; whose work it is, is the scope's answer. Automation is opt-in. */
+const DEFAULT_STARTED_BY = ['you', 'other_account'] as const;
 export const SessionListShowV1Schema = lazyZodSchema(() => z.array(SessionListKindV1Schema));
-export const SessionListStartedByV1Schema = lazyZodSchema(() => z.enum(['you', 'triggers', 'agents']));
+export const SessionListStartedByV1Schema = lazyZodSchema(() => z.enum(['you', 'other_account', 'triggers', 'agents']));
 
 /** Closed state identities emitted by the canonical Session/Run Work presenter; no status conversion lives here. */
 export const SessionListStatusV1Schema = lazyZodSchema(() => z.union([
@@ -98,11 +99,12 @@ export function canSessionListFilterIncludeRunsV1(
 }
 
 export type SessionListFilterMatchV1 = 'match' | 'miss' | 'unavailable';
+export const ALL_SESSION_LIST_STARTERS_V1: SessionListFilterV1['startedBy'] = Object.freeze(['you', 'other_account', 'triggers', 'agents'] as const);
 function isAllStartedBy(selection: SessionListFilterV1['startedBy']): boolean {
-    return Object.values(SessionListStartedByV1Schema._zod.def.entries).every(value => selection.includes(value));
+    return ALL_SESSION_LIST_STARTERS_V1.every(value => selection.includes(value));
 }
 
-export type SessionListStartedByFactV1 = SessionListFilterV1['startedBy'][number] | 'other_account' | 'non_person';
+export type SessionListStartedByFactV1 = SessionListFilterV1['startedBy'][number] | 'non_person';
 
 /** One Started-by clause for public preselection and the final tri-state predicate. */
 export function matchSessionListStartedByV1(
@@ -112,8 +114,8 @@ export function matchSessionListStartedByV1(
     if (selection.length === 0) return 'miss';
     if (isAllStartedBy(selection)) return 'match';
     if (fact === undefined) return 'unavailable';
-    if (fact === 'non_person') return selection.some(value => value !== 'you') ? 'unavailable' : 'miss';
-    return fact !== 'other_account' && selection.includes(fact) ? 'match' : 'miss';
+    if (fact === 'non_person') return selection.some(value => value === 'triggers' || value === 'agents') ? 'unavailable' : 'miss';
+    return selection.includes(fact) ? 'match' : 'miss';
 }
 
 /** Immutable creation provenance and Account identity, never a title, Bot marker or hosting daemon. */

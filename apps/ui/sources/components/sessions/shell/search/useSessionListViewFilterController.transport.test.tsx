@@ -566,7 +566,7 @@ describe('saved Session spaces through the mounted query transport', () => {
             if (demandVia === 'inactive surface') {
                 const keys = targets.map(buildBackendTargetKeyV2);
                 const workFilter = normalizeSessionListFilterV1({ homeServerIds: [home],
-                    startedBy: ['you', 'agents', 'triggers'], agents: { include: [keys[0]!], exclude: [] } });
+                    startedBy: ['you', 'other_account', 'triggers', 'agents'], agents: { include: [keys[0]!], exclude: [] } });
                 const homes = [{ serverId: home, queryMembership: 'rowOnly' as const, query: {
                     v: 1 as const, storage: 'active' as const, includeInactive: true, scope: 'all_accessible' as const,
                     attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false, limit: records.length,

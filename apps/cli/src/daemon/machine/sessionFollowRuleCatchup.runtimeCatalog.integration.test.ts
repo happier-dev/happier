@@ -54,7 +54,7 @@ it('routes a source-only Account change through the installed private rule cache
       metadata, ownerAccountId: accountId, origin: { kind: 'none' }, archivedAt: null, active: true }) };
     const rule = { ruleId: 'new-rule', version: 0, receiver: { kind: 'session', sessionId: destinationSessionId },
       inception: { createdAt: 100, accountChangeCursor: 5 },
-      content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] }),
+      content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] }),
         policy: { preset: 'important' } } } };
     let accountRuleCreated = false;
     const app = fastify();

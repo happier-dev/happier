@@ -54,7 +54,7 @@ describe('coordinator setup preparation', () => {
     expect(prepareSessionCoordinatorSetupV1({ ...input, ruleCensus: { ...census, serverId: 'foreign' } }).managedBySessionId).toBeNull();
     expect(prepareSessionCoordinatorSetupV1({ ...input, ruleCensus: { ...census, rules: [...rules, rule('another')] } }).managedBySessionId).toBeNull();
     const allOrigins = { ...rule('daily'), definition: { ...rule('daily').definition,
-      filter: { ...homeFilter, show: ['sessions', 'runs'] as const, startedBy: ['agents', 'you', 'triggers'] as const } } };
+      filter: { ...homeFilter, show: ['sessions', 'runs'] as const, startedBy: ['you', 'other_account', 'triggers', 'agents'] as const } } };
     expect(prepareSessionCoordinatorSetupV1({ ...input, ruleCensus: { ...census, rules: [allOrigins] } }).managedBySessionId).toBe('daily');
     const emptyFacets = { ...rule('daily'), definition: { ...rule('daily').definition,
       filter: { ...homeFilter, projects: { include: [], exclude: [] }, statuses: { include: [], exclude: [] } } } };

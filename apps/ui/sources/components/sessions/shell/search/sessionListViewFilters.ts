@@ -5,7 +5,7 @@ import {
     MY_WORK_LIST_KINDS_V1,
     SESSION_LIST_KINDS_V1,
     normalizeSessionListFilterHomeIds as dedupeIds,
-    SessionListStartedByV1Schema,
+    ALL_SESSION_LIST_STARTERS_V1,
     type QualifiedAudienceSelection,
     type QualifiedTagAddress,
     type SessionListFilterV1,
@@ -111,7 +111,7 @@ export function resolveSessionListViewContextDefaults(
     contextKey: string;
     defaults: SessionListViewFilters;
 }> {
-    const allStarters = viewContext.kind === 'global' ? undefined : Object.values(SessionListStartedByV1Schema._zod.def.entries);
+    const allStarters = viewContext.kind === 'global' ? undefined : ALL_SESSION_LIST_STARTERS_V1;
     if (viewContext.kind === 'team') {
         const team = createTeamAddress(viewContext.team.serverId, viewContext.team.teamId);
         if (team) {

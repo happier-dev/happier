@@ -134,7 +134,7 @@ describe('Board shared Run filter membership', () => {
         runAnswer.mockReturnValue({ body: await boardRunStoragePage([
             createWorkflowRunSummaryFixture({ id: 'unknown-run' }), createWorkflowRunSummaryFixture({ id: 'other-run' }),
         ]), respondAfter: pending.promise });
-        const base = runsBoard(['you', 'agents', 'triggers']);
+        const base = runsBoard(['you', 'other_account', 'triggers', 'agents']);
         const board = { ...base, source: { picked: [], filter: normalizeSessionListFilterV1({ ...base.source.filter,
             scope: 'all_accessible', extensions: { 'retired/field': { kind: 'boolean', value: true } },
         }) } };

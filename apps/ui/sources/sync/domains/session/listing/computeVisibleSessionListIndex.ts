@@ -2,7 +2,7 @@ import type { SessionListBackgroundWorkAttentionMode } from './sessionListBackgr
 import { nestSessionListReports, resolveWorkflowRunParentSessionId } from './nestSessionListReports';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mergeWorkflowRunGroups, type WorkflowRunGroup } from './mergeWorkflowRunGroups';
-import { canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1, type SessionListKindV1, SESSION_LIST_KINDS_V1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1, type SessionListKindV1, SESSION_LIST_KINDS_V1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { compileSessionListRowLocalFilter, compileSessionListSpaceFilter, compileWorkflowRunSessionListFilter, type SessionListSpaceMembership } from './sessionListWorkFilter';
 import type { SessionListFilterMatchV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -335,7 +335,7 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
     const filter = params.workFilter ?? (previous && previous.filterInput === undefined
         && previous.filter.homeServerIds.length === defaultHomeIds.length
         && defaultHomeIds.every(id => previous.filter.homeServerIds.includes(id)) ? previous.filter : normalizeSessionListFilterV1({ scope: 'all_accessible',
-        startedBy: ['you', 'triggers', 'agents'],
+        startedBy: ALL_SESSION_LIST_STARTERS_V1,
         homeServerIds: [...defaultHomeIds],
     }));
     const sameFilter = previous?.filter === filter && previous?.spaceMembership === params.spaceMembership

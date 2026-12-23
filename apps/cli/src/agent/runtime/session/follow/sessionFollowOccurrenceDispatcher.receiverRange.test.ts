@@ -155,7 +155,7 @@ it.each([undefined, 'checkout'])('reads filter facts and Project encryption once
     const pending: unknown[] = [];
     const rule = { ruleId: 'project-rule', version: 1, receiver: { kind: 'session', sessionId: destinationSessionId },
       content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: [serverId],
-        scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
+        scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'],
         projects: projectFacet }), policy: { preset: 'quiet' } } } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
@@ -660,7 +660,7 @@ it.each<{ show: SessionListFilterV1['show']; homeServerId: string; exactReads: n
         ruleId: 'kind-only', version: 1, receiver: { kind: 'session', sessionId: receiverSessionId }, sources: [],
         content: { t: 'plain', v: { v: 1, enabled: true,
           filter: normalizeSessionListFilterV1({ homeServerIds: [homeServerId], scope: 'all_accessible', show,
-            startedBy: ['you', 'agents', 'triggers'] }), policy: { preset: 'quiet' } } },
+            startedBy: ['you', 'other_account', 'triggers', 'agents'] }), policy: { preset: 'quiet' } } },
       }] } };
       if (path === '/v2/account/session-follow-preferences') return { status: 200,
         data: { assigned: false, direct: false, team: false, group: false } };
@@ -695,7 +695,7 @@ it('reads fresh facts for unresolved receiver predicates and retains unknown mat
   const unrelatedReceiver = 'c333333333333333333333333';
   const rule = (sessionId: string, show: readonly ('sessions' | 'runs')[]) => ({ ruleId: sessionId, version: 1,
     receiver: { kind: 'session', sessionId }, sources: [], content: { t: 'plain', v: { v: 1, enabled: true,
-      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'], scope: 'all_accessible', show,
+      filter: normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'other_account', 'triggers', 'agents'], scope: 'all_accessible', show,
         ...(show.includes('sessions') ? { source: 'persisted' } : {}) }),
       policy: { preset: 'quiet' } } } });
   const source = createSessionRecordFixture({ id: sourceSessionId, ownerAccountId: 'account-1', encryptionMode: 'plain',

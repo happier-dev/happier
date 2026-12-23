@@ -234,8 +234,11 @@ describe('SessionListFilterV1', () => {
         ]) expect(readSessionListStartedByV1(facts)).toBeUndefined();
         const startedBy = readSessionListStartedByV1({ origin: { kind: 'none' }, ownerAccountId: 'other', viewerAccountId: 'me' });
         expect(startedBy).toBe('other_account');
-        expect(matchSessionListFilterV1(normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'] }),
+        expect(matchSessionListFilterV1(normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you'] }),
             { serverId: 'home', kind: 'session', startedBy })).toBe('miss');
+        // My work is the scope's answer: a Session shared by name stays in it without further choices.
+        expect(matchSessionListFilterV1(normalizeSessionListFilterV1({ homeServerIds: ['home'] }),
+            { serverId: 'home', kind: 'session', startedBy, scopeMatches: { my_work: true } })).toBe('match');
         const automation = readSessionListStartedByV1({ origin: { kind: 'run_step', runId: 'workflow' }, ownerAccountId: 'me', viewerAccountId: 'me' });
         expect(automation).toBe('non_person');
         const match = (selection: ('you' | 'agents' | 'triggers')[]) => matchSessionListFilterV1(normalizeSessionListFilterV1({
@@ -348,8 +351,8 @@ describe('SessionListFilterV1', () => {
         }
         expect(SessionListFilterV1Schema.safeParse({ ...normalizeSessionListFilterV1(), bot: 'pinned' }).success).toBe(false);
     });
-    it('defaults to sessions and runs you started', () => {
-        expect(normalizeSessionListFilterV1()).toMatchObject({ show: ['sessions', 'runs'], startedBy: ['you'] });
+    it('defaults to sessions and runs a person started', () => {
+        expect(normalizeSessionListFilterV1()).toMatchObject({ show: ['sessions', 'runs'], startedBy: ['you', 'other_account'] });
     });
 
     it('normalizes started-by selections without replacing an explicit empty selection', () => {
@@ -391,7 +394,7 @@ describe('SessionListFilterV1', () => {
             ], exclude: [] },
         });
         expect(normalized).toEqual({
-            scope: 'all_accessible', attention: 'any', source: 'all', show: ['sessions', 'runs'], startedBy: ['you'],
+            scope: 'all_accessible', attention: 'any', source: 'all', show: ['sessions', 'runs'], startedBy: ['you', 'other_account'],
             homeServerIds: ['home-b', 'home-a'],
             audiences: { include: [
                 { serverId: 'home-a', kind: 'team', teamId: 'team-a' },
@@ -419,7 +422,7 @@ describe('SessionListFilterV1', () => {
     });
 
     it('treats Project as a Session fact without excluding Runs from a Status selection', () => {
-        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'], show: ['sessions', 'runs'] });
+        const filter = normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'other_account', 'triggers', 'agents'], show: ['sessions', 'runs'] });
         const run = { serverId: 'home', kind: 'run' as const, startedBy: 'you' as const, attentionRequired: false };
         expect(canSessionListFilterIncludeRunsV1(filter)).toBe(true);
         expect(matchSessionListFilterV1(filter, run)).toBe('match');

@@ -18,10 +18,10 @@ describe('coordinator query context', () => {
             sessionListAttentionPlacementV1: 'inPlace' as const,
             presentation: { enabled: false, presentation: 'grouped' as const },
             workFilter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'],
-                startedBy: ['you', 'triggers', 'agents'], ...(surface === 'work' ? { coordinator: 'coordinator' as const } : {}) }),
+                startedBy: ['you', 'other_account', 'triggers', 'agents'], ...(surface === 'work' ? { coordinator: 'coordinator' as const } : {}) }),
             ...(surface === 'space' ? { spaceMembership: {
                 filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'],
-                    startedBy: ['you', 'triggers', 'agents'], coordinator: 'coordinator' }),
+                    startedBy: ['you', 'other_account', 'triggers', 'agents'], coordinator: 'coordinator' }),
                 membership: { mode: 'filter_or_manual' as const, tags: [] },
             } } : {}) };
         const result = computeVisibleSessionListProjection(params);

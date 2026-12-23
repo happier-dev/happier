@@ -5,7 +5,7 @@ import { FollowPreviewActionInputV1Schema } from './actions.js';
 
 describe('Follow rule preview', () => {
     it.each([{ futureCore: { value: 'narrow' } }, { attention: 'needs_my_attention' }])('reopens stored unavailable narrowing through read-only Action preview (%j)', narrowing => {
-        const filter = { ...normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'] }), ...narrowing };
+        const filter = { ...normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['home'], startedBy: ['you', 'other_account', 'triggers', 'agents'] }), ...narrowing };
         const parsed = FollowPreviewActionInputV1Schema.safeParse({ receiver: { kind: 'account' }, filter });
         expect(parsed.success).toBe(true);
         if (!parsed.success) return;
@@ -22,7 +22,7 @@ describe('Follow rule preview', () => {
         expect(result).toMatchObject({ coverage: 'complete', matches: [], matchCount: 0 });
     });
     it('uses canonical unavailable exclusions, qualified sources and truthful corpus coverage for matches and overlaps', () => {
-        const filter = normalizeSessionListFilterV1({ startedBy: ['you', 'agents', 'triggers'], scope: 'all_accessible', homeServerIds: ['home'],
+        const filter = normalizeSessionListFilterV1({ startedBy: ['you', 'other_account', 'triggers', 'agents'], scope: 'all_accessible', homeServerIds: ['home'],
             projects: { include: [], exclude: [{ serverId: 'home', projectKey: 'other' }] } });
         const candidates = ['payments', null, 'other'].map((projectId, index) => ({ source: { kind: 'session' as const, sessionId: `s${index}` },
             facts: { serverId: 'home', kind: 'session' as const, projectMetadata: null,

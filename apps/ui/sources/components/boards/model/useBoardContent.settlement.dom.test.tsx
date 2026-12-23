@@ -247,7 +247,7 @@ describe('Board filtered item-source settlement', () => {
         } });
         applyProjectAccountRowsFixture(storage);
         const board = { ...createWorkBoardV1({ id: 'project-corpus', name: 'Project corpus' }), source: { picked: [],
-            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'],
+            filter: normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'],
                 homeServerIds: [serverId], projects: { include: [{ serverId, projectKey: 'anchor' }], exclude: [] } }) } };
         const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
         const value: { current: ReturnType<typeof useBoardMembership> | null } = { current: null };

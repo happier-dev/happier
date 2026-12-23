@@ -197,7 +197,7 @@ it('acquires one private census for Following rule counts, draft edits, and a ne
     const home = await network.addHome('https://following-rule-demand.test', 'follow-account');
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, following: { enabled: true } } } });
     const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [home.id], scope: 'all_accessible',
-        startedBy: ['you', 'agents', 'triggers'] });
+        startedBy: ['you', 'other_account', 'triggers', 'agents'] });
     let rules = ['payments', 'daily'].map(ruleId => SessionFollowRuleV1Schema.parse({ ruleId,
         receiver: { kind: 'session', sessionId: 'destination' }, version: 1,
         content: { t: 'plain', v: { v: 1, enabled: true, filter, policy: { preset: 'important' } } } }));

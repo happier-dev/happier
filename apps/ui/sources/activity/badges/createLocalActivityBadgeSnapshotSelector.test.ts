@@ -190,7 +190,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
                 ruleId: 'all-accessible', receiver: { kind: 'account' }, version: 1,
                 definition: { v: 1, enabled: true, policy: { preset: 'important' },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server1'],
-                        startedBy: ['you', 'triggers', 'agents'] }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'] }) },
             }] } },
         });
         expect(selector(state)).toMatchObject({ hasLocalActivitySource: true, localBadgeState: { count: 1 } });
@@ -215,7 +215,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
                 ruleId: 'section', receiver: { kind: 'account' }, version: 0,
                 definition: { v: 1, enabled: true, policy: { preset: 'important' },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server1'],
-                        startedBy: ['you', 'triggers', 'agents'], sections: { include: [{ serverId: 'server1', sectionId: 'section-a' }], exclude: [] } }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'], sections: { include: [{ serverId: 'server1', sectionId: 'section-a' }], exclude: [] } }) },
             }] } },
         });
         expect(selector(state).localBadgeState.count).toBe(0);
@@ -247,7 +247,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
                 ruleId: 'payments', receiver: { kind: 'account' }, version: 0,
                 definition: { v: 1, enabled: true, policy: { preset: 'important' },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server1'],
-                        startedBy: ['you', 'triggers', 'agents'], projects: { include: [{ serverId: 'server1', projectKey: 'payments' }], exclude: [] } }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'], projects: { include: [{ serverId: 'server1', projectKey: 'payments' }], exclude: [] } }) },
             }] },
         };
         expect(buildActivityOverviewSummaryFromSource({ source: { isDataReady: true, sessionsById: state.sessions,

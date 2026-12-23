@@ -159,7 +159,7 @@ function makeFilterController(show: readonly SessionListKindV1[] = SESSION_LIST_
     const baseFilter = {
         show,
         source: 'persisted' as const,
-        startedBy: ['you', 'triggers', 'agents'] as const,
+        startedBy: ['you', 'other_account', 'triggers', 'agents'] as const,
         scope: 'mine' as const,
         agents: { include: [], exclude: [] },
         projects: { include: [], exclude: [] },

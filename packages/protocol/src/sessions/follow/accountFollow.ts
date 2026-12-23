@@ -6,7 +6,7 @@ import { isSessionPersonallyTrackedForViewerV1 } from '../personal/tracking.js';
 import { TurnIdSchema } from '../idsV1.js';
 import { SessionFollowFrontierV1Schema, type SessionFollowFrontierV1 } from './sessionFollowFrontierV1.js';
 import { FOLLOW_EVENT_KINDS_V1, FollowPolicyV1Schema, resolveFollowDeliveryV1, type FollowEventV1, type FollowPolicyV1, type FollowEventMapV1 } from './sessionFollowPolicyV1.js';
-import { normalizeSessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
+import { ALL_SESSION_LIST_STARTERS_V1, normalizeSessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
 import type { SessionFollowRuleDefinitionV1 } from './sessionFollowRuleV1.js';
 import { FollowSourceRefV1Schema } from './sessionDeliveryMuteV1.js';
 import { ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
@@ -384,7 +384,7 @@ export function normalizeSessionFollowDefaultRulesV1(input: Readonly<{
   const pendingKeys: SessionAutoFollowTriggerV1[] = [];
   if (input.hasPersistentFollow === true) return { rules, pendingKeys };
   const filter = normalizeSessionListFilterV1({ homeServerIds: [input.serverId], show: ['sessions'],
-    scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'] });
+    scope: 'all_accessible', startedBy: ALL_SESSION_LIST_STARTERS_V1 });
   for (const key of SESSION_AUTO_FOLLOW_TRIGGERS_V1) {
     if (!input.preferences[key]) continue;
     if (input.relationships[key] === false) continue;

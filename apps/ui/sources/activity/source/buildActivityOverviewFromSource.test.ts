@@ -279,7 +279,7 @@ describe('buildActivityOverviewFromSource', () => {
                 ruleId: 'all-accessible', receiver: { kind: 'account' }, version: 1,
                 definition: { v: 1, enabled: true, policy: { preset: 'important' },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
-                        startedBy: ['you', 'triggers', 'agents'] }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'] }) },
             }] } },
         };
         expect(readActivitySessionRulePolicies(source, { serverId: 'server-a', sessionId: session.id }, session, 1_000))
@@ -312,7 +312,7 @@ describe('buildActivityOverviewFromSource', () => {
                     ruleId: 'all-accessible', receiver: { kind: 'account' as const }, version,
                     definition: { v: 1 as const, enabled, policy: { preset: 'everything' as const },
                         filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
-                            startedBy: ['you', 'triggers', 'agents'] }) },
+                            startedBy: ['you', 'other_account', 'triggers', 'agents'] }) },
                 }] } },
             };
             expect(readActivitySessionRulePolicies(source, { serverId: 'server-a', sessionId: session.id }, value, 1_000))
@@ -393,7 +393,7 @@ describe('buildActivityOverviewFromSource', () => {
                 ruleId: 'tagged', receiver: { kind: 'account' as const }, version: 0,
                 definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
-                        startedBy: ['you', 'triggers', 'agents'], tagIds: { include: [{ serverId: 'server-a', tagId: 'urgent' }], exclude: [] } }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'], tagIds: { include: [{ serverId: 'server-a', tagId: 'urgent' }], exclude: [] } }) },
             }] },
         } };
         const key = buildSessionOrganizationSessionKey('server-a', session.id);
@@ -412,7 +412,7 @@ describe('buildActivityOverviewFromSource', () => {
                 ruleId: 'attention', receiver: { kind: 'account' as const }, version: 0,
                 definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
-                        startedBy: ['you', 'triggers', 'agents'], attention: 'needs_my_attention' }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'], attention: 'needs_my_attention' }) },
             }] },
         } };
         expect(readActivitySessionRulePolicies(source, { serverId: 'server-a', sessionId: session.id }, session, 1_000)).toEqual([]);
@@ -425,7 +425,7 @@ describe('buildActivityOverviewFromSource', () => {
                 ruleId: 'status', receiver: { kind: 'account' as const }, version: 0,
                 definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
-                        startedBy: ['you', 'triggers', 'agents'], statuses: { include: [], exclude: ['thinking'] } }) },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'], statuses: { include: [], exclude: ['thinking'] } }) },
             }] },
         } };
         expect(readActivitySessionRulePolicies(source, { serverId: 'server-a', sessionId: session.id }, session, 1_000))
@@ -437,7 +437,7 @@ describe('buildActivityOverviewFromSource', () => {
         const rule = { ruleId: 'involving', receiver: { kind: 'account' as const }, version: 0,
             definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
                 filter: normalizeSessionListFilterV1({ scope: 'involving_me', homeServerIds: ['server-a'],
-                    startedBy: ['you', 'triggers', 'agents'] }) } };
+                    startedBy: ['you', 'other_account', 'triggers', 'agents'] }) } };
         for (const reason of ['owned_by_me', 'responsible_for_me', 'shared_directly_with_me', 'authored_by_me',
             'mentioned_in_discussion', 'followed_by_me', 'pinned_by_me'] as const) {
             const row = { ...session, viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: [reason] } }) };
@@ -461,7 +461,7 @@ describe('buildActivityOverviewFromSource', () => {
                 ruleId: 'payments', receiver: { kind: 'account' as const }, version: 1,
                 definition: { v: 1 as const, enabled: true, policy: { preset: 'important' as const },
                     filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
-                        startedBy: ['you', 'triggers', 'agents'], projects: { include: [{ serverId: 'server-a', projectKey: 'payments' }], exclude: [] } }), },
+                        startedBy: ['you', 'other_account', 'triggers', 'agents'], projects: { include: [{ serverId: 'server-a', projectKey: 'payments' }], exclude: [] } }), },
             }] } },
         };
         expect(readActivitySessionRulePolicies(source, { serverId: 'server-a', sessionId: session.id }, session, 1_000))

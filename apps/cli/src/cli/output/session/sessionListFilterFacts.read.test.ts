@@ -26,7 +26,7 @@ const row = createSessionRecordFixture({ id: 'source', encryptionMode: 'plain', 
 const project = (projectKey: string) => normalizeSessionListFilterV1({ homeServerIds: ['home'],
   projects: { include: [{ serverId: 'home', projectKey }], exclude: [] } });
 const tag = (tagId: string) => normalizeSessionListFilterV1({ homeServerIds: ['home'], tagIds: { include: [{ serverId: 'home', tagId }], exclude: [] } });
-const all = normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'agents', 'triggers'] });
+const all = normalizeSessionListFilterV1({ homeServerIds: ['home'], startedBy: ['you', 'other_account', 'triggers', 'agents'] });
 afterEach(() => { vi.restoreAllMocks(); withdrawActiveProjectAccountRowsSnapshot(); });
 
 function boundary(serverId = ref.serverId, extraRows: readonly ProjectAccountRowV1[] = []) {

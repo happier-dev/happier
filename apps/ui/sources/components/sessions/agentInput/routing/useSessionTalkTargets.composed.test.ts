@@ -100,7 +100,7 @@ it('keeps unrelated selector previews and reads stable while Matching changes', 
     homes.answer(serverId, '/v2/sessions/query', { body: { sessions: [],
         hasNext: false, nextCursor: null, attentionHasNext: false, attentionNextCursor: null } });
     const matchingFilter = normalizeSessionListFilterV1({ homeServerIds: [serverId],
-        startedBy: ['you', 'agents', 'triggers'], scope: 'all_accessible' });
+        startedBy: ['you', 'other_account', 'triggers', 'agents'], scope: 'all_accessible' });
     const hook = await renderHook(({ filter }) => useSessionTalkTargets('source', serverId, { matchingFilter: filter }),
         { initialProps: { filter: matchingFilter } });
     const unrelated = ['manager', 'workers', 'siblings', 'followers', 'following'] as const;

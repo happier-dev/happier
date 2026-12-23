@@ -188,7 +188,7 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
         ...(matching && matchingReads.length === 1 ? { respondAfter: held.promise } : {}) };
     } });
     const filter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId],
-      scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] });
+      scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] });
     const previewReads = () => homes.requests.filter(request => request.path === '/v2/sessions/query'
       || request.path === '/v2/account/session-follow-rules' || request.path === '/v1/account/encryption/currentness');
     let targets: ReturnType<typeof useSessionTalkTargets> | null = null;
@@ -369,7 +369,7 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
       throw new Error(`expected a Matching ask, got ${JSON.stringify(written)}`);
     }
     // A hidden "Started by" never narrows Matching; the selector names this session's Home.
-    expect(written.target.filter).toMatchObject({ show: ['sessions'], startedBy: ['you', 'agents', 'triggers'], homeServerIds: [serverId] });
+    expect(written.target.filter).toMatchObject({ show: ['sessions'], startedBy: ['you', 'other_account', 'triggers', 'agents'], homeServerIds: [serverId] });
     expect(closes).toHaveLength(1);
   });
 

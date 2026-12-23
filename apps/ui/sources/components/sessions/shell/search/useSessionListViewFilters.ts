@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { ALL_SESSION_LIST_STARTERS_V1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
 
@@ -507,7 +507,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         const changed = Object.fromEntries(Object.entries(currentState.filters)
             .filter(([field, value]) => !sameStrictJsonValue(value, savedLens[field as keyof SessionListViewFilters])));
         return normalizeSessionListViewFilters({ ...createSessionListViewFilterDefaults({
-            scope: 'all_accessible', startedBy: ['you', 'triggers', 'agents'],
+            scope: 'all_accessible', startedBy: ALL_SESSION_LIST_STARTERS_V1,
             homeServerIds: createSessionListViewFilterDefaults(defaults).homeServerIds,
             includeInactive: currentState.filters.includeInactive,
         }), ...changed, show: currentState.filters.show }, input.viewContext, input.fixedShow, input.fixedIncludeInactive);
