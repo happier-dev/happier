@@ -1753,6 +1753,19 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .toEqual({ initiallyHidden: 0, onFirstView: 1, afterCompletePush: 0, whileHidden: 0, onReturn: 1 });
     });
 
+    it('shows the message box on a page opened right after the start, once the task takes messages', async () => {
+        const { interaction, ...justStarted } = liveRun({ intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
+        runState = justStarted;
+        await mount(); await loaded();
+        expect(composer()).toHaveLength(0);
+        const reads = calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run: { ...justStarted, interaction },
+        }));
+        await vi.waitFor(() => expect(composer()).toHaveLength(1));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(reads);
+    });
+
     it('reuses an attached Run fallback on clean reveal and reloads for a changed transcript marker', async () => {
         runState = liveRun();
         publishMarker(null);

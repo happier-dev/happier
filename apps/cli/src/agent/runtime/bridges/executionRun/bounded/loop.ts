@@ -223,6 +223,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     if (allowsFollowUp) {
       backendCtrl.takesFollowUp = true;
       args.attachFollowUpInput?.();
+      // The start was told before the Run took messages; a page opened meanwhile gets its message box from this.
+      args.onPublicStateUpdated?.(runId);
     }
 
     let continuing = false;

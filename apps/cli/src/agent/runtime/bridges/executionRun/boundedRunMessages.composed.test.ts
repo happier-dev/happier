@@ -9,7 +9,7 @@ vi.mock('node:fs', async importOriginal => {
 
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { resolveExecutionRunInteractionAffordances, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
+import { resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
 import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 
@@ -27,13 +27,17 @@ async function withHandedOffTask(
         fixture: AdmittedSessionRunFixture;
         runId: string;
         send(text: string, action?: RequestedAction): Promise<void>;
+        /** The Run states told to every open App since the start, oldest first. */
+        published: readonly ExecutionRunPublicState[];
         rows(): Promise<ReadonlyArray<Readonly<{ localId: string; deliveryStatus: Readonly<{ status: string; reason?: string }> }>>>;
         accepted(localId: string): Promise<void>;
         readRun(): ReturnType<NonNullable<AdmittedSessionRunFixture['bridge']>['getPublic']>;
         waitForEnd(): Promise<void>;
     }>) => Promise<void>,
 ): Promise<void> {
+    const published: ExecutionRunPublicState[] = [];
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, verifiedRunPendingSender: 'authenticatedAccount',
+        observePublicRunState: state => published.push(state),
         ...(options.steer ? { steer: true } : {}), run: async fixture => {
             const bridge = fixture.bridge;
             if (!bridge) throw new Error('Expected the attached Session Run owner');
@@ -50,7 +54,7 @@ async function withHandedOffTask(
             const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
             try {
                 await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
-                await run({ native, fixture, runId,
+                await run({ native, fixture, runId, published,
                     async send(text, action = 'enqueue') {
                         const response = await fetch(pendingUrl, { method: 'POST', headers, body: JSON.stringify({ v: 1, localId: text,
                             targetMachineId: fixture.requesterWorkAttributionV1.machineId, requestedAction: { v: 1, kind: action },
@@ -175,6 +179,13 @@ it('refuses a message to a finished task where the person sees it', { timeout: 9
             deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }]), { timeout: 10_000 });
         expect(task.native.inputs).toHaveLength(1);
         expect(resolveExecutionRunInteractionAffordances(task.readRun())).toMatchObject({ canSend: false });
+    });
+});
+
+it('tells an App that is already open that the started task takes messages', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({}, async task => {
+        await vi.waitFor(() => expect(resolveExecutionRunInteractionAffordances(task.readRun())).toMatchObject({ canSend: true }));
+        expect(resolveExecutionRunInteractionAffordances(task.published.at(-1)!)).toMatchObject({ canSend: true });
     });
 });
 
