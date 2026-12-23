@@ -16,6 +16,7 @@ export {
 } from './pgliteDirectoryLock.js';
 export {
     publishPgliteFormatUpgrade,
+    readPgliteFormat,
     recoverPgliteFormatPublication,
 } from './pgliteFormatPublication.js';
 

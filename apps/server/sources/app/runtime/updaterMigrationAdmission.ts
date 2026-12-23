@@ -5,10 +5,10 @@ import {
 
 /** Irreversible migrations require the candidate to refuse
  * before database mutation unless the invoking updater can recover forward. */
-export function assertForwardRecoveryCapableUpdater(env: NodeJS.ProcessEnv): void {
+export function readForwardRecoveryUpdaterRefusal(env: NodeJS.ProcessEnv): Error | null {
     if (String(env[PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV] ?? '').trim()
         !== PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY) {
-        throw new Error(
+        return new Error(
             'This irreversible migration requires a forward-recovery-capable updater. '
             + 'Update the Happier CLI/installer, stop all server processes sharing this database, '
             + 'and retry the update through the managed Personal Home installer. '
@@ -17,4 +17,10 @@ export function assertForwardRecoveryCapableUpdater(env: NodeJS.ProcessEnv): voi
             + 'Do not set HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY manually or restart an older server against migrated data.',
         );
     }
+    return null;
+}
+
+export function assertForwardRecoveryCapableUpdater(env: NodeJS.ProcessEnv): void {
+    const refusal = readForwardRecoveryUpdaterRefusal(env);
+    if (refusal) throw refusal;
 }

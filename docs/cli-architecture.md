@@ -8422,6 +8422,10 @@ Managed Personal Home installation runs the SQLite migration phase with the
 updater's forward-recovery contract. Ordinary start and restart of an installed
 Personal Home start the service with SQLite auto-migration disabled and require
 a fresh startup receipt for the same Home identity and listener.
+Packaged PostgreSQL, MySQL and PGlite migration deploys also require the
+updater contract when an irreversible migration is pending. A release
+migration already recorded as finished and not rolled back in the target
+Prisma ledger needs no updater handoff.
 
 SSH Personal Home setup and management use the installed remote CLI. The shared
 installer reads that binary's root help before invoking a Home command. If the
