@@ -465,8 +465,24 @@ export function createCliSourceProjectionResolver({ projectionRoot }) {
   };
 }
 
+// esbuild cannot link a named import through `export * from '<external>'` once
+// the re-exporting module is a split entry (a dynamic import makes it one): the
+// CLI's MCP SDK shims (apps/cli/src/mcp/sdk/*.ts) failed with "No matching export".
+// Such a package is bundled, as the native CLI artifact already bundles it.
+const STAR_REEXPORT = /export\s*\*\s*from\s*(['"])([^'"]+)\1/g;
+function readStarReexports(importer, cache) {
+  if (!importer || !isAbsolute(importer)) return Promise.resolve(new Set());
+  let specifiers = cache.get(importer);
+  if (!specifiers) {
+    specifiers = readFile(importer, 'utf8').then(source => new Set([...source.matchAll(STAR_REEXPORT)].map(match => match[2])));
+    cache.set(importer, specifiers);
+  }
+  return specifiers;
+}
+
 export function createWorkspaceSourceResolver({ workspacePackages, requireFromProject, externalPackages }) {
   const resolvingExternal = Symbol('source-runtime-external');
+  const starReexports = new Map();
   return {
     name: 'workspace-source-exports',
     setup(builder) {
@@ -498,6 +514,7 @@ export function createWorkspaceSourceResolver({ workspacePackages, requireFromPr
             namespace: args.namespace, pluginData: resolvingExternal,
           });
           return host.errors.length === 0 && host.path === resolved.path
+            && !(await readStarReexports(args.importer, starReexports)).has(args.path)
             ? { path: args.path, external: true }
             : { path: resolved.path };
         }

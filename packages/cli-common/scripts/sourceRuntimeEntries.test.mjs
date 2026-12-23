@@ -380,6 +380,37 @@ console.log(JSON.stringify({ parsed: await m.parse(), missing, hostValues: m.hos
     }
   });
 
+  it('links named imports through a dynamically imported star re-export of a host package', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-source-star-reexport-'));
+    try {
+      const host = join(root, 'apps/cli');
+      const dependency = join(root, 'node_modules/fixture-sdk');
+      await mkdir(dependency, { recursive: true });
+      await mkdir(join(host, 'sdk'), { recursive: true });
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+      await writeFile(join(host, 'package.json'), JSON.stringify({ type: 'module' }));
+      await writeFile(join(dependency, 'package.json'), JSON.stringify({ name: 'fixture-sdk', type: 'module', exports: { import: './index.js' } }));
+      await writeFile(join(dependency, 'index.js'), "export class Client { name = 'sdk-client'; }");
+      // The CLI's MCP SDK shims have this shape (apps/cli/src/mcp/sdk/*.ts); a dynamic import makes the shim a split entry.
+      await writeFile(join(host, 'sdk/client.js'), "export * from 'fixture-sdk';");
+      await writeFile(join(host, 'index.js'), `import { Client } from './sdk/client.js';
+export const staticName = new Client().name;
+export async function lazyName() { return new (await import('./sdk/client.js')).Client().name; }`);
+      const output = join(root, 'runtime/apps/cli');
+      await build({ entryPoints: [join(host, 'index.js')], outdir: output, bundle: true,
+        splitting: true, format: 'esm', platform: 'node', logLevel: 'silent',
+        plugins: [createWorkspaceSourceResolver({ workspacePackages: new Map(), requireFromProject: createRequire(join(host, 'package.json')) })],
+      });
+      const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+const m = await import(${JSON.stringify(pathToFileURL(join(output, 'index.js')).href)});
+console.log(JSON.stringify([m.staticName, await m.lazyName()]));
+`]);
+      expect(JSON.parse(stdout)).toEqual(['sdk-client', 'sdk-client']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('loads Stack storage helpers without unrelated Home lifecycle and account schemas', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-storage-imports-'));
     try {
