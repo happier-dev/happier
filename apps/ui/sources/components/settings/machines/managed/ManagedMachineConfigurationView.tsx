@@ -1807,7 +1807,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 resolveFieldOptions={credentialFieldOptions} resolveFieldTestID={field => `managed-config.credential:${credentialPurposes?.[Number(field.path)]?.purpose.purpose}`}
                 getChipAccessibilityLabel={({ option }) => credentialPresentations[`credential-choice:${actionInputOptionValueKey(option.value)}`]?.accessibilityLabel}
                 onPatch={patchCredentials} /></SectionContentRow> : null}
-            {!props.presetOnly && credentialPurposes?.map(({ purpose }) => <Item key={qualifiedPurposeKey(purpose)}
+            {/* A preset may be saved without an account; the section still leads to the first one it asks for. */}
+            {(!props.presetOnly || !credentialFields.length) && credentialPurposes?.map(({ purpose }) => <Item key={qualifiedPurposeKey(purpose)}
                 // With an account chosen above, this opens the same sheet to pick or add another one: never "Reconnect"
                 // beside an account that was just connected (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c).
                 testID={`managed-config.connect:${purpose.purpose}`} title={t(credentialSelections.some(entry =>

@@ -708,6 +708,21 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
+    it('lets a preset-only page connect the first account it asks for', async () => {
+        const serverId = await setupHome();
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,
+            credentialPurposes: provisioner.credentialPurposes!.map(entry => ({ ...entry, options: [] })) }] }));
+        const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        const { Modal } = await import('@/modal');
+        const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
+            provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller} presetOnly />);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('managed-config.connect:cloud-account')).not.toBeNull());
+        await screen.pressByTestIdAsync('managed-config.connect:cloud-account');
+        await waitForHomeGovernance(() => expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props?.request)
+            .toMatchObject({ service: cloud.service, purpose: cloudPurpose }));
+        await screen.unmount();
+    });
+
     it('gives a kind that draws on two accounts one connect card for each, never two the same (REREVIEW-H P2-1)', async () => {
         const serverId = await setupHome();
         await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,
