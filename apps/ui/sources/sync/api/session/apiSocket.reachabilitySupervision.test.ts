@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 
@@ -32,6 +33,7 @@ afterEach(async () => {
 
 describe('apiSocket reachability supervision', () => {
     it('reconnects after reachability returns online even when the recovery socket dial fails', async () => {
+        const recoveryToken = createAccountTokenForTests('account-recovery');
         const boundary = createSocketIoBoundaryStub({ autoConnect: false });
         vi.doMock('socket.io-client', () => ({ io: () => boundary.socket }));
         const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -42,13 +44,13 @@ describe('apiSocket reachability supervision', () => {
         const { apiSocket } = await import('./apiSocket');
         vi.useFakeTimers();
         try {
-            apiSocket.initialize({ endpoint: 'https://recovery.example.test', token: 'recovery-token' }, null);
+            apiSocket.initialize({ endpoint: 'https://recovery.example.test', token: recoveryToken }, null);
             await vi.advanceTimersByTimeAsync(0);
             boundary.trigger('connect');
             await vi.advanceTimersByTimeAsync(0);
             expect(boundary.socket.connected).toBe(true);
 
-            pool.reportServerRestarting('https://recovery.example.test', 1_000, 'recovery-token');
+            pool.reportServerRestarting('https://recovery.example.test', 1_000, recoveryToken);
             await vi.advanceTimersByTimeAsync(0);
             expect(boundary.socket.connected).toBe(false);
             // A refused recovery dial retains demand at the managed socket
@@ -58,7 +60,7 @@ describe('apiSocket reachability supervision', () => {
                 boundary.trigger('connect_error', new Error('Recovery dial refused'));
             });
             await vi.advanceTimersByTimeAsync(1_000);
-            expect(pool.peekServerReachabilityState('https://recovery.example.test', 'recovery-token')?.phase).toBe('online');
+            expect(pool.peekServerReachabilityState('https://recovery.example.test', recoveryToken)?.phase).toBe('online');
             expect(boundary.socket.active).toBe(false);
             await vi.advanceTimersByTimeAsync(250);
             expect(boundary.socket.active).toBe(true);
@@ -202,7 +204,7 @@ describe('apiSocket reachability supervision', () => {
 
         const { apiSocket } = await import('./apiSocket');
         const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
-        apiSocket.initialize({ endpoint: 'https://api.example.test', token: 'token-a' }, encryption);
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
 
         const reconnectedSpy = vi.fn();
         apiSocket.onReconnected(reconnectedSpy);
@@ -257,7 +259,6 @@ describe('apiSocket reachability supervision', () => {
         });
         const fakeSocket = createSocketStub();
         vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
-        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
 
         const { apiSocket } = await import('./apiSocket');
         const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
@@ -301,7 +302,6 @@ describe('apiSocket reachability supervision', () => {
         });
         const fakeSocket = createSocketStub();
         vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
-        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
 
         const { apiSocket } = await import('./apiSocket');
         const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
@@ -356,7 +356,6 @@ describe('apiSocket reachability supervision', () => {
         });
         const fakeSocket = createSocketStub();
         vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
-        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
 
         const { apiSocket } = await import('./apiSocket');
         const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
