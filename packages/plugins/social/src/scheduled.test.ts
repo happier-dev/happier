@@ -1143,6 +1143,23 @@ describe('Social scheduled publication', () => {
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
+    it('shows replies to a post that was published from the Home', async () => {
+        const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
+        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project,
+            siteId: 'site-1', cloudDisclosureAccepted: true, cloudCredential,
+            parts: [{ text: 'Release' }], scheduledAt: 2000,
+        }, fixture.context(1000));
+        const saved = fixture.cloudPosts.get(scheduledPostId)!;
+        fixture.cloudPosts.set(scheduledPostId, { ...saved, value: { ...saved.value,
+            outcome: { status: 'published', publishedAt: 2000, posts: [{ id: '1', url: 'https://social.example/1' }] } } });
+        const host = await fixture.actionHost();
+        try {
+            await expect(host.invokeAction(SOCIAL_ACTIONS.repliesInbox, { account }, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [{ scheduledPostId, postId: '1', status: 'available',
+                    replies: [{ id: '2', text: 'Nice post' }] }], publications: [{ id: scheduledPostId }], nextCursor: null });
+        } finally { await host.dispose(); }
+    });
+
     it('returns the exact thread publication context with the Replies inbox page', async () => {
         const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
         const host = await fixture.actionHost();

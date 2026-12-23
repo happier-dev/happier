@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { sanitizeAnalyticsCampaignLabel } from '@happier-dev/analytics/attribution';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -12,7 +11,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js
 import { draftInput, resolveDraft, type DraftOverrides } from './postDraft.js';
 import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
-import { collection, recordedPosts, recordPublication, savedPost, type StoredPart } from './postRecords.js';
+import { collection, readScheduledPostHistoryPage, recordedPosts, recordPublication, savedPost, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
 import { nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
@@ -182,27 +181,31 @@ const MAX_REPLIES_INBOX_CONCURRENCY = 6;
 export async function repliesInbox(input: ProviderOperand & { cursor?: string }, context: PluginInvocationContext) {
     const { services, signal } = context;
     const account = input.account !== undefined || input.contributedAccount ? await selectedAccount(context, input) : undefined;
-    const page = await collection(context).query({
-        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
-    }, { signal });
     const tasks: InboxTarget[] = [];
     const publications = [];
-    for (const { value } of page.rows) {
-        if (account && !sameQualifiedConnectedAccountRef(account, value.account)) continue;
-        const receipt = asObject(value.outcome);
-        const posts = recordedPosts(receipt);
-        if (posts.length === 0) continue;
-        const { id, scheduledAt, automationId } = value;
-        publications.push({
-            id, account: value.account, scheduledAt, automationId,
-            parts: value.parts.slice(0, posts.length).map(({ text }) => ({ text })),
-            outcome: { status: 'published' as const, publishedAt: typeof receipt.publishedAt === 'number' ? receipt.publishedAt : scheduledAt, posts },
-        });
-        for (const post of posts) {
-            tasks.push({ scheduledPostId: value.id, account: value.account, postId: post.id, postUrl: post.url });
+    let nextCursor: string | null = input.cursor ?? null;
+    // Machine history comes before Home history, so continue until a page holds a published post.
+    do {
+        const page = await readScheduledPostHistoryPage(nextCursor ?? undefined, context);
+        if (isPluginActionApprovalRequestCreated(page)) throw refusal('approval_required');
+        nextCursor = page.nextCursor;
+        for (const { value } of page.rows) {
+            if (account && !sameQualifiedConnectedAccountRef(account, value.account)) continue;
+            const receipt = asObject(value.outcome);
+            const posts = recordedPosts(receipt);
+            if (posts.length === 0) continue;
+            const { id, scheduledAt, automationId } = value;
+            publications.push({
+                id, account: value.account, scheduledAt, automationId,
+                parts: value.parts.slice(0, posts.length).map(({ text }) => ({ text })),
+                outcome: { status: 'published' as const, publishedAt: typeof receipt.publishedAt === 'number' ? receipt.publishedAt : scheduledAt, posts },
+            });
+            for (const post of posts) {
+                tasks.push({ scheduledPostId: value.id, account: value.account, postId: post.id, postUrl: post.url });
+            }
         }
-    }
-    if (tasks.length === 0) return { items: [], publications, nextCursor: page.nextCursor ?? null };
+    } while (tasks.length === 0 && nextCursor !== null);
+    if (tasks.length === 0) return { items: [], publications, nextCursor };
 
     let adapter: Promise<Adapter> | undefined;
     const items = new Array<InboxItem>(tasks.length);
@@ -246,7 +249,7 @@ export async function repliesInbox(input: ProviderOperand & { cursor?: string },
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
     if (hasFatalError) throw fatalError;
-    return { items, publications, nextCursor: page.nextCursor ?? null };
+    return { items, publications, nextCursor };
 }
 
 export async function reply(input: ProviderOperand & {
