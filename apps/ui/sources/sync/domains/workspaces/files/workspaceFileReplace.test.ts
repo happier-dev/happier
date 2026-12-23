@@ -2,7 +2,6 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -16,8 +15,6 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 const homes = createHomeGovernanceHarness();
@@ -25,6 +22,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 // Load the real Action graph during collection, outside an individual operation's test deadline.
 await import('@/sync/ops/actions/defaultActionExecutor');
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { AppPaneProvider, useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
@@ -410,14 +408,10 @@ describe('useWorkspaceReplace', () => {
         expect(hook.getCurrent().results?.[0]).toMatchObject({ path: modal.path, status: 'replaced' });
     });
 
-    it.each(['query', 'folder', 'machine', 'disarm', 'close'] as const)('withdraws an abandoned preview approval on %s, without executing its stale read', async (change) => {
+    it.each(['query', 'folder', 'machine', 'disarm', 'close'] as const)('withdraws an unanswered preview question on %s, without executing its stale read', async (change) => {
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace.preview');
         rpc.call.mockResolvedValue(previewOk);
-        if (change === 'query') await installOwnMachineApprovalReplayBoundary({ harness: homes,
-            serverId: scope.serverId, accountId: 'acct', machineId: 'mac', machineFilesystemEffects: {
-                workspaceFilesReplacePreview: async ({ machineId, ...payload }) => rpc.call({ machineId, payload,
-                    method: 'daemon.workspaceFiles.replace.preview.v1', serverId: scope.serverId, accountId: 'acct' }),
-            } });
+        const first = holdNativeConfirmation();
         const initialProps: { scope: typeof scope; matcher: WorkspaceReplaceMatcher | null } = { scope, matcher };
         const hook = await renderHook((props: { scope: typeof scope; matcher: WorkspaceReplaceMatcher | null }) => {
             const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
@@ -425,41 +419,33 @@ describe('useWorkspaceReplace', () => {
                 accountLifetime: binding ?? null, matcher: props.matcher, unsavedPaths: [] });
         },
         { initialProps });
-        const artifacts = homes.artifacts(scope.serverId);
-        await waitForHomeGovernance(() => expect(artifacts.list()).toHaveLength(1));
-        await flushHookEffects();
-        expect(hook.getCurrent().approval, JSON.stringify({ error: hook.getCurrent().error, loading: hook.getCurrent().loading,
-            artifact: JSON.parse(artifacts.readPlainBody(artifacts.list()[0]!.id)!) })).toMatchObject({ operation: 'preview' });
-        const oldId = hook.getCurrent().approval!.request.artifactId;
+        await waitForHomeGovernance(() => expect(first.presented).toHaveLength(1));
+        expect(hook.getCurrent()).toMatchObject({ loading: true, canApply: false, error: null });
         // Fresh prop objects do not represent a new user intent.
         await hook.rerender({ scope: { ...scope }, matcher: { ...matcher } });
-        expect(artifacts.list()).toHaveLength(1);
+        await flushHookEffects();
+        expect(first.presented).toHaveLength(1);
+        const next = change === 'close' || change === 'disarm' ? null : holdNativeConfirmation();
         if (change === 'close') await hook.unmount();
         else await hook.rerender({
             scope: { ...scope, ...(change === 'folder' ? { rootPath: '/other' } : {}), ...(change === 'machine' ? { machineId: 'other' } : {}) },
             matcher: change === 'disarm' ? null : { ...matcher, ...(change === 'query' ? { query: 'nextQuery' } : {}) },
         });
+        // The late yes belongs to a question that no longer stands.
+        await act(async () => { first.settle(true); });
         await flushHookEffects();
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(oldId)!)).status).toBe('canceled');
-        await decideApprovalAsInbox(scope.serverId, oldId, 'approve');
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(oldId)!)).status).toBe('canceled');
         expect(rpc.call).not.toHaveBeenCalled();
+        expect(homes.artifacts(scope.serverId).list()).toEqual([]);
         if (change === 'query') {
-            await waitForHomeGovernance(() => expect(hook.getCurrent().approval?.request.artifactId).not.toBe(oldId));
-            const newest = hook.getCurrent().approval!.request.artifactId;
-            const decision = await decideApprovalAsInbox(scope.serverId, newest, 'approve');
-            await act(async () => { publishHomeAccountChange(scope.serverId, [newest]); });
-            await flushHookEffects();
-            expect(hook.getCurrent(), JSON.stringify({ decision, artifact: JSON.parse(artifacts.readPlainBody(newest)!) }))
-                .toMatchObject({ approval: null, canApply: true });
+            await waitForHomeGovernance(() => expect(next!.presented).toHaveLength(1));
+            await act(async () => { next!.settle(true); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
             expect(hook.getCurrent().preview?.matcher.query).toBe('nextQuery');
-            expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(newest)!)))
-                .toMatchObject({ status: 'executed', approval: { flow: 'deferred' }, execution: { ok: true, result: previewOk } });
             expect(rpc.call.mock.calls.map(([request]) => request.payload.query)).toEqual(['nextQuery']);
         }
     });
 
-    it('withdraws a next-page preview approval when its review is superseded', async () => {
+    it('withdraws a next-page preview question when its review is superseded', async () => {
         rpc.call.mockResolvedValue(DaemonWorkspaceFileReplacePreviewResponseSchema.parse({
             ...previewOk, coverage: 'partial', hasMore: true, cursor: { path: doc.path },
         }));
@@ -469,72 +455,55 @@ describe('useWorkspaceReplace', () => {
                 accountLifetime: binding ?? null, matcher: props.matcher, unsavedPaths: [] });
         }, { initialProps: { matcher } });
         await waitForHomeGovernance(() => expect(hook.getCurrent().preview?.cursor).toEqual({ path: doc.path }));
-        expect(hook.getCurrent().preview?.cursor).toEqual({ path: doc.path });
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace.preview');
+        const page = holdNativeConfirmation();
         await act(async () => { hook.getCurrent().loadMore(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().approval?.operation).toBe('preview'));
-        const artifacts = homes.artifacts(scope.serverId);
-        const pageId = hook.getCurrent().approval!.request.artifactId;
+        await waitForHomeGovernance(() => expect(page.presented).toHaveLength(1));
+        holdNativeConfirmation();
         await hook.rerender({ matcher: { ...matcher, query: 'nextQuery' } });
+        await act(async () => { page.settle(true); });
         await flushHookEffects();
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(pageId)!)).status).toBe('canceled');
         expect(rpc.call.mock.calls.map(([request]) => request.payload.cursor)).toEqual([undefined]);
     });
 
-    it('keeps a pending preview through availability refresh, while disarming new effects', async () => {
+    it('keeps a pending preview question through availability refresh, while disarming new effects', async () => {
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace.preview');
         rpc.call.mockResolvedValue(previewOk);
-        await installOwnMachineApprovalReplayBoundary({ harness: homes,
-            serverId: scope.serverId, accountId: 'acct', machineId: 'mac', machineFilesystemEffects: {
-                workspaceFilesReplacePreview: async ({ machineId, ...payload }) => rpc.call({ machineId, payload,
-                    method: 'daemon.workspaceFiles.replace.preview.v1', serverId: scope.serverId, accountId: 'acct' }),
-            } });
+        const question = holdNativeConfirmation();
         const hook = await renderHook((props: { available: boolean }) => {
             const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
             return useWorkspaceReplace({ scope: binding ? { ...scope, serverId: binding.scope.serverId } : null,
                 accountLifetime: binding ?? null, matcher, unsavedPaths: [], available: props.available });
         }, { initialProps: { available: true } });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().approval?.operation).toBe('preview'));
-        const artifacts = homes.artifacts(scope.serverId);
-        const oldId = hook.getCurrent().approval!.request.artifactId;
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         await hook.rerender({ available: false });
         await flushHookEffects();
-        expect(hook.getCurrent()).toMatchObject({ canApply: false, approval: { request: { artifactId: oldId } } });
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(oldId)!)).status).toBe('open');
+        expect(hook.getCurrent()).toMatchObject({ canApply: false, loading: true });
         await hook.rerender({ available: true });
-        expect(artifacts.list()).toHaveLength(1);
-        expect(hook.getCurrent().approval?.request.artifactId).toBe(oldId);
-        expect(rpc.call).not.toHaveBeenCalled();
-        const decision = await decideApprovalAsInbox(scope.serverId, oldId, 'approve');
-        await act(async () => { publishHomeAccountChange(scope.serverId, [oldId]); });
         await flushHookEffects();
-        expect(hook.getCurrent().canApply, JSON.stringify({ decision, error: hook.getCurrent().error,
-            artifact: JSON.parse(artifacts.readPlainBody(oldId)!) })).toBe(true);
+        expect(question.presented).toHaveLength(1);
+        expect(rpc.call).not.toHaveBeenCalled();
+        await act(async () => { question.settle(true); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        expect(rpc.call).toHaveBeenCalledTimes(1);
     });
 
-    it('never borrows replacement Account authority to settle or execute an abandoned preview', async () => {
+    it('never borrows replacement Account authority to execute an abandoned preview', async () => {
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace.preview');
         rpc.call.mockResolvedValue(previewOk);
+        const question = holdNativeConfirmation();
         const hook = await renderHook(() => {
             const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
             const original = binding?.scope.accountId === 'acct' ? binding : null;
             return useWorkspaceReplace({ scope: original ? { ...scope, serverId: original.scope.serverId } : null,
                 accountLifetime: original, matcher, unsavedPaths: [] });
         });
-        await waitForHomeGovernance(() => expect(homes.artifacts(scope.serverId).list()).toHaveLength(1));
-        await flushHookEffects();
-        expect(hook.getCurrent().approval, JSON.stringify({ error: hook.getCurrent().error, loading: hook.getCurrent().loading,
-            artifact: JSON.parse(homes.artifacts(scope.serverId).readPlainBody(homes.artifacts(scope.serverId).list()[0]!.id)!) })).toMatchObject({ operation: 'preview' });
-        const oldId = hook.getCurrent().approval!.request.artifactId;
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         await act(async () => { await homes.switchAccount(scope.serverId, 'replacement-account'); });
         await flushHookEffects();
         expect(hook.getCurrent()).toMatchObject({ approval: null, canApply: false, preview: null });
-        // Credential revocation forbids the old captured carrier's cancellation
-        // CAS. Keeping the old row is not permission to borrow this new Account.
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(homes.artifacts(scope.serverId).readPlainBody(oldId)!)))
-            .toMatchObject({ status: 'open', executionOriginV1: { accountId: 'acct' } });
-        const decision = await decideApprovalAsInbox(scope.serverId, oldId, 'approve');
-        expect(decision).not.toMatchObject({ ok: true, result: { status: 'executed' } });
+        await act(async () => { question.settle(true); });
+        await flushHookEffects();
         expect(rpc.call).not.toHaveBeenCalled();
     });
 
@@ -622,37 +591,28 @@ describe('useWorkspaceReplace', () => {
         expect(hook.getCurrent().canApply).toBe(true);
     });
 
-    it('keeps the created approval request instead of claiming an unknown write outcome, then settles the approved replace with Undo', async () => {
-        rpc.call.mockResolvedValueOnce(previewOk);
-        await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
+    it('asks once in place before an Ask-first replace, then applies it with Undo', async () => {
         const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
-        let effects = 0;
-        await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: scope.serverId, accountId: 'acct', machineId: 'mac',
-            machineFilesystemEffects: { workspaceFilesReplace: async () => {
-                effects++;
-                return { ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] };
-            } } });
+        rpc.call.mockResolvedValueOnce(previewOk)
+            .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] });
+        await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
         const hook = await renderHook(() => {
             const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
             return useWorkspaceReplace({ scope: binding ? { ...scope, serverId: binding.scope.serverId } : null,
                 accountLifetime: binding ?? null, matcher, unsavedPaths: [] });
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        const question = holdNativeConfirmation();
         let applying: Promise<void> = Promise.resolve();
         await act(async () => { applying = hook.getCurrent().apply(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({
-            applyError: null, results: null, canApply: false, canUndo: false,
-            approval: { operation: 'replace', status: 'waiting', serverId: scope.serverId,
-                request: { kind: 'approval_request_created', actionId: 'workspace.files.replace', artifactId: expect.any(String) } },
-        }));
-        expect(effects).toBe(0);
-        const artifactId = hook.getCurrent().approval!.request.artifactId;
-        expect(await decideApprovalAsInbox(scope.serverId, artifactId, 'approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
-        await act(async () => { publishHomeAccountChange(scope.serverId, [artifactId]); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ approval: null, applying: false }));
-        await act(async () => { await applying; });
-        expect(effects).toBe(1);
-        expect(hook.getCurrent()).toMatchObject({ approval: null, applyError: null, canUndo: true });
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
+        expect(hook.getCurrent()).toMatchObject({ applying: true, applyError: null, results: null, canApply: false, canUndo: false });
+        expect(rpc.call).toHaveBeenCalledTimes(1);
+        await act(async () => { question.settle(true); await applying; });
+        expect(rpc.call).toHaveBeenCalledTimes(2);
+        expect(question.presented).toHaveLength(1);
+        expect(homes.artifacts(scope.serverId).list()).toEqual([]);
+        expect(hook.getCurrent()).toMatchObject({ approval: null, applying: false, applyError: null, canUndo: true });
         expect(hook.getCurrent().results?.map((entry) => [entry.path, entry.status])).toEqual([[doc.path, 'replaced']]);
     });
 
@@ -661,13 +621,15 @@ describe('useWorkspaceReplace', () => {
         { operation: 'restore', errorCode: 'target_unavailable', expectedError: 'unavailable' },
         { operation: 'replace', errorCode: 'action_outcome_unknown', expectedError: 'outcome_unknown' },
         { operation: 'restore', errorCode: 'action_outcome_unknown', expectedError: 'outcome_unknown' },
-    ] as const)('settles approved $operation / $errorCode without inventing effect certainty', async ({ operation, errorCode, expectedError }) => {
+    ] as const)('settles confirmed $operation / $errorCode without inventing effect certainty', async ({ operation, errorCode, expectedError }) => {
         const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
-        rpc.call.mockResolvedValueOnce(previewOk)
-            .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] });
+        rpc.call.mockResolvedValueOnce(previewOk);
+        if (operation === 'restore') {
+            rpc.call.mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] });
+        }
+        // The daemon is an external boundary: a pre-effect refusal, or a lost confirmation.
+        rpc.call.mockResolvedValueOnce({ ok: false, errorCode, error: errorCode });
         const hook = await renderHook(() => {
-            // The mounted author needs the real credential lifetime, including
-            // Home-profile promotion, rather than the pure model fixtures' fixed scope.
             const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
             return useWorkspaceReplace({ scope: binding ? { ...scope, serverId: binding.scope.serverId } : null,
                 accountLifetime: binding ?? null, matcher, unsavedPaths: [] });
@@ -675,23 +637,12 @@ describe('useWorkspaceReplace', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
         if (operation === 'restore') await act(async () => { await hook.getCurrent().apply(); });
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
-        // The daemon is an external boundary. It can report a native pre-effect
-        // refusal or lost confirmation; the approval lifecycle stays real.
-        await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: scope.serverId, accountId: 'acct', machineId: 'mac',
-            machineFilesystemEffects: { workspaceFilesReplace: async () => ({
-                ok: false, errorCode, error: errorCode,
-            }) } });
+        const question = holdNativeConfirmation();
         let completing: Promise<unknown> = Promise.resolve();
         await act(async () => { completing = operation === 'replace' ? hook.getCurrent().apply() : hook.getCurrent().undo(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().approval?.status).toBe('waiting'));
-        const artifactId = hook.getCurrent().approval!.request.artifactId;
-        expect(await decideApprovalAsInbox(scope.serverId, artifactId, 'approve')).toMatchObject({
-            ok: true, result: { status: errorCode === 'action_outcome_unknown' ? 'outcome_unknown' : 'failed', execution: { ok: false, errorCode } },
-        });
-        await act(async () => { publishHomeAccountChange(scope.serverId, [artifactId]); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ approval: null, applying: false, undoing: false }));
-        await act(async () => { await completing; });
-        expect(hook.getCurrent()).toMatchObject({ approval: null, applyError: expectedError });
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
+        await act(async () => { question.settle(true); await completing; });
+        expect(hook.getCurrent()).toMatchObject({ approval: null, applying: false, undoing: false, applyError: expectedError });
         expect(hook.getCurrent().results).toEqual(operation === 'replace' ? null : [
             expect.objectContaining({ path: doc.path, status: 'replaced' }),
         ]);
@@ -707,14 +658,11 @@ describe('useWorkspaceReplace', () => {
                 accountLifetime: binding ?? null, matcher, unsavedPaths: [] });
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        const question = holdNativeConfirmation();
         let applying: Promise<void> = Promise.resolve();
         await act(async () => { applying = hook.getCurrent().apply(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().approval?.status).toBe('waiting'));
-        const artifactId = hook.getCurrent().approval!.request.artifactId;
-        await decideApprovalAsInbox(scope.serverId, artifactId, 'reject');
-        await act(async () => { publishHomeAccountChange(scope.serverId, [artifactId]); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ approval: null, applying: false }));
-        await act(async () => { await applying; });
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
+        await act(async () => { question.settle(false); await applying; });
         expect(hook.getCurrent()).toMatchObject({ approval: null, results: null, applyError: 'declined', canApply: true });
         expect(rpc.call).toHaveBeenCalledTimes(1);
     });
@@ -742,25 +690,28 @@ describe('useWorkspaceReplace', () => {
         expect(hook.getCurrent().canApply).toBe(true);
     });
 
-    it('retains preview approval from loading the next review page', async () => {
+    it('reads the next review page only after its question is answered', async () => {
         rpc.call.mockResolvedValueOnce(DaemonWorkspaceFileReplacePreviewResponseSchema.parse({
             ...previewOk, coverage: 'partial', hasMore: true, cursor: { path: doc.path },
         }));
         const hook = await renderHook(() => useWorkspaceReplace({ scope, accountLifetime: account, matcher, unsavedPaths: [] }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
         expect(hook.getCurrent().preview).toMatchObject({ hasMore: true, cursor: { path: doc.path }, coverage: 'partial' });
-        expect(hook.getCurrent().canApply).toBe(true);
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace.preview');
+        const question = holdNativeConfirmation();
         await act(async () => { hook.getCurrent().loadMore(); });
-        await waitForHomeGovernance(() => expect(homes.artifacts(scope.serverId).list()).toHaveLength(1));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().approval).toMatchObject({ operation: 'preview',
-            request: { kind: 'approval_request_created', actionId: 'workspace.files.replace.preview' } }));
-        expect(hook.getCurrent().canApply).toBe(false);
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
+        expect(hook.getCurrent().loadingMore).toBe(true);
         expect(hook.getCurrent().preview?.files).toHaveLength(2);
         expect(rpc.call).toHaveBeenCalledTimes(1);
+        rpc.call.mockResolvedValueOnce({ ...previewOk, files: [{ ...doc, path: 'src/next.md' }] });
+        await act(async () => { question.settle(true); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loadingMore).toBe(false));
+        expect(rpc.call.mock.lastCall?.[0]).toMatchObject({ payload: { cursor: { path: doc.path } } });
+        expect(hook.getCurrent().preview?.files.map(file => file.path)).toEqual([modal.path, doc.path, 'src/next.md']);
     });
 
-    it('continues closed Replace Undo through its approval and retains the original target', async () => {
+    it('continues closed Replace Undo through its question on the original target', async () => {
         retirePresentationNotice();
         const screen = await renderScreen(React.createElement(PresentationNoticeHost));
         const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
@@ -775,18 +726,15 @@ describe('useWorkspaceReplace', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
         await act(async () => { await hook.getCurrent().apply(); });
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
-        await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: scope.serverId, accountId: 'acct', machineId: 'mac',
-            machineFilesystemEffects: { workspaceFilesReplace: async input => rpc.call({ method: 'workspace.files.replace',
-                machineId: 'mac', payload: input, serverId: scope.serverId, accountId: 'acct' }) } });
         await hook.unmount();
         await waitForHomeGovernance(() => expect(readPresentationNotice()?.undo).toBeDefined());
-        await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
-        await waitForHomeGovernance(() => expect(readPresentationNotice()?.approval?.artifactId).toBeDefined());
-        expect(screen.findByTestId('presentation-notice-approval')).not.toBeNull();
-        const artifactId = readPresentationNotice()!.approval!.artifactId;
+        const question = holdNativeConfirmation();
+        // The press settles only with its answer.
+        let pressing: Promise<unknown> = Promise.resolve();
+        await act(async () => { pressing = screen.pressByTestIdAsync('current-session-presentation-notice-undo'); });
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         expect(rpc.call).toHaveBeenCalledTimes(2);
-        expect(await decideApprovalAsInbox(scope.serverId, artifactId, 'approve')).toMatchObject({ ok: true });
-        await act(async () => { publishHomeAccountChange(scope.serverId, [artifactId]); });
+        await act(async () => { question.settle(true); await pressing; });
         await waitForHomeGovernance(() => expect(rpc.call).toHaveBeenCalledTimes(3));
         const { t } = await import('@/text');
         await waitForHomeGovernance(() => expect(readPresentationNotice()?.message).toBe(t('universalSearch.replace.undoneTitle')));
@@ -795,28 +743,30 @@ describe('useWorkspaceReplace', () => {
         retirePresentationNotice();
     });
 
-    it('retains original-target Undo approval while another folder is selected', async () => {
+    it('confirms and restores the original target while another folder is selected', async () => {
         const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
         rpc.call.mockResolvedValueOnce(previewOk)
             .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] })
-            .mockResolvedValueOnce(previewOk);
+            .mockResolvedValueOnce(previewOk)
+            .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'restored', hash: hash('b') }] });
         const hook = await renderHook((props: { rootPath: string }) => useWorkspaceReplace({
             scope: { ...scope, rootPath: props.rootPath }, accountLifetime: account, matcher, unsavedPaths: [],
         }), { initialProps: { rootPath: '/repo' } });
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
         await act(async () => { await hook.getCurrent().apply(); });
         await hook.rerender({ rootPath: '/other' });
+        await waitForHomeGovernance(() => expect(rpc.call).toHaveBeenCalledTimes(3));
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
         const offer = hook.getCurrent().undoOnClose;
         expect(offer).not.toBeNull();
-        await act(async () => { expect(await offer?.run()).toMatchObject({ error: 'approval_required' }); });
-        expect(hook.getCurrent().approval).toMatchObject({ operation: 'restore',
-            request: { kind: 'approval_request_created', actionId: 'workspace.files.replace' } });
-        const artifacts = homes.artifacts(scope.serverId);
-        expect(StoredApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifacts.list()[0]!.id)!)))
-            .toMatchObject({ actionArgs: { rootPath: '/repo', operation: { kind: 'restore' } } });
-        expect(hook.getCurrent().undoOnClose).toBeNull();
+        const question = holdNativeConfirmation();
+        let undoing: ReturnType<NonNullable<typeof offer>['run']> | undefined;
+        await act(async () => { undoing = offer!.run(); });
+        await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         expect(rpc.call).toHaveBeenCalledTimes(3);
+        await act(async () => { question.settle(true); expect(await undoing).toMatchObject({ restored: 1 }); });
+        expect(rpc.call.mock.lastCall?.[0]).toMatchObject({ payload: { rootPath: '/repo', operation: { kind: 'restore' } } });
+        expect(hook.getCurrent().undoOnClose).toBeNull();
     });
 
     it('applies the reviewed selection, skips unsaved files, and undoes with the recorded edits', async ({ onTestFinished }) => {
