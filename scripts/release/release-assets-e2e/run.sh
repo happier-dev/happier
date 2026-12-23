@@ -361,6 +361,197 @@ ssh-keygen -t ed25519 -N '' -f "$ssh_dir/id_ed25519" >/dev/null
 	    echo "POSTGRES_APP_NAME=happier_npm_e2e_smoke"
 	  } > "$env_file"
 
+run_relay_upgrade_smoke() {
+  if [[ "$with_relay_upgrade" != "1" ]]; then
+    return 0
+  fi
+
+  from_image="happierdev/relay-server:${relay_upgrade_from_channel}"
+  devbox_image="happierdev/dev-box:${relay_upgrade_from_channel}"
+  upgrade_target="local-build"
+  if [[ -n "$relay_upgrade_to_server_tag" ]]; then
+    upgrade_target="$relay_upgrade_to_server_tag"
+  fi
+  echo "[npm-e2e-smoke] relay-server upgrade smoke: from=$from_image to=$upgrade_target" >&2
+
+  if ! docker pull "$from_image" >/dev/null 2>&1; then
+    echo "[npm-e2e-smoke] missing relay-server image on dockerhub: $from_image" >&2
+    return 1
+  fi
+  from_image_pinned="$(docker image inspect --format '{{index .RepoDigests 0}}' "$from_image" 2>/dev/null || true)"
+  if [[ -z "$from_image_pinned" ]]; then
+    echo "[npm-e2e-smoke] could not pin predecessor relay image digest: $from_image" >&2
+    return 1
+  fi
+  echo "[npm-e2e-smoke] relay-server predecessor pinned: $from_image_pinned" >&2
+  from_image="$from_image_pinned"
+
+  # Build a local "upgrade target" image from the current checkout.
+  sha="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || echo local)"
+  short_sha="${sha:0:12}"
+  to_image="happierdev/relay-server:local-upgrade-${short_sha}"
+
+  if ! docker image inspect "$to_image" >/dev/null 2>&1; then
+    echo "[npm-e2e-smoke] building relay-server upgrade image: $to_image ($upgrade_target)" >&2
+    build_args=(
+      --tag "$to_image"
+      --build-arg "HAPPIER_EMBEDDED_POLICY_ENV=preview"
+    )
+    if [[ -n "$relay_upgrade_to_server_tag" ]]; then
+      build_args+=(
+        --target relay-server
+        --build-arg "HAPPIER_RELAY_SERVER_RELEASE_TAG=$relay_upgrade_to_server_tag"
+        --build-arg "HAPPIER_RELAY_SERVER_VERSION=$relay_upgrade_to_server_version"
+        --build-arg "SENTRY_RELEASE=$sha"
+      )
+    else
+      build_args+=(--target relay-server-local-source)
+    fi
+    docker build "${build_args[@]}" "$repo_root" >/dev/null
+  fi
+
+  db_cases=()
+  if [[ "$relay_upgrade_db" == "both" ]]; then
+    db_cases=(sqlite postgres)
+  else
+    db_cases=("$relay_upgrade_db")
+  fi
+
+  for db_case in "${db_cases[@]}"; do
+    (
+      set -euo pipefail
+
+      upgrade_project_name="${project_name}-relay-upgrade-${relay_upgrade_from_channel}-${db_case}"
+      compose_upgrade=(docker compose --project-name "$upgrade_project_name" -f "$here/compose.dockerhub.yml")
+
+      upgrade_env_from="$repo_root/output/release-assets-e2e.relay-upgrade.${relay_upgrade_from_channel}.${db_case}.from.env"
+      upgrade_env_to="$repo_root/output/release-assets-e2e.relay-upgrade.${relay_upgrade_from_channel}.${db_case}.to.env"
+      rm -f "$upgrade_env_from" "$upgrade_env_to" >/dev/null 2>&1 || true
+
+      postgres_app_name_from="happier_release_assets_e2e_upgrade_from_${relay_upgrade_from_channel}_${db_case}"
+      postgres_app_name_to="happier_release_assets_e2e_upgrade_to_${relay_upgrade_from_channel}_${db_case}"
+      database_url_from="postgresql://${POSTGRES_USER:-happier}:${POSTGRES_PASSWORD:-happier}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-happier_smoke}?application_name=${postgres_app_name_from}"
+      database_url_to="postgresql://${POSTGRES_USER:-happier}:${POSTGRES_PASSWORD:-happier}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-happier_smoke}?application_name=${postgres_app_name_to}"
+
+      write_env_file() {
+        local image="$1"
+        local database_url="$2"
+        local out="$3"
+        {
+          echo "REPO_ROOT=$repo_root"
+          echo "HAPPIER_RELAY_IMAGE=$image"
+          echo "HAPPIER_DEVBOX_IMAGE=$devbox_image"
+          echo "RELAY_PORT=3005"
+          echo "RELAY_RUN_MIGRATIONS=1"
+
+          echo "POSTGRES_HOST=postgres"
+          echo "POSTGRES_PORT=5432"
+          echo "POSTGRES_USER=happier"
+          echo "POSTGRES_PASSWORD=happier"
+          echo "POSTGRES_DB=happier_smoke"
+
+          if [[ "$db_case" == "postgres" ]]; then
+            echo "RELAY_DB_PROVIDER=postgres"
+            echo "RELAY_DATABASE_URL=$database_url"
+          else
+            echo "RELAY_DB_PROVIDER=sqlite"
+            echo "RELAY_DATABASE_URL="
+          fi
+        } >"$out"
+      }
+
+      write_env_file "$from_image" "$database_url_from" "$upgrade_env_from"
+      write_env_file "$to_image" "$database_url_to" "$upgrade_env_to"
+
+      cleanup_upgrade() {
+        if [[ "$?" != "0" ]]; then
+          echo "[npm-e2e-smoke] relay upgrade ($db_case) failed; relay log:" >&2
+          "${compose_upgrade[@]}" --env-file "$upgrade_env_to" logs --no-color --tail 100 relay >&2 || true
+        fi
+        if [[ "$keep" == "1" ]]; then
+          echo "[npm-e2e-smoke] keeping relay upgrade containers/volumes (use: ${compose_upgrade[*]} --env-file $upgrade_env_to down -v)" >&2
+          return 0
+        fi
+        set +e
+        "${compose_upgrade[@]}" --env-file "$upgrade_env_to" down -v >/dev/null 2>&1 || true
+        set -e
+      }
+      trap cleanup_upgrade EXIT
+
+      echo "[npm-e2e-smoke] relay upgrade ($db_case): starting FROM image..." >&2
+      if [[ "$db_case" == "postgres" ]]; then
+        "${compose_upgrade[@]}" --env-file "$upgrade_env_from" up -d --force-recreate --renew-anon-volumes --remove-orphans postgres >/dev/null
+        for _ in $(seq 1 90); do
+          if "${compose_upgrade[@]}" --env-file "$upgrade_env_from" exec -T postgres sh -lc "pg_isready -U \"${POSTGRES_USER:-happier}\" -d \"${POSTGRES_DB:-happier_smoke}\" -h 127.0.0.1 -p 5432 >/dev/null 2>&1"; then
+            break
+          fi
+          sleep 1
+        done
+      fi
+
+      "${compose_upgrade[@]}" --env-file "$upgrade_env_from" up -d --no-deps --force-recreate --renew-anon-volumes --remove-orphans relay >/dev/null
+      for _ in $(seq 1 120); do
+        if "${compose_upgrade[@]}" --env-file "$upgrade_env_from" exec -T relay bash -lc 'curl -fsS http://127.0.0.1:3005/v1/version >/dev/null' >/dev/null 2>&1; then
+          break
+        fi
+        sleep 2
+      done
+
+      echo "[npm-e2e-smoke] relay upgrade ($db_case): bootstrapping auth and capturing token..." >&2
+      token="$("${compose_upgrade[@]}" --env-file "$upgrade_env_from" run --rm -T --no-deps -e "RELAY_UPGRADE_DB_CASE=$db_case" auth-bootstrap sh -lc '
+        set -eu
+        node /opt/happier-npm-e2e/bin/terminal-auth-approve.cjs \
+          --server-url http://relay:3005 \
+          --home-dir /tmp/relay-upgrade-home \
+          --active-server-id "relay_upgrade_${RELAY_UPGRADE_DB_CASE}" >/dev/null
+        node -e "const fs=require(\"fs\");const j=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\"));process.stdout.write(String(j.token||\"\"))" \
+          "/tmp/relay-upgrade-home/servers/relay_upgrade_${RELAY_UPGRADE_DB_CASE}/access.key"
+      ')"
+      if [[ -z "${token:-}" ]]; then
+        echo "[npm-e2e-smoke] relay upgrade ($db_case): failed to get token from bootstrap" >&2
+        exit 1
+      fi
+
+      "${compose_upgrade[@]}" --env-file "$upgrade_env_from" exec -T relay bash -lc "curl -fsS -H \"Authorization: Bearer ${token}\" http://127.0.0.1:3005/v1/account/profile >/dev/null"
+
+      echo "[npm-e2e-smoke] relay upgrade ($db_case): restarting with TO image..." >&2
+      "${compose_upgrade[@]}" --env-file "$upgrade_env_from" stop relay >/dev/null
+      "${compose_upgrade[@]}" --env-file "$upgrade_env_to" up -d --no-deps --force-recreate --renew-anon-volumes --remove-orphans relay >/dev/null
+
+      for _ in $(seq 1 120); do
+        if "${compose_upgrade[@]}" --env-file "$upgrade_env_to" exec -T relay bash -lc 'curl -fsS http://127.0.0.1:3005/v1/version >/dev/null' >/dev/null 2>&1; then
+          break
+        fi
+        sleep 2
+      done
+
+      echo "[npm-e2e-smoke] relay upgrade ($db_case): verifying old token still works after upgrade..." >&2
+      "${compose_upgrade[@]}" --env-file "$upgrade_env_to" exec -T relay bash -lc "curl -fsS -H \"Authorization: Bearer ${token}\" http://127.0.0.1:3005/v1/account/profile >/dev/null"
+
+      if [[ "$db_case" == "postgres" ]]; then
+        echo "[npm-e2e-smoke] relay upgrade (postgres): validating postgres connectivity after upgrade..." >&2
+        for _ in $(seq 1 60); do
+          conn_count="$("${compose_upgrade[@]}" --env-file "$upgrade_env_to" exec -T postgres sh -lc "psql -U \"${POSTGRES_USER:-happier}\" -d \"${POSTGRES_DB:-happier_smoke}\" -tAc \"select count(*) from pg_stat_activity where datname='${POSTGRES_DB:-happier_smoke}' and application_name='${postgres_app_name_to}';\" 2>/dev/null | tr -d '[:space:]' | head -n 1" || true)"
+          if [[ "$conn_count" =~ ^[0-9]+$ ]] && [[ "$conn_count" -ge 1 ]]; then
+            break
+          fi
+          sleep 1
+        done
+        if ! [[ "${conn_count:-}" =~ ^[0-9]+$ ]] || [[ "$conn_count" -lt 1 ]]; then
+          echo "[npm-e2e-smoke] relay upgrade (postgres): expected at least one postgres connection after upgrade (application_name=$postgres_app_name_to, got: ${conn_count:-missing})" >&2
+          exit 1
+        fi
+      fi
+
+      echo "[npm-e2e-smoke] relay upgrade OK ($db_case)" >&2
+    )
+  done
+}
+
+# The relay upgrade needs only the released and the candidate relay images, so it reports first:
+# a package that does not build must not hide whether an existing Home survives the update.
+run_relay_upgrade_smoke
+
 if [[ "$mode" == "npm" ]] && [[ "$remote_installer" == "shim" ]] && ([[ "$with_remote_daemon" == "1" ]] || [[ "$with_remote_server" == "1" ]]); then
   echo "[npm-e2e-smoke] packing remote shim tarballs from npm..."
   rm -f \
@@ -675,189 +866,6 @@ run_dockerhub_images_smoke() {
   done
 }
 
-run_relay_upgrade_smoke() {
-  if [[ "$with_relay_upgrade" != "1" ]]; then
-    return 0
-  fi
-
-  from_image="happierdev/relay-server:${relay_upgrade_from_channel}"
-  devbox_image="happierdev/dev-box:${relay_upgrade_from_channel}"
-  upgrade_target="local-build"
-  if [[ -n "$relay_upgrade_to_server_tag" ]]; then
-    upgrade_target="$relay_upgrade_to_server_tag"
-  fi
-  echo "[npm-e2e-smoke] relay-server upgrade smoke: from=$from_image to=$upgrade_target" >&2
-
-  if ! docker pull "$from_image" >/dev/null 2>&1; then
-    echo "[npm-e2e-smoke] missing relay-server image on dockerhub: $from_image" >&2
-    return 1
-  fi
-  from_image_pinned="$(docker image inspect --format '{{index .RepoDigests 0}}' "$from_image" 2>/dev/null || true)"
-  if [[ -z "$from_image_pinned" ]]; then
-    echo "[npm-e2e-smoke] could not pin predecessor relay image digest: $from_image" >&2
-    return 1
-  fi
-  echo "[npm-e2e-smoke] relay-server predecessor pinned: $from_image_pinned" >&2
-  from_image="$from_image_pinned"
-
-  # Build a local "upgrade target" image from the current checkout.
-  sha="$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || echo local)"
-  short_sha="${sha:0:12}"
-  to_image="happierdev/relay-server:local-upgrade-${short_sha}"
-
-  if ! docker image inspect "$to_image" >/dev/null 2>&1; then
-    echo "[npm-e2e-smoke] building relay-server upgrade image: $to_image ($upgrade_target)" >&2
-    build_args=(
-      --tag "$to_image"
-      --build-arg "HAPPIER_EMBEDDED_POLICY_ENV=preview"
-    )
-    if [[ -n "$relay_upgrade_to_server_tag" ]]; then
-      build_args+=(
-        --target relay-server
-        --build-arg "HAPPIER_RELAY_SERVER_RELEASE_TAG=$relay_upgrade_to_server_tag"
-        --build-arg "HAPPIER_RELAY_SERVER_VERSION=$relay_upgrade_to_server_version"
-        --build-arg "SENTRY_RELEASE=$sha"
-      )
-    else
-      build_args+=(--target relay-server-local-source)
-    fi
-    docker build "${build_args[@]}" "$repo_root" >/dev/null
-  fi
-
-  db_cases=()
-  if [[ "$relay_upgrade_db" == "both" ]]; then
-    db_cases=(sqlite postgres)
-  else
-    db_cases=("$relay_upgrade_db")
-  fi
-
-  for db_case in "${db_cases[@]}"; do
-    (
-      set -euo pipefail
-
-      upgrade_project_name="${project_name}-relay-upgrade-${relay_upgrade_from_channel}-${db_case}"
-      compose_upgrade=(docker compose --project-name "$upgrade_project_name" -f "$here/compose.dockerhub.yml")
-
-      upgrade_env_from="$repo_root/output/release-assets-e2e.relay-upgrade.${relay_upgrade_from_channel}.${db_case}.from.env"
-      upgrade_env_to="$repo_root/output/release-assets-e2e.relay-upgrade.${relay_upgrade_from_channel}.${db_case}.to.env"
-      rm -f "$upgrade_env_from" "$upgrade_env_to" >/dev/null 2>&1 || true
-
-      postgres_app_name_from="happier_release_assets_e2e_upgrade_from_${relay_upgrade_from_channel}_${db_case}"
-      postgres_app_name_to="happier_release_assets_e2e_upgrade_to_${relay_upgrade_from_channel}_${db_case}"
-      database_url_from="postgresql://${POSTGRES_USER:-happier}:${POSTGRES_PASSWORD:-happier}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-happier_smoke}?application_name=${postgres_app_name_from}"
-      database_url_to="postgresql://${POSTGRES_USER:-happier}:${POSTGRES_PASSWORD:-happier}@postgres:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-happier_smoke}?application_name=${postgres_app_name_to}"
-
-      write_env_file() {
-        local image="$1"
-        local database_url="$2"
-        local out="$3"
-        {
-          echo "REPO_ROOT=$repo_root"
-          echo "HAPPIER_RELAY_IMAGE=$image"
-          echo "HAPPIER_DEVBOX_IMAGE=$devbox_image"
-          echo "RELAY_PORT=3005"
-          echo "RELAY_RUN_MIGRATIONS=1"
-
-          echo "POSTGRES_HOST=postgres"
-          echo "POSTGRES_PORT=5432"
-          echo "POSTGRES_USER=happier"
-          echo "POSTGRES_PASSWORD=happier"
-          echo "POSTGRES_DB=happier_smoke"
-
-          if [[ "$db_case" == "postgres" ]]; then
-            echo "RELAY_DB_PROVIDER=postgres"
-            echo "RELAY_DATABASE_URL=$database_url"
-          else
-            echo "RELAY_DB_PROVIDER=sqlite"
-            echo "RELAY_DATABASE_URL="
-          fi
-        } >"$out"
-      }
-
-      write_env_file "$from_image" "$database_url_from" "$upgrade_env_from"
-      write_env_file "$to_image" "$database_url_to" "$upgrade_env_to"
-
-      cleanup_upgrade() {
-        if [[ "$keep" == "1" ]]; then
-          echo "[npm-e2e-smoke] keeping relay upgrade containers/volumes (use: ${compose_upgrade[*]} --env-file $upgrade_env_to down -v)" >&2
-          return 0
-        fi
-        set +e
-        "${compose_upgrade[@]}" --env-file "$upgrade_env_to" down -v >/dev/null 2>&1 || true
-        set -e
-      }
-      trap cleanup_upgrade EXIT
-
-      echo "[npm-e2e-smoke] relay upgrade ($db_case): starting FROM image..." >&2
-      if [[ "$db_case" == "postgres" ]]; then
-        "${compose_upgrade[@]}" --env-file "$upgrade_env_from" up -d --force-recreate --renew-anon-volumes --remove-orphans postgres >/dev/null
-        for _ in $(seq 1 90); do
-          if "${compose_upgrade[@]}" --env-file "$upgrade_env_from" exec -T postgres sh -lc "pg_isready -U \"${POSTGRES_USER:-happier}\" -d \"${POSTGRES_DB:-happier_smoke}\" -h 127.0.0.1 -p 5432 >/dev/null 2>&1"; then
-            break
-          fi
-          sleep 1
-        done
-      fi
-
-      "${compose_upgrade[@]}" --env-file "$upgrade_env_from" up -d --no-deps --force-recreate --renew-anon-volumes --remove-orphans relay >/dev/null
-      for _ in $(seq 1 120); do
-        if "${compose_upgrade[@]}" --env-file "$upgrade_env_from" exec -T relay bash -lc 'curl -fsS http://127.0.0.1:3005/v1/version >/dev/null' >/dev/null 2>&1; then
-          break
-        fi
-        sleep 2
-      done
-
-      echo "[npm-e2e-smoke] relay upgrade ($db_case): bootstrapping auth and capturing token..." >&2
-      token="$("${compose_upgrade[@]}" --env-file "$upgrade_env_from" run --rm -T --no-deps -e "RELAY_UPGRADE_DB_CASE=$db_case" auth-bootstrap sh -lc '
-        set -eu
-        node /opt/happier-npm-e2e/bin/terminal-auth-approve.cjs \
-          --server-url http://relay:3005 \
-          --home-dir /tmp/relay-upgrade-home \
-          --active-server-id "relay_upgrade_${RELAY_UPGRADE_DB_CASE}" >/dev/null
-        node -e "const fs=require(\"fs\");const j=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\"));process.stdout.write(String(j.token||\"\"))" \
-          "/tmp/relay-upgrade-home/servers/relay_upgrade_${RELAY_UPGRADE_DB_CASE}/access.key"
-      ')"
-      if [[ -z "${token:-}" ]]; then
-        echo "[npm-e2e-smoke] relay upgrade ($db_case): failed to get token from bootstrap" >&2
-        exit 1
-      fi
-
-      "${compose_upgrade[@]}" --env-file "$upgrade_env_from" exec -T relay bash -lc "curl -fsS -H \"Authorization: Bearer ${token}\" http://127.0.0.1:3005/v1/account/profile >/dev/null"
-
-      echo "[npm-e2e-smoke] relay upgrade ($db_case): restarting with TO image..." >&2
-      "${compose_upgrade[@]}" --env-file "$upgrade_env_from" stop relay >/dev/null
-      "${compose_upgrade[@]}" --env-file "$upgrade_env_to" up -d --no-deps --force-recreate --renew-anon-volumes --remove-orphans relay >/dev/null
-
-      for _ in $(seq 1 120); do
-        if "${compose_upgrade[@]}" --env-file "$upgrade_env_to" exec -T relay bash -lc 'curl -fsS http://127.0.0.1:3005/v1/version >/dev/null' >/dev/null 2>&1; then
-          break
-        fi
-        sleep 2
-      done
-
-      echo "[npm-e2e-smoke] relay upgrade ($db_case): verifying old token still works after upgrade..." >&2
-      "${compose_upgrade[@]}" --env-file "$upgrade_env_to" exec -T relay bash -lc "curl -fsS -H \"Authorization: Bearer ${token}\" http://127.0.0.1:3005/v1/account/profile >/dev/null"
-
-      if [[ "$db_case" == "postgres" ]]; then
-        echo "[npm-e2e-smoke] relay upgrade (postgres): validating postgres connectivity after upgrade..." >&2
-        for _ in $(seq 1 60); do
-          conn_count="$("${compose_upgrade[@]}" --env-file "$upgrade_env_to" exec -T postgres sh -lc "psql -U \"${POSTGRES_USER:-happier}\" -d \"${POSTGRES_DB:-happier_smoke}\" -tAc \"select count(*) from pg_stat_activity where datname='${POSTGRES_DB:-happier_smoke}' and application_name='${postgres_app_name_to}';\" 2>/dev/null | tr -d '[:space:]' | head -n 1" || true)"
-          if [[ "$conn_count" =~ ^[0-9]+$ ]] && [[ "$conn_count" -ge 1 ]]; then
-            break
-          fi
-          sleep 1
-        done
-        if ! [[ "${conn_count:-}" =~ ^[0-9]+$ ]] || [[ "$conn_count" -lt 1 ]]; then
-          echo "[npm-e2e-smoke] relay upgrade (postgres): expected at least one postgres connection after upgrade (application_name=$postgres_app_name_to, got: ${conn_count:-missing})" >&2
-          exit 1
-        fi
-      fi
-
-      echo "[npm-e2e-smoke] relay upgrade OK ($db_case)" >&2
-    )
-  done
-}
-
 if [[ "$monorepo_mode" == "local" ]]; then
   echo "[npm-e2e-smoke] using local monorepo as clone source..."
   echo "[npm-e2e-smoke] preparing a self-contained git clone for docker mount (worktree-safe)..."
@@ -1119,6 +1127,5 @@ if [[ $status -ne 0 ]]; then
 fi
 
 run_dockerhub_images_smoke
-run_relay_upgrade_smoke
 
 echo "[npm-e2e-smoke] OK"

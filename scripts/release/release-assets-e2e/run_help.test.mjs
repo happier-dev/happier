@@ -321,3 +321,32 @@ test('release-assets-e2e run.sh surfaces npm pack output on failure', () => {
   assert.equal(res.status, 2, res.stderr || res.stdout);
   assert.match(`${res.stdout ?? ''}\n${res.stderr ?? ''}`, /npm shim: pack failed/);
 });
+
+test('the relay upgrade reports before packing and shows the relay log when the updated relay does not start', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'happier-relay-upgrade-bin-'));
+  const calls = join(bin, 'calls.log');
+  const stub = (name, body) => fs.writeFileSync(join(bin, name), `#!/usr/bin/env bash\necho "${name} $*" >> '${calls}'\n${body}\n`, { mode: 0o755 });
+  try {
+    // Docker is the boundary: the released relay starts and signs in, the updated one refuses its database.
+    stub('docker', `case "$*" in
+      'image inspect --format'*) echo 'happierdev/relay-server@sha256:released' ;;
+      *'.from.env exec '*) exit 0 ;;
+      *' auth-bootstrap '*) printf 'fixture-token' ;;
+      *'.to.env exec '*) exit 7 ;;
+      *' logs '*) echo 'relay says: migration refused' ;;
+    esac`);
+    stub('npm', 'exit 9');
+    stub('sleep', '');
+    const result = spawnSync('bash', [runScript, '--mode=local', '--monorepo=local', '--with-relay-upgrade',
+      '--relay-upgrade-from-channel=stable', '--relay-upgrade-db=sqlite'], {
+      encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    const log = fs.readFileSync(calls, 'utf8');
+    assert.equal(result.status, 7, result.stderr);
+    assert.match(result.stderr, /relay says: migration refused/);
+    assert.doesNotMatch(log, /^npm /m);
+    assert.match(log, /\.to\.env down -v/);
+  } finally {
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
+});
