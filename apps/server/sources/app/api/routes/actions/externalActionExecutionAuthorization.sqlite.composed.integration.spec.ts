@@ -4244,8 +4244,11 @@ describe("external Action execution authorization", () => {
             await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: requester.id, role: 'member' } });
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                 actorAccountId: fixture.account.id, machineId, principal: { kind: 'team', teamId: fixture.team.id }, level: 'view',
-                ...(!physicallyRestricted ? { accessClass: 'restricted' as const } : {}),
             }))).toMatchObject({ kind: 'saved' });
+            if (!physicallyRestricted) {
+                // Home saves no new Restricted grant while that choice is off. One saved earlier still applies.
+                await db.machineGrant.updateMany({ where: { machineId, teamId: fixture.team.id }, data: { accessClass: 'restricted' } });
+            }
             const census = await inTx(tx => readMachineRecipientCensusInTx(tx, { actorAccountId: custodian.accountId, machineId }));
             if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) {
                 throw new Error('Expected the Machine custodian’s exact key census');
