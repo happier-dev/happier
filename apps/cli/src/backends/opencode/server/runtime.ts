@@ -1540,14 +1540,27 @@ export function createOpenCodeServerRuntime(params: {
     return parts.join(', ');
   };
 
-  // Check when the caller uses the read, since a provider frame can arrive across any await.
-  const captureProviderStatusRead = (targetSessionId: string): (() => boolean) => {
+  let nextProviderStatusReadSequence = 0;
+  let appliedProviderStatusReadSequence = 0;
+
+  // Check when the caller uses the read, since a provider frame or a newer status read
+  // can take priority while either the ordinary poll or the watchdog awaits HTTP.
+  const captureProviderStatusRead = (targetSessionId: string) => {
     const targetTurn = turnDeferred;
     const eventSequence = nextProviderEventSequence;
     const observedIdleSignal = idleSignal;
-    return () => sessionId === targetSessionId && turnDeferred === targetTurn
+    const readSequence = ++nextProviderStatusReadSequence;
+    const isCurrent = () => sessionId === targetSessionId && turnDeferred === targetTurn
       && idleSignal === observedIdleSignal && eventSequence === nextProviderEventSequence
-      && completedProviderEventSequence >= eventSequence;
+      && completedProviderEventSequence >= eventSequence && readSequence > appliedProviderStatusReadSequence;
+    return {
+      isCurrent,
+      accept: () => {
+        if (!isCurrent()) return false;
+        appliedProviderStatusReadSequence = readSequence;
+        return true;
+      },
+    };
   };
 
   const readProviderSessionStatus = async (targetSessionId: string) => {
@@ -1587,12 +1600,12 @@ export function createOpenCodeServerRuntime(params: {
     let statusError: string | undefined;
     if (sessionId) {
       const targetSessionId = sessionId;
-      const isCurrent = captureProviderStatusRead(targetSessionId);
+      const read = captureProviderStatusRead(targetSessionId);
       const superseded = { active: true, diagnostics: 'final liveness probe: status=superseded' };
-      if (!isCurrent()) return superseded;
+      if (!read.isCurrent()) return superseded;
       try {
         const { type: statusType, record, missing, hasStatusMap } = await readProviderSessionStatus(targetSessionId);
-        if (!isCurrent()) return superseded;
+        if (!read.accept()) return superseded;
         status = statusType || (missing ? 'missing' : 'unknown');
         if (statusType === 'idle' || (hasStatusMap && missing)) providerObservedBusy = false;
         if (statusType === 'busy') {
@@ -1628,7 +1641,7 @@ export function createOpenCodeServerRuntime(params: {
           };
         }
       } catch (error) {
-        if (!isCurrent()) return superseded;
+        if (!read.isCurrent()) return superseded;
         status = 'error';
         statusError = extractOpenCodeErrorText(error) ?? String(error);
       }
@@ -1943,8 +1956,8 @@ export function createOpenCodeServerRuntime(params: {
     if (!statusPollEnabled) return;
     if (!sessionId || !turnDeferred || !turnPromptActive || idleSignal) return;
     const polledSessionId = sessionId;
-    const isCurrent = captureProviderStatusRead(polledSessionId);
-    if (!isCurrent()) return;
+    const read = captureProviderStatusRead(polledSessionId);
+    if (!read.isCurrent()) return;
     let status: Awaited<ReturnType<typeof readProviderSessionStatus>>;
     try {
       status = await readProviderSessionStatus(polledSessionId);
@@ -1955,7 +1968,7 @@ export function createOpenCodeServerRuntime(params: {
       });
       return;
     }
-    if (!isCurrent() || !turnPromptActive) return;
+    if (!turnPromptActive || !read.accept()) return;
     const { type: statusType, record, missing } = status;
 
     // OpenCode (>= 1.2.17) only returns *busy* sessions from /session/status. When the session becomes idle

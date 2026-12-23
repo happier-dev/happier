@@ -10612,7 +10612,7 @@ describe('createOpenCodeServerRuntime', () => {
     );
   });
 
-  it('ignores a status poll response that predates a newer native execution', async () => {
+  it.each(['push', 'watchdog'] as const)('ignores an idle poll superseded by a busy %s observation', async (source) => {
     const client = createFakeClient();
     const status = createDeferred<{ ses_1: { type: string } }>();
     client.__setStatusType('busy');
@@ -10624,10 +10624,16 @@ describe('createOpenCodeServerRuntime', () => {
     const outcome = observePromiseSettlement(promptPromise);
     try {
       await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
-      await emitAssistantMessageUpdated(client, { messageId: 'msg_before_new_execution', finish: 'stop' });
-      const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
-      await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      if (source === 'push') {
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+        await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      } else {
+        expect((await runtime.probeTurnLiveness()).active).toBe(true);
+        expect(client.sessionStatusList).toHaveBeenCalledTimes(2);
+      }
       status.resolve({ ses_1: { type: 'idle' } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await emitAssistantMessageUpdated(client, { messageId: 'msg_before_new_execution', finish: 'stop' });
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(outcome.status).toBe('pending');
       expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
