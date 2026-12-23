@@ -80,6 +80,7 @@ type CrewEditorProps = Readonly<{
     setupProblemForRow?: ReturnType<typeof useCrewRowEngines>['setupProblemForRow'];
     onCreated: (crewId: string) => void;
     onClose: () => void;
+    initialOwner?: ArtifactTeamOwner;
     onOpenRole?: (roleId: string) => void;
     /** Opens the Store listing a copied crew came from. */
     onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
@@ -103,7 +104,7 @@ export function CrewEditor(props: CrewEditorProps) {
     // Without the Home nothing can be saved, so the page stays readable and says so once.
     const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
     const editable = !offline && (creating || hasResourceAccessLevelV1(saved.access, 'edit'));
-    const [owner, setOwner] = React.useState<ArtifactTeamOwner>();
+    const [owner, setOwner] = React.useState(props.initialOwner);
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
     // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
@@ -446,7 +447,7 @@ function CrewEditorHeader(props: Readonly<{
             placeholder: t('crews.description'), value: description, onChangeText: text => setDescriptionDraft(draft => ({ text, from: draft?.from ?? crew.description ?? '' })),
             onCommit: commitDescription } : undefined}
         actions={props.actions} primaryAction={primaryAction} menu={props.menu}
-        cancelAction={creating ? { title: t('common.cancel'), onPress: props.onClose } : undefined}
+        cancelAction={creating ? { testID: 'crew.cancel', title: t('common.cancel'), onPress: props.onClose } : undefined}
         status={model.pending === 'identity' ? <ActivitySpinner /> : undefined} />;
 }
 

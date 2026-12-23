@@ -72,6 +72,14 @@ export function teamSharedKindPath(address: TeamAddress, kind: string): `/settin
     return `${teamDetailPath(address)}/shared?kind=${encodeURIComponent(kind)}`;
 }
 
+export function teamArtifactCreatePath(href: string, address: TeamAddress): string {
+    const [path, query] = href.split('?', 2);
+    const params = new URLSearchParams(query);
+    params.set('serverId', address.serverId);
+    params.set('teamId', address.teamId);
+    return `${path}?${params}`;
+}
+
 export function teamSharedCollectionPath(address: TeamAddress, collection: TeamSharedResourceCollectionRefV1) {
     return `${teamSharedKindPath(address, TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1)}&collectionPluginId=${encodeURIComponent(collection.pluginId)}&collectionId=${encodeURIComponent(collection.collectionId)}` as const;
 }

@@ -1,8 +1,8 @@
 import * as React from 'react';
 import type { ScrollViewProps } from 'react-native';
 
+import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import {
   TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1,
@@ -12,7 +12,13 @@ import {
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { canCreateTeamOwnedArtifact } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
+import { executeActionPolicyWrite } from '@/components/settings/actions/useActionPolicyWriter';
+import { showBotTemplateDraftNew } from '@/components/sessions/bots/templates/botTemplateDraftDestination';
+import { buildBotTemplateEditorRoute } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { reviewRowFact, ReviewRowFactText } from '@/components/reviews/list/reviewRowFact';
 import { workflowReferenceHeaderTitle } from '@/components/workflows/presentation/workflowReferenceHeaderTitles';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
@@ -40,6 +46,7 @@ import { useTeamSharedSavedSecrets } from '@/hooks/teams/useTeamSharedSavedSecre
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getTeamSharedResourcesSummarySnapshot, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
@@ -49,6 +56,7 @@ import { t } from '@/text';
 import { TeamSection, TeamSectionPageHeader } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { teamArtifactCreatePath } from '../teamsRoutes';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import {
   TEAM_SHARED_KIND_PRESENTATION,
@@ -120,15 +128,17 @@ export const TeamSharedKindScreen = React.memo(function TeamSharedKindScreen(
   const presentation = TEAM_SHARED_KIND_PRESENTATION[props.kind];
   const collection = props.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 ? props.collection : null;
   const title = collection?.collectionId ?? t(presentation.title);
+  const description = presentation.description ? t(presentation.description) : t('teams.overview.shared.kindDescription');
   const { continuation, listScroll } = useTeamSharedPresetScroll(props.kind === 'machinePresets');
   return (
     <TeamSection
       serverId={props.serverId}
       teamId={props.teamId}
       title={title}
-      description={t('teams.overview.shared.kindDescription')}
+      description={description}
       listScroll={listScroll}
-      renderHeader={(context) => <TeamSharedKindHeader context={context} title={title} kind={props.kind} collection={collection} />}
+      renderHeader={(context) => <TeamSharedKindHeader context={context} title={title} description={description}
+        kind={props.kind} collection={collection} />}
     >
       {(context) => <TeamSharedKindBody context={context} kind={props.kind} collection={collection} presetScrollContinuation={continuation} />}
     </TeamSection>
@@ -142,12 +152,14 @@ export const TeamSharedKindScreen = React.memo(function TeamSharedKindScreen(
 function TeamSharedKindHeader(props: Readonly<{
   context: TeamSectionContext;
   title: string;
+  description: string;
   kind: TeamSharedListKind | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1;
   collection: TeamSharedResourceCollectionRefV1 | null;
 }>) {
   const { context, kind, collection } = props;
   const router = useRouter();
-  const summary = useTeamSharedResourcesSummary({ scope: context.scope, address: context.address, enabled: true });
+  const presentation = TEAM_SHARED_KIND_PRESENTATION[kind];
+  const summary = useTeamSharedResourcesSummary({ scope: context.scope, address: context.address, enabled: !presentation.description });
   const row = summary.kinds.find((candidate) => candidate.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1
     ? collection !== null && candidate.collection.pluginId === collection.pluginId
       && candidate.collection.collectionId === collection.collectionId
@@ -155,14 +167,16 @@ function TeamSharedKindHeader(props: Readonly<{
   return (
     <TeamSectionPageHeader
       title={props.title}
-      description={row?.status === 'available'
+      description={!presentation.description && row?.status === 'available'
         ? t('teams.overview.summary.credentialsShared', { count: row.count })
-        : t('teams.overview.shared.kindDescription')}
+        : props.description}
       // Only a kind with a share flow passes actions: an action that renders nothing still gives the phone header an
       // empty "…" menu (export a31cc0dacba, L12-machines-phone-390-light-overflow).
-      actions={TEAM_SHARED_KIND_PRESENTATION[kind].share ? (
+      actions={presentation.share ? (
         <TeamSharedKindShareAction kind={kind} teamName={context.team.name} testID="team-shared-kind-share"
           onOpen={(href) => router.push(href as never)} />
+      ) : teamSharedKindCreate(context, kind) ? (
+        <TeamSharedKindNewAction context={context} kind={kind} testID="team-shared-kind-new" />
       ) : undefined}
       teamName={context.team.name}
       homeName={context.homeName}
@@ -170,9 +184,56 @@ function TeamSharedKindHeader(props: Readonly<{
   );
 }
 
+type NewActionProps = Readonly<{
+  context: TeamSectionContext;
+  kind: TeamSharedKindListKey;
+  testID: string;
+}>;
+
+type TeamSharedKindListKey = TeamSharedListKind | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1;
+
+function teamSharedKindCreate(context: TeamSectionContext, kind: TeamSharedKindListKey) {
+  return context.canMutate && canCreateTeamOwnedArtifact(context.team)
+    ? TEAM_SHARED_KIND_PRESENTATION[kind].create
+    : undefined;
+}
+
+export function TeamSharedKindNewAction({ context, kind, testID }: NewActionProps) {
+  const router = useRouter();
+  const create = teamSharedKindCreate(context, kind);
+  if (!create) return null;
+  if (create === 'approvalProfile') return <TeamApprovalProfileNew context={context} testID={testID} />;
+  if (create === 'botTemplate') return <TeamBotTemplateNew context={context} testID={testID} />;
+  return <SectionActionButton testID={testID} icon="plus" title={t('common.create')}
+    onPress={() => router.pushRetainingCurrent(teamArtifactCreatePath(create.href, context.address) as never)} />;
+}
+
+function TeamBotTemplateNew({ context, testID }: Pick<NewActionProps, 'context' | 'testID'>) {
+  const router = useRouter();
+  const execution = useMountedActionExecution(context.scope);
+  return <SectionActionButton testID={testID} icon="plus" title={t('botTemplates.createTemplate')} onPress={() => {
+    showBotTemplateDraftNew(context.scope, { kind: 'team', teamId: context.address.teamId }, execution, (draft) => {
+      router.pushRetainingCurrent(buildBotTemplateEditorRoute(draft));
+    });
+  }} />;
+}
+
+function TeamApprovalProfileNew({ context, testID }: Pick<NewActionProps, 'context' | 'testID'>) {
+  const { execute, ready } = useMountedActionExecution(context.scope);
+  return <SectionActionButton testID={testID} icon="plus" title={t('common.create')} disabled={!ready} onPress={() => {
+    showNewApprovalProfile({
+      scope: context.scope,
+      profileRows: getApprovalProfileCatalogRows(context.scope),
+      ownerChoice: { serverId: context.address.serverId, selected: { kind: 'team', teamId: context.address.teamId } },
+      write: (input) => executeActionPolicyWrite(execute, input),
+      onCreated: () => undefined,
+    });
+  }} />;
+}
+
 /** The kind's existing share flow ("Share a source with Acme"), from the kind presentation owner; none when it has none. */
 export function TeamSharedKindShareAction(props: Readonly<{
-  kind: TeamSharedListKind | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 | TeamSharedResourceSummaryRowV1['kind'];
+  kind: TeamSharedKindListKey | TeamSharedResourceSummaryRowV1['kind'];
   teamName: string;
   testID: string;
   onOpen: (href: string) => void;
@@ -232,8 +293,10 @@ function TeamSharedKindList(
       return <DiscussionsList context={context} icon={props.icon} />;
     case 'savedSecrets':
       return <SavedSecretsList context={context} icon={props.icon} />;
-    default:
-      return <ArtifactsList context={context} icon={props.icon} kind={kind} />;
+    default: {
+      const artifact = TEAM_SHARED_KIND_PRESENTATION[kind].artifact;
+      return artifact ? <ArtifactsList context={context} icon={props.icon} artifact={artifact} /> : null;
+    }
   }
 }
 
@@ -452,12 +515,14 @@ function SavedSecretsList({ context, icon }: ListProps) {
 function ArtifactsList({
   context,
   icon,
-  kind,
-}: ListProps & Readonly<{ kind: ArtifactTeamResourceKindV1 }>) {
+  artifact,
+}: ListProps & Readonly<{ artifact: NonNullable<typeof TEAM_SHARED_KIND_PRESENTATION[TeamSharedKindListKey]['artifact']> }>) {
+  const { teamResourceKind: kind, kinds, openedCoarseKind } = artifact;
   const list = useTeamSharedArtifacts({
     scope: context.scope,
     address: context.address,
     teamResourceKind: kind,
+    kinds,
     enabled: true,
     pageSize: PAGE_SIZE,
   });
@@ -465,7 +530,10 @@ function ArtifactsList({
   const phone = useViewportClass() === 'compact';
   const rows = React.useMemo(() => {
     const now = Date.now();
-    return list.rows.map((row): KindRow => {
+    // Locked rows do not expose the private header fields needed to identify a bundle subtype.
+    const matches = openedCoarseKind === undefined ? list.rows : list.rows.filter(row =>
+      row.availability?.kind === 'locked' || deriveArtifactCoarseKindV1(row.header) === openedCoarseKind);
+    return matches.map((row): KindRow => {
       // A workflow's name is authored in its definition metadata; other kinds carry a header title.
       const authored = kind === 'workflows'
         ? workflowReferenceHeaderTitle(row.header)
@@ -489,7 +557,7 @@ function ArtifactsList({
             : artifactViewRoute(row.artifactId, { serverId }),
       };
     });
-  }, [kind, list.rows, phone, serverId]);
+  }, [kind, list.rows, openedCoarseKind, phone, serverId]);
   return <KindList address={context.address} icon={icon} state={pagedState(list, rows)} />;
 }
 

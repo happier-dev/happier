@@ -16,6 +16,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
+import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -209,6 +211,7 @@ export type WorkflowSavedEntryIntent = 'run' | 'schedule';
 export type WorkflowEditorSource =
     | Readonly<{
         kind: 'new';
+        teamCreation?: TeamAddress;
         /** A public, read-only catalog selection; Save is the only persistence effect. */
         exampleKey?: string;
         builtinId?: string;
@@ -330,6 +333,7 @@ function workflowEditorSourceKey(source: WorkflowEditorSource): string {
                 source.exampleKey ?? '',
                 source.builtinId ?? '',
                 source.requestImport === true ? 'import' : 'author',
+                ...(source.teamCreation ? [teamAddressKey(source.teamCreation)] : []),
             ].join('\u0000');
         case 'saved':
             return `saved\u0000${source.definitionId}\u0000${source.agentRevisionSeedId ?? ''}`;
@@ -579,7 +583,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [contentScopeKey, setContentScopeKey] = React.useState<string | null>(
         props.source.kind === 'saved' ? null : accountScopeKey,
     );
-    const [createOwner, setCreateOwner] = React.useState<ArtifactTeamOwner>();
+    const teamCreation = props.source.kind === 'new' ? props.source.teamCreation : undefined;
+    const initialCreateOwner: ArtifactTeamOwner | undefined = teamCreation ? { kind: 'team', teamId: teamCreation.teamId } : undefined;
+    const [createOwner, setCreateOwner] = React.useState(initialCreateOwner);
     const [saved, setSaved] = React.useState<SavedRevision | null>(null);
     const [storeCopyUpdate, setStoreCopyUpdate] = React.useState<StoreCopyUpdateCheckResult | null>(null);
     const [storeCopyUpdatePending, setStoreCopyUpdatePending] = React.useState(false);
@@ -835,6 +841,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         sourceGenerationRef.current += 1;
         setInitializedKey(initializationKey);
         setCreatedDefinition(null);
+        setCreateOwner(initialCreateOwner);
         pendingRetargetRef.current = withdrawn ? null : triggerSeed?.retarget ?? null;
         setRetargetFailed(false);
         stageDraftDuringRender(next);
@@ -2392,10 +2399,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         editorCommandsRef.current?.save();
         return false;
     }, []);
+    const collectionHref = teamCreation ? teamSharedKindPath(teamCreation, 'workflows') : '/workflows';
     const leaveEditor = React.useCallback(() => {
         if (router.canGoBack()) router.back();
-        else router.replace('/workflows' as never);
-    }, [router]);
+        else router.replace(collectionHref as never);
+    }, [collectionHref, router]);
     const { reset: resetHistory } = history;
     const { captureSnapshot: captureTriggerSnapshot, setDraft: setTriggerDraft, updateIncomplete: updateIncompleteTriggers } = triggers;
     const discardDepartingDraft = React.useCallback(() => {

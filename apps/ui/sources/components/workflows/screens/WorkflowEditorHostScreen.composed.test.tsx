@@ -23,7 +23,7 @@ import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executo
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { AgentInput } from '@/components/sessions/agentInput';
-import { invokeTestInstanceHandler } from '@/dev/testkit';
+import { invokeTestInstanceHandler, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -70,6 +70,8 @@ import { transformSync } from 'esbuild';
 import type { RouteNode } from 'expo-router/build/Route';
 import { workspaceRouteFiles } from '@/components/appShell/workspace/workspaceRoutes';
 import { WorkflowEditorRoute } from './WorkflowEditorRoute';
+import { NewWorkflowRoute } from '@/app/(app)/workflows/new';
+import { teamArtifactCreatePath, teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -179,6 +181,8 @@ let restoreWebGlobals: (() => void) | undefined;
 let restoreActionExecutorLoader: (() => void) | undefined;
 let editorAccount: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let editorHomeRequest: Parameters<typeof restoreServerAccountForTest>[0]['request'];
+const workflowRouteTeam = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+    capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
 let runActionBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 const editorCredentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
 const editorArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => getStorage().getState().profileScope?.accountId ?? 'account-a', encryptionMode: 'plain' });
@@ -578,6 +582,7 @@ beforeEach(async ({ onTestFinished }) => {
         if (automationResponse) return automationResponse;
         if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
         if (path.startsWith('/v1/features')) return Response.json(features);
+        if (path === '/v1/teams/list') return Response.json({ items: [workflowRouteTeam], nextCursor: null });
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
@@ -4999,6 +5004,24 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
         // Nothing unsaved is left on the device, so reopening the saved Workflow never reads as edited.
         expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX))).toEqual([]);
+        await screen.unmount();
+    });
+    it('opens Team Workflow New with that owner selected and returns to the Team Workflow list', async () => {
+        const address = { serverId: editorAccount!.home.id, teamId: workflowRouteTeam.id };
+        const entry = new URL(teamArtifactCreatePath('/workflows/new', address), 'https://app.test');
+        nativeRouteBoundary.pathname = entry.pathname;
+        nativeRouteBoundary.params = Object.fromEntries(entry.searchParams);
+        getStorage().setState({ settings: { ...settingsDefaults, experiments: true,
+            featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
+        primeServerFeaturesSnapshot({ serverId: address.serverId, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }) } });
+
+        const screen = await renderScreen(<NewWorkflowRoute />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor:create-owner.trigger')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(workflowRouteTeam.name));
+        await act(async () => readBodyProps()!.onBack!());
+
+        expect(routerSpy.replace).toHaveBeenCalledWith(teamSharedKindPath(address, 'workflows'));
         await screen.unmount();
     });
     it.each([false, true])('uses the existing stack for editor Back, with a list fallback only for a deep link (hasHistory=%s)', async hasHistory => {

@@ -1,10 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import {
-  TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1,
-  teamSharedResourceSummaryRowKeyV1,
-  type TeamSharedResourceSummaryRowV1,
-} from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
+import { TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { DetailsPaneHost, type DetailsPaneContent } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -32,8 +28,8 @@ import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { directorySourcePresentationState } from './identity/directoryAdministrationPresentation';
 import { useDirectoryAdministration } from './identity/useDirectoryAdministration';
 import { TeamSection } from './TeamSection';
-import { TeamSharedResourcesSection } from './TeamSharedResourcesSection';
-import { TeamSharedKindBody, TeamSharedKindShareAction, useTeamSharedPresetScroll } from './shared/TeamSharedKindScreen';
+import { TeamSharedResourcesSection, teamSharedOverviewRowKey, type TeamSharedOverviewRow } from './TeamSharedResourcesSection';
+import { TeamSharedKindBody, TeamSharedKindNewAction, TeamSharedKindShareAction, useTeamSharedPresetScroll } from './shared/TeamSharedKindScreen';
 import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind } from './shared/teamSharedKindPresentation';
 import type { TeamSectionContext } from './teamSectionContext';
 import { isTeamViewerSuspended, teamRoleLabel, teamViewerStandingLabel } from './teamLabels';
@@ -684,24 +680,24 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
   // The open kind belongs to the Team it was opened on; another Team on the same route body starts closed.
   const teamKey = `${props.serverId}\u0000${props.teamId}`;
   const [opened, setOpened] = React.useState<Readonly<{
-    teamKey: string; teamName: string; row: TeamSharedResourceSummaryRowV1;
+    teamKey: string; teamName: string; row: TeamSharedOverviewRow;
   }> | null>(null);
   const current = opened?.teamKey === teamKey ? opened : null;
   const openShared = current?.row ?? null;
   const closeShared = React.useCallback(() => setOpened(null), []);
-  const openSharedRow = React.useCallback((row: TeamSharedResourceSummaryRowV1, teamName: string) =>
+  const openSharedRow = React.useCallback((row: TeamSharedOverviewRow, teamName: string) =>
     setOpened({ teamKey, teamName, row }), [teamKey]);
   const sharedBeside = React.useMemo<SharedBeside | undefined>(() => besidePage ? {
-    openKey: openShared ? teamSharedResourceSummaryRowKeyV1(openShared) : null,
+    openKey: openShared ? teamSharedOverviewRowKey(openShared) : null,
     onOpen: openSharedRow,
   } : undefined, [besidePage, openShared, openSharedRow]);
   const router = useRouter();
   const details = React.useMemo<DetailsPaneContent | null>(() => current && openShared ? {
     header: {
       title: sharedKindTitle(openShared),
-      subtitle: openShared.status === 'available'
+      subtitle: sharedKindDescription(openShared) ?? (openShared.status === 'available'
         ? t('teams.overview.summary.credentialsShared', { count: openShared.count })
-        : undefined,
+        : undefined),
       lineTrailing: <TeamSharedKindShareAction kind={openShared.kind} teamName={current.teamName}
         testID="team-overview-shared-pane-share" onOpen={(href) => router.push(href as never)} />,
     },
@@ -742,19 +738,24 @@ export const TeamOverviewScreen = React.memo(function TeamOverviewScreen(
   );
 });
 
-type SharedBeside = Readonly<{ openKey: string | null; onOpen: (row: TeamSharedResourceSummaryRowV1, teamName: string) => void }>;
+type SharedBeside = Readonly<{ openKey: string | null; onOpen: (row: TeamSharedOverviewRow, teamName: string) => void }>;
 
-function sharedKindTitle(row: TeamSharedResourceSummaryRowV1): string {
+function sharedKindTitle(row: TeamSharedOverviewRow): string {
   return row.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1
     ? row.collection.collectionId
     : t(TEAM_SHARED_KIND_PRESENTATION[row.kind].title);
+}
+
+function sharedKindDescription(row: TeamSharedOverviewRow): string | undefined {
+  const description = TEAM_SHARED_KIND_PRESENTATION[row.kind].description;
+  return description ? t(description) : undefined;
 }
 
 /** One shared kind's list in the overview's details pane; the pane header names the kind and its count. */
 const TeamSharedKindPane = React.memo(function TeamSharedKindPane(props: Readonly<{
   serverId: string;
   teamId: string;
-  row: TeamSharedResourceSummaryRowV1;
+  row: TeamSharedOverviewRow;
 }>) {
   const { row } = props;
   const collection = row.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 ? row.collection : null;
@@ -764,7 +765,10 @@ const TeamSharedKindPane = React.memo(function TeamSharedKindPane(props: Readonl
   return (
     <ItemList testID="team-overview-shared-pane-list" {...listScroll}>
       <TeamSection serverId={props.serverId} teamId={props.teamId} presentation="embedded">
-        {(context) => <TeamSharedKindBody context={context} kind={kind} collection={collection} presetScrollContinuation={continuation} besideOverview />}
+        {(context) => <>
+          <TeamSharedKindNewAction context={context} kind={kind} testID="team-overview-shared-pane-new" />
+          <TeamSharedKindBody context={context} kind={kind} collection={collection} presetScrollContinuation={continuation} besideOverview />
+        </>}
       </TeamSection>
     </ItemList>
   );

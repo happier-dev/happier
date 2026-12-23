@@ -7,10 +7,12 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { invalidateRoleCatalog, useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
+import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useSetting } from '@/sync/domains/state/storage';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -36,17 +38,17 @@ const NEW_CREW: CrewEditorInitial = {
     saved: null,
 };
 
-type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; serverId?: string }>;
+type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
 
 export function CrewDetailScreen(target: CrewDetailTarget) {
     const { api, scope, ready, execute, binding } = useScopedCrewActions(target.serverId);
     const start = useStartCrewSession({ binding, execute });
     const key = scope ? serverAccountScopeKeySuffix(scope) : 'unavailable';
-    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId])}
+    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId, target.fromTeam?.teamId])}
         {...target} api={api} scope={scope} binding={binding} execute={execute} ready={ready} onStart={start} />;
 }
 
-function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, serverId, ready, onStart }: CrewDetailTarget & Readonly<{
+function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
     api: CrewEditorActions; scope: ServerAccountScope | null; binding: ReturnType<typeof useScopedCrewActions>['binding'];
     execute: ReturnType<typeof useScopedCrewActions>['execute']; ready: boolean;
     onStart: (crewId: string) => void;
@@ -72,13 +74,17 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     React.useEffect(() => {
         if (crewDraftId && seed) getTempData(crewDraftId);
     }, [crewDraftId, seed]);
-    const close = () => router.replace(crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
+    const close = () => {
+        if (fromTeam && router.canGoBack()) router.back();
+        else router.replace(fromTeam ? teamSharedKindPath(fromTeam, 'crews') : crewSettingsHref(CREWS_COLLECTION_ROOT, serverId));
+    };
     const initial = crewId !== null ? opened?.ok ? asEditorInitial(opened.value) : null
         : crewDraftId ? seed && { ...seed, saved: null } : NEW_CREW;
     if (crewDraftId && scope && !seed) return <ItemList testID="settings.crews.detail">
         <SurfaceStateCard kind="error" title={t('crews.draftUnavailable')} action={{ label: t('common.close'), onPress: close }} />
     </ItemList>;
     if (initial) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
+        initialOwner={fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined}
         rolesStatus={roles.status}
         {...engines} SetupControl={SetupControl} createRole={async role => {
             const result = await roleActions.create(role, execute);

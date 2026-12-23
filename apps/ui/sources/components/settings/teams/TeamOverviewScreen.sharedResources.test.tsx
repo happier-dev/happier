@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { ApprovalProfileArtifactV1Schema } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import type { TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
@@ -20,6 +22,7 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -28,12 +31,15 @@ import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPush = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module,
   router: async () => ({
-    useRouter: () => ({ push: routerPush, back: vi.fn(), replace: vi.fn() }),
+    useRouter: () => ({ push: routerPush, back: vi.fn(), canGoBack: () => false, replace: routerReplace }),
     useNavigation: () => ({ setOptions: vi.fn() }),
-    useLocalSearchParams: () => ({}),
+    useLocalSearchParams: () => routeParams.current,
   }),
 });
 
@@ -108,6 +114,8 @@ beforeEach(async () => {
   await harness.reset();
   await harness.selectHomes([]);
   routerPush.mockReset();
+  routerReplace.mockReset();
+  routeParams.current = {};
   detailsPane.available = false;
 });
 afterEach(() => {
@@ -115,6 +123,133 @@ afterEach(() => {
 });
 
 describe('Team overview: Shared with this Team', () => {
+  const catalog = ['workflows', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'designs', 'botTemplates']
+    .map(kind => `team-overview-shared:${kind}`);
+
+  it.each(['page', 'pane'] as const)('opens an empty Roles list with the ordinary Team-scoped New action in the %s', async (surface) => {
+    detailsPane.available = surface === 'pane';
+    const serverId = await addHome([]);
+    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+      capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
+    }) });
+    const artifactQueries: URLSearchParams[] = [];
+    harness.answer(serverId, '/v1/artifacts', { select: (_input, request) => {
+      artifactQueries.push(new URL(request.url).searchParams);
+      return { body: { items: [], nextCursor: null, hasUnclassified: false,
+        coverage: { status: 'complete', unclassifiedCount: 0 } } };
+    } });
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+
+    const roles = 'team-overview-shared:roles';
+    await vi.waitFor(() => expect(ids(screen)).toContain(roles));
+    expect(artifactQueries).toHaveLength(0);
+    await screen.pressByTestIdAsync(roles);
+    if (surface === 'page') {
+      expect(routerPush).toHaveBeenLastCalledWith(`/settings/teams/${serverId}/team-1/shared?kind=roles`);
+      const { WorkspaceRouteBody } = await import('@/app/(app)/settings/teams/[serverId]/[teamId]/shared');
+      routeParams.current = { serverId, teamId: 'team-1', kind: 'roles' };
+      await screen.update(<WorkspaceRouteBody />);
+    } else {
+      expect(routerPush).not.toHaveBeenCalled();
+    }
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-shared-kind-empty'));
+    expect(artifactQueries).toHaveLength(1);
+    const [query] = artifactQueries;
+    expect(query.get('sharedWithTeamId')).toBe('team-1');
+    expect(JSON.parse(query.get('kinds') ?? 'null')).toEqual(['role.v1']);
+    await screen.pressByTestIdAsync(surface === 'pane' ? 'team-overview-shared-pane-new' : 'team-shared-kind-new');
+    const editor = new URL(String(routerPush.mock.lastCall?.[0]), 'https://happier.test');
+    expect(editor.pathname).toBe('/settings/roles/new');
+    expect(editor.searchParams.get('serverId')).toBe(serverId);
+    expect(editor.searchParams.get('teamId')).toBe('team-1');
+    await screen.unmount();
+  });
+
+  it.each([
+    ['documents', () => import('@/app/(app)/settings/prompts/docs/new'), 'promptDoc.owner.trigger', 'promptDoc.header.back'],
+    ['crews', () => import('@/app/(app)/settings/crews/new'), 'crew.owner.trigger', 'crew.cancel'],
+    ['skills', () => import('@/app/(app)/settings/skills/new'), 'skill.draft.owner.trigger', 'skill.draft.back'],
+  ] as const)('preselects the exact Team and can return from the ordinary %s editor', async (kind, loadRoute, ownerField, back) => {
+    const serverId = await addHome([]);
+    const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+      capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }) });
+    harness.answer(serverId, '/v1/teams/list', { body: { items: [team], nextCursor: null } });
+    routeParams.current = { serverId, teamId: team.id };
+    // The browser editor's native mount can fall back without a Monaco instance.
+    const needsWindow = kind === 'skills' && globalThis.window === undefined;
+    if (needsWindow) Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+    try {
+      const { WorkspaceRouteBody } = await loadRoute();
+      const screen = await renderScreen(<WorkspaceRouteBody />);
+      await vi.waitFor(() => {
+        const owner = screen.findHostByTestId(ownerField);
+        expect(owner?.props.accessibilityLabel ?? owner?.props['aria-label']).toContain(team.name);
+      });
+      await screen.pressByTestIdAsync(back);
+      expect(routerReplace).toHaveBeenLastCalledWith(`/settings/teams/${serverId}/${team.id}/shared?kind=${kind}`);
+      await screen.unmount();
+    } finally {
+      if (needsWindow) delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  it('creates a read-only Approval Profile from the selected Team Home’s rules', async () => {
+    const serverId = await addHome([]);
+    const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }) });
+    harness.answer(serverId, '/v1/teams/get', { body: team });
+    harness.answer(serverId, '/v1/teams/list', { body: { items: [team], nextCursor: null } });
+    const focusedServerId = await harness.addHome({
+      name: 'Focused Home', serverUrl: 'https://focused-approval-profile.example', accountId: 'other-account', teamsEnabled: true,
+    });
+    await harness.selectHomes([focusedServerId, serverId]);
+    await harness.setActionPolicy(serverId, 'actions.policy.set', 'ui', 'allowed');
+    await harness.setActionPolicy(serverId, 'action.spec.search', 'agent', 'off');
+    const artifacts = harness.artifacts(serverId);
+    // The basic fixture stores Artifact bytes; this Home also projects the Team owner and grant in its receipt.
+    harness.answer(serverId, 'POST /v1/artifacts', { select: async input => {
+      const owner = ArtifactOwnerV1Schema.parse(input && typeof input === 'object' && 'owner' in input ? input.owner : undefined);
+      const response = await artifacts.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify(input) });
+      if (!response?.ok || owner.kind !== 'team') throw new Error('Expected the Home to create a Team Approval Profile');
+      const { id } = await response.json() as { id: string };
+      const { ownerAccountId, ...stored } = artifacts.read(id)!;
+      const row = { ...stored, owner, ownerDisplayName: team.name, access: 'admin' as const,
+        sharedTeamIds: [team.id], sharedWithTeamScope: 'team' as const, canManageGrants: true, canDelete: true };
+      artifacts.replaceStoredRow(row);
+      if (ownerAccountId) artifacts.seedAccountGrant(id, ownerAccountId, 'admin');
+      return { body: { ...projectArtifactBoundaryReadRow(row), created: true } };
+    } });
+    const { Modal, ModalProvider } = await import('@/modal');
+    const { TeamSharedKindScreen } = await import('./shared/TeamSharedKindScreen');
+    const screen = await renderScreen(<ModalProvider>
+      <TeamSharedKindScreen serverId={serverId} teamId={team.id} kind="approvalProfiles" />
+    </ModalProvider>);
+    await vi.waitFor(() => {
+      const create = screen.findHostByTestId('team-shared-kind-new');
+      expect(create).not.toBeNull();
+      expect(create?.props.disabled ?? create?.props['aria-disabled']).not.toBe(true);
+    });
+    await screen.pressByTestIdAsync('team-shared-kind-new');
+    await vi.waitFor(() => {
+      const owner = screen.findHostByTestId('approval-profile-create.owner.trigger');
+      expect(owner?.props.accessibilityLabel ?? owner?.props['aria-label']).toContain(team.name);
+    });
+    await act(async () => screen.changeTextByTestId('approval-profile-create.name', 'Read-only release checks'));
+    await screen.pressByTestIdAsync('approval-profile-create.start:readOnly');
+    await screen.pressByTestIdAsync('approval-profile-create.submit');
+    const saved = await vi.waitFor(() => {
+      const row = artifacts.list().find(row => row.owner?.kind === 'team');
+      expect(row?.owner, JSON.stringify({
+        alerts: vi.mocked(Modal.alert).mock.calls,
+        writes: harness.requests.filter(request => request.method !== 'GET').map(request => request.path),
+      })).toEqual({ kind: 'team', teamId: team.id });
+      return ApprovalProfileArtifactV1Schema.parse(JSON.parse(artifacts.readPlainBody(row!.id)!)).profile;
+    });
+    expect(saved.actions?.['action.spec.search']?.disabledSurfaces).toContain('agent');
+    await vi.waitFor(() => expect(screen.findHostByTestId('approval-profile-create.name')).toBeNull());
+    expect(harness.artifacts(focusedServerId).list()).toHaveLength(0);
+    await screen.unmount();
+  });
+
   it('commits the Team header and observed shared rows on the first return from Team Settings', async () => {
     const serverId = await addHome([{ kind: 'machines', status: 'available', count: 2 }]);
     const { TeamSettingsScreen } = await import('./TeamSettingsScreen');
@@ -193,11 +328,13 @@ describe('Team overview: Shared with this Team', () => {
     const listed = ids(screen).filter((id) =>
       id.startsWith('team-overview-shared:'),
     );
-    // Lab order (people first, credentials last); a kind nobody shared is not listed.
+    // The catalog stays discoverable while the remaining kinds report actual shared resources.
     expect(listed).toEqual([
       'team-overview-shared:sessions',
+      'team-overview-shared:workflows',
       'team-overview-shared:machines',
       'team-overview-shared:credentials',
+      ...catalog.slice(1),
     ]);
     // The retired inventories are gone: nothing is listed twice.
     expect(
@@ -350,7 +487,7 @@ describe('Team overview: Shared with this Team', () => {
     );
     expect(
       ids(screen).filter((id) => id.startsWith('team-overview-shared:')),
-    ).toEqual([]);
+    ).toEqual(catalog);
   });
 
   it('draws the Team section from the Team at once and holds the never-seen shared section at the empty card\'s shape', async () => {

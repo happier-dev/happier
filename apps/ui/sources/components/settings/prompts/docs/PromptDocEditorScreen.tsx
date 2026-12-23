@@ -23,8 +23,10 @@ import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatal
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -66,7 +68,7 @@ const styles = StyleSheet.create((theme) => ({
  * A prompt's editor in the Prompts collection: a saved prompt (`artifactId`) or the new-prompt draft
  * (`null`). Saving a draft opens the saved prompt in its place; saving a prompt keeps it open.
  */
-export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: string | null; serverId?: string | null }>) => {
+export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: string | null; serverId?: string | null; fromTeam?: TeamAddress | null }>) => {
   const router = useRouter();
   const navigation = useNavigation();
   const isNew = props.artifactId === null;
@@ -121,7 +123,8 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     applyExternalValue: applyExternalTagsText,
   } = tagsField;
   const [saving, setSaving] = React.useState(false);
-  const [owner, setOwner] = React.useState<ArtifactTeamOwner>();
+  const [owner, setOwner] = React.useState<ArtifactTeamOwner | undefined>(() =>
+    props.fromTeam ? { kind: 'team', teamId: props.fromTeam.teamId } : undefined);
   // A save refused because the document changed after this draft's reviewed revision (plan 61): the
   // draft stays; reviewing loads the current version beside it and makes the next save an informed one.
   const [conflict, setConflict] = React.useState<null | Readonly<{ phase: 'detected' }> | Readonly<{ phase: 'reviewing'; markdown: string }>>(null);
@@ -371,16 +374,23 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     }
   }, [props.artifactId]);
 
-  const leave = React.useCallback(() => setPendingHref(promptCollectionRoot('doc')), []);
+  const returnToTeam = props.fromTeam ? teamSharedKindPath(props.fromTeam, 'documents') : null;
+  const leave = React.useCallback(() => setPendingHref(returnToTeam ?? promptCollectionRoot('doc')), [returnToTeam]);
+  const backToTeam = React.useCallback(() => {
+    if (!returnToTeam) return;
+    if (router.canGoBack()) router.back();
+    else router.replace(returnToTeam);
+  }, [returnToTeam, router]);
   const discard = React.useCallback(() => {
     applyArtifactState(props.artifactId);
   }, [applyArtifactState, props.artifactId]);
-  const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
+  const { allowSavedNavigation, requestBack } = useUnsavedDraftNavigationGuard({
     navigation,
     isDirty: dirty,
     onDiscard: discard,
     onSave: save,
     onLeave: leave,
+    onBack: returnToTeam ? backToTeam : undefined,
     tag: 'PromptDocEditorScreen.leave',
   });
   React.useEffect(() => {
@@ -428,6 +438,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         saveDisabled={!canSave}
         saving={saving}
         onSave={canEdit || currentArtifact === undefined ? () => { void save(); } : undefined}
+        onBack={returnToTeam ? requestBack : undefined}
         menuActions={menuActions}
       />
 

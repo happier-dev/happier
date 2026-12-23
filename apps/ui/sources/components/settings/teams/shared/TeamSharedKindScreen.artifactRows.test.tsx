@@ -6,7 +6,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { teamDirectoryQueryKeyV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROMPT_BUNDLE_ARTIFACT_KIND_V2, PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import {
   act,
@@ -157,6 +157,26 @@ afterEach(async () => {
 });
 
 describe('Team shared Artifact rows', () => {
+  it('only presents known Skill bundles as Skills', async () => {
+    const serverId = await addHome();
+    const items = (['skills.skill_md_v1', 'bundle.generic_v1'] as const).map((bundleSchemaId, index) => {
+      const title = index === 0 ? 'Release Skill' : 'General bundle';
+      const rawHeader = { kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, bundleSchemaId, title };
+      return createPlainArtifactHttpFixture({
+        id: bundleSchemaId, title, header: rawHeader, rawHeader, isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: NOW, updatedAt: NOW,
+      }, 'account-ada');
+    });
+    harness.answer(serverId, '/v1/artifacts', {
+      body: { items, hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } },
+    });
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="skills" />);
+    await waitForHomeGovernance(() => {
+      expect(screen.findHostByTestId('team-shared-kind-row:skills.skill_md_v1')).toBeTruthy();
+      expect(screen.findHostByTestId('team-shared-kind-row:bundle.generic_v1')).toBeFalsy();
+    });
+  });
+
   it('keeps the selected Home when opening a Team Project Source row', async () => {
     const serverId = await addHome();
     const id = 'source-on-two-homes';

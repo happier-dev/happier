@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { useAuthoringDraftExitGuard } from '@/utils/navigation/useAuthoringDraftExitGuard';
 import { CapabilityBlockingBanner } from '@/components/capabilities/detail/CapabilityBlockingBanner';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
@@ -45,6 +46,7 @@ import {
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useReachRules } from '@/sync/domains/capabilities/reach/useReachRules';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -117,10 +119,10 @@ function lastKnown(ms: number | null): string | undefined {
  * the same grammar, edited before it exists, added once with "Add to library".
  */
 export const SkillDetailScreen = React.memo(function SkillDetailScreen(
-  props: Readonly<{ skillId: string | null }>,
+  props: Readonly<{ skillId: string | null; fromTeam?: TeamAddress | null }>,
 ) {
   return props.skillId === null ? (
-    <SkillDraft />
+    <SkillDraft fromTeam={props.fromTeam} />
   ) : (
     <SavedSkill skillId={props.skillId} />
   );
@@ -624,10 +626,11 @@ function SkillMachines(
   );
 }
 
-function SkillDraft() {
+function SkillDraft({ fromTeam }: Readonly<{ fromTeam?: TeamAddress | null }>) {
   const router = useRouter();
   const navigation = useNavigation() as Readonly<{ dispatch?: (action: unknown) => void; setOptions?: (options: { gestureEnabled: boolean }) => void }>;
-  const draft = useSkillDraft();
+  const draft = useSkillDraft(fromTeam);
+  const returnToTeam = fromTeam ? teamSharedKindPath(fromTeam, 'skills') : null;
   const dirty = useStore(draft.store, state => state.dirty);
   const dirtyRef = React.useRef(dirty);
   dirtyRef.current = dirty;
@@ -635,10 +638,14 @@ function SkillDraft() {
   const save = React.useCallback(async () => (await draft.create()) !== null, [draft.create]);
   const continueNavigation = React.useCallback((action: unknown) => {
     if (action && navigation.dispatch) navigation.dispatch(action);
-    else router.replace(SKILLS_COLLECTION_ROUTE);
-  }, [navigation.dispatch, router]);
+    else if (returnToTeam && router.canGoBack()) router.back();
+    else router.replace(returnToTeam ?? SKILLS_COLLECTION_ROUTE);
+  }, [navigation.dispatch, returnToTeam, router]);
   const guard = useAuthoringDraftExitGuard({ isDirty: dirty, isDirtyRef: dirtyRef, onDiscard: discard,
     onSave: save, onContinue: continueNavigation });
+  const back = async () => {
+    if (await guard.requestExit()) continueNavigation(undefined);
+  };
   React.useEffect(() => {
     navigation.setOptions?.({ gestureEnabled: !dirty });
     return () => navigation.setOptions?.({ gestureEnabled: true });
@@ -646,9 +653,10 @@ function SkillDraft() {
   const open = (id: string) => {
     guard.ignoreRef.current = true;
     dirtyRef.current = false;
-    router.replace(skillHref(id) as never);
+    router.replace(returnToTeam ?? skillHref(id));
   };
   return <SkillWriteInput draft={draft} onCreated={open} onOpen={open}
+    onBack={returnToTeam ? back : undefined}
     renderCreated={(skillId, creationNotice) => <SavedSkill skillId={skillId} creationNotice={creationNotice} />} />;
 }
 

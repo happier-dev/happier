@@ -24,7 +24,7 @@ import type { TeamSectionContext } from './teamSectionContext';
 import { teamReadFailureLabel } from './teamMutationPresentation';
 import { TeamReadFailureRows } from './TeamReadFailureRows';
 import { useTeamReadFailureAction } from './useTeamReadFailureAction';
-import { TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind } from './shared/teamSharedKindPresentation';
+import { TEAM_SHARED_CATALOG_KINDS, TEAM_SHARED_KIND_PRESENTATION, readTeamSharedListKind, type CatalogTeamKind } from './shared/teamSharedKindPresentation';
 import { teamCredentialsPath, teamSessionsPath, teamSharedCollectionPath, teamSharedKindPath } from './teamsRoutes';
 
 /**
@@ -34,9 +34,17 @@ import { teamCredentialsPath, teamSessionsPath, teamSharedCollectionPath, teamSh
  */
 const LOADING_ROWS = 1;
 
+export type TeamSharedOverviewRow =
+  | TeamSharedResourceSummaryRowV1
+  | Readonly<{ kind: CatalogTeamKind; status: 'catalog' }>;
+
+export function teamSharedOverviewRowKey(row: TeamSharedOverviewRow): string {
+  return row.status === 'catalog' ? row.kind : teamSharedResourceSummaryRowKeyV1(row);
+}
+
 /** Sessions and Credentials keep their shipped Team pages; every other listed kind opens its own Team list. */
 function kindDestination(
-  row: TeamSharedResourceSummaryRowV1,
+  row: TeamSharedOverviewRow,
   address: TeamAddress,
 ) {
   const { kind } = row;
@@ -58,7 +66,7 @@ function isListed(row: TeamSharedResourceSummaryRowV1): boolean {
  * row, so nothing is listed twice. A kind opens its own list; sharing is managed at each record's owner.
  */
 /** The kinds this page lists itself (not Sessions or Credentials, which keep their shipped Team pages). */
-export function opensTeamSharedKindList(row: TeamSharedResourceSummaryRowV1): boolean {
+export function opensTeamSharedKindList(row: TeamSharedOverviewRow): boolean {
   return row.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1 || readTeamSharedListKind(row.kind) !== null;
 }
 
@@ -69,16 +77,16 @@ export const TeamSharedResourcesSection = React.memo(
       /** The overview's one summary read (`useTeamSharedResourcesSummary`); the sections after this one wait on it. */
       summary: TeamSharedSummaryState;
       /** Wide layouts: the Team overview shows a kind's list in its details pane instead of pushing its page. */
-      besidePage?: Readonly<{ openKey: string | null; onOpen: (row: TeamSharedResourceSummaryRowV1, teamName: string) => void }>;
+      besidePage?: Readonly<{ openKey: string | null; onOpen: (row: TeamSharedOverviewRow, teamName: string) => void }>;
     }>,
   ) {
     const { context, besidePage, summary } = props;
     const { push } = useRouter();
     const { address } = context;
-    const destinationOf = React.useCallback((row: TeamSharedResourceSummaryRowV1) => kindDestination(row, address), [address]);
+    const destinationOf = React.useCallback((row: TeamSharedOverviewRow) => kindDestination(row, address), [address]);
     const open = React.useCallback((destination: KindDestination) => push(destination), [push]);
     const openBeside = besidePage?.onOpen;
-    const onOpenRow = React.useMemo(() => openBeside ? (row: TeamSharedResourceSummaryRowV1) => {
+    const onOpenRow = React.useMemo(() => openBeside ? (row: TeamSharedOverviewRow) => {
       if (!opensTeamSharedKindList(row)) return false;
       openBeside(row, context.team.name);
       return true;
@@ -106,32 +114,30 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
     serverId: string;
     address?: TeamAddress;
     summary: TeamSharedSummaryState;
-    destinationOf: (row: TeamSharedResourceSummaryRowV1) => KindDestination | null;
+    destinationOf: (row: TeamSharedOverviewRow) => KindDestination | null;
     onOpen: (destination: KindDestination) => void;
     /** Opens the row's list beside the page instead; false leaves the row to `onOpen`. */
-    onOpenRow?: (row: TeamSharedResourceSummaryRowV1) => boolean;
+    onOpenRow?: (row: TeamSharedOverviewRow) => boolean;
     /** The row whose list is open beside the page. */
     selectedKey?: string | null;
   }>,
 ) {
     const language = usePreferredLanguage();
     const failureAction = useTeamReadFailureAction(props.address);
-    const rows = React.useMemo(
-      () =>
-        props.summary.kinds
-          .filter(isListed)
-          .slice()
-          .sort(
-            (a, b) =>
-              TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order,
-          ),
-      [props.summary.kinds],
-    );
+    const { rows, hasListedSummaryRows } = React.useMemo(() => {
+      const listed = props.summary.kinds.filter(isListed);
+      const rows: TeamSharedOverviewRow[] = [...listed];
+      for (const kind of TEAM_SHARED_CATALOG_KINDS) {
+        if (!listed.some(row => row.kind === kind)) rows.push({ kind, status: 'catalog' });
+      }
+      rows.sort((a, b) => TEAM_SHARED_KIND_PRESENTATION[a.kind].order - TEAM_SHARED_KIND_PRESENTATION[b.kind].order);
+      return { rows, hasListedSummaryRows: listed.length > 0 };
+    }, [props.summary.kinds]);
     const hasAnswer = props.summary.status === 'ready' || props.summary.status === 'refreshing';
     const failurePrefix = 'team-overview-shared-failed';
     const loadingWithNothing = isTeamSharedResourcesSummaryPending(props.summary);
     // Last-known kinds stay in place while a refresh runs, including "nothing shared yet".
-    const empty = (hasAnswer || props.summary.kinds.length > 0) && rows.length === 0;
+    const empty = (hasAnswer || props.summary.kinds.length > 0) && !hasListedSummaryRows;
 
     return (
       <ItemGroup
@@ -167,7 +173,7 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
           <SharedEmptyRow teamName={props.teamName} />
         ) : null}
         {rows.map((row) => {
-          const key = teamSharedResourceSummaryRowKeyV1(row);
+          const key = teamSharedOverviewRowKey(row);
           return (
             <TeamSharedResourceRow
               key={key}
@@ -189,11 +195,11 @@ export const TeamSharedResourcesView = React.memo(function TeamSharedResourcesVi
 
 const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: Readonly<{
   rowKey: string;
-  row: TeamSharedResourceSummaryRowV1;
+  row: TeamSharedOverviewRow;
   language: ReturnType<typeof usePreferredLanguage>;
-  destinationOf: (row: TeamSharedResourceSummaryRowV1) => KindDestination | null;
+  destinationOf: (row: TeamSharedOverviewRow) => KindDestination | null;
   onOpen: (destination: KindDestination) => void;
-  onOpenRow?: (row: TeamSharedResourceSummaryRowV1) => boolean;
+  onOpenRow?: (row: TeamSharedOverviewRow) => boolean;
   onRetry: () => Promise<void>;
   failureAction: ReturnType<typeof useTeamReadFailureAction>;
   selected: boolean;
@@ -227,18 +233,17 @@ const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: R
       />
     );
   }
+  const subtitle = collection?.pluginId ?? (presentation.description ? t(presentation.description) : undefined);
+  const count = row.status === 'available' ? row.count : undefined;
   return (
     <Item
       testID={`team-overview-shared:${rowKey}`}
       showDivider={showDivider}
       icon={<Icon name={presentation.icon} />}
       title={title}
-      subtitle={collection?.pluginId}
-      accessibilityLabel={t('teams.overview.shared.countA11y', {
-        kind: label,
-        count: row.count,
-      })}
-      detail={String(row.count)}
+      subtitle={subtitle}
+      accessibilityLabel={count === undefined ? undefined : t('teams.overview.shared.countA11y', { kind: label, count })}
+      detail={count === undefined ? undefined : String(count)}
       mode={destination ? 'interactive' : 'info'}
       showChevron={destination !== null}
       selected={props.selected}

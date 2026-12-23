@@ -43,7 +43,7 @@ const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi
 }));
 const alerts = vi.hoisted(() => vi.fn<(title: string, message?: string, buttons?: AlertButton[]) => void>());
 const routeParams = vi.hoisted(() => ({ agentType: 'claude', cloneFromProfileId: undefined as string | undefined,
-    composerProfile: undefined as Record<string, string> | undefined,
+    newProfile: undefined as Record<string, string> | undefined,
 }));
 // Platform navigation, native styling and modal presentation are external boundaries.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
@@ -52,8 +52,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     params: (): Record<string, string | undefined> => {
-        const { composerProfile, ...params } = routeParams;
-        return composerProfile ?? params;
+        const { newProfile, ...params } = routeParams;
+        return newProfile ?? params;
     },
     router: { push: navigation.push, replace: navigation.replace, back: navigation.back, canGoBack: () => true },
     navigation: { dispatch: navigation.dispatch, setOptions: () => undefined, canGoBack: () => true,
@@ -553,7 +553,7 @@ describe('Profile editor acknowledged save', () => {
             resetProfileCatalogEngineForTests();
             resetProfileCatalogSnapshotsForTests();
             storage.setState(initial, true);
-            routeParams.composerProfile = undefined;
+            routeParams.newProfile = undefined;
             navigation.composerOnStack = true;
         });
         navigation.composerOnStack = false;
@@ -570,7 +570,7 @@ describe('Profile editor acknowledged save', () => {
             selectedProfileId: null, selectedMachineId: null, selectedPath: null, selectedSecretId: null,
             directoryKind: 'managed', placementExplicit: true, acpSessionModeId: null, updatedAt: 1,
         }, materializationIntent: 'userEdit' });
-        routeParams.composerProfile = Object.fromEntries(new URL(newProfileFromComposerRoute(draftId, scope), 'https://app.test').searchParams);
+        routeParams.newProfile = Object.fromEntries(new URL(newProfileFromComposerRoute(draftId, scope), 'https://app.test').searchParams);
         const screen = await renderScreen(<NewProfileRoute />);
         await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
         expect(screen.findByType(LaunchProfileEditForm).props.scope).toEqual(scope);
@@ -702,6 +702,74 @@ describe('Profile editor acknowledged save', () => {
             .filter(body => body?.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1);
         expect(created).toEqual([expect.objectContaining({ profile: expect.objectContaining({ name: 'Release setup' }) })]);
         expect(save.writtenId()).toBeNull();
+    });
+
+    it('returns to the Team Presets after canceling or saving a Team-origin draft on its Home', async () => {
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { WorkspaceRouteBody: NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+        const { teamArtifactCreatePath, teamSharedKindPath } = await import('@/components/settings/teams/teamsRoutes');
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Origin Release Team',
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const owners: unknown[] = [];
+        const artifacts = teamPresetArtifactBoundary(team, owners);
+        const initial = storage.getState();
+        const homes = await serveAccountHomes({
+            homes: [
+                { key: 'origin', serverUrl: 'https://team-preset-origin.test', accountId: 'alice', currentAccount: true,
+                    settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                        approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] },
+                    }) } },
+                { key: 'focused', serverUrl: 'https://team-preset-focused.test', accountId: 'bob', currentAccount: true },
+            ],
+            route: ({ home, method, path, body, url }) => {
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
+                if (path === '/v1/machines') return Response.json([]);
+                if (home === 'origin') {
+                    const response = artifacts.handle(`${path}${url.search}`, { method,
+                        body: body === undefined ? undefined : JSON.stringify(body) });
+                    if (response) return response;
+                }
+                if (path === '/v1/artifacts' && method === 'GET') return createArtifactListHttpResponse(url, []);
+                if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
+                if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+                if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
+                if (path === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [],
+                    nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 3,
+                    transferControl: { status: 'absent' } });
+            },
+        });
+        onTestFinished(async () => {
+            routeParams.newProfile = undefined;
+            await homes.dispose();
+            resetProfileCatalogEngineForTests();
+            resetProfileCatalogSnapshotsForTests();
+            storage.setState(initial, true);
+        });
+        const address = { serverId: homes.homes.origin!.id, teamId: team.id };
+        const focusedScope = { serverId: homes.homes.focused!.id, accountId: 'bob' };
+        await vi.waitFor(() => expect(getActiveServerAccountScope()).toEqual(focusedScope));
+        navigation.replace.mockClear();
+        const returnHref = teamSharedKindPath(address, 'presets');
+        routeParams.newProfile = Object.fromEntries(new URL(teamArtifactCreatePath('/settings/profiles/new', address), 'https://app.test').searchParams);
+
+        const canceled = await renderScreen(<NewProfileRoute />);
+        await vi.waitFor(() => expect(canceled.findByTestId('settings.profiles.detail.cancel')).not.toBeNull());
+        await canceled.pressByTestIdAsync('settings.profiles.detail.cancel');
+        expect(navigation.replace).toHaveBeenCalledWith(returnHref, undefined);
+        expect(artifacts.list()).toEqual([]);
+        await canceled.unmount();
+        navigation.replace.mockClear();
+
+        const screen = await renderScreen(<NewProfileRoute />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(team.name));
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release setup'); });
+        await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
+        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(returnHref, undefined));
+        expect(owners).toEqual([{ kind: 'team', teamId: team.id }]);
+        expect(artifacts.list().map(row => JSON.parse(artifacts.readPlainBody(row.id) ?? 'null'))).toEqual([
+            expect.objectContaining({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: expect.objectContaining({ name: 'Release setup' }) }),
+        ]);
+        expect(getActiveServerAccountScope()).toEqual(focusedScope);
     });
 
     it('groups the loaded Team and personal Presets and filters them without another Home read', async () => {

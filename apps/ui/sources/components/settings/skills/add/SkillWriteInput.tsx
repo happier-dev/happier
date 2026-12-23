@@ -29,6 +29,7 @@ const noDirty = () => {};
 
 type Props = Readonly<{
   draft: SkillDraft;
+  onBack?: () => void;
   onCreated?: (id: string) => void;
   onOpen: (id: string) => void | Promise<void>;
   renderCreated?: (id: string, notice: React.ReactElement) => React.ReactElement;
@@ -46,7 +47,8 @@ export function SkillWriteInput(props: Props) {
   const { draft } = props;
   const state = useStore(draft.store);
   if (!draft.displayed) return <SurfaceStateCard kind={draft.resolving ? 'loading' : 'error'} size="line"
-    title={draft.resolving ? t('common.loading') : t('common.unavailable')} testID="skill.draft.unavailable" />;
+    title={draft.resolving ? t('common.loading') : t('common.unavailable')} testID="skill.draft.unavailable"
+    action={props.onBack ? { label: t('common.back'), onPress: props.onBack } : undefined} />;
   return props.ctx ? <SkillWriteFound {...props} ctx={props.ctx} state={state} /> : <SkillWriteEditor {...props} state={state} />;
 }
 
@@ -133,6 +135,7 @@ function SkillWriteEditor(props: Props & Readonly<{ state: DraftState }>) {
     <CapabilityDetailHeader testID="skill.draft.header"
       title={frontmatter.name?.trim() || t('capabilities.skillDetail.draft.title')}
       purpose={t('capabilities.skillDetail.draft.purpose')} facts={{ source: { kind: 'you' } }}
+      cancelAction={props.onBack ? { testID: 'skill.draft.back', title: t('common.back'), onPress: props.onBack } : undefined}
       primaryAction={id && state.receipt!.incomplete.length === 0 ? {
         testID: 'skill.draft.open', title: t('capabilities.skillAdd.open'), onPress: () => props.onOpen(id),
       } : { testID: 'skill.draft.add', title: t(id ? 'capabilities.skillAdd.partial.tryAgain' : state.busy ? 'capabilities.skillDetail.draft.adding' : 'capabilities.skillDetail.draft.add'),

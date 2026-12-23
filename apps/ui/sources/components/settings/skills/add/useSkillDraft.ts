@@ -11,6 +11,7 @@ import { useDraftReachRules } from '@/components/capabilities/where/WhereItsOnCo
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { t } from '@/text';
 import { lintSkillMarkdown } from '../detail/SkillInstructionsSection';
 import { SKILL_DRAFT_TEMPLATE } from '../detail/skillDraftTemplate';
@@ -39,13 +40,17 @@ export type SkillDraft = Readonly<{
 }>;
 
 /** Explicit creation and receipt custody shared by Write and the existing new-skill route. */
-export function useSkillDraft(): SkillDraft {
+export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
   const scope = useAccountSettingsScope();
-  const { displayBinding: shown, resolution } = usePinnedServerCredentialAccountScopeDisplayBinding(scope?.serverId);
+  const { displayBinding: shown, resolution } = usePinnedServerCredentialAccountScopeDisplayBinding(fromTeam?.serverId ?? scope?.serverId);
   const latest = React.useRef(shown);
   latest.current = shown;
   const execution = useMountedActionExecution(shown?.scope ?? null);
-  const [store] = React.useState(() => createStore<SkillDraftState>(() => ({ text: SKILL_DRAFT_TEMPLATE, dirty: false, busy: false, receipt: null, error: null })));
+  const [initialOwner] = React.useState<ArtifactTeamOwner | undefined>(() =>
+    fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
+  const [store] = React.useState(() => createStore<SkillDraftState>(() => ({
+    text: SKILL_DRAFT_TEMPLATE, dirty: false, busy: false, receipt: null, error: null, owner: initialOwner,
+  })));
   const reach = useDraftReachRules('skill');
   const [initialRules] = React.useState(() => reachRulesToDraftsV1(reach.rules));
   const liveReach = React.useRef(reach);
@@ -53,7 +58,8 @@ export function useSkillDraft(): SkillDraft {
   const liveScope = React.useRef(scope);
   liveScope.current = scope;
   const isCurrent = React.useCallback(() => latest.current?.isCurrent() === true
-    && areServerAccountScopesEqual(latest.current.scope, liveScope.current) && execution.isCurrent(), [execution.isCurrent]);
+    && (fromTeam != null || areServerAccountScopesEqual(latest.current.scope, liveScope.current))
+    && execution.isCurrent(), [execution.isCurrent, fromTeam]);
   const current = isCurrent();
   const changeText = React.useCallback((text: string) => {
     if (!isCurrent()) return;
@@ -104,8 +110,8 @@ export function useSkillDraft(): SkillDraft {
   const reset = React.useCallback(() => {
     if (store.getState().busy || store.getState().receipt) return;
     void liveReach.current.onChange({ kind: 'replace', rules: initialRules });
-    store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined, owner: undefined });
-  }, [initialRules, store]);
+    store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined, owner: initialOwner });
+  }, [initialOwner, initialRules, store]);
   return { store, current, isCurrent, serverId: shown?.scope.serverId ?? null, setOwner, displayed: shown !== null, resolving: shown === null && resolution.kind === 'resolving',
     reach: { ...reach, onChange: changeReach }, changeText, create, reset };
 }

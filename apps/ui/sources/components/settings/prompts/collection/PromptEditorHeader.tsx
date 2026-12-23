@@ -24,6 +24,7 @@ export const PromptEditorHeader = React.memo(function PromptEditorHeader(props: 
     saveDisabled: boolean;
     saving?: boolean;
     onSave?: () => void;
+    onBack?: () => void;
     menuActions: readonly PageHeaderMenuAction[];
 }>) {
     const { theme } = useUnistyles();
@@ -54,6 +55,7 @@ export const PromptEditorHeader = React.memo(function PromptEditorHeader(props: 
                 loading: props.saving,
                 onPress: props.onSave,
             } : undefined}
+            cancelAction={props.onBack ? { testID: `${props.testID}.back`, title: t('common.back'), onPress: props.onBack } : undefined}
             menu={props.menuActions.length > 0 ? (
                 <PageHeaderMenu testID={`${props.testID}.menu`} actions={props.menuActions} />
             ) : undefined}

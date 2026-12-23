@@ -17,7 +17,8 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { useSetting } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 import { buildNewApprovalProfileContent, createApprovalProfile, saveNewApprovalProfile, type ApprovalProfileSelectedActions, type ApprovalProfileStart, type ApprovalProfileWriter } from '../approvalProfileWrites';
@@ -28,6 +29,8 @@ type NewApprovalProfileProps = Readonly<{
     profileRows: readonly ReadableApprovalProfileV1[];
     /** The Account policy writer; the sheet uses its own when the caller has none at hand. */
     write?: ApprovalProfileWriter;
+    /** The Account whose policy supplies the starting rules when the writer targets another Home. */
+    scope?: ServerAccountScope;
     /** Opened on another start than the empty one. */
     start?: 'readOnly';
     /** "Save as profile": these Actions are its start, so only its name is asked. */
@@ -58,7 +61,7 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
     const write = props.write ?? ownWriter;
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-    const actionsSettings = useSetting('actionsSettingsV1');
+    const actionsSettings = useScopedAccountSetting(props.scope, 'actionsSettingsV1');
     const sources = React.useMemo(() => profileRows.map((row) => row.profile), [profileRows]);
     const [name, setName] = React.useState('');
     const [start, setStart] = React.useState<NewProfileStart>(props.start ?? 'selected');

@@ -64,6 +64,9 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
@@ -80,7 +83,7 @@ import {
 
 export type RoleDetailTarget =
   | Readonly<{ kind: 'role'; roleId: string }>
-  | Readonly<{ kind: 'draft' }>;
+  | Readonly<{ kind: 'draft'; fromTeam?: TeamAddress | null }>;
 
 /** A user role's fields a page edits, or the override fields of a built-in, plugin or shared role. */
 type RolePatch = Partial<
@@ -159,7 +162,7 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
   const catalog = useRoleCatalogEntry(
     props.target.kind === 'role' ? props.target.roleId : null,
   );
-  if (props.target.kind === 'draft') return <ScopedRoleDraft />;
+  if (props.target.kind === 'draft') return <ScopedRoleDraft fromTeam={props.target.fromTeam} />;
   const entry = catalog.entry;
   if (!entry) {
     return (
@@ -651,18 +654,25 @@ function RoleInstructionsField(
   );
 }
 
-function ScopedRoleDraft() {
-  const scope = useActiveServerAccountScope();
-  return <RoleDraft key={scope ? serverAccountScopeKeySuffix(scope) : 'unavailable'} scope={scope} />;
+function ScopedRoleDraft({ fromTeam }: Readonly<{ fromTeam?: TeamAddress | null }>) {
+  const activeScope = useActiveServerAccountScope();
+  const { binding } = useServerCredentialAccountScopeBinding(fromTeam?.serverId);
+  const scope = fromTeam ? binding?.scope ?? null : activeScope;
+  const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : 'unavailable';
+  return <RoleDraft key={JSON.stringify([scopeKey, fromTeam?.serverId, fromTeam?.teamId])} scope={scope} fromTeam={fromTeam} />;
 }
 
-const RoleDraft = React.memo(function RoleDraft({ scope }: Readonly<{ scope: ServerAccountScope | null }>) {
+const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
+  scope: ServerAccountScope | null;
+  fromTeam?: TeamAddress | null;
+}>) {
   const roleDraftTitle = useCollectionDraftTitle();
   const router = useRouter();
   const action = useMountedActionExecution(scope);
   const [name, setName] = React.useState('');
   const [instructions, setInstructions] = React.useState('');
-  const [owner, setOwner] = React.useState<ArtifactTeamOwner>();
+  const [owner, setOwner] = React.useState<ArtifactTeamOwner>(fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
+  const collectionPath = fromTeam ? teamSharedKindPath(fromTeam, 'roles') : ROLES_COLLECTION_ROOT;
   const [saving, setSaving] = React.useState(false);
   React.useEffect(
     () => () => {
@@ -682,9 +692,8 @@ const RoleDraft = React.memo(function RoleDraft({ scope }: Readonly<{ scope: Ser
     }, action.execute, owner);
     setSaving(false);
     if (!(await reportFailure(result)) || !result.ok) return;
-    // The new role is what the reader goes on with: open it, not the role visited before the draft.
     const createdRoleId = readCreatedRoleId(result.result);
-    leave(router, createdRoleId ? roleRoute(createdRoleId) : ROLES_COLLECTION_ROOT, 'RoleDraft.created');
+    leave(router, !fromTeam && createdRoleId ? roleRoute(createdRoleId) : collectionPath, 'RoleDraft.created');
   };
   return (
     <ItemList testID="settings.roles.draft">
@@ -695,12 +704,13 @@ const RoleDraft = React.memo(function RoleDraft({ scope }: Readonly<{ scope: Ser
           title: t('roles.settings.newRole'),
           onPress: create,
           loading: saving,
+          disabled: Boolean(fromTeam) && !action.ready,
           testID: 'settings.roles.draft.create',
         }}
         cancelAction={{
           title: t('common.cancel'),
           onPress: () =>
-            leave(router, ROLES_COLLECTION_ROOT, 'RoleDraft.cancel'),
+            leave(router, collectionPath, 'RoleDraft.cancel'),
         }}
       />
       <ItemGroup title={t('roles.settings.nameTitle')} surface="none">
@@ -717,7 +727,7 @@ const RoleDraft = React.memo(function RoleDraft({ scope }: Readonly<{ scope: Ser
         />
       </ItemGroup>
       <ItemGroup title={t('teams.role.owner')} surface="none">
-        <ArtifactCreateOwnerField testID="settings.roles.draft.owner" serverId={scope?.serverId ?? null}
+        <ArtifactCreateOwnerField testID="settings.roles.draft.owner" serverId={fromTeam?.serverId ?? scope?.serverId ?? null}
           owner={owner} onChange={setOwner} disabled={saving} />
       </ItemGroup>
       <ItemGroup

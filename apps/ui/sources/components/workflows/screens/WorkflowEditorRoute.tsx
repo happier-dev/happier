@@ -4,6 +4,7 @@ import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows';
 import { useLocalSearchParams, useOpenAppSection, usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { WorkflowsGate } from '@/components/workflows/gating/WorkflowsGate';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { readTeamRouteAddress } from '@/components/settings/teams/teamRouteParams';
 import { WorkflowBuiltinEditorHostScreen, WorkflowPluginEditorHostScreen } from './WorkflowCatalogEditorHostScreen';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource, type WorkflowSavedEntryIntent } from './WorkflowEditorHostScreen';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
@@ -26,7 +27,7 @@ export function WorkflowEditorRoute(): React.ReactElement {
         reviewedRunSeedId?: string; newSessionDraftSeedId?: string; triggerWorkflowSeedId?: string;
         definitionDraftSeedId?: string; repositoryEditorSeedId?: string; example?: string; builtin?: string;
         agentRevisionSeedId?: string; debugRunSeedId?: string;
-        serverId?: string | string[];
+        serverId?: string | string[]; teamId?: string | string[];
     }>();
     const serverId = readSessionRouteServerId(params);
     // A same-Account credential recheck retires authority, not the mounted draft.
@@ -52,8 +53,10 @@ export function WorkflowEditorRoute(): React.ReactElement {
         const reviewedRunSeedId = seed(params.reviewedRunSeedId);
         const newSessionDraftSeedId = seed(params.newSessionDraftSeedId);
         const triggerWorkflowSeedId = seed(params.triggerWorkflowSeedId);
+        const teamCreation = readTeamRouteAddress({ serverId: serverId ?? undefined, teamId: params.teamId });
         source = {
             kind: 'new',
+            ...(teamCreation ? { teamCreation } : {}),
             ...(typeof params.example === 'string' ? { exampleKey: params.example } : {}),
             ...(typeof params.builtin === 'string' ? { builtinId: params.builtin } : {}),
             ...(params.importJson === '1' ? { requestImport: true as const }

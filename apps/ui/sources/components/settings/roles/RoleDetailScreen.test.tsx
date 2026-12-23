@@ -568,6 +568,23 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
     });
 
+    it('prefills the owner and returns to the Team list when New starts there', async () => {
+        const { NewRoleRoute } = await import('@/app/(app)/settings/roles/new');
+        const { teamSharedKindPath } = await import('@/components/settings/teams/teamsRoutes');
+        const address = { serverId: home.scope.serverId, teamId: teamOwner.teamId };
+        router.setParams(address);
+        try {
+            const screen = await renderScreen(<NewRoleRoute />);
+            await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
+                .toContain('Release Team'));
+            await screen.pressByTestIdAsync('settings.roles.draft.create');
+            await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
+            await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(teamSharedKindPath(address, 'roles')));
+        } finally {
+            router.setParams({ serverId: undefined, teamId: undefined });
+        }
+    });
+
     it('copies a saved role to a Team and back to Yours without editing either source', async () => {
         const original = home.artifacts.read(roleId);
         const source = storedRole();
