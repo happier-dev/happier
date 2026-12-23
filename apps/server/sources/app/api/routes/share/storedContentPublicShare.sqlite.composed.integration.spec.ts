@@ -39,7 +39,7 @@ import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { PublicShareReviewEmailV1Schema, PublicShareReviewOpenV1Schema, PublicShareReviewOwnerCommentsV1Schema, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
-import { readDiscussionMessages } from '@/app/discussions/queries';
+import { listDiscussions, readDiscussionMessages } from '@/app/discussions/queries';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { publishCloudDesignPreview } from '@/app/share/cloudDesignPreviewPublication';
 import { registerCloudDesignPreviewPublicationRoutes } from '@/app/accountDirectory/registerCloudDesignPreviewPublicationRoutes';
@@ -817,10 +817,22 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect(reviewOpen).toMatchObject({ commentMode: 'open', commentVisibility: 'everyone' });
                 const viewerKey = openPublicShareDataKeyV1({ encryptedDataKey: reviewOpen.sealedDiscussionKey!, secret: fragmentSecret });
                 expect(viewerKey).toEqual(discussionKey);
+                // The link opened its review Discussion already; without a message it isn't a list row, and never fails the list.
+                const listIds = async (query: { publicReviewArtifactId?: string } = {}) => {
+                    const listed = await listDiscussions({ actorAccountId: ownerId, state: 'active', ...query,
+                        authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
+                    return listed.ok ? listed.value.discussions.map(row => row.id) : listed;
+                };
+                const { reviewDiscussionId } = await db.publicSessionShare.findUniqueOrThrow({ where: { id: publicShare.id } });
+                expect(reviewDiscussionId).not.toBeNull();
+                expect(await listIds()).toEqual([]);
+                expect(await listIds({ publicReviewArtifactId: artifactId })).toEqual([]);
                 const client = guestClient(viewerOrigin, reviewOpen);
                 const posted = await client.post({ name: review.name, text: message.parts[0]!.text, pin: review.pin, email: emailText });
                 expect(posted).toMatchObject({ ok: true, value: { opened: { text: message.parts[0]!.text } } });
                 if (!posted.ok) throw new Error('Public reviewer could not post with email before replacement');
+                expect(await listIds()).toEqual([reviewDiscussionId]);
+                expect(await listIds({ publicReviewArtifactId: artifactId })).toEqual([reviewDiscussionId]);
                 const id = posted.value.id;
                 const row = await db.discussionMessage.findUniqueOrThrow({ where: { id } });
                 const stored = PublicShareReviewEmailV1Schema.parse(row.publicReviewEmail);

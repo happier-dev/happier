@@ -526,6 +526,8 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
             // Access may disappear between candidate discovery and read. Continue
             // keyset traversal rather than making a denied row hide later results.
             for (;;) {
+                // A public link opens its review Discussion before anyone writes. It has no
+                // latest message to summarize, so it joins the list with its first comment.
                 // SQLite's Prisma connector has no JSON-path filter. Narrow the
                 // bounded candidate window before reading full rows or admitting content.
                 const position = frontier ? discussionSqlTimestamp(new Date(frontier.at)) : sql.empty;
@@ -538,6 +540,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         : input.creationLocalId ? sql.sql`d.${name('createdByAccountId')} = ${input.actorAccountId}`
                             : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true, directOnly)}
                         AND d.${name('archivedAt')} ${state === 'archived' ? sql.sql`IS NOT NULL` : sql.sql`IS NULL`}
+                        AND d.${name('messageSeq')} > 0
                         ${kindPredicate}
                         ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}
                             AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, [artifactAnchor.kind, 'ref', 'artifactId'])} = ${artifactAnchor.artifactId}`}
@@ -561,6 +564,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                             AND: [candidateIds ? { id: { in: [...candidateIds] } } : input.creationLocalId === undefined ? discussionCandidateWhere(input.actorAccountId) : {},
                                 ...(frontier ? [buildDiscussionListCursorPredicate(frontier)] : [])],
                             archivedAt: state === 'archived' ? { not: null } : null,
+                            messageSeq: { gt: 0 },
                             ...(input.anchorSessionId ? { anchorSessionId: input.anchorSessionId } : {}),
                             ...(input.publicReviewArtifactId ? { ownerAccountId: input.actorAccountId, publicReviewArtifactId: input.publicReviewArtifactId } : {}),
                             ...(input.creationLocalId ? { createdByAccountId: input.actorAccountId, creationLocalId: input.creationLocalId } : {}),
