@@ -27,7 +27,8 @@ import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/sp
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
-import { isFamilyHelpRequest, isTopLevelHelpRequest, readCliInvocationOptionArgs } from './processArgs';
+import { readCliInvocationOptionArgs } from './invocationOptionArgs';
+import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
 
 function isCredentialFreeInvocation(args: readonly string[]): boolean {
   if (isTopLevelVersionRequest(args) || args[0] === 'completion') return true;

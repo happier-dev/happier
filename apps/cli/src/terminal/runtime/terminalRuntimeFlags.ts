@@ -1,4 +1,4 @@
-import { readCliInvocationOptionArgs } from '@/cli/processArgs';
+import { readCliInvocationOptionArgs } from '@/cli/invocationOptionArgs';
 
 import { isTerminalMode, type TerminalMode } from './terminalConfig';
 

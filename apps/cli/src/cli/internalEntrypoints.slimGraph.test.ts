@@ -83,6 +83,13 @@ describe('CLI root help and internal subprocess entrypoint static import graphs'
     expect(files.some((file) => file.includes('specs/session/lifecycle')), `${entry} pulled specs/session/lifecycle`).toBe(false);
   }, 60_000);
 
+  it('keeps the configuration every command and test loads free of the Action and Agent catalogs', async () => {
+    const files = await collectStaticImportGraph('apps/cli/src/configuration.ts');
+    for (const catalog of ['actions/actionSpecs.ts', 'packages/agents/src/index.ts']) {
+      expect(files.filter((file) => file.endsWith(catalog))).toEqual([]);
+    }
+  }, 60_000);
+
   it('keeps extracted shared CLI helpers free of managed-machine and agents barrels', async () => {
     const presetHydrationFiles = await collectStaticImportGraph('apps/cli/src/machines/managed/presetHydration.ts');
     expect(presetHydrationFiles.some((file) => file.endsWith('machines/managed/index.ts'))).toBe(false);

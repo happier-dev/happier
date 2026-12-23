@@ -6,7 +6,7 @@ import {
   resolveCatalogAgentIdForCliSubcommand,
 } from '@/agent/catalog/resolution';
 import { DEFAULT_CATALOG_AGENT_ID } from '@/agent/catalog/ids';
-import { readCliInvocationOptionArgs } from '@/cli/processArgs';
+import { readCliInvocationOptionArgs } from '@/cli/invocationOptionArgs';
 import { withTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 
 type HeadlessTmuxAgentLaunchConfig = Readonly<{
