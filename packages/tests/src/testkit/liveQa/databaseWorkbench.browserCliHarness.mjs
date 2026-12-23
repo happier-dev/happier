@@ -285,13 +285,14 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                         serverIdentityId: homeId, storageScope: values['storage-scope'],
                     }));
                 }
-                const open = (path, params = {}, ready) => {
+                const openIn = page => (path, params = {}, ready) => {
                     const url = new URL(path, app);
                     url.search = new URLSearchParams({ serverId: homeId, server: home, happier_hmr: '0', ...params }).toString();
                     if (ready) return openOwnedAppRoute({ page, url: url.href, ready });
                     return gotoCommittedWithRetries(page, url.href);
                 };
-                try { await operation(page, open); }
+                const open = openIn(page);
+                try { await operation(page, open, openIn); }
                 catch (error) {
                     // The browser closes before the run settles, so the page is the only witness of what it showed.
                     // Visible text excludes field values, which hold the recovery key.

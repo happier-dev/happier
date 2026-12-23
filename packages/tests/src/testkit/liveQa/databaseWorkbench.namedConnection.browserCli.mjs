@@ -2,12 +2,13 @@
  * Live signed Connection and Universal Search replay on a paired DBW bed.
  *
  * ./apps/stack/bin/hstack-exec --allow-target --target=WORKER -- \
- *   env HAPPIER_STACK_STORAGE_DIR=/worker/stack-state node \
+ *   env HAPPIER_STACK_STORAGE_DIR=/worker/stack-state TSX_TSCONFIG_PATH=apps/cli/tsconfig.runtime.json node \
  *   --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
  *   packages/tests/src/testkit/liveQa/databaseWorkbench.namedConnection.browserCli.mjs \
  *   --bed-url=https://APP --home-url=https://HOME --home-id=srv_ID --loaded-sha=OBSERVED_SHA \
  *   --home-stack=APP_SEAT_STACK --daemon-stack=/worker/daemon-stack \
  *   --app-asset=/path/to/served-entry.js --app-asset-sri=sha256-BASE64
+ * The native-console-chart-editor journey uses a disposable SQLite database and takes no additional inputs.
  * The supabase-named-console journey takes --supabase-reader-file=/private/disposable-reader-uri.
  * neon-insights takes --neon-reader-file=/private/disposable-reader-uri and --neon-schema=dbw_perf_EXACT.
  * Seed two rows in that schema's rows table (ids 1 and 2, labels dbw-perf-neon-first and dbw-perf-neon-second).
@@ -17,6 +18,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { expect } from '@playwright/test';
 import {
@@ -28,9 +30,13 @@ import {
     UI_DATABASE_OPEN_ACTION_ID_V1,
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, openAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema, DatabaseTargetsListResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginAccountAvailabilityMaterializationsReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 
@@ -78,15 +84,24 @@ async function observeCatalogue(search, option) {
     };
 }
 
-async function openNativeConsole(page, sql, markers) {
+function nativeConsoleControls(page) {
     const editor = page.locator('.monaco-editor').filter({ visible: true }).last();
     const consoleTab = page.getByRole('button', { name: 'Console', exact: true }).filter({ visible: true }).last();
-    await editor.or(consoleTab).first().waitFor();
+    return { editor, consoleTab, ready: editor.or(consoleTab).first() };
+}
+
+async function enterNativeConsoleSql(page, sql) {
+    const { editor, consoleTab, ready } = nativeConsoleControls(page);
+    await ready.waitFor();
     if (!await editor.isVisible()) await consoleTab.click();
     await focusMonacoEditor(page.locator('body'), expect);
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.insertText(sql);
     await expect(page.locator('.monaco-editor .view-lines')).toHaveText(sql);
+}
+
+async function openNativeConsole(page, sql, markers) {
+    await enterNativeConsoleSql(page, sql);
     await page.getByRole('button', { name: 'Run', exact: true }).filter({ visible: true }).last().click();
     const result = page.getByTestId('database-result');
     for (const marker of markers) await result.getByText(marker, { exact: true }).first().waitFor();
@@ -157,13 +172,7 @@ async function placeSavedViewOnBoard(page, open) {
     await saveConsoleQuery(page, title);
     await button('Run').click();
     await result.waitFor();
-    const create = button('Create Data View');
-    const menus = page.getByRole('button', { name: 'More', exact: true }).filter({ visible: true });
-    for (let index = await menus.count() - 1; !(await create.isVisible()) && index >= 0; index--) {
-        await menus.nth(index).click();
-        if (!(await create.isVisible())) await page.keyboard.press('Escape');
-    }
-    await create.click();
+    await openSavedQueryViewForm(page, button('Create Data View'));
     await button('Save Data View').click();
     const created = visible(page.getByText(/Data View created/u));
     const approve = visible(page.getByRole('dialog', { name: 'Create this analytics view?', exact: true })
@@ -173,7 +182,28 @@ async function placeSavedViewOnBoard(page, open) {
     await created.waitFor();
 
     assert((await open('/boards'))?.ok());
-    await visible(page.getByTestId(/boards-column:new|boards-index.*:new/u)).click();
+    const boardPath = await placeViewOnBoard(page, title);
+    return { boardPath, title, marker };
+}
+
+async function openSavedQueryViewForm(page, create) {
+    const menus = page.getByRole('button', { name: 'More', exact: true }).filter({ visible: true });
+    for (let index = await menus.count() - 1; !(await create.isVisible()) && index >= 0; index--) {
+        await menus.nth(index).click();
+        if (!(await create.isVisible())) await page.keyboard.press('Escape');
+    }
+    await create.click();
+}
+
+function newBoardButton(page) {
+    return page.getByTestId(/boards-column:new|boards-index.*:new/u).filter({ visible: true }).last();
+}
+
+async function placeViewOnBoard(page, title) {
+    const visible = locator => locator.filter({ visible: true }).last();
+    const text = value => visible(page.getByText(value, { exact: true }));
+    const button = name => visible(page.getByRole('button', { name, exact: true }));
+    await newBoardButton(page).click();
     await visible(page.getByTestId('board-header.settings')).click();
     const name = visible(page.getByTestId('board-settings.name'));
     await name.fill(`${title} Board`);
@@ -189,7 +219,7 @@ async function placeSavedViewOnBoard(page, open) {
     await button(/^Add to /u).press('Enter');
     await visible(page.getByRole('status').filter({ hasText: 'Analytics view added' })).waitFor();
 
-    return { boardPath, title, marker };
+    return boardPath;
 }
 
 async function verifyOwnerViewOnBoard(page, open, { boardPath, marker }) {
@@ -200,6 +230,239 @@ async function verifyOwnerViewOnBoard(page, open, { boardPath, marker }) {
     await native.or(openView).first().waitFor();
     if (await openView.isVisible()) await openView.click();
     await native.waitFor();
+}
+
+const chartViewPath = buildPluginAppPageRoutePath(ANALYTICS_VIEW_DETAIL_SURFACE_V1);
+const chartEditorPath = buildPluginAppPageRoutePath(DATABASE_WORKBENCH_CHART_EDITOR_V1);
+
+/** One window's View and chart editor. A phone shows its open tabs in a rail instead of the desktop strip. */
+function chartEditorWindow(page, title, { phone = false } = {}) {
+    const accountHost = page.getByTestId('plugin-app-page-host').filter({ visible: true }).last();
+    const visible = locator => locator.filter({ visible: true }).last();
+    const button = name => visible(page.getByRole('button', { name, exact: true }));
+    const text = value => visible(page.getByText(value, { exact: true }));
+    const parameter = visible(accountHost.getByRole('textbox', { name: 'Value of ?1', exact: true }));
+    const preview = visible(accountHost.getByTestId('workbench-saved-query-view-preview'));
+    const edit = button('Edit chart');
+    const review = visible(page.getByTestId('actions.confirmation-review.decision-approve')
+        .or(page.getByTestId('app-shell-confirmation-confirm')));
+    const confirmUntil = async (ready, confirmation = review) => {
+        await ready.or(confirmation).first().waitFor();
+        if (await confirmation.isVisible()) await confirmation.click();
+        await ready.waitFor();
+    };
+    const pathIs = path => url => url.pathname.replace(/\/$/u, '') === path;
+    const openSavedView = visible(page.getByRole('button', { name: 'Open saved view', exact: true })
+        .or(page.getByRole('link', { name: 'Open saved view', exact: true })));
+    const readColumns = async () => {
+        await button('Read columns').click();
+        await confirmUntil(button(/^Period column(?:[: ].*)?$/u));
+    };
+    /** The desktop tab that shows a control: its id in the strip, and in the menu that also lists scrolled-out tabs. */
+    const tabFor = async control => {
+        const nativeId = await control.locator('xpath=ancestor::*[@role="tabpanel"][1]').getAttribute('aria-labelledby');
+        assert(nativeId, 'The mounted Page must name its Workspace tab');
+        const tab = page.locator(`[role="tab"][id=${JSON.stringify(nativeId)}]:visible`);
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        const testId = await tab.getAttribute('data-testid');
+        const stripId = await tab.evaluate(element => element.closest('[data-testid^="workspace-tabs-"]')?.getAttribute('data-testid'));
+        assert(testId?.startsWith('workspace-tab-') && stripId, 'The selected tab must belong to a Workspace group');
+        return { testId, stripId, menuItemId: testId.replace(/^workspace-tab-/u, 'workspace-overflow-tab-') };
+    };
+    const readTabs = async stripId => {
+        if (phone) {
+            return (await page.locator('[role="tab"][data-testid^="phone-rail-tab-"]:visible')
+                .evaluateAll(tabs => tabs.map(tab => tab.getAttribute('data-testid')))).sort();
+        }
+        const items = page.locator('[data-testid^="workspace-overflow-tab-"]:visible');
+        await page.getByTestId(stripId.replace(/^workspace-tabs-/u, 'workspace-overflow-')).filter({ visible: true }).click();
+        await items.first().waitFor();
+        const ids = await items.evaluateAll(rows => rows.map(row => row.getAttribute('data-testid')).sort());
+        await page.keyboard.press('Escape');
+        await items.first().waitFor({ state: 'hidden' });
+        return ids;
+    };
+    const openView = async () => {
+        await openSavedView.click();
+        await page.waitForURL(pathIs(chartViewPath));
+        await edit.waitFor();
+        await visible(accountHost.getByRole('group', { name: /^total\b/iu })).waitFor();
+        await text(title).waitFor();
+    };
+    const openEditor = async expectedParameter => {
+        const view = phone ? undefined : await tabFor(edit);
+        const before = await readTabs(view?.stripId);
+        await edit.click();
+        await page.waitForURL(pathIs(chartEditorPath));
+        await expect(parameter).toHaveValue(expectedParameter);
+        const editor = phone ? undefined : await tabFor(parameter);
+        if (editor) assert.deepEqual(await readTabs(editor.stripId), [...before, editor.menuItemId].sort(), 'The editor opens its own tab');
+        return { view, editor, before };
+    };
+    const expectEditorClosed = async ({ view, before }) => {
+        await expect(parameter).toBeHidden();
+        await expect.poll(() => readTabs(view?.stripId), { message: 'Only the editor tab may close' }).toEqual(before);
+        return { openTabs: before.length };
+    };
+    const expectBackOnView = async opened => {
+        await page.waitForURL(pathIs(chartViewPath));
+        await edit.waitFor();
+        await text(title).waitFor();
+        if (opened.view) assert.deepEqual(await tabFor(edit), opened.view, 'The editor returns to the View tab that opened it');
+        return expectEditorClosed(opened);
+    };
+    const save = async value => {
+        await parameter.fill(value);
+        await readColumns();
+        await button('Preview').click();
+        await confirmUntil(preview);
+        await button('Save changes').click();
+        await confirmUntil(edit, button('Update analytics view').or(review).last());
+    };
+    /** Leaves without Save or Cancel: the tab's own close on a desktop, Back on a phone. The App asks first. */
+    const leaveWithChange = async (value, opened) => {
+        const leave = phone ? () => page.goBack() : async () => {
+            const tab = page.getByTestId(opened.editor.testId);
+            await tab.hover();
+            await page.getByTestId(opened.editor.testId.replace(/^workspace-tab-/u, 'workspace-tab-close-')).click();
+        };
+        await parameter.fill(value);
+        await leave();
+        await button('Keep editing').click();
+        await button('Keep editing').waitFor({ state: 'hidden' });
+        await expect(parameter).toHaveValue(value);
+        await leave();
+        await button('Discard').click();
+        return phone ? expectBackOnView(opened) : expectEditorClosed(opened);
+    };
+    return { visible, button, text, parameter, preview, review, confirmUntil, openSavedView,
+        readColumns, openView, openEditor, expectBackOnView, save, leaveWithChange };
+}
+
+async function replayChartEditor(fixture, page, open, openIn, consolePath) {
+    const title = `DBW chart editor ${randomUUID()}`;
+    const { visible, button, text, parameter, preview, review, confirmUntil, readColumns } = chartEditorWindow(page, title);
+    const signedRead = (id, input, onMachine = false) => fixture.reviewed(id,
+        fixture.action(id, input, { onMachine }).then(actionResult),
+        args => Object.entries(input).every(([key, value]) => isDeepStrictEqual(args?.[key], value)));
+    const readView = async artifactId => openAnalyticsViewArtifact((await signedRead(ARTIFACT_GET_ACTION_ID_V1, { artifactId })).artifact);
+    const select = async (label, option) => {
+        await button(label).click();
+        await visible(page.getByRole('menuitemradio', { name: option, exact: true })).click();
+    };
+    const report = (stage, evidence) => console.log(JSON.stringify({ journey: 'native-console-chart-editor', stage, ...evidence }));
+    let stage = 'create parameterized saved query in mounted Console';
+    try {
+        await open(consolePath, {}, () => nativeConsoleControls(page).ready.waitFor());
+        await enterNativeConsoleSql(page, 'SELECT day AS period, ?1 * 2 AS total FROM observations ORDER BY day');
+        await select(/^Type of \?1:/u, 'integer');
+        await parameter.fill('7');
+        await button('Run').click();
+        const totals = page.getByTestId('database-result').getByText('14', { exact: true });
+        await confirmUntil(totals.first());
+        await expect(totals).toHaveCount(2);
+        await saveConsoleQuery(page, title);
+        report('saved query', { parameter: '7' });
+
+        stage = 'create chart through the Workbench form and read the exact View';
+        await openSavedQueryViewForm(page, button('Create Data View'));
+        await select(/^Presentation(?:: Table)?$/u, 'Chart');
+        await expect(parameter).toHaveValue('7');
+        await readColumns();
+        await select(/^Period column(?:[: ].*)?$/u, 'period');
+        await select(/^Measure column(?:[: ].*)?$/u, 'total');
+        await button('Preview').click();
+        await confirmUntil(preview);
+        await button('Save Data View').and(page.locator('[data-testid^="plugin-surface-action-control:"]')).click();
+        const approveCreate = visible(page.getByRole('dialog', { name: 'Create this analytics view?', exact: true })
+            .or(page.getByRole('alertdialog', { name: 'Create this analytics view?', exact: true }))
+            .getByRole('button', { name: 'Create analytics view', exact: true }));
+        await confirmUntil(text('Data View created'), approveCreate.or(review).last());
+        const { items } = await signedRead('artifact.list', { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, search: title, limit: 10 });
+        const matches = items.filter(item => item.header?.title === title);
+        assert.equal(matches.length, 1);
+        const artifactId = matches[0].id ?? matches[0].artifactId;
+        const original = await readView(artifactId);
+        assert.equal(original.source.kind, 'database-query');
+        assert.equal(original.source.savedQuery.ownerAccountId, fixture.accountId);
+        assert.deepEqual(original.presentation, { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } });
+        report('chart created', { viewRevision: original.revision });
+
+        stage = 'place the View on a Board';
+        await open('/boards', {}, () => newBoardButton(page).waitFor());
+        const boardPath = await placeViewOnBoard(page, title);
+
+        let current = original;
+        let parameterValue = '7';
+        /** Save, Cancel and leaving with a changed field, from a cold Board. Only Save may write. */
+        const editIn = async (place, target, openTarget, { saved, viewport, phone = false }) => {
+            const chart = chartEditorWindow(target, title, { phone });
+            stage = `${place}: open the View from a cold Board`;
+            await target.setViewportSize(viewport);
+            await openTarget(boardPath, {}, () => chart.openSavedView.waitFor());
+            await chart.openView();
+
+            stage = `${place}: Save`;
+            const saving = await chart.openEditor(parameterValue);
+            await chart.save(saved);
+            const savedExit = await chart.expectBackOnView(saving);
+            const updated = await readView(artifactId);
+            assert.deepEqual(updated.source, original.source);
+            assert.deepEqual(updated.presentation, original.presentation);
+            assert.equal(updated.revision.bodyVersion, current.revision.bodyVersion + 1);
+            assert.deepEqual(updated.parameters, [{ type: 'integer', value: saved }]);
+            current = updated;
+            parameterValue = saved;
+            report(stage, { viewport, ...savedExit, viewRevision: updated.revision });
+
+            stage = `${place}: Cancel`;
+            const cancelling = await chart.openEditor(saved);
+            await chart.parameter.fill('98');
+            await chart.button('Cancel').click();
+            const cancelledExit = await chart.expectBackOnView(cancelling);
+            assert.deepEqual(await readView(artifactId), updated);
+            report(stage, { viewport, ...cancelledExit });
+
+            stage = `${place}: leave with a changed field`;
+            const left = await chart.leaveWithChange('99', await chart.openEditor(saved));
+            assert.deepEqual(await readView(artifactId), updated);
+            report(stage, { viewport, ...left });
+        };
+        const desktop = { width: 1440, height: 900 };
+        await editIn('desktop', page, open, { viewport: desktop, saved: '6' });
+        await editIn('phone', page, open, { viewport: { width: 390, height: 844 }, phone: true, saved: '5' });
+
+        stage = 'second window: open beside the first';
+        const first = chartEditorWindow(page, title);
+        await page.setViewportSize(desktop);
+        await open(boardPath, {}, () => first.openSavedView.waitFor());
+        const firstPath = new URL(page.url()).pathname;
+        const second = await page.context().newPage();
+        second.setDefaultTimeout(65_000);
+        try {
+            await editIn('second window', second, openIn(second), { viewport: desktop, saved: '4' });
+        } catch (error) {
+            report('second window shown', { path: new URL(second.url()).pathname,
+                shown: await second.locator('body').innerText().catch(() => 'page unavailable') });
+            throw error;
+        } finally {
+            await second.close();
+        }
+        stage = 'second window: the first window stays on its Board';
+        await first.openSavedView.waitFor();
+        assert.equal(new URL(page.url()).pathname, firstPath);
+
+        stage = 'read the saved chart rows';
+        const readId = formatQualifiedPluginActionId({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read });
+        const result = DatabaseOperationResultV1Schema.parse((await signedRead(readId, { artifactId }, true)).result);
+        assert(result.ok && result.operation === 'statement.run');
+        assert.deepEqual(result.provenance?.savedQuery, original.source.savedQuery);
+        assert.deepEqual(result.results[0].rows.map(row => [row.cells[1].type, row.cells[1].value]), [['integer', '8'], ['integer', '8']]);
+        report(stage, { totals: [8, 8] });
+    } catch (error) {
+        report('first missing effect', { failedStage: stage, error: error.name });
+        throw error;
+    }
 }
 
 async function verifyRecipientViewOnBoard(fixture, ownerPage, ownerOpen, { boardPath, title }) {
@@ -340,11 +603,12 @@ const config = databaseWorkbenchConfiguration({
     'neon-schema': { type: 'string' },
 });
 const { journey } = config.values;
+const chartEditor = journey === 'native-console-chart-editor';
 const supabase = journey === 'supabase-named-console';
 const neonInsights = journey === 'neon-insights';
 const neonSchema = config.values['neon-schema'];
 assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster',
-    'supabase-named-console', 'neon-insights', 'saved-query'].includes(journey), 'Unknown Palette journey');
+    'native-console-chart-editor', 'supabase-named-console', 'neon-insights', 'saved-query'].includes(journey), 'Unknown Palette journey');
 assert.equal(Boolean(config.values['neon-reader-file']), neonInsights, 'Only the Neon Insights journey takes a Neon reader file');
 assert.equal(Boolean(neonSchema), neonInsights, 'Only the Neon Insights journey takes a seeded schema');
 if (neonInsights) assert.match(neonSchema, /^dbw_perf_[0-9a-f]{12}$/u);
@@ -354,11 +618,22 @@ if (config.values['check-config']) {
 } else {
     await withDatabaseWorkbenchAccount(config, async fixture => {
         const action = async (id, input, options) => actionResult(await fixture.action(id, input, options));
-        const postgres = supabase || neonInsights ? null : await startDatabaseWorkbenchPostgres();
+        const postgres = chartEditor || supabase || neonInsights ? null : await startDatabaseWorkbenchPostgres();
         let failed = false;
         try {
             let address, label, sql, markers;
-            if (postgres) {
+            if (chartEditor) {
+                const { DatabaseSync } = await import('node:sqlite');
+                address = pathToFileURL(join(fixture.testDir, 'chart.sqlite'));
+                const database = new DatabaseSync(address);
+                try {
+                    database.exec(`CREATE TABLE observations (day DATE NOT NULL);
+                        INSERT INTO observations VALUES (date('now', '-2 days')), (date('now', '-1 day'));`);
+                } finally {
+                    database.close();
+                }
+                label = 'DBW chart SQLite Connection';
+            } else if (postgres) {
                 const password = randomUUID();
                 await postgres.sql('dbw_selected', `CREATE ROLE dbw_reader LOGIN PASSWORD '${password}';
                     GRANT SELECT ON public.sentinel TO dbw_reader;`);
@@ -408,6 +683,18 @@ if (config.values['check-config']) {
             const { target } = descriptor;
             assert(target.kind === 'connection');
             assert.equal(target.ownerAccountId, accountId);
+            const pageIdentity = { pluginId: DATABASE_PLUGIN_ID_V1, localId: WORKBENCH_PAGE_VIEW_ID };
+            if (chartEditor) {
+                console.log(JSON.stringify({ journey, stage: 'attached SQLite Worktree and connected with signed CLI' }));
+                const consolePath = buildPluginAppPageRoutePath({
+                    ...pageIdentity, subPath: encodeWorkbenchPageSubPath(descriptor, { mode: 'console' }),
+                });
+                await fixture.browserStep(async (page, open, openIn) => {
+                    await restoreDatabaseWorkbenchBrowserAccount({ fixture, page, open });
+                    await replayChartEditor(fixture, page, open, openIn, consolePath);
+                }, { restoreAccount: true });
+                return;
+            }
             const result = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
                 operation: 'statement.run', target, mode: 'read',
                 statement: { sql, parameters: [] },
@@ -420,7 +707,6 @@ if (config.values['check-config']) {
             assert.equal(catalogueMatches.length, 1);
             assert.equal(catalogueMatches[0].label, label);
 
-            const pageIdentity = { pluginId: DATABASE_PLUGIN_ID_V1, localId: WORKBENCH_PAGE_VIEW_ID };
             if (neonInsights) {
                 const read = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATS_READ_ACTION_ID_V1, {
                     operation: 'stats.read', target,
@@ -501,4 +787,5 @@ if (config.values['check-config']) {
             }
         }
     });
+    if (chartEditor && !process.exitCode) console.log(JSON.stringify({ journey, result: 'pass' }));
 }
