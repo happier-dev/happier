@@ -1,3 +1,5 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { vi, type Mock } from 'vitest';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import {
@@ -228,6 +230,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             signingKeyFingerprint: encryption ? 'signing' : null,
             contentKeyFingerprint: encryption ? computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey) : null,
             recipientEnvelopeReadiness: encryption ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' },
+            // A write that seals to its own Account asks for the signed recipient.
+            ...(recoverySecret && `${path}${url.search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1
+                ? (await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId, recoverySecret })).projection : {}),
         });
         if (path === '/v2/account/settings/history' && init?.method === 'GET') {
             // This fresh Home fixture retains no history snapshots. The real

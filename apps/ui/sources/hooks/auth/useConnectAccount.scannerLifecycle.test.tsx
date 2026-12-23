@@ -48,34 +48,8 @@ installAuthHookCommonModuleMocks({
     },
 });
 
-vi.mock('expo-camera', () => ({
-  CameraView: {},
-  useCameraPermissions: () => [{ granted: true }, vi.fn(async () => ({ granted: true }))],
-}));
-
+// Native device fact: a simulator has no camera to scan with.
 vi.mock('expo-device', () => ({ isDevice: true }));
-
-vi.mock('@/utils/platform/platform', () => ({
-  isRunningOnMac: () => false,
-}));
-
-vi.mock('@/auth/context/AuthContext', () => ({
-  useAuth: () => ({
-    credentials: { token: 't', secret: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', encryption: { type: 'legacy' } },
-  }),
-}));
-
-vi.mock('@/auth/storage/tokenStorage', () => ({
-  isLegacyAuthCredentials: () => true,
-}));
-
-vi.mock('@/encryption/base64', () => ({
-  decodeBase64: vi.fn(() => new Uint8Array([1, 2, 3])),
-}));
-
-vi.mock('@/encryption/libsodium', () => ({
-  encryptBox: vi.fn(() => new Uint8Array([9, 9, 9])),
-}));
 
 describe('useConnectAccount (scanner lifecycle)', () => {
   beforeEach(() => {
