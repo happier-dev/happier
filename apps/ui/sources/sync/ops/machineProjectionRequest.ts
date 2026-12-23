@@ -46,6 +46,7 @@ export async function buildProjectionDescribeRequest(machineId: string, opts?: R
                     sectionBindingOverlay: true as const,
                     supportedEventObservationBindingVersions: [1],
                     externalSessionNativeImport: true,
+                    actionSecretInputPaths: true,
                     ...(opts?.knownProjection ? { knownProjectionDigest: opts.knownProjection.projectionDigest } : {}) },
     );
 }

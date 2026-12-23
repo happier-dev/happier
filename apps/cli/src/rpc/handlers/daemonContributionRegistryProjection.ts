@@ -463,6 +463,7 @@ async function resolveHostedWebFeatureDecision(
 type ProjectionOutputContext = Readonly<{
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     requestedLocale?: string;
@@ -476,6 +477,7 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
         selection: input.selection ?? 'full',
         eventObservationBindings: full && input.eventObservationBindings === true,
         externalSessionNativeImport: input.externalSessionNativeImport === true,
+        actionSecretInputPaths: full && input.actionSecretInputPaths === true,
         // Artifact admission consumes physical-frame availability and the Host
         // UI API, rather than the app release/channel or adapter's name.
         pluginUiHostRuntime: full ? {
@@ -1514,6 +1516,7 @@ async function acquireProjectionContributionRegistryLease(
 type ProjectionClientContext = Readonly<{
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     sectionRead?: Exclude<DaemonContributionRegistryProjectionDescribeRequest, { selection: string }>['sectionRead'];
     selection?: Exclude<DaemonContributionRegistryProjectionDescribeRequest['selection'], 'skills' | 'mountedActions'>;
     locale?: string;
@@ -1589,6 +1592,7 @@ async function withProjectionBuild<T>(
             requestedLocale: context.locale,
             eventObservationBindings: context.eventObservationBindings,
             externalSessionNativeImport: context.externalSessionNativeImport,
+            actionSecretInputPaths: context.actionSecretInputPaths,
         }));
         // A page finishes the immutable revision already advertised to this
         // output context. Its plugin-wide facts belong to that build, rather
@@ -1604,6 +1608,7 @@ async function withProjectionBuild<T>(
             generation,
             eventObservationBindings: full && context.eventObservationBindings === true,
             externalSessionNativeImport: context.externalSessionNativeImport,
+            actionSecretInputPaths: context.actionSecretInputPaths,
             ...(context.selection ? { selection: context.selection } : {}),
             ...(resolvedPluginUiHostRuntime ? { resolvedPluginUiHostRuntime } : {}),
             brandAssetsByPluginId: {},
@@ -1632,6 +1637,7 @@ async function withProjectionBuild<T>(
                 registry: lease.registry,
                 eventObservationBindings: currentInputs.eventObservationBindings,
                 externalSessionNativeImport: currentInputs.externalSessionNativeImport,
+                actionSecretInputPaths: currentInputs.actionSecretInputPaths,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
                 ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
@@ -1741,6 +1747,7 @@ type ProjectionBuildInputs = Readonly<{
     generation: number;
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
     resolvedPluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     installedPackages: readonly PluginCatalogEntry[];
@@ -1887,6 +1894,7 @@ function buildProjection(
         generation,
         installedPackages: buildInputs.installedPackages,
         externalSessionNativeImport: buildInputs.externalSessionNativeImport,
+        actionSecretInputPaths: buildInputs.actionSecretInputPaths,
         pluginDiagnosticsByPluginId: lease.pluginDiagnosticsByPluginId,
         pluginUiHostRuntime,
         brandAssetsByPluginId,
@@ -2234,7 +2242,8 @@ async function describeProjection(
     return await withProjectionBuild(opts, { ...request, eventObservationBindings: request.selection === undefined
         && request.supportedEventObservationBindingVersions?.includes(1) === true,
         externalSessionNativeImport: (request.selection === undefined || request.selection === 'agents')
-            && request.externalSessionNativeImport === true },
+            && request.externalSessionNativeImport === true,
+        actionSecretInputPaths: request.selection === undefined && request.actionSecretInputPaths === true },
         request.selection === 'connectedAccountAdmission' || request.selection === 'workflowMaterialization', (build) => {
         signal?.throwIfAborted();
         if (request.selection === undefined && request.deferredSections === true && build.readDeferredSections) {

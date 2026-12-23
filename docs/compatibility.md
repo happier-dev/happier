@@ -13616,6 +13616,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a projected Action can carry the optional `secretInputPaths`
+its manifest lists, so the App's own confirmation hides those values. The
+projection is closed, and an App from before the field refuses a whole reply
+that carries it. A daemon therefore sends it only when the describe request
+asks with `actionSecretInputPaths: true`. An older daemon ignores that request
+field, and its Actions keep a confirmation that hides only secret form fields.
+No stored data or released 0.2 contract changes.
+
 In unreleased 0.3, a mounted page's closed `openSurface` request also accepts the
 presentation `temporary`. An App from before `680e33e85c2` refuses the whole
 request as `invalid_payload` before it navigates. A plugin that asks for a

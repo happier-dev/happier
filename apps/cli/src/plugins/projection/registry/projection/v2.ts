@@ -766,6 +766,7 @@ function buildActionsById(
         purposeScopesByKey?: IndexedPurposeScopes;
         parsedActionExecutions?: ParsedActionExecutions;
     }>,
+    secretInputPaths = false,
 ): PluginProjectionV2['actionsById'] {
     const actionsById: PluginProjectionV2['actionsById'] = {};
     const validatedExecutionOrigins = caches?.validatedExecutionOrigins ?? new Map();
@@ -844,6 +845,7 @@ function buildActionsById(
                 : {}),
             ...(action.definition.slash ? { slash: { tokens: [...action.definition.slash.tokens] } } : {}),
             ...(inputHints ? { inputHints } : {}),
+            ...(secretInputPaths && action.definition.secretInputPaths ? { secretInputPaths: [...action.definition.secretInputPaths] } : {}),
             ...(action.definition.sessionTarget === undefined ? {} : { sessionTarget: action.definition.sessionTarget }),
             ...(action.definition.widgetMetric === undefined ? {} : { widgetMetric: action.definition.widgetMetric }),
             ...(action.definition.priority === undefined ? {} : { priority: action.definition.priority }),
@@ -1185,6 +1187,7 @@ export function buildPluginProjectionV2(params: Readonly<{
     registry: ResolvedContributionRegistry;
     generation: number;
     externalSessionNativeImport?: boolean;
+    actionSecretInputPaths?: boolean;
     installedPackages?: readonly PluginCatalogEntry[];
     pluginDiagnosticsByPluginId?: Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
     /** Immutable admitted brand facts from the Resource owner, never paths or bytes. */
@@ -1379,6 +1382,7 @@ export function buildPluginProjectionV2(params: Readonly<{
             params.pluginFinalPolicyCurrentRuntimesById,
             params.introspectionRuntimeSnapshot?.runtimeFactsByQualifiedId,
             { validatedExecutionOrigins, purposeScopesByKey, parsedActionExecutions },
+            params.actionSecretInputPaths,
         ),
         resourcesById: buildResourcesById(
             params.registry,

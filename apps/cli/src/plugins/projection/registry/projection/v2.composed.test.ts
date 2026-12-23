@@ -1,4 +1,7 @@
 import { readIndexedBundledDeclarationManifest } from '../builtIn/declarationAssetFormat.mjs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -750,6 +753,39 @@ describe('buildPluginProjectionV2', () => {
             surfaces: ['voice'],
         });
         expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
+    });
+
+    it('sends an Action\'s listed secret paths only to a reader that asks for them', async () => {
+        const pluginId = 'acme.connections';
+        const plugin = {
+            pluginId,
+            pluginRootPath: `/plugins/${pluginId}`,
+            manifestPath: `/plugins/${pluginId}/.happier-plugin/plugin.json`,
+            daemonEntryPath: `/plugins/${pluginId}/dist/plugin.js`,
+            devDaemonEntryPath: null,
+            sourceSpec: { kind: 'path', locator: `/plugins/${pluginId}`, trustPolicy: 'local_trusted', installPolicy: 'link' },
+            manifest: normalizePluginManifestV2({
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Connections', engines: { happier: '^1.0.0' },
+                runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/plugin.js' },
+                contributes: { actions: [{ id: 'save', title: 'Save connection', scopes: ['session'], surfaces: ['voice'],
+                    execution: { target: 'daemon' }, dangerLevel: 'safe', secretInputPaths: ['token'] }] },
+            }),
+        } satisfies LoadedPlugin;
+        const registry = admitPluginRuntime(createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: { loadedPlugins: [plugin], diagnosticsByPluginId: {} }, provenance: 'external',
+        })), pluginId);
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonContributionRegistryProjectionHandler({
+            registerHandler(method, handler) { handlers.set(method, handler); },
+        }, { resolveRegistry: async () => registry, resolveGeneration: async () => 17 });
+        const read = async (request: object) => DaemonContributionRegistryProjectionDescribeResponseSchema.parse(
+            await handlers.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!({ machineId: 'fixture-machine', ...request }),
+        ).projection.actionsById[`${pluginId}/save`];
+
+        // An App from before the field refuses a whole reply that carries it, so the plain read never does.
+        expect(await read({})).not.toHaveProperty('secretInputPaths');
+        expect((await read({ actionSecretInputPaths: true }))?.secretInputPaths).toEqual(['token']);
+        expect(await read({})).not.toHaveProperty('secretInputPaths');
     });
 
     it('retains localized Action presentation through the canonical author-to-projection path', () => {
