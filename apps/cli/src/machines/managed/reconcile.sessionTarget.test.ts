@@ -77,6 +77,12 @@ import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineControllerError } from './controllerErrors';
+import { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
+import { registerManagedRepositoryPresence } from '@/rpc/handlers/managedRepositoryPresence';
+import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
 const trustBoundary = vi.hoisted(() => ({ stopScan: false }));
 vi.mock('node:child_process', async original => {
@@ -1804,6 +1810,47 @@ describe('Session placement on a managed target (driver)', () => {
         expect(await fallback.openSessionTarget(request)).not.toHaveProperty('repositoryCacheRoot');
         await expect(fallback.openRepositoryPresenceTarget({ managedId: row.id, requesterAccountId: requester,
             lifetime: lifetime.signal, repositoryPresence: true })).rejects.toMatchObject({ code: 'provider_unavailable' });
+    });
+
+    it('answers a repository presence request through the installed controller adapter', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'repository-presence-' }, async () => {
+            await seedTestServerProfile({ id: configuration.activeServerId, homeId, serverUrl: 'https://home.example' });
+            const base = fixture({ credentialPurposes: [] }).manifest;
+            const h = harness({ guest: true, nativeOptions: { fixtureManifest: normalizePluginManifestV2({ ...base,
+                contributes: { ...base.contributes, machineProvisioners: base.contributes.machineProvisioners.map(provisioner => ({
+                    ...provisioner, resourceIdentityPath: 'guest' })) } }) },
+                targetExec: async body => {
+                    const { argv, inputBase64 } = body as { argv?: string[]; inputBase64?: string };
+                    const command = inputBase64 ? Buffer.from(inputBase64, 'base64').toString() : String(argv?.at(-1) ?? '');
+                    return command.includes('remote get-url origin') ? { ...guestExec(body),
+                        stdoutBase64: Buffer.from('https://github.com/acme/repo.git\n').toString('base64') } : guestExec(body);
+                } });
+            const requester = 'team-requester';
+            const row = ManagedMachineFullV1Schema.parse({ ...machine, custodianAccountId: 'installed-custodian',
+                enrollmentAccountId: requester, acquisitionMode: 'resource-bound',
+                resource: { ...machine.resource!, value: { guest: 'requester-resource' } } });
+            const releaseRegistry = vi.fn(async () => {});
+            const adapter = createDaemonManagedMachineActionAdapter({ credentials: h.input.credentials!, serverBaseUrl: h.input.serverUrl,
+                machineId: h.input.controller.machineId, serverId: configuration.activeServerId,
+                installationIdentity: { installationId: h.input.controller.installationId, privateKey: 'unused-by-target-reads' },
+                managedProviderOperationAuthority: h.input.managedProviderOperationAuthority,
+                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: h.input.controller.machineId, serverIdentityId: homeId }),
+                acquireRuntimeRegistryLease: async () => ({ registry: h.input.runtimeRegistry, source: 'active', durableRevision: 1,
+                    release: releaseRegistry }),
+                readTargetCurrent: async (_id, target) => ({ machine: row, repositoryCacheSafe: true,
+                    admitted: target.requesterAccountId === requester && target.repositoryPresence === true }) });
+            const rpc = new RpcHandlerManager({ scopePrefix: 'controller', encryptionMode: 'plain', logger: () => {} });
+            registerManagedRepositoryPresence(rpc, { machineId: h.input.controller.machineId, openTarget: adapter.openRepositoryPresenceTarget });
+            const ask = (requesterAccountId: string) => rpc.handleRequest({
+                method: `controller:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`, authorization: ACTION_API_SERVER_ORIGIN,
+                params: { machineId: h.input.controller.machineId, managedId: row.id, requesterAccountId,
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/repo' } } });
+            expect(await ask(requester)).toEqual({ status: 'present' });
+            // The answered request ends the target's lifetime and with it the borrowed runtime.
+            await vi.waitFor(() => expect(releaseRegistry).toHaveBeenCalledTimes(1));
+            expect(await ask('other-team-member')).toEqual({ status: 'unavailable' });
+            await vi.waitFor(() => expect(releaseRegistry).toHaveBeenCalledTimes(2));
+        });
     });
 
     it('refuses a row this controller does not currently hold', async () => {
