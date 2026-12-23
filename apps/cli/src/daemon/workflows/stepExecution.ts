@@ -12,6 +12,7 @@ import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import {
   sendSessionMessage,
   waitForSessionInputResult,
+  type ResolvedSessionTransportTarget,
   type SessionInputResultObservationV1,
   type SessionInputUsageV1,
   type WaitForSessionInputReplyResult,
@@ -395,6 +396,8 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   timeoutAfterInputMs?: number;
   /** Physical cancellation custody is independent of original reply publication. */
   observeReply?: boolean;
+  /** Same-invocation Session target already authorized by the caller. */
+  resolvedSessionTarget?: ResolvedSessionTransportTarget;
   beforeInputObservation?: () => Promise<void>;
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
   onObservedWorkflowTurn?: (turnId: string) => void;
@@ -413,6 +416,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     localId: params.localId,
     observeReply: params.observeReply !== false,
     observation,
+    ...(params.resolvedSessionTarget ? { resolvedSessionTarget: params.resolvedSessionTarget } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
     ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),
