@@ -16,7 +16,7 @@ import { parseArgs } from '../../utils/cli/args.mjs';
 import { resolveStackDaemonStartRequested } from '../../utils/auth/daemon_gate.mjs';
 import { validateRuntimeTarget } from '../shared/runtime_manifest.mjs';
 import { readSelectedSourceRuntimeRecord } from '../shared/source_bundle_record.mjs';
-import { assertDirectSourceLoads, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import { resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 
 /** Compose admitted component snapshots in memory; the consumer pointer remains the primary snapshot. */
 export async function resolveStackRuntimeComponentSnapshots({ stackName, stackBaseDir, env = process.env,
@@ -130,12 +130,9 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
     const sourceContext = { ...context, sourceRuntime: true };
     const readSelected = () => readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon', required: false });
     const prepareSource = async (reuseSelected) => {
-      if (directSource) {
-        // A start replaces the running daemon; refuse a checkout edit that does not load first.
-        if (purpose === 'daemon-start') await assertDirectSourceLoads({ repoDir: getRepoDir(rootDir, env), component: 'daemon', env,
-          incumbentIdentity: (activeRuntimeState ?? await readStackRuntimeStateFile(statePath))?.sourceRuntimeIdentities?.daemon?.loaded });
-        return resolveDirectSourceRuntimeLaunch({ repoDir: getRepoDir(rootDir, env), component: 'daemon' });
-      }
+      // A restart keeps the running daemon until its successor is confirmed (CLI self-restart
+      // handoff), so a checkout edit that does not load needs no pre-check here.
+      if (directSource) return resolveDirectSourceRuntimeLaunch({ repoDir: getRepoDir(rootDir, env), component: 'daemon' });
       const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
       const built = await buildSourceRuntimeBundle({ repoDir: getRepoDir(rootDir, env),
         stackBaseDir, component: 'daemon', env, reuseSelected, sourceCapturedAfter });

@@ -276,7 +276,9 @@ function createExecutorMap(executors) {
 function descriptorAffectsTarget(descriptor, target) {
   // Metro watches authored workspace sources without replacing its process.
   // Explicit Expo descriptors still participate in cold source preparation.
-  return descriptor.target === target || (descriptor.target === 'shared' && target !== 'expo');
+  // The install check consumes only install inputs; a source edit cannot change them.
+  return descriptor.target === target
+    || (descriptor.target === 'shared' && target !== 'expo' && target !== 'dependencies');
 }
 
 function createTargetSignatureBaselines({ signatures, descriptors, executorsByTarget, affectsTarget }) {

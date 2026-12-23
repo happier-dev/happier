@@ -2751,6 +2751,28 @@ test('shared edits refresh server and daemon independently in restart order', as
   ]);
 });
 
+test('shared source edits restart services without re-checking installed dependencies', async () => {
+  // Measured 2026-12-23 on main-live: the install check added 5-13 s before every Home reload.
+  const calls = [];
+  const shared = descriptor({ id: 'shared:protocol', target: 'shared' });
+  const install = descriptor({ id: 'dependencies', target: 'dependencies' });
+  const onChange = startCoordinator({
+    descriptors: [shared, install],
+    executors: [executor('dependencies', calls), executor('server', calls)],
+    calls,
+  });
+
+  shared.set('1');
+  await onChange({ eventType: 'change', filename: 'index.ts' });
+  assert.deepEqual(calls.slice(1), ['server:build:1', 'server:restart:1']);
+
+  calls.length = 0;
+  install.set('1');
+  await onChange({ eventType: 'change', filename: 'pnpm-lock.yaml' });
+  assert.deepEqual(calls, ['dependencies:build:2', 'dependencies:restart:2']);
+  await onChange.watcher.close();
+});
+
 test('shared source edits preserve Expo while explicit Expo inputs still restart it', async () => {
   const calls = [];
   const shared = descriptor({ id: 'shared:protocol', target: 'shared' });

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { assertDirectSourceLoads, isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import { assertDirectSourceServerParses, isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
@@ -128,53 +129,22 @@ test('stack daemon start in direct mode launches the checkout CLI instead of a s
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 
-test('a half-written Home edit is refused before the incumbent is replaced', async t => {
-  const fixture = await createCheckout(t, 'hstack-direct-load-');
+test('a half-written Home edit is refused before the incumbent is replaced, without running the checkout', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-parse-');
   // The first preparation starts the Home: there is no incumbent to keep.
   await writeFile(fixture.path('packages/shared/src/old.mjs'), 'export const old = (\n');
-  await assertDirectSourceLoads({ repoDir: fixture.root, component: 'server' });
+  await assertDirectSourceServerParses({ repoDir: fixture.root });
   await settle();
-  await writeFile(fixture.path('apps/server/sources/app/route.mjs'), 'export const route = 1;\n');
-  await writeFile(fixture.path('apps/server/sources/app/testkit/helper.mjs'), "import 'vitest';\n").catch(async () => {
-    await mkdir(fixture.path('apps/server/sources/app/testkit'), { recursive: true });
-    await writeFile(fixture.path('apps/server/sources/app/testkit/helper.mjs'), "import 'vitest';\n");
-  });
-  await writeFile(fixture.path('packages/shared/src/half.mjs'), 'export const half = (\n');
-  await assert.rejects(assertDirectSourceLoads({ repoDir: fixture.root, component: 'server' }),
-    error => error.code === 'direct_source_load_failed' && error.message.includes('keeping the running Home')
-      && error.message.includes('half.mjs'));
-  await writeFile(fixture.path('packages/shared/src/half.mjs'), 'export const half = 1;\n');
-  // Only edits since the running Home was prepared are probed; test support is never loaded by it.
-  await assertDirectSourceLoads({ repoDir: fixture.root, component: 'server' });
-});
-
-test('a direct daemon start or reload refuses a half-written checkout edit before the running daemon stops', async t => {
-  const fixture = await createCheckout(t, 'hstack-direct-daemon-load-');
-  const env = { HAPPIER_STACK_STACK: 'direct-live', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
-    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct' };
-  const prepareDaemon = () => prepareDevDaemonSourceRuntime({ sourceRuntimeOptions: { repoDir: fixture.root,
-    stackBaseDir: fixture.path('stack') }, env }, {
-    buildSourceRuntimeBundleImpl: async () => assert.fail('direct mode must not build a bundle'), logger: { log() {} } });
-  const { identity } = await prepareDaemon();
-  await settle();
-  // 2026-12-23: an unlanded SDK export took main-live's daemon down at `stack daemon restart`.
-  await writeFile(fixture.path('apps/cli/src/target.mjs'), "import { missing } from '../../../packages/shared/src/committed.mjs';\n");
-  const refused = error => error.code === 'direct_source_load_failed' && error.message.includes('keeping the running daemon')
-    && error.message.includes('target.mjs');
-  await assert.rejects(prepareDaemon(), refused);
-  assert.match(identity, /^direct-/);
-});
-
-test('stack daemon restart refuses a half-written edit made after the running daemon was prepared', async t => {
-  const fixture = await createCheckout(t, 'hstack-direct-daemon-restart-');
-  const env = { HAPPIER_STACK_STACK: 'direct-live', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
-    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct' };
-  // A separate restart process finds the running daemon only through its loaded identity.
-  const loaded = `direct-${(Date.now() - 1_000).toString(36)}-1`;
-  const activeRuntimeState = { sourceRuntimeIdentities: { daemon: { selected: loaded, loaded } } };
-  await writeFile(fixture.path('apps/cli/src/target.mjs'), "import { missing } from '../../../packages/shared/src/committed.mjs';\n");
-  await assert.rejects(resolveStackRuntimeLaunchContext({ env, purpose: 'daemon-start', activeRuntimeState }),
-    error => error.code === 'direct_source_load_failed' && error.message.includes('target.mjs'));
-  // Status observes the running daemon and never refuses.
-  await resolveStackRuntimeLaunchContext({ env, purpose: 'status', activeRuntimeState });
+  // Parsing, not importing: a reload costs tens of ms instead of re-loading the Home's graph,
+  // so a file that parses is admitted even when it would fail at runtime.
+  const ran = fixture.path('ran');
+  await writeFile(fixture.path('apps/server/sources/app/route.ts'),
+    `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(ran)}, '1');\nexport const route: number = 1;\n`);
+  await writeFile(fixture.path('packages/shared/src/half.ts'), 'export const half = (\n');
+  await assert.rejects(assertDirectSourceServerParses({ repoDir: fixture.root }),
+    error => error.code === 'direct_source_parse_failed' && error.message.includes('keeping the running Home')
+      && error.message.includes('half.ts'));
+  await writeFile(fixture.path('packages/shared/src/half.ts'), 'export const half: number = 1;\n');
+  await assertDirectSourceServerParses({ repoDir: fixture.root });
+  assert.equal(existsSync(ran), false, 'the check never executes checkout code');
 });
