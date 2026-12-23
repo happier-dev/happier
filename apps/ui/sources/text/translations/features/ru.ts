@@ -16202,6 +16202,8 @@ const ru: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => { const n = count % 10, h = count % 100; return n === 1 && h !== 11 ? `Связать ${count} элемент` : n >= 2 && n <= 4 && (h < 12 || h > 14) ? `Связать ${count} элемента` : `Связать ${count} элементов`; },
     vaultSaveTo: ({ vault }: { vault: string }) => `Сохранить в ${vault}`,
     vaultLinkFailed: "Не удалось связать эти элементы. Ничего не добавлено.",
+    olderImporting: "Переносим сохранённые секреты…",
+    olderImportFailed: "Не удалось перенести прежние секреты. Они по-прежнему сохранены в вашем аккаунте.",
     exportAction: ({ provider }: { provider: string }) => `Перенести в ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `Перенести в ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `Каждое значение переходит в ${provider} и исчезает из Happier. Агенты и сервисы, которые его используют, продолжают работать: машина каждый раз читает его из ${provider}.`,

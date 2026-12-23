@@ -18,3 +18,6 @@ export type SavedSecretLegacyImportResult =
         /** Present for a caller-pinned source only after exact own ACK/readback. */
         sourceSettingsVersion?: number }>
     | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'changed' | 'outcome_unknown' | 'history-pending' | 'approval-declined' }>;
+
+/** What a list may say about secrets an earlier version kept in Account Settings. */
+export type SavedSecretLegacyImportState = SavedSecretLegacyImportResult | Readonly<{ status: 'running' }>;

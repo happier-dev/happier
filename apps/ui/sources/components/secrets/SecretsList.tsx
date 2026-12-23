@@ -23,6 +23,7 @@ import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDo
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { OlderSecretsNotice, type OlderSecretsState } from './OlderSecretsNotice';
 import { sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -59,6 +60,8 @@ export interface SecretsListProps {
     sharedCatalogStale?: boolean;
     sharedCatalogError?: ScopedSnapshotError | null;
     onRetrySharedCatalog?: () => void;
+    /** Older secrets still on their way into the list, so it can't call itself empty yet. */
+    olderSecrets?: OlderSecretsState | null;
 
     wrapInItemList?: boolean;
 }
@@ -233,8 +236,8 @@ export function SecretsList(props: SecretsListProps) {
     };
 
     // A group with no rows would be a label over a bare rule; a Home that only shares secrets with you starts at its group.
-    const showsEmptyLine = !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
-    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || homeUnreachable || props.includeNoneRow
+    const showsEmptyLine = !props.olderSecrets && !noMatches && !unavailableSelection && props.secrets.length === 0 && (props.sharedEntries?.length ?? 0) === 0;
+    const ownGroupHasRows = (props.sharedCatalogStale && props.onRetrySharedCatalog) || Boolean(props.olderSecrets) || homeUnreachable || props.includeNoneRow
         || unavailableSelection || noMatches || showsEmptyLine || personalChoices.length > 0 || ownerSharedEntries.length > 0;
     const group = (
         <>
@@ -260,6 +263,7 @@ export function SecretsList(props: SecretsListProps) {
                         action={{ label: t('common.retry'), onPress: props.onRetrySharedCatalog, testID: 'saved-secret-catalog-retry' }}
                     />
                 ) : null}
+                {props.olderSecrets ? <OlderSecretsNotice state={props.olderSecrets} onRetry={props.onRetrySharedCatalog} /> : null}
                 {homeUnreachable ? (
                     <SurfaceStateCard
                         testID="saved-secret-catalog-unreachable"

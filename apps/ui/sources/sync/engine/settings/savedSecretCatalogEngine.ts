@@ -5,7 +5,9 @@ import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStor
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
-import type { SavedSecretLegacyImportResult } from '@/sync/domains/settings/savedSecretTypes';
+import { hasLegacySavedSecretSource } from '@/sync/domains/settings/legacySavedSecretSource';
+import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import type { SavedSecretLegacyImportResult, SavedSecretLegacyImportState } from '@/sync/domains/settings/savedSecretTypes';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { sync } from '@/sync/sync';
@@ -26,7 +28,7 @@ import {
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
 type CatalogProjection =
     | Readonly<{ ok: true; materialized: Awaited<ReturnType<typeof materializeSavedSecretResources>>;
-        includesMaterial: boolean; legacyImport?: SavedSecretLegacyImportResult; observedAt: number }>
+        includesMaterial: boolean; legacyImport?: SavedSecretLegacyImportState; observedAt: number }>
     | Readonly<{ ok: false; error: ScopedSnapshotError }>;
 
 const targetFor = (scope: ServerAccountScope): Target => ({
@@ -47,6 +49,19 @@ function retainDemand(demand: Map<string, number>, scope: ServerAccountScope): (
         else demand.delete(key);
     };
 }
+
+/** Undefined until Sync has opened the document: the import owner then reads it before the list says anything. */
+function holdsLegacySource(scope: ServerAccountScope): boolean | undefined {
+    const settings = readRetainedAccountSettingsRaw(scope);
+    if (settings === undefined) return undefined;
+    try { return hasLegacySavedSecretSource(settings); }
+    // An ambiguous document is the import's to refuse with its typed reason.
+    catch { return true; }
+}
+
+type LegacyImportRun = Readonly<{ result: SavedSecretLegacyImportResult; materialChanged: boolean }>;
+/** A reread during an import waits for that import's answer, so a list that said "importing" always hears the end. */
+const legacyImports = new Map<string, Promise<LegacyImportRun>>();
 
 function storageFailure(error: unknown): CatalogProjection {
     // The Demo's refusal is a settled answer, not an unreachable Home; it keeps its typed code to the presenter.
@@ -74,13 +89,17 @@ const loader = createScopedSnapshotLoader<Target>({
                     const captured = account;
                     await sync.awaitBootstrapForegroundAcquisition();
                     captured.assertCurrent();
-                    const mode = includeMaterial ? await captured.resolveAccountMode(context.signal) : null;
+                    // A reader that shows no values still lists every secret the Account holds, so one that
+                    // still sits in Account Settings starts the same import. The document says whether any does.
+                    const holdsLegacy = holdsLegacySource(scope);
+                    const mode = includeMaterial || holdsLegacy !== false
+                        ? await captured.resolveAccountMode(context.signal) : null;
                     const assertCurrentMode = async () => {
                         const { mode: currentMode } = await captured.readBorrowedAccountEncryptionCurrentness(context.signal);
                         captured.assertCurrent();
                         if (currentMode !== mode) throw new Error('account-mode-mismatch');
                     };
-                    const project = async (legacyImport?: SavedSecretLegacyImportResult): Promise<CatalogProjection> => {
+                    const project = async (legacyImport?: SavedSecretLegacyImportState): Promise<CatalogProjection> => {
                         if (!includeMaterial) {
                             const outcome = await readSavedSecretCatalogMetadataInContext(captured, context.signal);
                             captured.assertCurrent();
@@ -89,7 +108,7 @@ const loader = createScopedSnapshotLoader<Target>({
                                     ? 'unknown' : outcome.failure.kind,
                                 retryable: outcome.failure.retryable, code: outcome.failure.code,
                             } };
-                            return { ok: true, includesMaterial: false, materialized: {
+                            return { ok: true, includesMaterial: false, ...(legacyImport ? { legacyImport } : {}), materialized: {
                                 entries: outcome.resources.filter(row => row.materialStatus !== 'resource_corrupt'),
                                 corruptEntries: outcome.resources.filter(row => row.materialStatus === 'resource_corrupt'),
                                 materializedSecrets: [],
@@ -122,23 +141,31 @@ const loader = createScopedSnapshotLoader<Target>({
                     };
                     // Wakes may withdraw publication authority, but never prevent the
                     // foreground read from reaching materials. The loader owns its reread.
-                    const foreground = await project();
+                    const foreground = await project(holdsLegacy ? { status: 'running' } : undefined);
                     if (!foreground.ok) return foreground;
-                    publication.onReady(foreground, captured.accountLifetime.isCurrent);
-                    if (mode === null || !foreground.includesMaterial) return foreground;
-                    if (publication.hasPendingCleanup()) return foreground;
-                    const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-                    let legacyImport: SavedSecretLegacyImportResult;
-                    let materialChanged = false;
-                    try {
-                        legacyImport = await importLegacySavedSecretsInContext(captured, mode, scope, undefined, undefined, 'current-read',
-                            () => { materialChanged = true; });
-                    } catch {
-                        // Pending approval/import cannot withdraw valid foreground material.
-                        legacyImport = { status: 'pending', reason: 'source-unavailable' };
-                    }
+                    if (holdsLegacy !== undefined || foreground.includesMaterial) publication.onReady(foreground, captured.accountLifetime.isCurrent);
+                    if (mode === null) return foreground;
+                    if (holdsLegacy === false && publication.hasPendingCleanup()) return foreground;
+                    const { key } = targetFor(scope);
+                    const running = legacyImports.get(key);
+                    const run = running ?? (async (): Promise<LegacyImportRun> => {
+                        let materialChanged = false;
+                        try {
+                            const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+                            const result = await importLegacySavedSecretsInContext(captured, mode, scope, undefined, undefined, 'current-read',
+                                () => { materialChanged = true; });
+                            return { result, materialChanged };
+                        } catch {
+                            // Pending approval/import cannot withdraw valid foreground material.
+                            return { result: { status: 'pending', reason: 'source-unavailable' }, materialChanged };
+                        }
+                    })().finally(() => { legacyImports.delete(key); });
+                    if (!running) legacyImports.set(key, run);
+                    const { result, materialChanged } = await run;
+                    // Without an old secret there is nothing a person could be missing.
+                    const legacyImport = holdsLegacy === false && result.status === 'pending' ? undefined : result;
                     captured.assertCurrent();
-                    if (materialChanged) return await project(legacyImport);
+                    if (materialChanged || running) return await project(legacyImport);
                     // Import diagnostics do not change resource material. Keep the
                     // same final mode proof without issuing another material read.
                     await assertCurrentMode();

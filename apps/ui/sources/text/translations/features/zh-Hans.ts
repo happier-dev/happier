@@ -16050,6 +16050,8 @@ const zhHans: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => `关联 ${count} 个项目`,
     vaultSaveTo: ({ vault }: { vault: string }) => `保存到 ${vault}`,
     vaultLinkFailed: "无法关联这些项目。没有添加任何内容。",
+    olderImporting: "正在迁移你保存的密钥…",
+    olderImportFailed: "无法迁移你之前的密钥。它们仍保存在你的账户中。",
     exportAction: ({ provider }: { provider: string }) => `移到 ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `移到 ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `每个值都会移入 ${provider} 并离开 Happier。使用它的智能体和服务会继续工作：机器每次都从 ${provider} 读取。`,

@@ -16,6 +16,7 @@ import { Modal } from '@/modal';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readOlderSecretsState, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
 import { alertSavedSecretDeleteRefusal } from '@/components/secrets/savedSecretFailureAlerts';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
@@ -124,6 +125,8 @@ export type SavedSecretCatalogProjection = Readonly<{
   stale: boolean;
   error: boolean;
   errorCause: ScopedSnapshotError | null;
+  /** Secrets an earlier version kept in Account Settings are still being brought over, or could not be. */
+  olderSecrets: OlderSecretsState | null;
   reload: () => Promise<void>;
 }>;
 
@@ -731,6 +734,7 @@ export function useSavedSecretCatalog(
       snapshot?.error !== null &&
       snapshot?.error !== undefined,
     errorCause: catalogEnabled ? snapshot?.error ?? null : null,
+    olderSecrets: catalogEnabled ? readOlderSecretsState(snapshot?.legacyImport) : null,
     reload,
   });
 }

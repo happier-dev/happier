@@ -469,6 +469,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             resolveSharedReference={catalog.resolveReference}
             sharedCatalogStatus={catalog.status}
             sharedCatalogError={catalog.errorCause}
+            olderSecrets={catalog.olderSecrets}
                 sharedCatalogStale={catalog.status === 'error' || (catalog.status === 'ready' && catalog.stale)}
             onRetrySharedCatalog={catalog.sharedEnabled || catalog.collisionMigrationStatus === 'failed'
                 ? () => { void catalog.reload().catch(() => {}); }

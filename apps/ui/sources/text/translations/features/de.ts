@@ -16165,6 +16165,8 @@ const de: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => (count === 1 ? "1 Eintrag verknüpfen" : `${count} Einträge verknüpfen`),
     vaultSaveTo: ({ vault }: { vault: string }) => `In ${vault} speichern`,
     vaultLinkFailed: "Diese Einträge konnten nicht verknüpft werden. Es wurde nichts hinzugefügt.",
+    olderImporting: "Deine gespeicherten Secrets werden übernommen…",
+    olderImportFailed: "Deine älteren Secrets konnten nicht übernommen werden. Sie sind weiterhin in deinem Konto gespeichert.",
     exportAction: ({ provider }: { provider: string }) => `Nach ${provider} verschieben`,
     exportTitle: ({ provider }: { provider: string }) => `Nach ${provider} verschieben`,
     exportPurpose: ({ provider }: { provider: string }) => `Jeder Wert wandert nach ${provider} und verlässt Happier. Agenten und Dienste, die ihn nutzen, funktionieren weiter: Die Maschine liest ihn jedes Mal aus ${provider}.`,

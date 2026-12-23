@@ -16061,6 +16061,8 @@ const es: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => (count === 1 ? "Vincular 1 elemento" : `Vincular ${count} elementos`),
     vaultSaveTo: ({ vault }: { vault: string }) => `Guardar en ${vault}`,
     vaultLinkFailed: "No se pudieron vincular esos elementos. No se añadió nada.",
+    olderImporting: "Trasladando tus secretos guardados…",
+    olderImportFailed: "No se pudieron trasladar tus secretos antiguos. Siguen guardados en tu cuenta.",
     exportAction: ({ provider }: { provider: string }) => `Mover a ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `Mover a ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `Cada valor pasa a ${provider} y sale de Happier. Los agentes y servicios que lo usan siguen funcionando: la máquina lo lee de ${provider} cada vez.`,

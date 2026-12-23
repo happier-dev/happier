@@ -10,6 +10,7 @@ import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredCo
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
+import { hasLegacySavedSecretSource } from '@/sync/domains/settings/legacySavedSecretSource';
 import type { SavedSecretLegacyImportResult, SavedSecretVerifiedImportReference } from '@/sync/domains/settings/savedSecretTypes';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
@@ -1470,6 +1471,21 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
                         encryption,
                     )]
                     : [];
+                // The Home removes the old copy in the same request, so nothing is sent before this Account has
+                // opened its own new copy and found the original value in it.
+                const reopenedKey = keyEnvelopes[0] && encryption
+                    ? await encryption.decryptEncryptionKey(keyEnvelopes[0].encryptedDataKey, { serverId: params.scope.serverId,
+                        accountId: params.scope.accountId, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : null;
+                try {
+                    const reopened = prepared.accountMode === 'plain'
+                        ? openSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', storedContent })
+                        : reopenedKey ? openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', storedContent,
+                            resourceDataKey: reopenedKey }) : null;
+                    if (reopened?.v !== 1 || reopened.value !== value) {
+                        return { status: 'rejected', error: new Error('saved_secret_reopen_mismatch') };
+                    }
+                } finally { reopenedKey?.fill(0); }
+                context.assertCurrent();
                 const execute = (callbacks?: Required<SavedSecretApprovalHandlers<
                     ReturnType<typeof SharedSavedSecretPromoteOutputV1Schema.parse>
                 >>) => runTeamAction({
@@ -1742,8 +1758,7 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
         // A material refresh discovers current legacy candidates; it is not a
         // request to recover independently retained history. Explicit migration
         // callers keep that maintenance, including after the source was removed.
-        if (historyIntent === 'current-read' && source.secrets.length === 0
-            && !source.inferenceCredential && !source.legacyChatCredential && !source.legacyVoiceCredentials?.length) {
+        if (historyIntent === 'current-read' && !hasLegacySavedSecretSource(initial.source.raw)) {
             return pending ?? { status: 'complete' };
         }
         for (const secret of source.secrets) {

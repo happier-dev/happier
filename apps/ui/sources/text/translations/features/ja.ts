@@ -16110,6 +16110,8 @@ const ja: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => `${count} 件をリンク`,
     vaultSaveTo: ({ vault }: { vault: string }) => `${vault} に保存`,
     vaultLinkFailed: "これらの項目をリンクできませんでした。何も追加されていません。",
+    olderImporting: "保存済みのシークレットを移行しています…",
+    olderImportFailed: "以前のシークレットを移行できませんでした。アカウントには引き続き保存されています。",
     exportAction: ({ provider }: { provider: string }) => `${provider} に移動`,
     exportTitle: ({ provider }: { provider: string }) => `${provider} に移動`,
     exportPurpose: ({ provider }: { provider: string }) => `各値は ${provider} に移され、Happier からは消えます。それを使うエージェントやサービスはそのまま動きます。マシンが毎回 ${provider} から読み取ります。`,

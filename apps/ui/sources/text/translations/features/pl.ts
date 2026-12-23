@@ -16192,6 +16192,8 @@ const pl: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => { const n = count % 10, h = count % 100; return count === 1 ? `Połącz 1 element` : n >= 2 && n <= 4 && (h < 12 || h > 14) ? `Połącz ${count} elementy` : `Połącz ${count} elementów`; },
     vaultSaveTo: ({ vault }: { vault: string }) => `Zapisz w ${vault}`,
     vaultLinkFailed: "Nie udało się połączyć tych elementów. Nic nie dodano.",
+    olderImporting: "Przenoszenie zapisanych sekretów…",
+    olderImportFailed: "Nie udało się przenieść starszych sekretów. Nadal są zapisane na Twoim koncie.",
     exportAction: ({ provider }: { provider: string }) => `Przenieś do ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `Przenieś do ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `Każda wartość trafia do ${provider} i znika z Happier. Agenci i usługi, które jej używają, działają dalej: maszyna za każdym razem odczytuje ją z ${provider}.`,

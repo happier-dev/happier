@@ -16169,6 +16169,8 @@ const it: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => (count === 1 ? "Collega 1 elemento" : `Collega ${count} elementi`),
     vaultSaveTo: ({ vault }: { vault: string }) => `Salva in ${vault}`,
     vaultLinkFailed: "Impossibile collegare quegli elementi. Non è stato aggiunto nulla.",
+    olderImporting: "Trasferimento dei tuoi segreti salvati…",
+    olderImportFailed: "Impossibile trasferire i tuoi segreti precedenti. Sono ancora salvati nel tuo account.",
     exportAction: ({ provider }: { provider: string }) => `Sposta in ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `Sposta in ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `Ogni valore passa in ${provider} ed esce da Happier. Agenti e servizi che lo usano continuano a funzionare: la macchina lo legge da ${provider} ogni volta.`,

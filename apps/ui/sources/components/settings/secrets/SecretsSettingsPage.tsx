@@ -17,6 +17,7 @@ import {
     subscribeAccountEncryptionModeCacheInvalidation,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { OlderSecretsNotice, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
 import { savedSecretAudienceSummary, savedSecretEntryKindLabel, savedSecretLinkedStorageLabel, savedSecretOwnedRowSummary, savedSecretUsedByCopy, sharedSecretProvenanceSegments, sharedSecretRowStatus,
     sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
 import { useSavedSecretUsedBy, useSavedSecretUsedBySourcesDemand } from '@/components/secrets/useSavedSecretUsedBy';
@@ -89,6 +90,8 @@ export type SecretsSettingsPageProps = Readonly<{
     /** The shared catalog is showing last-known rows because a refresh failed. */
     sharedCatalogStale: boolean;
     sharedCatalogError?: import('@/sync/domains/scope/scopedSnapshotFacts').ScopedSnapshotError | null;
+    /** Older secrets still on their way into the list, so it can't call itself empty yet. */
+    olderSecrets?: OlderSecretsState | null;
     sharedCatalogStatus: ScopedSnapshotStatus;
     onRetrySharedCatalog?: () => void;
 
@@ -246,7 +249,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
     // Beside the rail the page leaves your secrets to it ('land'); where no rail stands beside it, the page is their list.
     const indexView = useHappierCollectionIndexView();
     const listsOwned = indexView === 'list';
-    const yoursHasRows = adding || props.sharedCatalogStatus === 'loading' || props.personalSecrets.length > 0
+    const yoursHasRows = adding || Boolean(props.olderSecrets) || props.sharedCatalogStatus === 'loading' || props.personalSecrets.length > 0
         || ownerCorrupt.length > 0 || (listsOwned && ownerShared.length > 0) || (yoursEmpty && props.sharedCatalogStatus === 'ready');
     // How Happier keeps them is what every one of your secrets shares: said once, for the section.
     const yoursStorage = storageLabel(personalStorageMode);
@@ -366,7 +369,12 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                         />
                     </SectionContentRow>
                 ) : null}
-                {yoursEmpty && !adding && props.sharedCatalogStatus === 'ready' ? (
+                {props.olderSecrets && props.sharedCatalogStatus !== 'loading' ? (
+                    <SectionContentRow>
+                        <OlderSecretsNotice state={props.olderSecrets} onRetry={props.onRetrySharedCatalog} />
+                    </SectionContentRow>
+                ) : null}
+                {yoursEmpty && !adding && !props.olderSecrets && props.sharedCatalogStatus === 'ready' ? (
                     <EmptyState
                         testID="saved-secret:empty"
                         layout="line"

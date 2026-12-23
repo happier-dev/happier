@@ -16070,6 +16070,8 @@ const zhHant: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => `連結 ${count} 個項目`,
     vaultSaveTo: ({ vault }: { vault: string }) => `儲存到 ${vault}`,
     vaultLinkFailed: "無法連結這些項目。沒有新增任何內容。",
+    olderImporting: "正在移轉你儲存的密鑰…",
+    olderImportFailed: "無法移轉你先前的密鑰。它們仍儲存在你的帳戶中。",
     exportAction: ({ provider }: { provider: string }) => `移到 ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `移到 ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `每個值都會移入 ${provider} 並離開 Happier。使用它的代理程式和服務會繼續運作：機器每次都從 ${provider} 讀取。`,

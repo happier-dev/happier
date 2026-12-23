@@ -16162,6 +16162,8 @@ const ca: SecretsSettingsCopy = {
     vaultLinkCount: ({ count }: { count: number }) => (count === 1 ? "Vincula 1 element" : `Vincula ${count} elements`),
     vaultSaveTo: ({ vault }: { vault: string }) => `Desa a ${vault}`,
     vaultLinkFailed: "No s'han pogut vincular aquests elements. No s'ha afegit res.",
+    olderImporting: "S'estan traslladant els teus secrets desats…",
+    olderImportFailed: "No s'han pogut traslladar els teus secrets antics. Encara estan desats al teu compte.",
     exportAction: ({ provider }: { provider: string }) => `Mou a ${provider}`,
     exportTitle: ({ provider }: { provider: string }) => `Mou a ${provider}`,
     exportPurpose: ({ provider }: { provider: string }) => `Cada valor passa a ${provider} i surt de Happier. Els agents i serveis que l'usen continuen funcionant: la màquina el llegeix de ${provider} cada vegada.`,
