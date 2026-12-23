@@ -76,8 +76,9 @@ export function channelsProviderDescriptorFixture(manifest: DefinedPluginManifes
 
 export function channelsTargetedContributionServices(
   target: PluginTestkit,
+  descriptorContributors: readonly DefinedPluginManifest[] = [],
 ): Readonly<{ targetedContributions: TargetedContributionsService }> {
   return Object.freeze({
-    targetedContributions: channelsOperationOnlyTargetedContributionsFixture(target),
+    targetedContributions: channelsOperationOnlyTargetedContributionsFixture(target, CHANNELS_PROVIDER_POINT_REF, descriptorContributors),
   });
 }

@@ -100,7 +100,9 @@ export async function createCliChannelsJourney(input: {
         return { kind: 'delivered', providerMessageIds: [`receipt-${delivered.length}`],
           ...(value.newThread ? { endpoint: { kind: 'thread', audience: 'direct', id: 'thread-1', parentId: endpoint.id } } : {}) };
       } },
-  }, contributesTo: { 'happier.channels': { providers: { fixture: ConversationProvidersContributionProtocolV1.contribute({ descriptor: { v: 1, displayName: 'Journey provider' }, operations: {
+  }, contributesTo: { 'happier.channels': { providers: { fixture: ConversationProvidersContributionProtocolV1.contribute({ descriptor: { v: 1, displayName: 'Journey provider',
+    pullRequests: { repositoryKind: 'github', deployment: 'https://github.com', urlTemplate: 'https://github.com/{repository}/pull/{number}',
+      repositoryConnectionKeyPrefix: 'github:repository:', publicationInstructions: 'Confirm the exact pull request with its source.' } }, operations: {
     setup: roles.setup.bind('setup'), connectionTest: roles.connectionTest.bind('inspect'), observationsPoll: roles.observationsPoll.bind('poll'),
     messageDeliver: roles.messageDeliver.bind('deliver'),
   } }) } } } });
@@ -342,7 +344,7 @@ export async function createCliChannelsJourney(input: {
         : { kind: 'session', sessionId: sessionId, policy }), allowedPrincipalIds: ['sender-1'], allowBotSenders: false,
       inputMode: 'allAllowedMessages', inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off',
       ...(input.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.defaultApprovalProfileId }) } };
-  const core = await createChannelsJourneyFixture({ provider, connection, binding, sessions: inventory, actions,
+  const core = await createChannelsJourneyFixture({ provider, providerManifest: definition.manifest, connection, binding, sessions: inventory, actions,
     ...(settings ? { settings } : {}),
     logger: { debug() {}, info: (_message, fields) => { diagnostics.push(fields); },
       warn: (_message, fields) => { diagnostics.push(fields); }, error() {}, diagnostic() {} },

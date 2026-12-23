@@ -1,4 +1,4 @@
-import { definePlugin, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
+import { definePlugin, type DefinedPluginManifest, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ConversationProviderObservationIngestInputV1Schema, ConversationProviderConnectionReadInputV1Schema,
@@ -21,6 +21,8 @@ import { getPluginMachineExecutionRouting, PluginMachineExecutionOriginV1Schema,
  */
 export async function createChannelsJourneyFixture(input: Readonly<{
   provider: PluginTestkit;
+  /** The provider's own declarations, for journeys that need its native facts. */
+  providerManifest?: DefinedPluginManifest;
   connection: Record<string, unknown>;
   binding: Record<string, unknown>;
   sessions: PluginServices['sessions'];
@@ -57,6 +59,7 @@ export async function createChannelsJourneyFixture(input: Readonly<{
       ...('materializationRef' in executionOrigin ? { materialization: executionOrigin.materializationRef } : {}),
       executionOrigin } };
   }
+  const targetedContributionServices = () => channelsTargetedContributionServices(kit, input.providerManifest ? [input.providerManifest] : []);
   let attempt = 0;
   const pollResults: ConversationCheckpointedPollRunResult[] = [];
   const driver = definePlugin({ id: 'happier.channels', version: '0.0.0', actions: {
@@ -164,7 +167,7 @@ export async function createChannelsJourneyFixture(input: Readonly<{
   });
   async function invoke(action: string, value: JsonValue) {
     return await kit.invokeAction(action, value, { surface: action.startsWith('journey/') ? 'plugin' : 'cli',
-      services: channelsTargetedContributionServices(kit) });
+      services: targetedContributionServices() });
   }
   // The reverse plugin-to-core host transport boundary. Both schemas and
   // handlers are real; only host dispatch/caller/storage binding is supplied.
@@ -179,13 +182,13 @@ export async function createChannelsJourneyFixture(input: Readonly<{
     if (schema === undefined || handler === undefined) throw new Error('Missing activated core Action');
     if (action.localId === 'provider/connections-list-v1' || action.localId === 'provider/connection-read-v1') {
       return await kit.invokeAction(action.localId === 'provider/connections-list-v1' ? 'journey/connections-list' : 'journey/connection-read',
-        schema.parse(value), { surface: 'plugin', signal: context.signal, services: channelsTargetedContributionServices(kit) });
+        schema.parse(value), { surface: 'plugin', signal: context.signal, services: targetedContributionServices() });
     }
     if (action.localId === 'provider/observation-ingest-v1') {
       // Use the existing host driver so downstream provider Event obligations
       // receive the SDK's real admitted-operation executor, not provider services.
       await kit.invokeAction('journey/ingest', schema.parse(value), { surface: 'plugin', signal: context.signal,
-        services: channelsTargetedContributionServices(kit) });
+        services: targetedContributionServices() });
       return;
     }
     return await handler(schema.parse(value), { ...withProviderCaller(context, context.contribution),
@@ -199,7 +202,7 @@ export async function createChannelsJourneyFixture(input: Readonly<{
     due: () => invoke('journey/due', {}),
     ingest: (value: JsonValue) => invoke('journey/ingest', value),
     resolveAttachments: (request: ComposerAttachmentResolveRequestV1) => kit.invokeAction('journey/resolve-attachments', request, {
-      surface: 'plugin', sessionId: request.sessionId, services: channelsTargetedContributionServices(kit),
+      surface: 'plugin', sessionId: request.sessionId, services: targetedContributionServices(),
     }),
     dispose: () => kit.dispose() };
 }

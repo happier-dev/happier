@@ -2233,6 +2233,8 @@ describe("pendingMessageService (shared sessions)", () => {
             expect(response.json()).toEqual({
                 error: "session-not-found",
                 code: "session_input_target_unavailable",
+                failureCause: { errorClass: "UnknownThrownValue", errorCode: null, httpStatus: null,
+                    phase: "session.input.committed_machine_binding" },
             });
         });
 
@@ -2868,11 +2870,13 @@ describe("pendingMessageService (shared sessions)", () => {
         let result: unknown;
         await getSocketHandler(socket, 'session-pending-admission-settlement-v1')({ v: 1,
             sessionId: receiver.id, localId, decision: settlement.decision }, (response: unknown) => { result = response; });
-        // 45c081072bc / docs/session-collaboration.md: admitted originals finish;
-        // attachment withdrawal affects the next admission, not exact custody rejoin.
-        expect(result).toMatchObject({ v: 1, result: { status: 'alreadyAccepted', localId } });
-        expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true,
-            result: { status: 'alreadyAccepted', localId } });
+        // A delivered wake finishes, and a relation that still stands carries its original.
+        // A wake the Agent never started ends with the relation it came through (fb5e68ccf13).
+        const settled = state === 'detached' || state === 'reattached'
+            ? { status: 'rejected', code: 'session_input_cancelled' }
+            : { status: 'alreadyAccepted', localId };
+        expect(result).toMatchObject({ v: 1, result: settled });
+        expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true, result: settled });
         expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: receiver.id, localId } } }))
             .toMatchObject({ content, inputAdmissionReceipt: pending.inputAdmissionReceipt });
         if (state === 'detached') {
@@ -3509,6 +3513,8 @@ describe("pendingMessageService (shared sessions)", () => {
                 } });
             runtime.onUserMessage(() => true);
             await new Promise<void>(resolve => runtime!.once('session-sync-server-contract', resolve));
+            // The runner publishes acceptances through its ordered outbox once it owns the Session.
+            await runtime.activateDurableMutationDelivery();
             const phases: string[] = [];
             const materialized = await runtime.materializeNextPendingMessageSafely({ onDiagnosticPhase: phase => { phases.push(phase); } });
             expect(materialized, JSON.stringify({ phases, receiverPackets })).toMatchObject({ type: 'materialized', localId });
@@ -5980,7 +5986,8 @@ describe("pendingMessageService (shared sessions)", () => {
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const post = (body = payload) => app.inject({
                 method: "POST", url: `/v2/sessions/${session.id}/pending`,
-                headers: { "x-test-user-id": owner.id, "x-test-auth-token-kind": "terminal" },
+                headers: { "x-test-user-id": owner.id, "x-test-auth-token-kind": "terminal",
+                    "x-test-auth-machine-id": publisherAuthority.machineId },
                 payload: body,
             });
             const admitted = await post();
@@ -9156,10 +9163,11 @@ describe("pendingMessageService (shared sessions)", () => {
             expect((await send(false)).statusCode).toBe(403);
             expect((await send(true, 'wrong-controller-custodian')).statusCode).toBe(403);
             expect((await send()).json()).toEqual({ ok: true, didFail: false });
+            // A retired controller may still finish what it was given; its old report changes nothing here.
             await db.machine.update({ where: { id: controller.id }, data: { installationId: 'retired-controller-installation' } });
-            expect((await send()).statusCode).toBe(409);
+            expect((await send()).json()).toEqual({ ok: true, didFail: false });
             await db.machine.update({ where: { id: controller.id }, data: { installationId: failureTarget.controller.installationId, revokedAt: new Date() } });
-            expect((await send()).statusCode).toBe(409);
+            expect((await send()).json()).toEqual({ ok: true, didFail: false });
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingActivationStatus: 'waiting' });
         });
     });
@@ -9268,6 +9276,7 @@ describe("pendingMessageService (shared sessions)", () => {
         if (committed) expect(await createSessionMessage({ actorUserId: owner.id, sessionId: session.id, localId,
             inputAdmission: 'authenticatedAccount', authentication, messageRole: 'user', content }))
             .toMatchObject({ ok: true, didWrite: true });
+        const reason = typed ? 'team_access_removed' : 'provider_rejected_before_acceptance';
         const refusal = { runtimeIssueV1: { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const,
             code: 'session_team_credential_binding_rejected', source: 'team_credential' as const, occurredAt: Date.now(),
             sanitizedPreview: 'PRIVATE_DIAGNOSTIC_MUST_NOT_TRAVEL',
@@ -9277,21 +9286,23 @@ describe("pendingMessageService (shared sessions)", () => {
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const response = await app.inject({ method: 'POST',
                 url: `/v2/sessions/${session.id}/pending/${localId}/delivery/block`,
-                headers: { 'x-test-user-id': owner.id }, payload: { reason: typed ? 'delivery_outcome_uncertain' : 'provider_rejected_before_acceptance', ...(typed ? refusal : {}) } });
+                headers: { 'x-test-user-id': owner.id }, payload: { reason, ...(typed ? refusal : {}) } });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ ok: true });
         });
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
-            .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: typed ? 'delivery_outcome_uncertain' : 'provider_rejected_before_acceptance',
+            .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: reason,
                 replyProgress: { outcome: typed ? { kind: 'failed', runtimeIssueV1: { code: 'session_team_credential_binding_rejected' } } : { kind: 'failed' } } });
         expect(JSON.stringify(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))).not.toContain('PRIVATE_DIAGNOSTIC_MUST_NOT_TRAVEL');
         const freshId = localId + '-after-regrant';
         await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: freshId,
             content, requestedAction: { v: 1, kind: 'enqueue' } });
+        // A final Team refusal keeps its own row and lets fresh input through after the person has access again.
         expect(await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id }))
-            .toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+            .toMatchObject(typed ? { ok: true, didMaterialize: true, message: { localId: freshId } }
+                : { ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
-            .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: typed ? 'delivery_outcome_uncertain' : 'provider_rejected_before_acceptance' });
+            .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: reason });
 
         await withAuthenticatedTestApp(app => {
             registerSessionMessageRoutes(app);
@@ -9877,7 +9888,8 @@ describe("pendingMessageService (shared sessions)", () => {
                 expect(receipt).toMatchObject({ issuer: "authenticatedAccount", actorAccountId: expectedAccountId,
                     sessionRelationship: sender === "other-person" ? "sharedEditor" : "owner" });
             }
-            if (sender === "owner" || sender === "signed-owner" || ownerOnForeignCarrier
+            // The person's own command-line login is that person (1065ee252c0).
+            if (sender === "owner" || sender === "signed-owner" || sender === "cli-terminal" || ownerOnForeignCarrier
                 || sender === "other-person") {
                 expect(receipt).toMatchObject({ verifiedPresentUser: true, actorAccountId: expectedAccountId,
                     sessionRelationship: sender === "other-person" ? "sharedEditor" : "owner" });
