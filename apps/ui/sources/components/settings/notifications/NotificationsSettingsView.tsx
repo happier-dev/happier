@@ -24,6 +24,7 @@ import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurn
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useNotificationChannelCatalog } from '@/sync/store/useNotificationChannelCatalog';
+import { refreshNotificationChannelCatalog } from '@/sync/engine/settings/notificationChannelCatalogEngine';
 import { Modal } from '@/modal';
 
 import { ActivitySurfacesSettingsSection } from './ActivitySurfacesSettingsSection';
@@ -320,6 +321,8 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 executeMutation={executeMutation}
                 executeTest={executeWebhookTest}
                 canMutate={channelCatalog.status === 'ready' && !channelCatalog.stale}
+                readState={channelCatalog.status === 'loading' || channelCatalog.status === 'ready' ? channelCatalog.status : 'unavailable'}
+                retryRead={() => { if (scope) void refreshNotificationChannelCatalog(scope); }}
             />
         </ItemList>
     );

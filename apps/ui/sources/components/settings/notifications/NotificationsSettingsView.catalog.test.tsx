@@ -204,6 +204,37 @@ async function setControl(fixture: CatalogScreenFixture, setting: SettingRef, va
 }
 
 describe('NotificationsSettingsView catalog control authority', () => {
+    it('never says there are no webhooks while 0.2 ones are unread or their import was refused, and shows them once it succeeds', async () => {
+        const accountId = `notification-webhook-import-${testScopeId}`;
+        // The shape 0.2 stores: webhooks live in the Account settings document and no 0.3 row exists yet.
+        const fixture = await restoreNotificationsSettingsCatalog({ accountId, serverUrl: `https://${accountId}.example.test`,
+            catalog: { status: 'absent' }, rawSettings: { notificationChannelsV1: [{ v: 1, id: 'team-hook', kind: 'webhook', enabled: true,
+                url: 'https://hooks.example.test/team', signingSecret: null, readyIncludeMessageText: true, requestIncludeMessageText: true,
+                topics: { ready: true, permissionRequest: true, userActionRequest: true, connectedServiceAccountSwitch: true,
+                    connectedServiceQuotaBlocked: true, connectedServiceQuotaRecovered: true } }] } });
+        disposeHome = fixture.dispose;
+        fixture.refuseCatalogWrites('conflict');
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const { refreshNotificationChannelCatalog } = await import('@/sync/engine/settings/notificationChannelCatalogEngine');
+        const { getNotificationChannelCatalogValue } = await import('@/sync/store/settings/notificationChannelCatalogSnapshot');
+        const seen: string[] = [];
+        const screen = await renderSettingsView(<React.Profiler id="webhooks" onRender={() => {
+            seen.push(getNotificationChannelCatalogValue(fixture.scope).status);
+        }}><NotificationsSettingsView /></React.Profiler>, { wrapper: ModalProvider });
+        disposeScreen = screen.unmount;
+        expect(screen.findHostByTestId('settings-notifications-webhooks-empty')).toBeNull();
+        await act(async () => { await refreshNotificationChannelCatalog(fixture.scope); });
+        await vi.waitFor(() => expect(getNotificationChannelCatalogValue(fixture.scope).status).toBe('unavailable'));
+        expect(seen[0]).toBe('loading');
+        expect(screen.findHostByTestId('settings-notifications-webhooks-empty')).toBeNull();
+        expect(screen.findHostByTestId('settings-notifications-webhooks-unavailable')).not.toBeNull();
+        expect(fixture.readRaw().notificationChannelsV1).toHaveLength(1);
+        fixture.refuseCatalogWrites(null);
+        await act(async () => { await refreshNotificationChannelCatalog(fixture.scope); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings-notifications-webhook-team-hook-row')).not.toBeNull());
+        expect(screen.findHostByTestId('settings-notifications-webhooks-unavailable')).toBeNull();
+        expect(fixture.readRecord().channels.filter(channel => channel.kind === 'webhook')).toHaveLength(1);
+    });
     it.each(['notifications', 'troubleshooting'] as const)('does zero %s commits for unrelated Account preferences and keeps notification policy live', async entry => {
         let commits = 0;
         const fixture = await openCatalogScreen('builtin', false, undefined, () => { commits++; });
