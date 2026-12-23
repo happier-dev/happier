@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { Metadata } from '@/api/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   ProviderPromptSubmissionRejectedBeforeEffectError,
@@ -27,6 +28,7 @@ import {
   OPENCODE_CONNECTED_AUTH_NOT_MATERIALIZED_CODE,
 } from './runtime';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter';
+import { resolveOpenCodeUserMessageIdFromMetadata } from './openCodeUserMessageIds';
 import { projectOpenCodeSessionMcpServers } from './openCodeMcpToolNames';
 import { isTerminalOpenCodeToolPartStatus } from './runtime/createOpenCodeForegroundToolTracker';
 import { OPENCODE_SERVER_RESTARTED_DURING_TURN_ISSUE_CODE } from './runtime/createOpenCodeManagedServerTurnInterruptionSupervisor';
@@ -4329,7 +4331,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.[persistedLocalIds[0] ?? '']).toBe('msg_vendor_user_1');
   });
 
-  it.each(['idle', 'failure-before-receipt'] as const)(
+  it.each(['idle', 'failure-before-receipt', 'held identity write', 'failed identity write'] as const)(
     'uses the V2 admission identity for resumed history after the pre-prompt read fails (%s)',
     async (outcome) => {
       const client = createFakeClient();
@@ -4346,10 +4348,23 @@ describe('createOpenCodeServerRuntime', () => {
       }, { createClient: async () => client as unknown as OpenCodeServerRuntimeClient });
 
       await runtime.startOrLoad({ resumeId: 'ses_remote' });
+      const writeMayFinish = createDeferred<void>();
+      const writeIdentity = session.updateMetadata.getMockImplementation();
+      let identityWrites = 0;
+      if (outcome === 'held identity write' || outcome === 'failed identity write') {
+        session.updateMetadata.mockImplementation(async (updater: (value: Metadata) => Metadata) => {
+          const next = updater(session.__getMetadata());
+          if (resolveOpenCodeUserMessageIdFromMetadata(next, 'resumed') && ++identityWrites === 1) {
+            if (outcome === 'failed identity write') throw new Error('Temporary identity write failure');
+            await writeMayFinish.promise;
+          }
+          await writeIdentity(updater);
+        });
+      }
       client.sessionMessagesList.mockRejectedValueOnce(new Error('Pre-prompt inventory unavailable'));
       const admission = createDeferred<string>();
       client.sessionPromptAsync.mockReturnValueOnce(admission.promise);
-      if (outcome === 'idle') admission.resolve('msg_acknowledged_user');
+      if (outcome !== 'failure-before-receipt') admission.resolve('msg_acknowledged_user');
       runtime.beginTurn();
       if (!runtime.sendPromptWithMeta) throw new Error('See OpenCode prompt runtime contract');
       const prompt = runtime.sendPromptWithMeta({ text: 'first after resume', localId: 'resumed' });
@@ -4380,18 +4395,21 @@ describe('createOpenCodeServerRuntime', () => {
           {
             info: {
               id: 'msg_owned_idle', role: 'idle', sessionID: 'ses_remote',
-              ...(outcome === 'idle' ? { outcome: 'succeeded' } : {
+              ...(outcome !== 'failure-before-receipt' ? { outcome: 'succeeded' } : {
                 outcome: 'failed', error: { type: 'output-limit', message: 'Output still truncated' },
               }),
             },
             parts: [],
           },
         ]);
-        if (outcome === 'idle') {
+        if (outcome !== 'failure-before-receipt') {
           await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_remote' } } });
           await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
           expect(client.sessionDiff).toHaveBeenCalledWith({ sessionId: 'ses_remote', messageId: 'msg_acknowledged_user' });
+          const result = observePromiseSettlement(prompt);
+          await expect.poll(() => result.status, { timeout: 500 }).toBe('resolved');
           await expect(prompt).resolves.toBeUndefined();
+          writeMayFinish.resolve();
         } else {
           const failed = normalizeOpenCodeV2Event('session.execution.failed', {
             sessionID: 'ses_remote',
@@ -4406,8 +4424,13 @@ describe('createOpenCodeServerRuntime', () => {
           expect(client.sessionDiff).not.toHaveBeenCalled();
         }
         expect(client.sessionMessagesList.mock.calls.length - readsBeforeIdle).toBe(1);
-        expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.resumed).toBe('msg_acknowledged_user');
+        await expect.poll(() => resolveOpenCodeUserMessageIdFromMetadata(session.__getMetadata(), 'resumed'), {
+          timeout: 500,
+        }).toBe('msg_acknowledged_user');
+        if (outcome === 'held identity write') expect(identityWrites).toBe(1);
+        if (outcome === 'failed identity write') expect(identityWrites).toBe(2);
       } finally {
+        writeMayFinish.resolve();
         admission.resolve('msg_acknowledged_user');
         await runtime.cancel();
         await prompt.catch(() => undefined);

@@ -2551,14 +2551,16 @@ export function createOpenCodeServerRuntime(params: {
   const rememberVendorAssignedUserMessageIdBestEffort = async (
     localId: string,
     messageId: string,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     try {
       await params.session.updateMetadata((prev) => {
         const base = prev && typeof prev === 'object' ? (prev as Record<string, unknown>) : {};
         return upsertOpenCodeUserMessageIdInMetadata({ metadata: base, localId, messageId }) as Metadata;
       });
+      return true;
     } catch {
-      // Best-effort: current-turn reconciliation still owns the in-memory exact identity.
+      // Current-turn reconciliation still owns the in-memory exact identity.
+      return false;
     }
   };
 
@@ -4884,8 +4886,15 @@ export function createOpenCodeServerRuntime(params: {
         void maybeResolveTurnOnIdleSignal();
       }
       const acknowledgedLocalId = readNonBlankOpaqueIdentifier(paramsWithMeta.localId);
-      if (acknowledgedUserMessageId && acknowledgedLocalId) {
-        await rememberVendorAssignedUserMessageIdBestEffort(acknowledgedLocalId, acknowledgedUserMessageId);
+      const admittedUserMessageId = acknowledgedUserMessageId;
+      if (admittedUserMessageId && acknowledgedLocalId) {
+        const persistIdentity = () => rememberVendorAssignedUserMessageIdBestEffort(acknowledgedLocalId, admittedUserMessageId);
+        // Metadata can wait for reconnect. The admitted turn can still settle or cancel.
+        void Promise.all([persistIdentity(), thisTurnDeferred.promise]).then(async ([saved]) => {
+          if (!saved && !await persistIdentity()) {
+            logger.warn('[OpenCodeServer] Failed to save the admitted prompt identity for transcript recovery');
+          }
+        }, () => undefined);
       }
       if (shouldOmitCustomMessageId && !turnUserMessageId) {
         const vendorAssignedUserMessageId = await backfillVendorAssignedUserMessageIdBestEffort({
