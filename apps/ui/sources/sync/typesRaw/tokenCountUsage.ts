@@ -41,9 +41,7 @@ function readContextUsedTokens(record: Record<string, unknown>): number | null {
 }
 
 function buildUsageDataFromTokenRecord(record: Record<string, unknown>): UsageData | null {
-    const input =
-        readTokenCountNumber(record, ['input', 'input_tokens', 'prompt_tokens']) ??
-        readTokenCountNumber(record, ['used']);
+    const input = readTokenCountNumber(record, ['input', 'input_tokens', 'prompt_tokens']);
     const output = readTokenCountNumber(record, ['output', 'output_tokens', 'completion_tokens']);
     const cacheRead = readTokenCountNumber(record, ['cache_read', 'cache_read_input_tokens', 'cached_read']);
     const cacheCreation = readTokenCountNumber(record, ['cache_creation', 'cache_creation_input_tokens', 'cache_write', 'cached_write']);
@@ -72,7 +70,7 @@ export function buildUsageDataFromTokenCountMessage(raw: unknown): UsageData | n
     if (!usage && contextUsedTokens === null && contextWindowTokens === null) return null;
 
     return {
-        ...(usage ?? { input_tokens: 0, output_tokens: 0 }),
+        ...(usage ?? { input_tokens: 0, output_tokens: 0, context_only: true }),
         ...(contextUsedTokens !== null ? { context_used_tokens: contextUsedTokens } : {}),
         ...(contextWindowTokens !== null ? { context_window_tokens: contextWindowTokens } : {}),
         ...(isTurnAggregate ? { context_usage_scope: 'turn_aggregate' } : {}),

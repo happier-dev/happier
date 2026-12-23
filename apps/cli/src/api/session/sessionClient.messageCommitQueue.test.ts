@@ -368,12 +368,14 @@ describe('ApiSessionClient message commit queue', () => {
       handleMessage({ type: 'token-count', key: 'acp-prompt-usage', tokens, modelId: 'gemini-test' });
       await client.flush();
 
-      const transcript = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === 'message')?.[1];
-      expect(transcript).toMatchObject({
+      const transcriptWrites = sessionSocketStub.emitWithAck.mock.calls
+        .filter(([event]) => event === 'message')
+        .map(([, payload]) => payload);
+      expect(transcriptWrites).toMatchObject([{
         message: { t: 'plain', v: { content: { type: 'acp', provider: 'gemini', data: {
-          type: 'token_count', key: 'acp-prompt-usage', tokens,
+          type: 'token_count', key: 'acp-prompt-usage', model: 'gemini-test', tokens,
         } } } },
-      });
+      }]);
       expect(sessionSocketStub.emit.mock.calls.filter(([event]) => event === 'usage-report')).toEqual([]);
     } finally {
       await client.close();

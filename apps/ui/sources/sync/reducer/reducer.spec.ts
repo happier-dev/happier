@@ -493,6 +493,45 @@ describe('reducer', () => {
             });
         });
 
+        it.each<{ tokens: Record<string, number>; contextSize: number }>([
+            { tokens: { size: 100_000 }, contextSize: 1_200 },
+            { tokens: { used: 25_000, total: 26_000, size: 100_000 }, contextSize: 25_000 },
+        ])('keeps measured token totals when Gemini reports context only ($tokens)', ({ tokens, contextSize }) => {
+            const state = createReducer();
+            const normalizeUsage = (id: string, createdAt: number, tokens: Record<string, number>, key: string) => {
+                const message = normalizeRawMessage(id, null, createdAt, {
+                    role: 'agent',
+                    content: {
+                        type: 'acp',
+                        provider: 'gemini',
+                        data: { type: 'token_count', key, tokens, id },
+                    },
+                });
+                if (!message) throw new Error('Expected a normalized usage message');
+                return message;
+            };
+
+            reducer(state, [
+                normalizeUsage('usage', 1000, { input: 700, output: 250, cache_read: 500, context_used_tokens: 1_200 }, 'acp-prompt-usage'),
+            ]);
+            const result = reducer(state, [normalizeUsage('context', 2000, tokens, 'acp-usage-update')]);
+
+            expect(result.usage).toEqual({
+                inputTokens: 700,
+                outputTokens: 250,
+                cacheCreation: 0,
+                cacheRead: 500,
+                contextSize,
+                contextSizeIsReported: true,
+                contextWindowTokens: 100_000,
+            });
+
+            const reset = reducer(state, [
+                normalizeUsage('reset', 3000, { input: 0, output: 0, cache_read: 0 }, 'acp-prompt-usage'),
+            ]);
+            expect(reset.usage).toMatchObject({ inputTokens: 0, outputTokens: 0, cacheRead: 0, contextSize });
+        });
+
         it('still derives contextSize from subsequent per-message usage after an earlier reported result', () => {
             const state = createReducer();
 

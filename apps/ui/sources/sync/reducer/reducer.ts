@@ -706,11 +706,13 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
         const contextSizeIsReported =
             reportedContextUsedTokens !== null ||
             (preserveContextSize && state.latestUsage?.contextSizeIsReported === true);
+        const previousUsage = state.latestUsage;
+        const isContextOnly = usage.context_only === true;
         state.latestUsage = {
-            inputTokens: usage.input_tokens,
-            outputTokens: usage.output_tokens,
-            cacheCreation: usage.cache_creation_input_tokens || 0,
-            cacheRead: usage.cache_read_input_tokens || 0,
+            inputTokens: isContextOnly ? previousUsage?.inputTokens ?? 0 : usage.input_tokens,
+            outputTokens: isContextOnly ? previousUsage?.outputTokens ?? 0 : usage.output_tokens,
+            cacheCreation: isContextOnly ? previousUsage?.cacheCreation ?? 0 : usage.cache_creation_input_tokens || 0,
+            cacheRead: isContextOnly ? previousUsage?.cacheRead ?? 0 : usage.cache_read_input_tokens || 0,
             contextSize,
             contextSizeIsReported,
             ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
