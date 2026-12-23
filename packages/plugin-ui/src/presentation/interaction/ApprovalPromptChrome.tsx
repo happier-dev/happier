@@ -62,9 +62,16 @@ export type HappierApprovalPromptChromeProps = Readonly<{
   /**
    * Bounded: the height the card would take unbounded (head, all facts, decision) and the least it can take
    * (head and decision), for a host sharing its room between cards. A card with no decision to pin is never
-   * cut (its least is its whole height), so the host scrolls between whole cards.
+   * cut (its least is its whole height), so the host scrolls between whole cards. `comfortable` is the least that
+   * also keeps its first fact (the field a request asks for) and its decision's explanation in view at once: what a
+   * host with room to spare gives it.
    */
-  onMeasure?: (heights: Readonly<{ natural: number; minimum: number }>) => void;
+  onMeasure?: (heights: Readonly<{ natural: number; minimum: number; comfortable: number }>) => void;
+  /**
+   * Bounded: the facts window an input inside it has the focus of, `null` once it loses it. A host whose own room is
+   * tighter than the card scrolls that window into view; the card's own scroll cannot reach past the host's edge.
+   */
+  onFocusedFacts?: (window: HappierFactsRevealTarget | null) => void;
   /** Host bodies that already carry their own trailing space can keep their established inset. */
   bodyBottomInset?: number;
   /** `status`: the host's Work status colours, which the attention ring and tint are drawn from. */
@@ -132,6 +139,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // closes from its head, so cutting its facts would only slice a line in half: it keeps its whole height and
   // the room it shares scrolls between whole cards instead.
   const pinned = bounded && Boolean(props.footer);
+  const onFocusedFacts = props.onFocusedFacts;
   // Bounded facts that do not fit show a hairline over the pinned decision: there is more above it.
   const [factsViewport, setFactsViewport] = useState(0);
   const [factsContent, setFactsContent] = useState(0);
@@ -139,6 +147,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // A fold opened inside the facts (Technical details) asks to be seen: the window and offset it is measured
   // against are read when it asks, so they live in refs rather than re-rendering the card on every scroll.
   const factsScrollRef = useRef<ScrollView>(null);
+  const factsWindowRef = useRef<View>(null);
   const decisionContextRef = useRef<View>(null);
   const focusMovingToDecisionContext = useRef(false);
   const factsWindow = useRef({ viewport: 0, content: 0, offset: 0 });
@@ -197,7 +206,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
       focusedFact.current = TextInput.State.currentlyFocusedInput();
     }
     revealFocusedFact();
-  }, [revealFocusedFact]);
+    onFocusedFacts?.(factsWindowRef.current as HappierFactsRevealTarget | null);
+  }, [onFocusedFacts, revealFocusedFact]);
   const focusIsInDecisionContext = useCallback((target: unknown) => {
     const context = decisionContextRef.current;
     return Platform.OS === 'web' && context instanceof HTMLElement && target instanceof Node && context.contains(target);
@@ -205,10 +215,11 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const onFactBlur = useCallback<NonNullable<ViewProps['onBlur']>>((event) => {
     if (Platform.OS === 'web' && focusedFact.current !== event.target) return;
     focusedFact.current = null;
+    onFocusedFacts?.(null);
     // A prerequisite cannot move out from under a press or Tab from the field when it blurs.
     if (!hasDecisionContext) setFocusedFactHeight(0);
     focusMovingToDecisionContext.current = focusIsInDecisionContext('relatedTarget' in event ? event.relatedTarget : null);
-  }, [focusIsInDecisionContext, hasDecisionContext]);
+  }, [focusIsInDecisionContext, hasDecisionContext, onFocusedFacts]);
   // Only real facts count as hidden; a few pixels of the body's own bottom inset do not.
   const factsClipped = pinned && factsContent - factsViewport > step;
   // With a fade the hidden facts say so themselves; the hairline marks the cut only when there is none.
@@ -229,12 +240,17 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const targetHeight = useHappierTouchTargetSize() ?? HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
   // The focused control can use the minimum window even when both edge fades are present.
   const focusWindow = focusedFactHeight > 0 ? focusedFactHeight + revealClearance * 2 : 0;
-  const minimumFactsHeight = factsContent > 0
-    ? Math.min(factsContent, Math.max(firstFactBottom || targetHeight, focusWindow))
-    : firstFactBottom;
-  const boundedMinHeight = headHeight + minimumFactsHeight + decisionHeight;
+  const firstFactWindow = firstFactBottom || targetHeight;
+  const clampToFacts = (height: number) => factsContent > 0 ? Math.min(factsContent, height) : firstFactBottom;
+  const comfortableFacts = clampToFacts(Math.max(focusWindow, firstFactWindow));
+  // Where the decision also needs its explanation, a room the on-screen keyboard cuts short keeps the focused field
+  // whole and lets the rest of the facts scroll.
+  const minimumFacts = hasDecisionContext && focusWindow > 0 ? clampToFacts(focusWindow) : comfortableFacts;
+  const boundedMinHeight = headHeight + minimumFacts + decisionHeight;
   const decisionContextFootprint = props.decisionContext ? decisionContextHeight + step : 0;
-  // Keep the host's minimum independent of the context's placement so the context cannot buy its own fixed room.
+  // Independent of the context's placement, like the minimum: moving the context cannot change what the host gives.
+  const comfortableHeight = Math.ceil(headHeight + comfortableFacts + decisionHeight + decisionContextFootprint);
+  // The minimum leaves the context out, so a tight host gives the context no fixed room.
   const decisionContextInFacts = pinned && hasDecisionContext && boundedMinHeight + decisionContextFootprint > (props.maxHeight ?? Infinity);
   const shouldRevealDecisionContext = props.decisionContext?.reveal === true && decisionContextInFacts;
   const revealDecisionContext = useCallback(() => {
@@ -258,8 +274,9 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const naturalHeight = bounded && headHeight > 0 ? headHeight + decisionHeight + factsContent
     + (decisionContextInFacts ? 0 : decisionContextFootprint) : 0;
   useEffect(() => {
-    if (naturalHeight > 0) onMeasure?.({ natural: naturalHeight, minimum: pinned ? boundedMinHeight : naturalHeight });
-  }, [boundedMinHeight, naturalHeight, onMeasure, pinned]);
+    if (naturalHeight > 0) onMeasure?.({ natural: naturalHeight, minimum: pinned ? boundedMinHeight : naturalHeight,
+      comfortable: pinned ? comfortableHeight : naturalHeight });
+  }, [boundedMinHeight, comfortableHeight, naturalHeight, onMeasure, pinned]);
   const surface: HappierPortableStyle = compact ? { overflow: 'hidden', borderRadius: props.cardRadius, backgroundColor: props.colors.surface } : {
     borderRadius: inline ? 0 : props.cardRadius,
     borderWidth: inline ? 0 : 1,
@@ -295,7 +312,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
         {props.headerAccessory}
       </View>
       {!hasBody && !decisionContextInFacts ? null : pinned ? (
-        <View style={{ flexShrink: 1, minHeight: 0 }} onFocus={onFactFocus} onBlur={onFactBlur}>
+        <View ref={factsWindowRef} style={{ flexShrink: 1, minHeight: 0 }} onFocus={onFactFocus} onBlur={onFactBlur}>
           <ScrollView testID={props.testID ? `${props.testID}-facts` : undefined} style={{ flexShrink: 1, minHeight: 0 }}
             contentContainerStyle={bodyStyle} nestedScrollEnabled keyboardShouldPersistTaps="handled"
             // Facts that fit draw no track: a few pixels of inset past the bound are not hidden facts.

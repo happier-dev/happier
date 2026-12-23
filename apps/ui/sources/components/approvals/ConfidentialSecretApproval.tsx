@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, joinHappierFacts, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
+import { HappierApprovalFirstFactContext, HappierPressable, joinHappierFacts, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
 import { PrivateActionInputContinuationV1Schema, PrivateSecretContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -84,6 +84,14 @@ function rememberMessage(status: RememberStatus | null, ran: boolean): string | 
     }
 }
 
+/** The field to type in is the fact the request stands on: a bounded prompt keeps it in view with its decision. */
+function AskedField(props: Readonly<{ children: React.ReactNode }>) {
+    const reportFirstFact = React.useContext(HappierApprovalFirstFactContext);
+    React.useEffect(() => () => reportFirstFact?.(0), [reportFirstFact]);
+    if (!reportFirstFact) return props.children;
+    return <View onLayout={({ nativeEvent: { layout } }) => reportFirstFact(Math.ceil(layout.y + layout.height))}>{props.children}</View>;
+}
+
 /**
  * One credential the request needs: `Type once | Saved secret` (the same choice in the composer tray and on the
  * Inbox page), each replacing the other, with "Save for next time" offered only for a typed value. A Session
@@ -103,7 +111,7 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
             disabled={props.disabled} referenceOnly={props.typeOnly}
             onSelect={(choice, savedName) => onChange({ ...EMPTY_DRAFT, mode: 'saved', saved: { choice, name: savedName } })} />
             : <Item title={t('approvals.confidential.loading')} mode="info" showChevron={false} /> : <>
-        <Item title={t('secrets.fields.value')} mode="info" showChevron={false} accessoryLayout="stacked"
+        <AskedField><Item title={t('secrets.fields.value')} mode="info" showChevron={false} accessoryLayout="stacked"
             rightElement={<FieldTextInput testID={`approvals.secret-value${x}`} value={draft.value} accessibilityLabel={props.input.label}
                 onChangeText={next => onChange({ ...draft, value: next, saved: next.length > 0 ? null : draft.saved })}
                 secureTextEntry autoCapitalize="none" autoComplete={props.typeOnly ? 'off' : undefined}
@@ -121,7 +129,7 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
                     }
                 } : undefined}
                 textContentType={props.typeOnly ? 'none' : Platform.OS === 'ios' ? 'password' : undefined}
-                editable={!props.disabled && props.prepared !== null} />} />
+                editable={!props.disabled && props.prepared !== null} />} /></AskedField>
         <Item title={t('approvals.confidential.remember')} showChevron={false}
             rightElement={<Switch testID={`approvals.secret-remember${x}`} value={draft.remember} disabled={props.disabled}
                 accessibilityLabel={t('approvals.confidential.remember')}
