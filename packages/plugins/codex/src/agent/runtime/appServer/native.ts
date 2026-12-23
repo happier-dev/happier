@@ -331,6 +331,7 @@ export function createCodexNativeAppServerExecutionRunRuntimeHost(params: Readon
     : undefined;
   return {
     baseProcessEnv: params.processEnv,
+    ...(params.context.executionRun.services.inputFiles ? { inputFiles: params.context.executionRun.services.inputFiles } : {}),
     ...(params.context.executionRun.services.nativeHome
       ? { nativeHome: params.context.executionRun.services.nativeHome }
       : {}),

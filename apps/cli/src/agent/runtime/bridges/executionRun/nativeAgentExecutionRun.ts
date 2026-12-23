@@ -1082,6 +1082,7 @@ function createNativeAgentInvocationContext(params: Readonly<{
             services,
             nativeLaunch,
             selectedAccountFailures: params.selectedAccountFailures ?? null,
+            executionRunInputFiles: params.executionRunServices?.inputFiles,
             resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(params.services),
             ...(params.currentSession
                 ? { interactions: params.currentSession.interactions }

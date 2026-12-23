@@ -40,6 +40,7 @@ import type {
   AgentSessionSendResult,
   AgentSessionOpenRequest,
   AgentSessionHostServices,
+  AgentSessionInputFilesService,
   AgentSessionRuntime,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -157,6 +158,8 @@ export type PublicAcpComposerDependencies = Readonly<{
   nativeLaunch?: NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch'];
   interactions: PluginCurrentSessionInteractionsService;
   media: SessionMediaService;
+  /** The Run's own image reader. A Session reads its attachments from its directory. */
+  inputFiles?: AgentSessionInputFilesService;
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
   transcripts?: AcpSessionDiagnosticPublisher;
@@ -1284,7 +1287,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const readProviderInputText = (text: string): string => ('runId' in request
     ? makeHappierAuthoredPromptTextInert(text, dependencies.agentId as AgentId)
     : text);
-  const inputFiles = createAgentInputFilesService({
+  const inputFiles = dependencies.inputFiles ?? createAgentInputFilesService({
     directory: request.cwd,
     sessionId: 'sessionId' in request ? request.sessionId : undefined,
     signal: dependencies.signal,

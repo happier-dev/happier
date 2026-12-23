@@ -23,7 +23,7 @@ function asRecordArray(value: unknown): MetadataRecord[] {
     return Array.isArray(value) ? value.map(asRecord).filter((entry): entry is MetadataRecord => Boolean(entry)) : [];
 }
 
-/** Verify managed uploads and resolve browser references before the native codec. */
+/** Verify managed uploads and resolve images delivered as pixels before the native codec. */
 export async function resolveCodexBrowserImageStructuredInput(
     value: unknown,
     inputFiles?: AgentSessionInputFilesService,
@@ -35,20 +35,21 @@ export async function resolveCodexBrowserImageStructuredInput(
 
     // Use the codec's normalization for managed uploads, including the legacy attachments alias.
     const localImages = readStructuredInput(envelope)?.imageInputs?.filter((image) => image.kind === 'localImage') ?? [];
-    const isBrowserImage = (image: unknown) =>
-        asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
-    const references = listedImages.some(isBrowserImage) ? readAgentInputImageReferences(envelope) : [];
-    const browserImages = references?.filter(isBrowserImage);
+    // Browser captures and the images of a Workflow step reach the App Server as pixels.
+    const isPixelImage = (image: unknown) => asRecord(image)?.kind === 'image'
+        || asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
+    const references = listedImages.some(isPixelImage) ? readAgentInputImageReferences(envelope) : [];
+    const pixelImages = references?.filter(isPixelImage);
     const verifiedImages = await resolveVerifiedAgentInputImages(
-        browserImages ? [...browserImages, ...localImages] : null, inputFiles, { signal },
+        pixelImages ? [...pixelImages, ...localImages] : null, inputFiles, { signal },
     );
-    if (!browserImages?.length) return value;
+    if (!pixelImages?.length) return value;
 
-    let browserIndex = 0;
+    let pixelIndex = 0;
     const imageInputs = references?.map((image) => {
-        if (!isBrowserImage(image)) return image;
-        const verified = verifiedImages[browserIndex++]!;
-        // The App Server's URL input carries browser pixels. Upload references
+        if (!isPixelImage(image)) return image;
+        const verified = verifiedImages[pixelIndex++]!;
+        // The App Server's URL input carries the pixels. Upload references
         // retain their local-image transport.
         return { id: image.id, kind: 'image' as const, url: verified.url, mimeType: verified.mimeType };
     });
