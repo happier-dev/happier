@@ -387,6 +387,8 @@ export type PluginSurfaceActionCurrentIntentPresenter = (
 ) => Promise<PluginActionCurrentIntentResult>;
 
 const claimPressedSessionSend = Symbol('claimPressedSessionSend');
+/** The Action around this host call runs from its own plugin's active UI, on this Account. */
+const ownMountedActionEffect = Symbol('ownMountedActionEffect');
 
 function readActionFileSource(input: unknown) {
     return isPluginActionInputRecord(input) ? FileUploadSourceV1Schema.safeParse(input.source).data : undefined;
@@ -409,6 +411,7 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
         execute: NonNullable<ActionExecutorContext['executeOrdinaryChildAction']> | null;
     }>;
     [claimPressedSessionSend]?: ReturnType<typeof createConfirmedSessionSendClaimV1>;
+    [ownMountedActionEffect]?: true;
     /** Containing Action admission proof; routing custody only, never child execution context. */
     admittedParentSessionTargetsV1?: ActionResolvedSessionTargetsV1;
     /** Existing host Account admission, independent of a selected Machine. */
@@ -2110,6 +2113,7 @@ async function executeClientContributedAction(
                             ...(input.actionFile && options.machineId && isSameActionFileSource(input.actionFile, value)
                                 ? { actionFile: input.actionFile } : {}),
                             ...(claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
+                            ...(activeOwnMountedUi ? { [ownMountedActionEffect]: true as const } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
                             ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent
@@ -2690,8 +2694,10 @@ async function executeHostAction(
         : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 || reviewedUiMachineList
         ? origin : null;
     let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
-    if (caller && input.activeHostedWebUi && input.actionAccountLifetime?.isCurrent()
-        && isDirectActiveMountedUi(input, binding.context) && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
+    // The Machine gives a pressed Action's own host effects the same answer.
+    if (input.actionAccountLifetime?.isCurrent() && (input[ownMountedActionEffect]
+        || caller && input.activeHostedWebUi && isDirectActiveMountedUi(input, binding.context))
+        && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
         context = { ...context, mountedHostedUiEffect: true };
     }
     if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)

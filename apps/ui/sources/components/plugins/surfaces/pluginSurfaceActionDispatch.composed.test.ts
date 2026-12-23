@@ -15415,12 +15415,10 @@ describe('mounted Design browser Account placement', () => {
                 files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
             }),
         });
-        const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
-            'artifact.create': ['plugin'], 'artifact.update': ['plugin'],
-        } });
         const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
             artifactAction: createUiArtifactAction(account),
-            readActionsSettings: () => actionsSettings,
+            // The person's press saves the Work without a second Ask.
+            readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
         })));
         const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: DESIGN_STUDIO_ID };
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
@@ -15622,14 +15620,10 @@ describe('mounted Design browser Account placement', () => {
                 files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
             }),
         });
-        // This fixture isolates placement. Give only the nested Artifact write
-        // the Account's existing per-Action permission and keep the real owner.
-        const actionsSettings = normalizeActionsSettingsV1({ v: 1,
-            approvalWaivedSurfaces: { 'artifact.create': ['plugin'] },
-        });
         const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
             artifactAction: createUiArtifactAction(account),
-            readActionsSettings: () => actionsSettings,
+            // The person's press creates the Work without a second Ask.
+            readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
         })));
         const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-home-native' };
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
