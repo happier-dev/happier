@@ -246,9 +246,9 @@ export type WorkflowsActionInputById = {
     readonly "workflow.activity.list": {
         origin?: 'automation' | 'direct' | undefined;
         machineId?: string | undefined;
-        runId?: string | undefined;
         automationId?: string | undefined;
         triggerId?: string | undefined;
+        runId?: string | undefined;
         cursor?: string | undefined;
         attention?: 'required' | undefined;
         limit?: number | undefined;

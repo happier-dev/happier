@@ -824,7 +824,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.actions.session-pull-request-watch-v1": "Управлять отслеживанием пул-реквеста",
   "plugins.channels.column.botNeedsYou": "Боту нужна ваша помощь",
   "plugins.channels.column.botsAndConnections": "Боты и подключения",
-  "plugins.channels.column.empty": "Разговоров пока нет.",
+  "plugins.channels.column.empty": "Разговоров пока нет",
   "plugins.channels.column.link": "Привязать разговор",
   "plugins.channels.column.noResults": "Нет разговоров по запросу «{query}».",
   "plugins.channels.column.otherGroup": "Другие разговоры",

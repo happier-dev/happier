@@ -824,7 +824,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.actions.session-pull-request-watch-v1": "管理提取要求追蹤",
   "plugins.channels.column.botNeedsYou": "機器人需要你處理",
   "plugins.channels.column.botsAndConnections": "機器人與連線",
-  "plugins.channels.column.empty": "還沒有對話。",
+  "plugins.channels.column.empty": "還沒有對話",
   "plugins.channels.column.link": "連結對話",
   "plugins.channels.column.noResults": "沒有符合「{query}」的對話。",
   "plugins.channels.column.otherGroup": "其他對話",

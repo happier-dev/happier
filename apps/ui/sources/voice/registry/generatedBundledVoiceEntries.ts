@@ -1554,7 +1554,9 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
           "turn": {
             "bargeIn": true,
             "cancelResponse": true,
-            "clearInput": true
+            "clearInput": true,
+            "holdToTalk": true,
+            "textReplies": true
           }
         },
         "client": {

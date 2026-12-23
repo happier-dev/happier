@@ -824,7 +824,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.actions.session-pull-request-watch-v1": "プルリクエストの監視を管理",
   "plugins.channels.column.botNeedsYou": "ボットの対応が必要です",
   "plugins.channels.column.botsAndConnections": "ボットと接続",
-  "plugins.channels.column.empty": "まだ会話はありません。",
+  "plugins.channels.column.empty": "まだ会話はありません",
   "plugins.channels.column.link": "会話をリンク",
   "plugins.channels.column.noResults": "「{query}」に一致する会話はありません。",
   "plugins.channels.column.otherGroup": "その他の会話",

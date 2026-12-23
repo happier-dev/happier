@@ -824,7 +824,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.actions.session-pull-request-watch-v1": "Gestionar seguimiento de solicitudes de incorporación",
   "plugins.channels.column.botNeedsYou": "El bot te necesita",
   "plugins.channels.column.botsAndConnections": "Bots y conexiones",
-  "plugins.channels.column.empty": "Aún no hay conversaciones.",
+  "plugins.channels.column.empty": "Aún no hay conversaciones",
   "plugins.channels.column.link": "Vincular una conversación",
   "plugins.channels.column.noResults": "Ninguna conversación coincide con «{query}».",
   "plugins.channels.column.otherGroup": "Otras conversaciones",

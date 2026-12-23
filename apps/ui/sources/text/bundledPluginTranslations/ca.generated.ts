@@ -824,7 +824,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.actions.session-pull-request-watch-v1": "Gestiona el seguiment de les sol·licituds de fusió",
   "plugins.channels.column.botNeedsYou": "El bot et necessita",
   "plugins.channels.column.botsAndConnections": "Bots i connexions",
-  "plugins.channels.column.empty": "Encara no hi ha converses.",
+  "plugins.channels.column.empty": "Encara no hi ha converses",
   "plugins.channels.column.link": "Vincula una conversa",
   "plugins.channels.column.noResults": "Cap conversa coincideix amb «{query}».",
   "plugins.channels.column.otherGroup": "Altres converses",
