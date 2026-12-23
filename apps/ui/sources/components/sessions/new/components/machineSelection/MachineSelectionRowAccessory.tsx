@@ -39,8 +39,9 @@ export function MachinePickerStatusLine({ serverId, machineId, parts }: Readonly
     const rowSubtitleStyle = useItemSubtitleTextStyle();
     const { theme } = useUnistyles();
     // One line beside the columns (R4-6): the attention reason is always read whole, and a reason that lands while the
-    // picker is open never wraps the row onto a second line. The first fact always stays, with the reason right after
-    // it; the later facts give way whole (D5-6): one that does not fit wraps onto a second line, which is never drawn.
+    // picker is open never wraps the row onto a second line. Every other fact gives way whole (D5-6): one that does not
+    // fit wraps onto a second line, which is never drawn. The state word goes last: beside a reason that leaves it no
+    // room, the row's own dot says it alone, never "O." ("wrap-reverse" keeps the reason on the drawn line).
     // So a narrow row reads "Online · System disk nearly full", never "Online · r… · System disk nearly full", and the
     // facts it drops leave no hole before the reason (W-3). The line is as tall as its lead: a later fact's box has no
     // height of its own, so the second line adds none whatever the row's text style or scale.
@@ -49,11 +50,13 @@ export function MachinePickerStatusLine({ serverId, machineId, parts }: Readonly
     return (
         <View style={statusLineStyles.frame}>
             <View style={statusLineStyles.line}>
-                <View style={statusLineStyles.lead}>
-                    {parts.length > 0 ? <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.leading]}>{parts[0]}</Text> : null}
+                <View style={[statusLineStyles.lead, reason ? statusLineStyles.leadWithReason : null]}>
+                    {parts.length === 0 ? null : reason ? <View style={statusLineStyles.fact}>
+                        <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.whole]}>{`${parts[0]}\u00A0·\u00A0`}</Text>
+                    </View> : <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.leading]}>{parts[0]}</Text>}
                     {reason ? (
                         <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.whole, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
-                            {`${parts.length > 0 ? '\u00A0· ' : ''}${describeMachineAttentionWord(reason)}`}
+                            {describeMachineAttentionWord(reason)}
                         </Text>
                     ) : null}
                 </View>
@@ -71,6 +74,7 @@ const statusLineStyles = StyleSheet.create({
     frame: { minWidth: 0 },
     line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', overflow: 'hidden', minWidth: 0 },
     lead: { flexDirection: 'row', maxWidth: '100%', minWidth: 0 },
+    leadWithReason: { flexWrap: 'wrap-reverse', alignItems: 'flex-end' },
     leading: { flexShrink: 1, minWidth: 0 },
     fact: { height: 0, flexShrink: 0 },
     whole: { flexShrink: 0 },

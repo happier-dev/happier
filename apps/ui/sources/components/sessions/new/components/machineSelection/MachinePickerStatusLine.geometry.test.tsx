@@ -66,6 +66,8 @@ it('draws the complete picker facts with the same spacing as a canonical fact li
 it.each([
     { width: 358, shown: ['Online', 'runs directly'] },
     { width: 190, shown: ['Online'] },
+    // New Session at 1440 read "O. · System disk nearly full": a state word that doesn't fit is left to the row's dot.
+    { width: 110, shown: [] },
 ])('keeps one line with the attention reason whole and no hole before it ($width px)', async ({ width, shown }) => {
     const before = storage.getState();
     const machine = createMachineFixture({ id: 'short-machine', activeAt: Date.now(), daemonState: { resources: {
@@ -90,12 +92,12 @@ it.each([
         ));
         const texts = Array.from(host.querySelectorAll('[data-testid="picker-status"] [dir]'));
         const mark = (id: string, words: string) => {
-            const node = texts.find((entry) => (entry.textContent ?? '').replace(/^[\u00A0 ]*· /u, '') === words);
+            const node = texts.find((entry) => (entry.textContent ?? '').replace(/^[\u00A0 ]*· |[\u00A0 ]*·[\u00A0 ]*$/gu, '') === words);
             expect(node, words).toBeDefined();
             node!.setAttribute('data-testid', id);
         };
         facts.forEach((fact, index) => mark(`fact-${index}`, fact));
-        const reason = texts.find((entry) => !facts.some((fact) => (entry.textContent ?? '').endsWith(fact)));
+        const reason = texts.find((entry) => !facts.some((fact) => (entry.textContent ?? '').includes(fact)));
         expect(reason).toBeDefined();
         reason!.setAttribute('data-testid', 'reason');
         const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 } });
