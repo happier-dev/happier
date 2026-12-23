@@ -535,6 +535,7 @@ import {
   removeSessionMarker,
   removeSessionMarkerIfOwned,
   updateSessionMarkerActiveTurn,
+  updateSessionMarkerHeldAgents,
 } from '../sessionRegistry';
 import { promoteForegroundDaemonServiceAuthority } from '../agentRuntime/promoteForegroundDaemonServiceAuthority';
 import {
@@ -3387,6 +3388,13 @@ export async function startDaemonSessionControlRuntime(
         releaseMarkerEvidence: async () => undefined,
       });
     },
+    persistHeldAgents: runner => {
+      if (!runner.happySessionId) return;
+      void updateSessionMarkerHeldAgents({ trackingKey: runner.trackingKey, sessionId: runner.happySessionId,
+        heldAgentsV1: runner.heldAgentsV1 ?? [] }).catch(error => {
+        logger.warn('[DAEMON RUN] Handed-over Agent not recorded in the runner marker', { sessionId: runner.happySessionId, error });
+      });
+    },
     // A placed Session's held Agent lives in its target: reached under a short Session authority of its own.
     target: (() => {
       const authority = (tracked: HeldAgentOwner, sessionKey: string) => {
@@ -5866,8 +5874,12 @@ export async function startDaemonSessionControlRuntime(
           readPersistedConnectedServiceSwitchSessionMetadata,
       }),
     onRespawnSuccess: ({ sessionId, previousPid, previousTrackingKey }) => {
-      // The respawned runner adopted (or replaced) the spared Agent and owns it now.
-      sparedHeldAgents.handOver(sessionId);
+      const next = findTrackedSessionByHappySessionId(
+        params.trackedSessionsByKey.values(),
+        sessionId,
+      );
+      // The accepted runner owns the spared Agent now, and takes it over.
+      sparedHeldAgents.handOver(sessionId, next);
       runnerRespawnScheduledSessions.delete(previousTrackingKey);
       params.connectedServicesRestartRequestedSessions.delete(previousTrackingKey);
       const cycle = runnerTerminalCycleBySessionId.get(sessionId);
@@ -5890,10 +5902,6 @@ export async function startDaemonSessionControlRuntime(
             error,
           );
         },
-      );
-      const next = findTrackedSessionByHappySessionId(
-        params.trackedSessionsByKey.values(),
-        sessionId,
       );
       settleVersionRuntimeRefreshCompletion(sessionId, previousPid, {
         ok: true,
