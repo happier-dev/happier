@@ -1111,7 +1111,7 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   activeServerDir: string;
   baseDir: string;
   sessionDirectory: string | null;
-  recordsByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceCredentialRecordV1>;
+  recordsByServiceId: Map<ConnectedServiceId, ConnectedServiceCredentialRecordV1>;
   credentialRevisionsByServiceId: Map<ConnectedServiceId, ConnectedServiceCredentialRevisionV1 | null>;
   selectionsByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceResolvedSelection>;
   accountSettings: AccountSettings | Readonly<Record<string, unknown>> | null;
@@ -1155,11 +1155,15 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
           });
           const refreshed = resolveSpawnRefreshOutcome({ result, record, nowMs: params.nowMs() });
           if (!refreshed) return null;
-          const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(result.credentialRevision);
-          params.credentialRevisionsByServiceId.set(serviceId, revision.success ? revision.data : null);
+          // A result without an adopted credential describes a revision this spawn does not use.
+          if (result.status === 'refreshed' && result.credential) {
+            const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(result.credentialRevision);
+            params.recordsByServiceId.set(serviceId, refreshed);
+            params.credentialRevisionsByServiceId.set(serviceId, revision.success ? revision.data : null);
+          }
           return {
             record: refreshed,
-            credentialRevision: revision.success ? revision.data : null,
+            credentialRevision: params.credentialRevisionsByServiceId.get(serviceId) ?? null,
           };
         }
       : null,
