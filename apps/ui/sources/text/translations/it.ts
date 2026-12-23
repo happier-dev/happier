@@ -17142,6 +17142,7 @@ settingsSession: {
     accountKeyReplacement: {
       title: 'Sostituire la chiave su questo dispositivo?',
       message: 'Questo accesso sostituisce la chiave salvata su questo dispositivo per questo Home. Se la chiave non è salvata altrove, perderai l’accesso ai contenuti crittografati che solo lei può aprire.',
+      saveLater: 'Annulla conserva la chiave. Per salvarne una copia, accedi di nuovo al suo account.',
       confirm: 'Sostituisci la chiave',
       kept: 'Hai conservato la chiave su questo dispositivo, quindi questo accesso non è stato aggiunto.',
     },

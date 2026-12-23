@@ -16912,6 +16912,7 @@ settingsSession: {
     accountKeyReplacement: {
       title: '¿Reemplazar la clave de este dispositivo?',
       message: 'Este inicio de sesión reemplaza la clave guardada en este dispositivo para este Home. Si esa clave no está guardada en ningún otro lugar, perderás el acceso al contenido cifrado que solo ella puede abrir.',
+      saveLater: 'Cancelar conserva la clave. Para guardar una copia, vuelve a iniciar sesión en su cuenta.',
       confirm: 'Reemplazar la clave',
       kept: 'Conservaste la clave de este dispositivo, así que este inicio de sesión no se añadió.',
     },

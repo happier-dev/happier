@@ -6,6 +6,7 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -778,7 +779,8 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('asks before a sign-in removes the key saved on this device, after offering a copy of it', async () => {
+    it.each(['browser', 'desktop'] as const)('asks before a sign-in removes the key saved on this device, and shows it only to the same Account (%s)', async host => {
+        if (host === 'desktop') installDesktopBoundary(createDesktopSecureStorageBoundary().invoke);
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
         const { home } = await prepareHomes('home');
@@ -789,6 +791,7 @@ describe('AuthContext.login', () => {
         const other = { token: buildTokenWithSub('another-account') };
         await storeCredentials(home, saved);
         const steps: string[] = [];
+        const messages: string[] = [];
         let answer = false;
         const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
             const { secret, onDefer } = config.props as { secret: string; onDefer: () => void };
@@ -796,8 +799,9 @@ describe('AuthContext.login', () => {
             onDefer();
             return 'key-copy';
         });
-        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async title => {
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async (title, message) => {
             steps.push(title);
+            messages.push(message ?? '');
             return title === t('settingsAccount.showRecoveryKey') || answer;
         });
         const screen = await mountAuth(null);
@@ -807,23 +811,28 @@ describe('AuthContext.login', () => {
             await act(async () => { result = await getCurrentAuth()!.loginWithCredentials(credentials, { target: home }); });
             return result;
         };
-        const asked = [t('settingsAccount.showRecoveryKey'), `offered ${LEGACY_SECRET}`, t('settingsAccount.accountKeyReplacement.title')];
+        const question = t('settingsAccount.accountKeyReplacement.title');
         try {
             // The same Account with nothing to lose: its key simply stays.
             await expect(signIn({ token: saved.token })).resolves.toEqual({ kind: 'completed' });
             expect(steps).toEqual([]);
             await expect(readCredentials(home)).resolves.toMatchObject(saved);
 
-            // Another Account, and a paired device's key that can't stand in for the recovery key.
-            for (const next of [other, paired]) {
-                await expect(signIn(next)).resolves.toEqual({ kind: 'kept' });
-                expect(steps).toEqual(asked);
-                await expect(readCredentials(home)).resolves.toMatchObject(saved);
-            }
+            // Whoever signs in to another Account may not own this key: nothing offers to show it.
+            await expect(signIn(other)).resolves.toEqual({ kind: 'kept' });
+            expect(steps).toEqual([question]);
+            expect(messages.at(-1)).toContain(t('settingsAccount.accountKeyReplacement.saveLater'));
+            await expect(readCredentials(home)).resolves.toMatchObject(saved);
+
+            // The same Account's paired-device key can't stand in for its recovery key.
+            await expect(signIn(paired)).resolves.toEqual({ kind: 'kept' });
+            expect(steps).toEqual([t('settingsAccount.showRecoveryKey'), `offered ${LEGACY_SECRET}`, question]);
+            expect(messages.at(-1)).not.toContain(t('settingsAccount.accountKeyReplacement.saveLater'));
+            await expect(readCredentials(home)).resolves.toMatchObject(saved);
 
             answer = true;
             await expect(signIn(other)).resolves.toEqual({ kind: 'completed' });
-            expect(steps).toEqual(asked);
+            expect(steps).toEqual([question]);
             await expect(readCredentials(home)).resolves.toEqual(other);
         } finally {
             show.mockRestore();

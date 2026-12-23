@@ -17022,6 +17022,7 @@ settingsSession: {
     accountKeyReplacement: {
       title: 'Substituir a chave neste dispositivo?',
       message: 'Este login substitui a chave salva neste dispositivo para este Home. Se essa chave não estiver salva em outro lugar, você perderá o acesso ao conteúdo criptografado que só ela pode abrir.',
+      saveLater: 'Cancelar mantém a chave. Para salvar uma cópia, entre novamente na conta dela.',
       confirm: 'Substituir chave',
       kept: 'Você manteve a chave neste dispositivo, então este login não foi adicionado.',
     },

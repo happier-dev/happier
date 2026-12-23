@@ -1,7 +1,7 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
-import { withLocalHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
+import { usesPhoneUnlock, withLocalHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
 import { parseToken } from '@/utils/auth/parseToken';
 import { SecretKeyBackupModal } from './SecretKeyBackupModal';
 
@@ -29,14 +29,15 @@ export async function confirmAccountKeyDiscard(params: Readonly<{
 }
 
 /** Another Account's sign-in, or the same Account's with a paired device's key in place of its recovery key. */
-function removesSavedKey(previous: AuthCredentials, next: AuthCredentials): boolean {
-    if (!holdsAccountE2eeMaterial(previous)) return false;
+function findSavedKeyRemoval(previous: AuthCredentials, next: AuthCredentials): 'other_account' | 'same_account' | null {
+    if (!holdsAccountE2eeMaterial(previous)) return null;
     const saved = credentialsForAuthenticationRefresh(previous, next);
     // A refused write removes nothing.
-    if (!saved) return false;
+    if (!saved) return null;
     let sameAccount = false;
     try { sameAccount = parseToken(previous.token) === parseToken(next.token); } catch { /* Unknown Account: ask. */ }
-    return !sameAccount || (isLegacyAuthCredentials(previous) && !isLegacyAuthCredentials(saved));
+    if (!sameAccount) return 'other_account';
+    return isLegacyAuthCredentials(previous) && !isLegacyAuthCredentials(saved) ? 'same_account' : null;
 }
 
 /** One Home keeps one sign-in on this device. Ask before a new one removes the key saved with the present one. */
@@ -45,11 +46,16 @@ export async function confirmAccountKeyReplacement(
     next: AuthCredentials,
 ): Promise<boolean> {
     const previous = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
-    if (!previous || !removesSavedKey(previous, next)) return true;
+    const removal = previous && findSavedKeyRemoval(previous, next);
+    if (!removal) return true;
+    const recoveryKey = isLegacyAuthCredentials(previous) ? previous : undefined;
+    // Someone else may be signing in. Without a device lock to check, their own Account must not open this one's key.
+    const withholdsKey = recoveryKey !== undefined && removal === 'other_account' && !usesPhoneUnlock();
+    const message = t('settingsAccount.accountKeyReplacement.message');
     return await confirmAccountKeyDiscard({
-        recoveryKey: isLegacyAuthCredentials(previous) ? previous : undefined,
+        recoveryKey: withholdsKey ? undefined : recoveryKey,
         title: t('settingsAccount.accountKeyReplacement.title'),
-        message: t('settingsAccount.accountKeyReplacement.message'),
+        message: withholdsKey ? `${message}\n\n${t('settingsAccount.accountKeyReplacement.saveLater')}` : message,
         confirmText: t('settingsAccount.accountKeyReplacement.confirm'),
     });
 }

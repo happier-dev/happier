@@ -16336,6 +16336,7 @@ settingsSession: {
         accountKeyReplacement: {
             title: 'Vols substituir la clau d’aquest dispositiu?',
             message: 'Aquest inici de sessió substitueix la clau desada en aquest dispositiu per a aquest Home. Si aquesta clau no està desada enlloc més, perdràs l’accés al contingut xifrat que només ella pot obrir.',
+            saveLater: 'Si cancel·les, la clau es conserva. Per desar-ne una còpia, torna a iniciar la sessió al seu compte.',
             confirm: 'Substitueix la clau',
             kept: 'Has conservat la clau d’aquest dispositiu, així que aquest inici de sessió no s’ha afegit.',
         },

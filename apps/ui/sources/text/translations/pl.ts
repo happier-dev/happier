@@ -16746,6 +16746,7 @@ settingsSession: {
     accountKeyReplacement: {
       title: 'Zastąpić klucz na tym urządzeniu?',
       message: 'To logowanie zastąpi klucz zapisany na tym urządzeniu dla tego Home. Jeśli ten klucz nie jest zapisany nigdzie indziej, utracisz dostęp do zaszyfrowanych treści, które tylko on może otworzyć.',
+      saveLater: 'Anulowanie zachowa klucz. Aby zapisać jego kopię, zaloguj się ponownie na jego konto.',
       confirm: 'Zastąp klucz',
       kept: 'Klucz na tym urządzeniu został zachowany, więc to logowanie nie zostało dodane.',
     },

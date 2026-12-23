@@ -55,7 +55,8 @@ async function useFormattedLocalRecoveryKey(credentials: LocalRecoveryKey, use: 
     }
 }
 
-function usesPhoneUnlock() {
+/** Whether a key here opens only behind the device's own lock. A computer or browser has just a confirmation. */
+export function usesPhoneUnlock() {
     return Platform.OS === 'ios' || Platform.OS === 'android';
 }
 

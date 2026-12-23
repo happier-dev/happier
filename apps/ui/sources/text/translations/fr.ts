@@ -17138,6 +17138,7 @@ settingsSession: {
     accountKeyReplacement: {
       title: 'Remplacer la clé sur cet appareil ?',
       message: 'Cette connexion remplace la clé enregistrée sur cet appareil pour ce Home. Si cette clé n’est enregistrée nulle part ailleurs, tu perdras l’accès au contenu chiffré qu’elle seule peut ouvrir.',
+      saveLater: 'Annuler conserve la clé. Pour en enregistrer une copie, reconnecte-toi à son compte.',
       confirm: 'Remplacer la clé',
       kept: 'Tu as gardé la clé sur cet appareil, cette connexion n’a donc pas été ajoutée.',
     },

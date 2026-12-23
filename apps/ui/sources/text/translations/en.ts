@@ -19653,6 +19653,7 @@ const enSettingsAccount = {
   accountKeyReplacement: {
     title: 'Replace the key on this device?',
     message: 'This sign-in replaces the key saved on this device for this Home. If that key isn’t saved anywhere else, you’ll lose access to the encrypted content only it can open.',
+    saveLater: 'Cancel keeps the key. To save a copy of it, sign in to its Account again.',
     confirm: 'Replace key',
     kept: 'You kept the key on this device, so this sign-in wasn’t added.',
   },
