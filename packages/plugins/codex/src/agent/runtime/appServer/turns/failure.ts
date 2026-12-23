@@ -86,6 +86,7 @@ const CODEX_APP_SERVER_LOCAL_FAILURE_CODES: ReadonlySet<string> = new Set([
   ...CODEX_APP_SERVER_TOOL_RESTRICTION_FAILURE_CODES,
 ]);
 const CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES = new Set([
+  'CyberPolicy',
   'ContextWindowExceeded',
   'UsageLimitExceeded',
   'Unauthorized',

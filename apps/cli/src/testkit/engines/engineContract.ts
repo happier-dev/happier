@@ -34,8 +34,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Claude, Session: says so and goes on when the five-hour limit': 'B3: the person reads "The Provider endpoint is rate limited … Reload current Provider state"',
   'Claude, background Run: says so and goes on when the five-hour limit': 'B3: the person reads "The Provider endpoint is rate limited … Reload current Provider state"',
   'Claude, background Run: says so and goes on when the plan has ended': 'B3: the person reads "Provider reported an error"',
-  'Codex, Session: says so and goes on when the message was flagged': 'B3, N18: the person reads "Provider session failed"',
-  'Codex, background Run: says so and goes on when the message was flagged': 'B3, N18: the person reads "Provider session failed"',
   'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
   'Pi, background Run: adds a message': 'A11: the message waits although Pi can take it now',
   'OpenCode, background Run: asks only once': 'A5: the lasting answer reaches OpenCode as a refusal',

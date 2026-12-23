@@ -39,12 +39,18 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
   unknown: 'Session runtime failed',
 } as const satisfies Record<SessionRuntimeIssueSourceV1, string>;
 
-/** The closed line for an issue without a more specific one. A 402 says the same for every Agent: the provider wants credit. */
+/** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
-  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus'>,
+  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode'>,
 ): string {
-  return failureCause?.httpStatus === 402 && (source === 'agent_session_error' || source === 'agent_status_error')
-    ? 'The provider refused this for billing. Add credit there, or choose another model.'
-    : SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source];
+  if (source === 'agent_session_error' || source === 'agent_status_error') {
+    if (failureCause?.httpStatus === 402) {
+      return 'The provider refused this for billing. Add credit there, or choose another model.';
+    }
+    if (failureCause?.phase === 'turn' && failureCause.providerErrorCode === 'CyberPolicy') {
+      return 'This content was flagged for possible cybersecurity risk.';
+    }
+  }
+  return SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source];
 }
