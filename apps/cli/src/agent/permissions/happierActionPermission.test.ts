@@ -11,7 +11,7 @@ const ownSessionControls = [
 ] as const;
 
 describe('Happier Action ingress in native Plan', () => {
-  it('lets a host-admitted verifier decide only findings of its Review', async () => {
+  it('lets a host-admitted verifier only suggest a disposition for findings of its Review', async () => {
     const admission = { reviewId: 'bound-review', verify: true as const };
     const permission = { mode: 'read-only' as const, witness: null, reviewVerification: admission };
     const ingress = createHappierActionIngressExecutor({
@@ -19,13 +19,18 @@ describe('Happier Action ingress in native Plan', () => {
       readPermission: () => permission,
     });
 
-    for (const actionId of ['reviews.comments.transition', 'reviews.comments.setDisposition'] as const) {
-      expect(await ingress.execute(actionId, { reviewId: admission.reviewId })).toEqual(targetResult);
-      expect(await ingress.execute(actionId, { reviewId: 'other-review' }))
-        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    for (const disposition of ['suggest_fix', 'suggest_ignore'] as const) {
+      expect(await ingress.execute('reviews.comments.setDisposition', { reviewId: admission.reviewId, disposition })).toEqual(targetResult);
     }
-    expect(await ingress.execute('reviews.comments.edit', { reviewId: admission.reviewId }))
-      .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    for (const [actionId, input] of [
+      ['reviews.comments.setDisposition', { reviewId: 'other-review', disposition: 'suggest_fix' }],
+      ['reviews.comments.setDisposition', { reviewId: admission.reviewId, disposition: 'satisfied' }],
+      ['reviews.comments.setDisposition', { reviewId: admission.reviewId }],
+      ['reviews.comments.transition', { reviewId: admission.reviewId }],
+      ['reviews.comments.edit', { reviewId: admission.reviewId }],
+    ] as const) {
+      expect(await ingress.execute(actionId, input)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    }
   });
 
   it('forwards ordinary reads and only the three caller-Session controls', async () => {
