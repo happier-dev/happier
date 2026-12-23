@@ -108,7 +108,7 @@ describe('canonical legacy Automation inline conversion', () => {
     expect(convertLegacyAutomationRecipeToInlineWorkflowV1({ machineId: 'machine-1', legacyTemplate: {
       targetType: 'new_session', template: { ...opened.template, environmentVariables: { RELEASE_TOKEN: 'fixture' } },
     } })).toMatchObject({ kind: 'available', definition: { defaults: {
-      launchEnvironment: { values: { RELEASE_TOKEN: 'fixture' }, unset: [] },
+      environmentVariables: { RELEASE_TOKEN: 'fixture' },
     } } });
 
   });
@@ -172,7 +172,7 @@ describe('canonical legacy Automation inline conversion', () => {
     }
     else expect(converted).toMatchObject({ kind: 'available', definition: { defaults: {
       ...('resume' in fields ? { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: fields.resume } }
-        : { launchEnvironment: { values: fields.environmentVariables, unset: [] } }),
+        : { environmentVariables: fields.environmentVariables }),
     } } });
   });
   it.each(['mcp', 'acp', 'appServer'] as const)('preserves the predecessor Codex mode %s in the canonical runtime selection', (codexBackendMode) => {

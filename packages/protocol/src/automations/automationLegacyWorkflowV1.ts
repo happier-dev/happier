@@ -33,7 +33,7 @@ function storedTemplateSelection(params: LegacyStoredTemplate, machineId: string
     ...(agent?.success ? { agentTarget: agent.data } : {}),
     ...(modelSelection === undefined ? {} : { modelSelection }),
     ...(agentModeId === undefined ? {} : { acpSessionModeId: agentModeId }),
-    ...(environmentVariables === undefined ? {} : { launchEnvironment: { values: environmentVariables, unset: [] } }),
+    ...(environmentVariables === undefined ? {} : { environmentVariables }),
     ...(resume ? { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: resume } } : {}),
     ...(checkoutCreationDraft === undefined ? {} : { workspace: { kind: 'new_worktree', source: { kind: 'original' },
       displayName: checkoutCreationDraft.displayName, baseRef: checkoutCreationDraft.baseRef } }),
