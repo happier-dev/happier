@@ -116,8 +116,9 @@ describe('PlanUpgradeSheet', () => {
         const current = columns.find((column) => column.current)!;
         const target = columns.find((column) => column.id === 'plus')!;
         const onClose = vi.fn();
+        const published: { chrome: Parameters<NonNullable<React.ComponentProps<typeof ModalChromeHost>['onChrome']>>[0] } = { chrome: null };
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => (
+            <ModalChromeHost onChrome={(chrome) => { published.chrome = chrome; }}>{(setChrome) => (
                 <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target}
                     billedBy="Polar" onConfirm={async () => 'plan_capacity_reached'} />
             )}</ModalChromeHost>,
@@ -131,6 +132,11 @@ describe('PlanUpgradeSheet', () => {
             accessibilityRole: 'alert',
             accessibilityLiveRegion: 'polite',
         });
+        // The body scrolls, so the refusal stands in the footer beside the button that was pressed.
+        const chrome = published.chrome;
+        const footer = await renderScreen(<SheetDismissProvider isBottomSheet onDismiss={null}>{chrome?.kind === 'card' ? chrome.footer : null}</SheetDismissProvider>);
+        expect(footer.findHostByTestId('plan-upgrade-error')).not.toBeNull();
+        await footer.unmount();
         await screen.unmount();
     });
 

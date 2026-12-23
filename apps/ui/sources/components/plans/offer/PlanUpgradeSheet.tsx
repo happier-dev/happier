@@ -194,9 +194,17 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const asksInterval = !samePlan && Boolean(target.yearlyPrice) && price !== null;
 
   // How it bills and the legal links stand by the button in every layout: in a phone's scrolled body they began out of view.
+  // A failure stands there too: the scrolled body could end with it out of view.
   const phoneSheet = useIsBottomSheet();
+  const problem = error ?? (estimateFailed || storeQuoteUnavailable ? t('planInterval.effectUnavailable') : null);
   const purchaseNote = React.useMemo(() => (
     <View style={styles.footerNote} testID="plan-upgrade-purchase-note">
+      {problem ? (
+        <Text variant="body" style={[styles.error, phoneSheet ? styles.centered : null]} testID="plan-upgrade-error"
+          accessibilityRole="alert" accessibilityLiveRegion="polite">
+          {problem}
+        </Text>
+      ) : null}
       <Text variant="meta" style={[styles.secondary, phoneSheet ? styles.centered : null]}>
         {pending ? t('planSurface.checkoutPendingNote')
           : !props.billedBy ? t('planSurface.billedMonthlyCancel')
@@ -204,7 +212,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       </Text>
       <PurchaseLegalFinePrint align={phoneSheet ? 'center' : 'start'} />
     </View>
-  ), [interval, pending, phoneSheet, props.billedBy]);
+  ), [interval, pending, phoneSheet, problem, props.billedBy]);
   const confirm = React.useCallback(async () => {
     if (loadStorePrice && !quotedStorePrice) return;
     setBusy(true);
@@ -314,13 +322,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     title,
   ]);
 
-  // The failure stays in the sheet, right above the way to try again (the footer's note holds the legal links).
-  const problem = error ?? (estimateFailed || storeQuoteUnavailable ? t('planInterval.effectUnavailable') : null);
-  const failure = problem ? (
-    <Text variant="body" style={styles.error} testID="plan-upgrade-error" accessibilityRole="alert" accessibilityLiveRegion="polite">
-      {problem}
-    </Text>
-  ) : null;
   if (pending) {
     const dueToday = loadStorePrice ? null : replacing ? (estimate ? formatMinorAmount(estimate.amountMinor, estimate.currency) : null) : price;
     return (
@@ -342,7 +343,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
             />
           </View>
         ) : null}
-        {failure}
       </View>
     );
   }
@@ -412,7 +412,6 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           {...(total ? { total } : {})}
         />
       ) : null}
-      {failure}
     </View>
   );
 }
