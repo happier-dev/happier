@@ -243,7 +243,8 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
         if (props.active !== false) refresh();
     }, [props.active, refresh]);
     React.useEffect(() => {
-        if (props.active === false || !props.serverId || !accountLifetime || !automationId || !runId) return;
+        // A link that names no Home shows the active one, and its Run changes just the same.
+        if (props.active === false || !accountLifetime || !automationId || !runId) return;
         return subscribeVisibleWorkflowRunListInvalidation({
             lifetime: accountLifetime,
             runId,
@@ -259,7 +260,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             isVisibleWindowLoaded: () => true,
             invalidate: refresh,
         });
-    }, [props.active, props.serverId, accountLifetime, automationId, runId, refresh]);
+    }, [props.active, accountLifetime, automationId, runId, refresh]);
 
     const handleCancel = React.useCallback(async () => {
         if (!runId || !run) return;

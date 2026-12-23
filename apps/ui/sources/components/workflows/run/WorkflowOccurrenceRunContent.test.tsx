@@ -1572,6 +1572,30 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(requestCount + 1);
     });
 
+    it.each(['names its Home', 'names no Home'] as const)('follows a waiting Run to its end when the link %s', async (link) => {
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { buildAutomationRunSummaryChangeEntityIdV1 } = await import('@happier-dev/protocol/changes');
+        routeParamsState.serverId = link === 'names its Home' ? serverId : undefined;
+        const readinessRow = 'automation-run-detail-readiness-hold';
+        const waiting = run({ state: 'queued', errorCode: null, attempt: 0, executionDispatchState: null, executionAttempt: 0, updatedAt: 12 });
+        harness.answer(serverId, DETAIL_PATH, { body: { ...detail(waiting),
+            retainedReadinessHold: { reason: 'machine_delivery_pending', machineId: 'machine-1' } } });
+        // The page is opened from outside, so no list has loaded this Run.
+        const screen = await open(null);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(readinessRow)).toBeTruthy());
+        const change = (state: 'running' | 'succeeded', updatedAt: number) => act(async () => {
+            harness.answer(serverId, DETAIL_PATH, { body: detail(run({ ...waiting, state, attempt: 1, revision: updatedAt, updatedAt })) });
+            publishHomeAccountChange(serverId, [buildAutomationRunSummaryChangeEntityIdV1('a1', waiting.id)], {
+                feedPageConsumed: true, changeKinds: ['automation'] });
+        });
+        await change('running', 13);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Running'));
+        expect(screen.findHostByTestId(readinessRow)).toBeNull();
+        await change('succeeded', 14);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Succeeded'));
+        expect(screen.getTextContent()).not.toContain('Running');
+    });
+
     it('shows the requester’s typed failure when the occurrence never started a step', async () => {
         const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
         const screen = await respond(row, {
