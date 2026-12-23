@@ -203,14 +203,19 @@ export async function requireMachinePresetManageInTx(tx: Tx, context: ManagedMac
 }
 
 /**
- * A Preset captured when its requester asked still needs that requester in its owner now. Their sign-in was
- * settled when they asked; here the approver's computer makes the request.
+ * A Preset captured when its requester asked still needs that requester in its owner now, and a Team start still
+ * needs its computer's owner to offer it. The requester's sign-in was settled when they asked; here the approver's
+ * computer makes the request.
  */
-export async function requireCapturedMachinePresetAccessInTx(tx: Tx, accountId: string,
-    owner: ManagedMachinePresetV1['owner']): Promise<void> {
+export async function requireCapturedMachinePresetAccessInTx(tx: Tx, input: Readonly<{ accountId: string; custodianAccountId: string;
+    preset: Pick<ManagedMachinePresetV1, 'id' | 'homeId' | 'owner'>; delegated: boolean }>): Promise<void> {
+    const { accountId, preset: { id, homeId, owner } } = input;
     const access = owner.kind === 'account' ? await resolvePresetAccessInTx(tx, { accountId }, owner, 'read')
         : await resolveTeamPresetAccessInTx(tx, { accountId }, owner.teamId, 'read');
     if (!access || 'error' in access && access.error === 'team_seat_required') throw new ManagedMachineError('preset_not_found');
+    const row = await tx.managedMachinePreset.findFirst({ where: { id, homeId } });
+    if (!row) throw new ManagedMachineError('preset_not_found');
+    await requirePresetDelegationInTx(tx, row, input.custodianAccountId, input.delegated);
 }
 
 async function requireHomeInTx(tx: Tx, homeId: string): Promise<void> {

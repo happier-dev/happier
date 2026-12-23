@@ -1294,8 +1294,8 @@ describe("Machine preset relational owner", () => {
     });
 
     it.each(['stays', 'stays while the Preset is archived', 'stays behind a required sign-in',
-        'leaves', 'becomes a Guest without a seat'] as const)(
-        'creates a machine from an admitted Session Preset only while its requester %s in the Team', async change => {
+        'leaves', 'becomes a Guest without a seat', 'stays but the computer’s owner leaves', 'stays but members may no longer start with it'] as const)(
+        'creates a machine from an admitted Session Preset only for its current people: the requester %s', async change => {
         const homeId = await getOrCreateServerIdentityId();
         const key = change.replaceAll(' ', '-');
         const owner = `approved-preset-owner-${key}`, member = `approved-preset-member-${key}`;
@@ -1333,13 +1333,21 @@ describe("Machine preset relational owner", () => {
             await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: member } }, data: { role: 'guest' } });
         }
 
-        if (change.startsWith('stays')) {
+        const withdrawn = change.startsWith('stays but');
+        if (change === 'stays but the computer’s owner leaves') {
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: owner } } });
+        }
+        if (change === 'stays but members may no longer start with it') {
+            await db.managedMachinePreset.update({ where: { id: definition.id }, data: { teamAcquireDelegated: false } });
+        }
+
+        if (change.startsWith('stays') && !withdrawn) {
             const admitted = await admitManagedAcquire(request);
             await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: member } } });
             expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true, machine: { id: admitted.machine.id } });
             return;
         }
-        await expect(admitManagedAcquire(request)).rejects.toMatchObject({ code: 'preset_not_found' });
+        await expect(admitManagedAcquire(request)).rejects.toMatchObject({ code: withdrawn ? 'permission_denied' : 'preset_not_found' });
         expect(await db.managedMachine.count({ where: { presetId: definition.id } })).toBe(0);
     });
 

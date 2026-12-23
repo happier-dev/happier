@@ -251,7 +251,8 @@ Promise<ManagedAcquireAdmissionResult> {
             if (isPresetAcquire(request.input)) {
                 const escrowCopy = await openHostedEscrowCopy(tx);
                 const snapshot = admittedSessionPreset ? params.sessionPresetAcquisition?.admission : undefined;
-                if (snapshot) await requireCapturedMachinePresetAccessInTx(tx, params.requesterAccountId, snapshot.preset.owner);
+                if (snapshot) await requireCapturedMachinePresetAccessInTx(tx, { accountId: params.requesterAccountId,
+                    custodianAccountId: params.custodianAccountId, preset: snapshot.preset, delegated: snapshot.delegated });
                 const selected = snapshot ? { kind: 'ready' as const,
                     preset: ManagedMachinePresetV1Schema.parse({ ...snapshot.preset, ...snapshot.presetContent }),
                     presetContent: snapshot.presetContent, custodianAccountId: params.custodianAccountId,
