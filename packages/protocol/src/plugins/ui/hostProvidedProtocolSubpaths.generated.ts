@@ -1545,6 +1545,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/index',
     '@happier-dev/protocol/inputs',
     '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions',
+    '@happier-dev/protocol/inputs/executionRunOptionDetailsV1',
     '@happier-dev/protocol/inputs/index',
     '@happier-dev/protocol/inputs/inputFieldRuntime',
     '@happier-dev/protocol/inputs/inputFields',

@@ -1547,6 +1547,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/index': () => import('../../index.js'),
     '@happier-dev/protocol/inputs': () => import('../../inputs/index.js'),
     '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions': () => import('../../inputs/deploymentTelemetryEnvironmentOptions.js'),
+    '@happier-dev/protocol/inputs/executionRunOptionDetailsV1': () => import('../../inputs/executionRunOptionDetailsV1.js'),
     '@happier-dev/protocol/inputs/index': () => import('../../inputs/index.js'),
     '@happier-dev/protocol/inputs/inputFieldRuntime': () => import('../../inputs/inputFieldRuntime.js'),
     '@happier-dev/protocol/inputs/inputFields': () => import('../../inputs/inputFields.js'),

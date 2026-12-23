@@ -152,6 +152,14 @@ export type DiscoveryActionResultById = {
             source?: ActionDtoShape_5f3dbf3d6ccd0479;
             brand?: ActionDtoShape_6c3d9b3193aa8afd;
         }[] | undefined;
+        executionRunDetails?: readonly {
+            runId: string;
+            intent: 'agent' | 'delegate' | 'memory_hints' | 'plan' | 'review' | 'scm_commit_message' | 'scm_diff_summary' | 'side_question' | 'task' | 'voice_agent';
+            status: 'cancelled' | 'failed' | 'running' | 'succeeded' | 'timeout';
+            startedAtMs: number;
+            title?: string | undefined;
+            machineLabel?: string | undefined;
+        }[] | undefined;
         modelCatalog?: undefined | {
             nativeModels: readonly {
                 value: string;
