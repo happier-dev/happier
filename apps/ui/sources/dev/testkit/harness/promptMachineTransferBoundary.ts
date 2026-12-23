@@ -1,3 +1,4 @@
+import { PreparedTransferRpcRequestV1Schema, PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { vi } from 'vitest';
 import { RegistryFetchRequestV1Schema, RegistryFetchResponseV1Schema, RegistryItemV1Schema, RegistryDownloadRequestV1Schema,
     computeGitBlobShaV1, computeGitTreeShaV1, RegistrySkillFilesPayloadV1Schema, type RegistryItemV1,
@@ -9,7 +10,7 @@ import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/m
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createTransferManifestHasher } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher';
-import { createEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { startFiniteTransfer } from '@happier-dev/transfers/node';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from './homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from './serverAccountConnectionHarness';
 import { createMachineFixture } from '../fixtures/machineFixtures';
@@ -179,7 +180,30 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
     let beforeFoundList: (() => Promise<void>) | undefined;
     let afterExport: (() => Promise<void>) | undefined;
     const transferBytes = () => new TextEncoder().encode(JSON.stringify(options.registryFiles ?? options.foundSkill?.bundle));
+    // One daemon export behind both carriers: a desktop's local tunnel, and the Home on phones and in a browser.
+    // The bytes are sealed for the Home and Account that asked, as the daemon does.
+    let carrierHome = { homeId: options.serverIdentityId, accountId: 'account-a' };
+    let sender: ReturnType<typeof startFiniteTransfer> | undefined;
+    const answerTransferPhase = async (path: string, recipientPublicKeyBase64: string | null | undefined) => {
+        const transferId = 'prompt-screen-export';
+        const bytes = transferBytes(), hash = createTransferManifestHasher(); hash.update(bytes);
+        if (path.endsWith('/open')) {
+            if (!recipientPublicKeyBase64) throw new Error('Missing transfer recipient');
+            sender = startFiniteTransfer({ context: { ...carrierHome, grantId: transferId, transferId, direction: 'download' },
+                manifest: { transferId, totalChunks: 1, sizeBytes: bytes.length, manifestHash: hash.digestManifestHash() }, recipientPublicKeyBase64 });
+            return (await sender).manifest;
+        }
+        if (path.endsWith('/chunks/0')) {
+            if (!sender) throw new Error('The transfer was not opened');
+            return { kind: 'chunk', transferId, sequence: 0, payloadBase64: await (await sender).sealChunk(0, bytes) };
+        }
+        if (path.endsWith('/complete')) return { success: true };
+        throw new Error(`Unexpected transfer phase ${path}`);
+    };
     receiveDaemonRequest = async request => {
+        const phase = PreparedTransferRpcRequestV1Schema.safeParse(request.params);
+        if (phase.success) return PreparedTransferRpcResponseV1Schema.parse({ status: 200, contentType: 'application/json',
+            body: JSON.stringify(await answerTransferPhase(phase.data.path, phase.data.recipientPublicKeyBase64)) });
         daemonRequests.push(request);
         const method = request.method.slice(request.method.indexOf(':') + 1);
         if (method === 'skills.found.list') {
@@ -225,7 +249,8 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
             return { success: true, transferId: 'prompt-screen-export', name: 'prompt.json',
             sizeBytes: transferBytes().length, expiresAt: Date.now() + DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier,
             endpointCandidates: [{ kind: 'http', expiresAt: Date.now() + DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier,
-                url: 'http://127.0.0.1:48123/machine-transfers/direct/prompt-screen-export' }] };
+                authorizationToken: 'prompt-screen-export-token',
+                url: `http://127.0.0.1:48123/machine-transfers/direct/${Buffer.from('prompt-screen-export').toString('base64url')}` }] };
         }
         if (method === 'daemon.directTransfer.export.release') {
             const callback = afterExport; afterExport = undefined;
@@ -242,15 +267,8 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
                 ? await options.handleHomeRequest(`${url.pathname}${url.search}`, init) : null;
             return owned ?? await homes.request(input, init);
         }
-        const bytes = transferBytes(), hash = createTransferManifestHasher(); hash.update(bytes);
-        if (url.pathname.endsWith('/open')) return Response.json({ transferId: 'prompt-screen-export', totalChunks: 1, sizeBytes: bytes.length, manifestHash: hash.digestManifestHash() });
-        if (url.pathname.endsWith('/chunks/0')) {
-            const recipientPublicKeyBase64 = new Headers(init?.headers).get('x-happier-transfer-recipient-public-key');
-            if (!recipientPublicKeyBase64) throw new Error('Missing transfer recipient');
-            return Response.json({ kind: 'chunk', transferId: 'prompt-screen-export', sequence: 0,
-                ...await createEncryptedTransferChunkEnvelope({ transferId: 'prompt-screen-export', sequence: 0, payload: bytes, recipientPublicKeyBase64 }) });
-        }
-        throw new Error(`Unexpected transfer request ${url}`);
+        return Response.json(await answerTransferPhase(url.pathname,
+            new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')));
     });
     const { storage } = await import('@/sync/domains/state/storage');
     const machineAdministrationUiState = await import('@/sync/domains/state/machineAdministrationUiState');
@@ -273,7 +291,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
     if (!await getReadyServerFeatures({ serverId, force: true })) throw new Error('Prompt fixture original Home feature admission failed');
     const { resolveMachineCarrierRoute } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrierHttpLease');
     const route = await resolveMachineCarrierRoute('machine-1', serverId);
-    if (route.kind !== 'iroh_peer') throw new Error(`Prompt fixture carrier was not admitted: ${JSON.stringify({ route, serverId,
+    if (route.kind === 'unavailable') throw new Error(`Prompt fixture carrier was not admitted: ${JSON.stringify({ route, serverId,
         machines: storage.getState().machines, machineListByServerId: storage.getState().machineListByServerId })}`);
     daemonRequests.length = 0;
     // Mirror a live screen's subscription before refresh: an observer gap
@@ -287,6 +305,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
             requests: homes.requests.map(({ serverId, path }) => ({ serverId, path })), daemonRequests }; },
         async addMachineHome(serverUrl: string, serverIdentityId: string) {
             machineHomeStage = 'save-independent-home';
+            carrierHome = { homeId: serverIdentityId, accountId: 'account-b' };
             const machineServerId = await homes.addHome({ name: 'Independent Machine Home', serverUrl, publicServerUrl: serverUrl,
                 serverIdentityId, accountId: 'account-b', active: false });
             serveMachineHome(machineServerId, 'account-b', serverIdentityId);
@@ -308,7 +327,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
                 { serverIdentityId, machineId: 'machine-1' })) throw new Error('Prompt fixture target could not be persisted');
             machineHomeStage = 'admit-independent-machine-carrier';
             const machineRoute = await resolveMachineCarrierRoute('machine-1', machineServerId);
-            if (machineRoute.kind !== 'iroh_peer') throw new Error(`Independent Machine carrier unavailable: ${JSON.stringify(machineRoute)}`);
+            if (machineRoute.kind === 'unavailable') throw new Error(`Independent Machine carrier unavailable: ${JSON.stringify(machineRoute)}`);
             if (storage.getState().settingsScope?.serverId !== scope.serverId || storage.getState().settingsScope?.accountId !== scope.accountId)
                 throw new Error('Independent Machine admission replaced the displayed library Account');
             machineHomeStage = 'ready';
