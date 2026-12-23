@@ -1,3 +1,4 @@
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -72,7 +73,8 @@ describe('credentialed target-action current-intent wiring', () => {
     };
     const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
     let storedApproval: Record<string, unknown> | undefined;
-    mockPost.mockImplementation(async (_url: string, payload: { id: string }) => {
+    mockPost.mockImplementation(async (url: string, payload: { id: string }) => {
+      if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(payload, () => null);
       storedApproval = { ...payload, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
         encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       return { status: 200, data: { id: payload.id, headerVersion: 1, bodyVersion: 1 } };
@@ -116,10 +118,10 @@ describe('credentialed target-action current-intent wiring', () => {
       },
     });
     expect(result).toMatchObject({ status: 'deferred' });
-    expect(mockPost).toHaveBeenCalledTimes(1);
-    const [url, payload] = mockPost.mock.calls[0]!;
+    const creates = mockPost.mock.calls.filter(([url]) => new URL(url).pathname === '/v1/artifacts');
+    expect(creates).toHaveLength(1);
+    const payload = creates[0]![1];
     expect(result).toEqual({ status: 'deferred', artifactId: payload.id });
-    expect(url).toContain('/v1/artifacts');
     expect(readEncryptedDataKeyEnvelopeV1Base64Tag(payload.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     expect(payload).toMatchObject({
       id: expect.any(String), header: expect.any(String), body: expect.any(String), dataEncryptionKey: expect.any(String),

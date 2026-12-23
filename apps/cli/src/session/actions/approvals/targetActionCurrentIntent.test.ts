@@ -454,7 +454,7 @@ describe('target action current-intent adapter', () => {
       update: async () => ({ ok: true }),
     });
     await expect(changed({ action, fingerprint: 'a'.repeat(64), surface: 'cli' })).resolves.toEqual({
-      status: 'rejected', code: 'plugin_action_current_intent_rejected',
+      status: 'rejected', code: 'approval_canceled',
     });
 
     const canceled = createTargetActionCurrentIntentAdapter({
@@ -471,7 +471,7 @@ describe('target action current-intent adapter', () => {
       update: async () => ({ ok: true }),
     });
     await expect(canceled({ action, fingerprint: 'c'.repeat(64), surface: 'cli' })).resolves.toEqual({
-      status: 'rejected', code: 'plugin_action_current_intent_rejected',
+      status: 'rejected', code: 'approval_canceled',
     });
   });
 
