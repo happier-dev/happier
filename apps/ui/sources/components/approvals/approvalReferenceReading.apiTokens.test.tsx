@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1,
-    ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+    ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -27,7 +27,7 @@ const listed = { body: AccountApiTokensListActionOutputV1Schema.parse({ tokens: 
     grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
 }] }) };
 
-async function review(actionId: string, actionArgs: unknown, answer: Parameters<typeof harness.answer>[2]) {
+async function review(actionId: ActionId, actionArgs: unknown, answer: Parameters<typeof harness.answer>[2]) {
     const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://api-tokens.test', accountId: 'person', accountEncryptionMode: 'plain' });
     harness.answer(serverId, `POST ${ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1}`, answer);
     const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={actionArgs} preview={null}
