@@ -21,8 +21,8 @@ export type PluginCollectionSharingActionInputById = {
             limit?: number | undefined;
         };
         limit?: number | undefined;
-        projection?: 'identity' | undefined;
         sharedWithTeamId?: string | undefined;
+        projection?: 'identity' | undefined;
     } & {
         clientId?: string | undefined;
     };

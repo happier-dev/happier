@@ -255,11 +255,11 @@ export type ProvidersActionInputById = {
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         action: 'confirmExperimental';
-        agentTargetKey: string;
         modelId: null | string;
+        agentTargetKey: string;
         compatibilityFingerprint: string;
-        expectedConnectionRevision: number;
         catalogSourceKey?: string | undefined;
+        expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.load": {
