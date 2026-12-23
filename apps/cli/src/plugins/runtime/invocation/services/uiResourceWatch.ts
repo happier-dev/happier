@@ -294,6 +294,16 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
         }
     }
 
+    /**
+     * The daemon chooses the plugin behind a host Resource, so its viewer holds no
+     * occurrence that could be stale: it only loses the transport and may open again.
+     */
+    function retiredEvent(watch: UiResourceWatch) {
+        return watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
+            ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
+            : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']);
+    }
+
     function isWatchCurrent(watch: UiResourceWatch): boolean {
         return !retired && !watch.closed && (watch.pluginId !== undefined
             ? params.isPluginConsumerCurrent(watch.pluginId) : watch.hostAccountId !== undefined);
@@ -403,12 +413,7 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
         if (!isWatchCurrent(watch)) {
             releaseWatch(watch, null);
             if (watch.hostAccountId !== undefined) await watch.cleanup;
-            return {
-                status: 'event',
-                event: watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
-                    ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
-                    : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
-            };
+            return { status: 'event', event: retiredEvent(watch) };
         }
         const pending = watch.pending;
         if (pending) {
@@ -768,22 +773,14 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
                 if ((!watch.pluginId || !retiredPluginIds.has(watch.pluginId))
                     && (!selectedTarget || !retiredPluginIds.has(selectedTarget))
                     && (!watch.selectedSourcePluginId || !retiredPluginIds.has(watch.selectedSourcePluginId))) continue;
-                releaseWatch(watch, {
-                    status: 'event',
-                    event: terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
-                });
+                releaseWatch(watch, { status: 'event', event: retiredEvent(watch) });
             }
         },
         retire() {
             if (retired) return;
             retired = true;
             for (const watch of [...watches.values()]) {
-                releaseWatch(watch, {
-                    status: 'event',
-                    event: watch.hostAccountId !== undefined && !watch.selectedSourcePluginId
-                        ? terminalErrorEvent(watch.subscriptionId, 'unavailable', ['service_transport_unavailable'])
-                        : terminalErrorEvent(watch.subscriptionId, 'stale_surface', ['plugin_generation_stale']),
-                });
+                releaseWatch(watch, { status: 'event', event: retiredEvent(watch) });
             }
         },
     });

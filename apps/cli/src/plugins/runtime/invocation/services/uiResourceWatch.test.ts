@@ -596,7 +596,7 @@ describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
             resetActiveAccountSettingsSnapshotForTests();
         }
     });
-    it('tells an open host view that the Machine is unavailable when the daemon stops, not that access ended', async () => {
+    it.each(['the whole owner', 'the backing plugin'] as const)('tells an open host view that the Machine is unavailable when the daemon retires %s, not that access ended', async retiring => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
             loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a' });
         const resources = await createStablePluginResourcesOwner({
@@ -612,7 +612,10 @@ describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
         const watches = createWatchOwner(resources);
         const processEvents = ['SIGINT', 'SIGTERM', 'uncaughtException', 'unhandledRejection', 'exit', 'beforeExit'];
         const installed = new Map(processEvents.map(event => [event, new Set(process.listeners(event as 'exit'))]));
-        const lifecycle = createDaemonShutdownController({ beforeAccountRetirement: () => watches.retire() });
+        const lifecycle = createDaemonShutdownController({ beforeAccountRetirement: () => {
+            if (retiring === 'the backing plugin') watches.retirePlugins([CALLER]);
+            watches.retire();
+        } });
         const hostResource = { hostRead: 'machines.services.list' as const, input: { serverId: 'home', machineId: 'machine' } };
         try {
             await watches.open({ subscriptionId: 'rows', callerPluginId: CALLER, resourceId: 'live', requesterAccountId: 'requester',

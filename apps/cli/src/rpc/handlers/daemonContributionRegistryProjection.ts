@@ -382,6 +382,15 @@ function bindNativeCaptureResource(registry: ResolvedExecutablePluginRuntimeRegi
     };
 }
 
+/**
+ * The daemon names the plugin behind a host Resource itself, so its viewer cannot hold a stale
+ * occurrence: a producer replaced mid-request is an interrupted transport the viewer may repeat.
+ */
+function projectHostResourceRefusal<Failure extends Readonly<{ code: string; reason: string }>>(failure: Failure) {
+    return failure.reason === 'stale_occurrence'
+        ? { ...failure, code: 'service_transport_unavailable', reason: 'unavailable' as const } : failure;
+}
+
 /** Resolve the descriptor Resource from the same admitted selection as its finite read. */
 async function bindSelectedInsightSourceResource(registry: ResolvedExecutablePluginRuntimeRegistry,
     reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'database.insightSource' }>,
@@ -3062,7 +3071,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: failure.code, reason: failure.reason,
                 });
             }
-            return DaemonPluginUiResourceReadResponseSchema.parse(failure);
+            return DaemonPluginUiResourceReadResponseSchema.parse(declaredReference ? projectHostResourceRefusal(failure) : failure);
         };
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
@@ -3271,6 +3280,9 @@ export function registerDaemonContributionRegistryProjectionHandler(
         const requesterAccountId = declaredReference
             ? await hostResources.accountId(context, declaredReference)
             : context?.machineAdmission?.actorAccountId;
+        const refuse = (failure: ReturnType<typeof readPluginUiResourceWatchFailure>) =>
+            DaemonPluginUiResourceWatchOpenResponseSchema.parse(databaseReference || captureReference
+                ? projectHostResourceRefusal(failure) : failure);
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         const followWithInitialContent = follow ? {
             ...follow,
@@ -3329,7 +3341,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 request.data.callerPluginId,
                 request.data.expectedCallerOccurrenceId,
             )) {
-                return DaemonPluginUiResourceWatchOpenResponseSchema.parse({
+                return refuse({
                     ok: false,
                     code: 'plugin_occurrence_stale',
                     reason: 'stale_occurrence',
@@ -3378,7 +3390,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 request.data.callerPluginId,
                 request.data.expectedCallerOccurrenceId,
             )) {
-                return DaemonPluginUiResourceWatchOpenResponseSchema.parse({
+                return refuse({
                     ok: false,
                     code: 'plugin_occurrence_stale',
                     reason: 'stale_occurrence',
@@ -3392,9 +3404,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             if (!('callerPluginId' in request.data) && context?.originalActionEnvelope
                 && readDaemonHostResourceActionFailure(error)) throw error;
-            return DaemonPluginUiResourceWatchOpenResponseSchema.parse(
-                readPluginUiResourceWatchFailure(error),
-            );
+            return refuse(readPluginUiResourceWatchFailure(error));
         } finally {
             await lease.release();
         }

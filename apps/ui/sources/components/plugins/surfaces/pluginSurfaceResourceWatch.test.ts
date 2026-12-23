@@ -181,6 +181,39 @@ it('replays the admitted Telemetry trend page after a Resource stream reconnect'
     }
 });
 
+it('reopens a Machine Resource whose daemon stopped, as soon as the replacement answers', async () => {
+    let openings = 0;
+    const digests = [`sha256:${'a'.repeat(64)}`, `sha256:${'b'.repeat(64)}`] as const;
+    const reference = { hostRead: 'machines.services.list' as const, input: { serverId: 'home', machineId: 'machine' } };
+    const listen = vi.fn();
+    const client = createPluginContextualResourceWatchClient({
+        resource: { machineId: 'machine', serverId: 'home', hostResource: reference },
+        subscriptionIdPrefix: 'services', delayMs: async () => {},
+        transport: { async follow(_machine, request) {
+            const opening = openings++;
+            if (opening === 0) {
+                request.onOpen(digests[0]);
+                // The stopping daemon says so on the open stream, then settles its request.
+                request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'error',
+                    code: 'unavailable', diagnostics: ['service_transport_unavailable'] });
+                return { supported: true, result: { ok: true, subscriptionId: request.subscriptionId, digest: digests[0] } };
+            }
+            if (opening === 1) {
+                return { supported: true, result: { ok: false, code: 'service_transport_unavailable', reason: 'unavailable' } };
+            }
+            request.onOpen(digests[1]);
+            return new Promise(resolve => {
+                request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+            });
+        } },
+    });
+    const subscription = await client.watchResource(reference, listen);
+    try {
+        await vi.waitFor(() => expect(listen).toHaveBeenCalled());
+        expect(listen.mock.calls).toEqual([[expect.objectContaining({ kind: 'invalidated', digest: digests[1] })]]);
+    } finally { subscription.dispose(); }
+});
+
 type FakeDaemon = Readonly<{
     transport: PluginSurfaceResourceWatchTransport;
     /** Deliver one daemon-side poll answer to whichever poll is parked. */

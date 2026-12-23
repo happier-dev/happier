@@ -197,6 +197,26 @@ it('preserves the native host slot after registered NEXT rejects a different ful
     }
 });
 
+it('answers a host Resource whose backing plugin was just replaced as an interrupted transport', async () => {
+    const replaced = async () => { throw new PluginError({ code: 'plugin_generation_stale', message: 'Plugin occurrenceId is stale' }); };
+    const { handlers, registrar } = createRegistrar();
+    const { registerDaemonContributionRegistryProjectionHandler } = await import('./daemonContributionRegistryProjection');
+    registerDaemonContributionRegistryProjectionHandler(registrar, {
+        resolveRuntimeRegistry: async () => ({ ...managedServicesFixture.registry, readPluginOccurrenceId: () => 'current',
+            openUiResourceWatch: replaced, readUiResource: replaced }),
+        resolveInstalledPackages: async () => [],
+        readHostResourceAccountId: () => 'account',
+    });
+    const context = { signal: new AbortController().signal, localActionContext: { surface: 'ui' as const } };
+    const request = { machineId: 'machine-1', resource: { hostRead: 'telemetry.capture' as const, windowMs: 60_000,
+        input: { action: { pluginId: 'happier.telemetry', localId: 'capture/endpoints/list' },
+            input: { source: { kind: 'environment', serverId: 'home', environmentId: 'preview' }, page: { limit: 20 } } } } };
+    const interrupted = { ok: false, code: 'service_transport_unavailable', reason: 'unavailable' };
+    await expect(handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)?.(request, context)).resolves.toEqual(interrupted);
+    await expect(handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)?.({ ...request, subscriptionId: 'capture' }, context))
+        .resolves.toEqual(interrupted);
+});
+
 function createRuntimeRegistry(
     contributes: ResolvedExecutablePluginRuntimeRegistry['contributes'],
     overrides: Partial<ResolvedExecutablePluginRuntimeRegistry> = {},

@@ -416,6 +416,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                         const { signal, dispose } = mergeAbortSignals([lifetime, activity.signal]);
                         let outcome: Awaited<ReturnType<typeof follower>>;
                         let admitted = false;
+                        let transportEnded = false;
                         let initialContent: PluginUiResourceContentV1 | undefined;
                         try {
                             outcome = await follower(requireMachineId(), {
@@ -457,6 +458,11 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     if (acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                         watch.lastDigest = event.pages[0]!.digest;
                                     }
+                                    // Its daemon stopped or replaced the producer; the Resource itself did not end.
+                                    if (event.kind === 'error' && event.diagnostics.includes('service_transport_unavailable')) {
+                                        transportEnded = true;
+                                        return;
+                                    }
                                     watch.deliver(event);
                                     if (event.kind === 'error' || event.kind === 'complete') retire(watch.subscriptionId);
                                 },
@@ -478,8 +484,10 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                             resolve({ ok: false, terminal, reason: code, ...(details ? { metadata: { details } } : {}) });
                             break;
                         }
-                        if (settleRefusal(watch, code, details)) break;
-                        if (terminal) { watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code)); break; }
+                        if (!transportEnded) {
+                            if (settleRefusal(watch, code, details)) break;
+                            if (terminal) { watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code)); break; }
+                        }
                         await delay(RECONNECT_BACKOFF_MS[Math.min(failures++, RECONNECT_BACKOFF_MS.length - 1)]!, lifetime);
                     }
                 } catch {
