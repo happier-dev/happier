@@ -1,3 +1,4 @@
+import { startChangesAccount } from '../accountChangingInput.js';
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.js';
@@ -809,7 +810,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     title: 'Create Session',
     description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder.',
     prompting: { voiceHotPath: true },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],
     bindings: {

@@ -951,6 +951,7 @@ export async function runObservedWorkflowSessionStartup(
                 // This private admission reviews the immutable native birth recipe.
                 // Interception cannot replace it; ordinary approval policy still applies.
                 bypassActionInterception: true,
+                admittedWorkflowStepStart: 'session.spawn_new',
               });
               return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
             });

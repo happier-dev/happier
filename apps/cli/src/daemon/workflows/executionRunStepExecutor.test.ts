@@ -1353,6 +1353,32 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
   });
 
+  it('starts the step of a Workflow another person ran with what the Workflow bound to it', async () => {
+    let localInputId = '';
+    const starts: unknown[] = [];
+    // The real Action decides. Only the native Run transport is replaced.
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        starts.push(request.secretReferenceOverlay);
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'owner' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const secretReferenceOverlay = { v: 1 as const, bindings: { OPENAI_API_KEY: { ref: 'happier:shared-secret:v1:shared-1', revision: 7 } } };
+    const result = await execute(baseParams({
+      origin: { kind: 'direct', originSessionId: 'origin', actionRequestAttributionV1: { requestRef: 'request',
+        requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'origin' }, origin: null } },
+      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', secretReferenceOverlay, conversation: { kind: 'fresh' } },
+    }));
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+    expect(starts).toEqual([secretReferenceOverlay]);
+  });
+
   it('refuses to open the origin Session as a detached Run conversation', async () => {
     const actionExecutor = { execute: vi.fn() };
     const execute = createWorkflowDetachedExecutionRunStepExecutor({

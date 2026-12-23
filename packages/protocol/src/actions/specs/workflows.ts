@@ -1,3 +1,4 @@
+import { containsStartThatChangesAccount, namesTeamOwner } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import type { PreNormalizedActionSpec } from './definition.js';
@@ -291,8 +292,12 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       rpc: true,
     },
     sideEffectClass,
-    // A trigger runs the saved text as the Account, so changing a saved Workflow changes that work too. Creating one starts nothing.
-    changesAccount: isTriggerWrite || actionId === 'workflow.trigger.remove' || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1
+    // A trigger runs the saved text as the Account, so changing a saved Workflow changes that work too.
+    // Creating or running one changes nothing by itself, unless it brings a schedule, a Team owner or starts that do.
+    changesAccount: actionId === 'workflow.definition.create'
+      ? (input: unknown) => readRecord(input).schedule !== undefined || namesTeamOwner(input) || containsStartThatChangesAccount(readRecord(input).definition)
+      : actionId === 'workflow.run.start' ? (input: unknown) => containsStartThatChangesAccount(readRecord(readRecord(input).source).definition)
+      : isTriggerWrite || actionId === 'workflow.trigger.remove' || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1
       || actionId === 'workflow.definition.edit' || actionId === 'workflow.definition.delete' || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply,
     inputSchema: WorkflowActionInputSchemasV1[actionId],
     outputSchema: WorkflowActionOutputSchemasV1[actionId],

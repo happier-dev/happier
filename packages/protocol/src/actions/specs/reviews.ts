@@ -1,3 +1,4 @@
+import { containsStartThatChangesAccount } from './accountChangingInput.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actionIdsReviewHumanV1.js';
 import { ReviewHumanGetInputV1Schema, ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictActionInputV1Schema, ReviewVerdictSubmitInputV1Schema } from '../../reviews/reviewHumanV1.js';
 import { ReviewListRequestV1Schema, ReviewListResponseV1Schema, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema, ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema } from '../../reviews/reviewListV1.js';
@@ -101,7 +102,7 @@ function createReviewActionSpecs(): readonly [
 
   {
     id: REVIEW_PREPARE_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
-    title: 'Prepare Review round', safety: 'safe', sideEffectClass: 'external', changesAccount: false, placements: [],
+    title: 'Prepare Review round', safety: 'safe', sideEffectClass: 'external', changesAccount: containsStartThatChangesAccount, placements: [],
     description: 'Consume the admitted first round or prepare the next round and capture its comparison before reviewers run.',
     inputHints: { description: 'Capture the current comparison for the upcoming round before reviewers begin.', fields: [], },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
@@ -219,7 +220,7 @@ function createReviewActionSpecs(): readonly [
         ? { sessionId: null } : input, context),
     titleKey: "scmComparison.startReview",
     title: 'Start review',
-    sideEffectClass: 'external', changesAccount: false,
+    sideEffectClass: 'external', changesAccount: containsStartThatChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
     slash: { tokens: ['/review', '/h.review'] },

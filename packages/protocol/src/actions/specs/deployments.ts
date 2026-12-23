@@ -1,3 +1,4 @@
+import { deploymentActionChangesAccount } from './deploymentAccountChanges.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
 import {
@@ -14,7 +15,7 @@ import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.j
 import { deploymentTeardownOperationReentryV1 } from '../operations/v1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './definition.js';
 import { createDeploymentDeployActionCompletionV1 } from '../actionCompletion.js';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, isDeploymentEnvironmentUpdateControllerPlacedInputV1, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, isDeploymentEnvironmentUpdateControllerPlacedInputV1, changesDeploymentEnvironmentPeopleV1, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentBrokerCredentialSetInputV1Schema, DeploymentBrokerCredentialSetResultV1Schema,
   DeploymentBrokerCredentialWithdrawInputV1Schema, DeploymentBrokerCredentialWithdrawResultV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { deploymentBindingSelectionNarrowing } from '../../deployments/deploymentBindingSelectionNarrowing.js';
@@ -393,15 +394,14 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     id, title, safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
     // Values and secrets, and the addresses the Account's Domains answer on. Other deployment work stays inside its Project.
     changesAccount: id === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1
-      || id === deploymentActionIds.DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 || isDeploymentDomainRemoveActionIdV1(id),
+      || id === deploymentActionIds.DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 || isDeploymentDomainRemoveActionIdV1(id) || deploymentActionChangesAccount(id),
     description: description ?? ('description' in inputHints ? inputHints.description : undefined),
     ...(previewForInput ? { safetyForInput: (input: unknown): 'safe' | 'danger' => previewForInput(input) ? 'safe' : 'danger' } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 ? { permissionChangingForInput: (input: unknown): boolean => {
       const parsed = DeploymentActionInputSchemasV1[deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1].safeParse(input);
       const patch = parsed.success ? parsed.data.patch : undefined;
       // Who may deploy or edit the Environment's databases, and how far agents may go, are all authority changes.
-      return patch !== undefined && [patch.deployerMode, patch.deployerPrincipals, patch.dataEditorMode, patch.dataEditors,
-        patch.dataAgentAccess].some(value => value !== undefined);
+      return patch !== undefined && changesDeploymentEnvironmentPeopleV1(patch);
     } } : {}),
     approval: { result: 'required' }, approvalPolicy: { uiConfirmation: irreversible || rollout ? 'policy' : 'direct',
       ...(id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && previewForInput

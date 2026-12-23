@@ -1,3 +1,4 @@
+import { deploymentCreationChangesAccount } from '../deploymentAccountChanges.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { MachineServiceAdoptInputV1Schema, MachineServiceAdoptResultV1Schema } from '../../../local/services/adoptionV1.js';
@@ -13,7 +14,7 @@ function createMachineServiceAdoptionActionSpecs() {
   id: MACHINE_SERVICE_ADOPT_ACTION_ID, title: 'Adopt a Compose project',
   deploymentPreparationScope: declareDeploymentPreparationScopeV1('adopt'),
   description: 'Review a watched Compose project and create its Environment without changing the running project.',
-  safety: 'danger', sideEffectClass: 'write', changesAccount: false, approval: { result: 'required' }, approvalScope: 'machine',
+  safety: 'danger', sideEffectClass: 'write', changesAccount: deploymentCreationChangesAccount, approval: { result: 'required' }, approvalScope: 'machine',
   approvalPolicy: { uiConfirmation: 'direct' }, executionPlacement: 'machine', placements: [],
   originalExecution: { terminalRoot: 'host', daemonIngressSurfaces: ['cli', 'ui'] },
   requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',

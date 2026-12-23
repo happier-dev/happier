@@ -78,7 +78,7 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/pr
 import * as cliActionExecutorHarness from '@/session/actions/createCliActionExecutorHarness';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionProjectFilesV1Schema, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListRequestV1Schema,
@@ -2134,6 +2134,43 @@ describe('workflow Session step executor', () => {
       cancelOperation: async () => { throw new Error('No operation admitted'); },
       cleanupOnFailure: async () => { throw new Error('Cleanup failed after requester refusal'); },
     })).rejects.toBe(refusal);
+  });
+
+  it('starts the Session of a Workflow another person ran with the access its Team already has', async () => {
+    installSessionCreationTransport();
+    const scope = { accountId: 'account-1', machineId: 'machine-1' };
+    const operations = createHostActionOperationRuntime({ machineId: scope.machineId, resolveAccountId: async () => scope.accountId });
+    const launches: unknown[] = [];
+    // The native launch is the replaced boundary. Reaching it means the Action admitted the start.
+    await expect(runUnadmittedObservedWorkflowSessionStartup({ creationKey: 'workflow:guest-run',
+      request: { credentials: { token: 'token', encryption: null }, directory: '/repo', machineId: scope.machineId,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      actionAdmission: {
+        input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: 'workflow:guest-run',
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          executionTarget: { serverId: 'server-1', machineId: scope.machineId }, directory: { kind: 'path', path: '/repo' },
+          initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false }] } })),
+        context: { ...buildWorkflowActionContext({ runId: 'guest-run', workDepth: 0,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
+          origin: { kind: 'direct', originSessionId: 'origin', actionPolicy: { surface: 'agent', authority: 'account_automation', approvalProfileId: null },
+            actionRequestAttributionV1: { requestRef: 'request', requester: { serverId: 'server-1', accountId: 'guest' },
+              persona: { serverId: 'server-1', sessionId: 'origin' }, origin: null } } }),
+          serverId: 'server-1', runtimeAccountId: scope.accountId,
+          sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          agentStartContext: { caller: { kind: 'originless', runId: 'guest-run', runDepth: 0 },
+            baseline: { machineId: scope.machineId, directory: '/repo' }, roles: {},
+            ledSubtreeSessionIds: [], callerPermissionCeiling: 'yolo', workDepthLimit: 1 } },
+      },
+    }, { serverId: 'server-1', machineId: scope.machineId, observeExecution: operations.observeExecution, rpcContext: {},
+      transport: () => ({ spawn: async request => { launches.push(request.initialAccess);
+        return { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Launch ends here' }; },
+        resolveSpawnSessionByNonce: async () => { throw new Error('No replacement launch'); } }),
+      observeOperation: async (target, options) => operations.handlers.getV2({ operationId: target.operationId,
+        ...(options.waitForTerminal ? { waitForTerminal: true } : {}) }),
+      cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+    })).rejects.toMatchObject({ code: 'DAEMON_RPC_UNAVAILABLE' });
+    expect(launches).toHaveLength(1);
   });
 
   it.each([

@@ -430,7 +430,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.model.set', executionPlacement: 'session', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: (input: unknown) => readRecord(input).teamVisibilityGrantConsent !== undefined,
     title: 'Set Session model',
     description: 'Set the model override for the specified session.',
     safety: 'safe',

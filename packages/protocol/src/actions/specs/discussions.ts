@@ -1,3 +1,5 @@
+import { readRecord } from '../../inputs/inputRecords.js';
+import { containsStartThatChangesAccount, invitesAccounts } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -82,7 +84,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
     description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. Retry retains the original create, quote, question and participant identities. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, executionPlacement: 'account',
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: (input: unknown) => invitesAccounts(input) || containsStartThatChangesAccount(readRecord(input).reviewers), executionPlacement: 'account',
     safetyForInput: (input: unknown) => {
       const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].safeParse(input);
       return parsed.success && parsed.data.intent === 'preview' ? 'safe' as const : 'danger' as const;
@@ -251,7 +253,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     title: 'Start a Discussion',
     description: 'Start one human discussion with its title and first message in a single atomic write. Agent and MCP callers request present-user approval. To upload attachment leaves in firstMessage.content, supply attachmentSources as [{blobId,path}] with absolute file paths on the invoking Machine; the CLI host verifies the declared size and SHA-256 before upload.',
     safety: 'danger',
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: invitesAccounts,
     placements: [],
     bindings: { mcpToolName: 'discussion_create', voiceClientToolName: 'discussion_create' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.collection },

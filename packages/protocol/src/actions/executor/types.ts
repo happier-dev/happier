@@ -1139,6 +1139,9 @@ export type ActionExecutorContext = Readonly<{
    */
   bypassActionInterception?: boolean;
 
+  /** Host-owned: the start an admitted Workflow step makes from its frozen selection. A step's own Action call never has it. */
+  admittedWorkflowStepStart?: 'session.spawn_new' | 'execution.run.start';
+
   /**
    * Used when ActionSpec input permits an optional sessionId and the caller
    * wants to default to a current/active session.

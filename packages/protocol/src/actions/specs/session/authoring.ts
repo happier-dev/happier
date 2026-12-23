@@ -1,3 +1,5 @@
+import { readRecord } from '../../../inputs/inputRecords.js';
+import { containsStartThatChangesAccount } from '../accountChangingInput.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SessionAuthoringOpenV1Schema, SessionAuthoringOpenResultV1Schema } from '../../../plugins/ui/hostApiRequests.js';
 import { SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema } from '../../../sessions/messages/sessionInputHandoffV1.js';
@@ -34,7 +36,7 @@ function createSessionAuthoringActionSpecs() {
     id: SESSION_INPUT_HANDOFF_ACTION_ID_V1, approval: { result: 'required' },
     title: 'Hand input to a Session',
     description: 'Resolve configured, existing or new Session delivery through the shared Session host. Explicit New opens an editable draft without starting or sending. Existing sends retain ordinary Pending admission and the supplied intent key.',
-    sideEffectClass: 'write', changesAccount: false, safety: 'safe', executionPlacement: 'account',
+    sideEffectClass: 'write', changesAccount: (input: unknown) => containsStartThatChangesAccount([readRecord(input).defaults, readRecord(input).newSession]), safety: 'safe', executionPlacement: 'account',
     projectObservationInput: redactObservationInputPaths('input', 'defaults.destination.seed', 'defaults.destination.spawn', 'newSession'),
     placements: [], bindings: { mcpToolName: 'session_input_handoff' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },

@@ -123,6 +123,7 @@ async function actionContextFor(
     ...ownerContext,
     ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
     approvalProfileChange: workflowContext.approvalProfileChange,
+    admittedWorkflowStepStart: 'execution.run.start',
     executionRunWorkflowRunId: params.runId,
     executionRunTargetMachineId: params.workspace.machineId,
     ...(observation

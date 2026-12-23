@@ -55,7 +55,101 @@ describe('Actions that change what belongs to the executing Account', () => {
       'workflow.definition.update', 'workflow.definition.edit', 'workflow.definition.delete', 'workflow.store.updates.apply',
       'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
       'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
-    for (const id of ['workflow.definition.create', 'prompt_doc.create', 'artifact.create'] as const) expect(getActionSpec(id).changesAccount, id).toBe(false);
+  });
+
+  const overlay = { v: 1, bindings: { API_KEY: { ref: 'secret' } } };
+  const trigger = { target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+    trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } };
+  const people = [{ kind: 'account', accountId: 'guest' }];
+  const grants = { grants: [{ subject: { kind: 'account', accountId: 'third' }, accessLevel: 'edit', canApprovePermissions: true }] };
+  const team = { kind: 'team', teamId: 'team' };
+  const own = { kind: 'account', accountId: 'owner' };
+  const plainWorkflow = { version: 1, defaults: { permissionMode: 'read-only' }, blocks: [{ kind: 'step', id: 'one', document: { text: 'initialTriggers and secretReferenceOverlay' } }] };
+  const secretWorkflow = { version: 1, blocks: [{ kind: 'loop', id: 'loop', blocks: [{ kind: 'step', id: 'one', execution: { secretReferenceOverlay: overlay } }] }] };
+  /** Each Action with inputs that change something of the Account, then ordinary inputs a guest may still send. */
+  const byInput: readonly (readonly [ActionId, readonly object[], readonly object[]])[] = [
+    ['workflow.definition.create', [{ schedule: { triggers: [trigger] } }, { definition: secretWorkflow }, { owner: team }], [{ definition: plainWorkflow }, { owner: own }]],
+    ['workflow.run.start', [{ source: { kind: 'inline', definition: secretWorkflow } }], [{ source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
+    ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay }],
+      [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],
+    ['session.input.handoff', [{ newSession: { spawn: { initialTriggers: [trigger] } } }], [{ newSession: { spawn: { directory: { kind: 'managed' } } } }]],
+    ['deployments.prepare', [{ sessionDraft: { secretReferenceOverlay: overlay } }], [{ sessionDraft: {} }]],
+    ['discussion.second_opinion.start', [{ participants: people }, { reviewers: [{ selection: { kind: 'model', launch: { secretReferenceOverlay: overlay } } }] }],
+      [{ participants: [], reviewers: [{ selection: { kind: 'model', launch: {} } }] }]],
+    ['discussion.create', [{ participants: people }], [{ title: 'Plan', participants: [{ kind: 'session', sessionId: 'session' }] }]],
+    ['execution.run.start', [{ secretReferenceOverlay: overlay }], [{ intent: 'delegate', instructions: 'Read the code' }]],
+    ['execution.run.ensure_or_start', [{ start: { secretReferenceOverlay: overlay } }], [{ start: {} }]],
+    ['subagents.plan.start', [{ secretReferenceOverlay: overlay }], [{ instructions: 'Plan' }]],
+    ['subagents.delegate.start', [{ secretReferenceOverlay: overlay }], [{ instructions: 'Delegate' }]],
+    ['voice_agent.start', [{ secretReferenceOverlay: overlay }], [{}]],
+    ['review.start', [{ reviewers: [{ secretReferenceOverlay: overlay }] }, { engines: { claude: { default: { secretReferenceOverlay: overlay } } } }], [{ reviewers: [{ roleId: 'role' }] }]],
+    ['review.prepare_round', [{ reviewInput: { steps: [{ reviewers: [{ secretReferenceOverlay: overlay }] }] } }], [{ reviewInput: {} }]],
+    ['projects.compute.exec', [{ environmentBindings: overlay }], [{ executable: 'pnpm', env: { CI: '1' } }]],
+    ['projects.organization.update', [{ environmentBinding: { name: 'API_KEY', reference: { ref: 'secret' } } }], [{ label: 'Site' }]],
+    ['projects.sources.create', [{ audience: [{ subject: team }] }, { owner: team }], [{ name: 'Site' }, { audience: [], owner: own }]],
+    ['projects.sources.update', [{ patch: { audience: [] } }, { patch: { owner: team } }], [{ patch: { name: 'Site' } }]],
+    ['projects.sources.delete', [{ sourceId: 'source' }], []],
+    ['deployments.environments.update', [{ patch: { bindings: { set: [] } } }, { patch: { deployerPrincipals: people } }, { patch: { deployerMode: 'custom' } }, { patch: { dataEditors: people } },
+      { patch: { dataEditorMode: 'custom' } }, { patch: { dataAgentAccess: 'write' } }, { patch: { previewTemplate: { bindingBlueprints: [{ name: 'KEY' }] } } }],
+    [{ patch: { definition: { document: 'services: {}' } } }, { patch: { retainPreviousDeployments: 2 } }, { patch: { previewTemplate: { bindingBlueprints: [] } } }]],
+    ['deployments.environments.create', [{ deployerPrincipals: people }, { newProject: { owner: team } }], [{ deployerMode: 'managers', newProject: { owner: own } }]],
+    ['deployments.templates.instantiate', [{ environment: { kind: 'create', deployerPrincipals: people } }, { newProject: { owner: team } }, { bindings: [{ name: 'KEY' }] }, { generatedSecretAudience: { teamGrants: [] } }],
+      [{ environment: { kind: 'create', deployerMode: 'managers' }, bindings: [] }]],
+    ['machines.services.adopt', [{ bindings: [{ name: 'KEY' }] }, { destination: { deployerPrincipals: people } }], [{ mode: 'review' }, { mode: 'apply', bindings: [] }]],
+    ['deployments.backups.configure', [{ intent: 'save', backupBindings: [{ role: 'key' }] }, { intent: 'rekeyAndSave', replacement: { ref: 'secret' } }], [{ intent: 'test' }, { intent: 'markNotNeeded' }]],
+    ['deployments.health.monitorPlacement.set', [{ placement: 'server' }], []],
+    ['template.draft', [{ owner: team }], [{ owner: own }]],
+    ['template.release', [{ share: { recipients: people } }], [{ version: '1.0.0' }]],
+    ['artifact.create', [{ owner: team }], [{ header: { title: 'Notes' } }, { owner: own }]],
+    ['prompt_doc.create', [{ owner: team }], [{ title: 'Notes' }]],
+    ['session.model.set', [{ teamVisibilityGrantConsent: { teamId: 'team' } }], [{ modelId: 'model' }]],
+    ['providers.probe', [{ template: { endpointTemplates: [] }, savedSecretId: 'secret' }], [{ connectionId: 'connection' }, { template: {}, savedSecretId: null }]],
+  ];
+
+  it.each(byInput)('%s: refuses only the inputs that change something of the Account', async (actionId, refused, free) => {
+    const ask = (actionArgs: unknown) => ({ actionId, actionArgs, summary: 'Ask', createdBy: { surface: 'agent' } });
+    for (const input of refused) {
+      for (const [id, sent] of [[actionId, input], ['approval.request.create', ask(input)]] as const) {
+        const { executor, reached } = recordingExecutor();
+        expect(await executor.execute(id, sent, turnOf('guest')), JSON.stringify(sent)).toMatchObject(refusal);
+        expect(reached).toEqual([]);
+      }
+      for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', { runtimeAccountId: 'guest' })]) {
+        expect(isRefusal(await recordingExecutor().executor.execute(actionId, input, context)), JSON.stringify(input)).toBe(false);
+      }
+    }
+    for (const input of free) expect(isRefusal(await recordingExecutor().executor.execute(actionId, input, turnOf('guest'))), JSON.stringify(input)).toBe(false);
+  });
+
+  it('answers for every input field that carries a trigger, access or a Saved Secret', () => {
+    const carrying = new Set(['initialTriggers', 'initialAccess', 'primaryTeamId', 'secretReferenceOverlay', 'environmentBindings', 'deployerPrincipals', 'dataEditors', 'audience', 'share', 'savedSecretId']);
+    const carries = (schema: unknown, seen: ReadonlySet<unknown>, depth = 0): boolean => {
+      const def = (schema as { _zod?: { def: Record<string, unknown> } } | undefined)?._zod?.def;
+      if (!def || depth > 14 || seen.has(schema)) return false;
+      const within = new Set(seen).add(schema);
+      const next = (child: unknown) => carries(child, within, depth + 1);
+      if (def.type === 'object') return Object.entries(def.shape as object).some(([key, child]) => carrying.has(key) || next(child));
+      if (def.type === 'union') return (def.options as unknown[]).some(next);
+      if (def.type === 'lazy') return next((def.getter as () => unknown)());
+      return [def.element, def.left, def.right, def.valueType, def.in, def.out, def.innerType].some(next);
+    };
+    const answeredElsewhere = new Set<ActionId>([
+      'template.instantiate', // Its Role and Preset are children that already change the Account.
+      'artifact.export', 'plugins.dev.publication.prepare', // A document or template as a file; nothing starts from it.
+      'automation.event.admit', // A plugin reports an event to triggers the owner saved.
+    ]);
+    const silent = ACTION_IDS.map(id => getActionSpec(id)).filter(spec => spec.changesAccount === false && !answeredElsewhere.has(spec.id)
+      && !['read', 'none'].includes(spec.sideEffectClass ?? '') && carries(spec.inputSchema, new Set())).map(spec => spec.id);
+    expect(silent, 'read these fields in `changesAccount`').toEqual([]);
+  });
+
+  it('lets another person run the owner\'s Workflow whose steps start with what the Run already fixed', async () => {
+    const start = { initialAccess: grants, initialTriggers: [trigger], secretReferenceOverlay: overlay };
+    for (const actionId of ['session.spawn_new', 'execution.run.start'] as const) {
+      const step = turnOf('guest', { admittedWorkflowStepStart: actionId });
+      expect(isRefusal(await recordingExecutor().executor.execute(actionId, start, step)), actionId).toBe(false);
+      expect(await recordingExecutor().executor.execute('settings.set', {}, step)).toMatchObject(refusal);
+    }
   });
 
   it('keeps the owner\'s saved Workflow as the owner wrote it when another person asks for a change', async () => {

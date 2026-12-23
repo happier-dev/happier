@@ -232,7 +232,7 @@ type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
   danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
   /** Requests to the Provider that keep nothing for the Account say `false`. */
-  changesAccount?: boolean;
+  changesAccount?: PreNormalizedActionSpec['changesAccount'];
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
   const machineAdmission = readProviderMachineActionAdmissionV1(id);
@@ -339,7 +339,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.models.unload', 'Unload Provider model instance',
     'Remove a loaded instance from a local Provider by its exact instance ID.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.probe', 'Test Provider connection',
-    'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true, changesAccount: false }),
+    'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true,
+      // Naming a Saved Secret sends it to the address in the same request.
+      changesAccount: input => typeof readRecord(input).savedSecretId === 'string' }),
   providerSpec('providers.usage.refresh', 'Refresh Provider usage',
     'Read current spend and credits for a saved Provider connection or a selected personal connected account source. Use Account scope for a saved connection with Account credentials.', { read: true }),
   providerSpec('providers.binding.status', 'Check agent and Provider pairing',

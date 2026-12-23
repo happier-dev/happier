@@ -209,16 +209,23 @@ export const DeploymentEnvironmentCreateActionInputV1Schema: z.ZodMiniUnion<read
 ]> = lazyZodSchema(() => z.union([
   DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
 ]));
-/** One owning patch shape serves authored inputs and the prepared storage projection. */
-export const DeploymentEnvironmentUpdatePatchV1BaseSchema = lazyZodSchema(() => z.strictObject({
-    buildMachineId: z.optional(DeploymentIdentifierV1Schema),
-    ...DeploymentEnvironmentContentPatchV1Schema.shape,
-    protection: z.optional(DeploymentEnvironmentHeaderV1Schema.shape.protection),
+/** Who may deploy or edit the Environment's databases, and how far agents may go. */
+const deploymentEnvironmentPeoplePatchFields = {
     deployerMode: z.optional(DeploymentEnvironmentPeopleModeV1Schema),
     deployerPrincipals: z.optional(DeploymentEnvironmentPrincipalsV1Schema),
     dataEditorMode: z.optional(DeploymentEnvironmentDataEditorModeV1Schema),
     dataEditors: z.optional(DeploymentEnvironmentPrincipalsV1Schema),
     dataAgentAccess: z.optional(DatabaseAgentLevelV1Schema),
+};
+export function changesDeploymentEnvironmentPeopleV1(patch: Readonly<Record<string, unknown>>): boolean {
+    return Object.keys(deploymentEnvironmentPeoplePatchFields).some(field => patch[field] !== undefined);
+}
+/** One owning patch shape serves authored inputs and the prepared storage projection. */
+export const DeploymentEnvironmentUpdatePatchV1BaseSchema = lazyZodSchema(() => z.strictObject({
+    buildMachineId: z.optional(DeploymentIdentifierV1Schema),
+    ...DeploymentEnvironmentContentPatchV1Schema.shape,
+    protection: z.optional(DeploymentEnvironmentHeaderV1Schema.shape.protection),
+    ...deploymentEnvironmentPeoplePatchFields,
 }));
 export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => DeploymentEnvironmentUpdatePatchV1BaseSchema.check(
     z.refine(patch => patch.definition === undefined || patch.serviceEdit === undefined, {

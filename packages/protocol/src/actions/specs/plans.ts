@@ -264,7 +264,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority' },
     safety: 'safe',
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['deployments', 'health', 'monitor-placement', 'set'],
     path: '/v1/automations/home-monitor/placement',
     inputSchema: HomeMonitorPlacementSetInputV1Schema,

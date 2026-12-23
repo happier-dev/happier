@@ -1,3 +1,4 @@
+import { containsStartThatChangesAccount, startChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
@@ -412,7 +413,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       voiceClientToolName: 'startExecutionRun',
       mcpToolName: 'execution_run_start',
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: startChangesAccount,
     examples: {
       mcp: {
         argsExample: '{"intent":"delegate","backendTarget":{"kind":"backend","backendId":"codex","sourceKind":"built_in"},"instructions":"Summarize recent changes.","permissionMode":"read_only","retentionPolicy":"ephemeral","runClass":"bounded","ioMode":"request_response","waitForCompletion":true,"waitTimeoutSeconds":60}',
@@ -660,7 +661,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
       rpcMethodAliases: [SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1],
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: containsStartThatChangesAccount,
     surfaces: {
       ui: false,
       voice: false,

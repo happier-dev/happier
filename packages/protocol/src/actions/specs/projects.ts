@@ -1,3 +1,4 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -156,7 +157,7 @@ function createProjectContextActionSpecs() {
     automationPrimarySubject: { kind: 'project', field: 'projectRef' },
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectOrganizationUpdateInputV1Schema.parse(input).projectRef }] }) },
     description: 'Set or reset the private Project label, a Saved Secret reference binding, or the personal Session defaults. Defaults use their own reviewed revision and are edited separately from metadata. A null value resets the selected field. Secret values are never accepted.',
-    sideEffectClass: 'write', changesAccount: false, safety: 'safe', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'write', changesAccount: (input: unknown) => readRecord(input).environmentBinding !== undefined, safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_organization_update', voiceClientToolName: 'projects_organization_update' },
     cli: { commands: [{ path: ['projects', 'organization', 'update'], visibility: 'canonical' }] },

@@ -1,3 +1,4 @@
+import { startChangesAccount } from '../accountChangingInput.js';
 import { readCrewRunRowSelectorV1 } from '../../agentStartActions.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
@@ -122,7 +123,7 @@ function createSubagentActionSpecs() {
       readRecord(readRecord(input).target).kind === 'detached' ? { sessionId: null } : input, context),
     titleKey: "commandPalette.commands.startPlanRunTitle",
     title: 'Start plan run',
-    sideEffectClass: 'external', changesAccount: false,
+    sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
     slash: { tokens: ['/h.plan'] },
@@ -215,7 +216,7 @@ function createSubagentActionSpecs() {
     requesterAccountContentDemandForInput: (input, context) =>
       Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
     title: 'Hand off a task',
-    sideEffectClass: 'external', changesAccount: false,
+    sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
     slash: { tokens: ['/h.delegate'] },
@@ -311,7 +312,7 @@ function createSubagentActionSpecs() {
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start voice agent run',
-    sideEffectClass: 'external', changesAccount: false,
+    sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['voice_panel'],
     slash: { tokens: ['/h.voice'] },

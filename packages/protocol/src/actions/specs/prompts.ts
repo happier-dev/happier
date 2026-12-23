@@ -1,3 +1,4 @@
+import { namesTeamOwner } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactSavedByV1Schema } from '../../artifacts/artifactBinaryV1.js';
@@ -101,7 +102,7 @@ function createPromptDocumentActionSpecs() {
     title: 'Create prompt document',
     description: 'Create an Account-private prompt document in the Happier prompt library.',
     safety: 'danger',
-    sideEffectClass: 'danger', changesAccount: false,
+    sideEffectClass: 'danger', changesAccount: namesTeamOwner,
     placements: [],
     bindings: { mcpToolName: 'prompt_doc_create', voiceClientToolName: 'createPromptDoc' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
