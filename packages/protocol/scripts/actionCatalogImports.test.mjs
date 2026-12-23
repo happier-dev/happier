@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 // Prepare cold native-process observations once during collection. The contracts
 // below concern construction and import order, not transpiler/bootstrap latency.
 const censusResult = spawnSync(process.execPath, [
-  '--experimental-transform-types', '--expose-gc',
+  '--import', 'tsx', '--expose-gc',
   fileURLToPath(new URL('./profile-schema-memory.mjs', import.meta.url)),
   'packages/protocol/src/automations/automationApiV3.ts', '--census', '--all-owners',
 ], { cwd: fileURLToPath(new URL('../../../', import.meta.url)), encoding: 'utf8' });
@@ -16,6 +16,8 @@ test('keeps private Automation read projections cold during catalog import', () 
   // instrumentation, not a replacement parser or a mocked schema factory.
   assert.equal(censusResult.status, 0, censusResult.stderr);
   const census = JSON.parse(censusResult.stdout.trim());
+  // A census that instruments nothing would also find no owner.
+  assert.ok(census.live > 0, 'The census observed no schema construction');
   const projections = census.ownersByLiveCount.find(([owner]) => owner.endsWith('/json/storedReadSchema.ts'));
   assert.equal(projections?.[1].instances ?? 0, 0);
 });
@@ -51,7 +53,7 @@ test('initializes the Action vocabulary before loading its payload catalog in na
 // These factory calls used to force another module's lazy schema before its
 // bindings were initialized; static imported-binding reads alone cannot see it.
 for (const entry of ['widgets/widgetPublicProfileAdmissionV1', 'sessions/follow/sessionFollowRuleOccurrenceV1']) {
-  const result = spawnSync(process.execPath, ['--experimental-transform-types',
+  const result = spawnSync(process.execPath, ['--import', 'tsx',
     fileURLToPath(new URL('./profile-schema-memory.mjs', import.meta.url)),
     `packages/protocol/src/${entry}.ts`, '--native'],
   { cwd: fileURLToPath(new URL('../../../', import.meta.url)), encoding: 'utf8' });

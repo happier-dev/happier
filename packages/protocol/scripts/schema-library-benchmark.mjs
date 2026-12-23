@@ -20,7 +20,7 @@ if (process.argv[2] === 'post-slice') {
   const tasks = [
     ['scratch-guard',[...vitestArgs,'run','packages/protocol/scripts/schemaLibraryScratch.test.mjs','--config','vitest.config.ts','--maxWorkers=1']],
     ['slice-typecheck',['packages/protocol/scripts/schema-library-census-codemod.mjs','slice-typecheck','packages/protocol/src/plugins/actions/internalProtocolZodAdapter.ts','packages/protocol/src/plugins/actions/internalProtocolZodAdapter.test.ts']],
-    ['protocol-root',['--experimental-transform-types','--expose-gc','packages/protocol/scripts/schema-library-benchmark.mjs','bridge-census']],
+    ['protocol-root',['--import', 'tsx','--expose-gc','packages/protocol/scripts/schema-library-benchmark.mjs','bridge-census']],
     ['browser-protocol-contribution',['packages/protocol/scripts/profile-schema-browser-bundle.mjs']],
     ['cold-daemon',[...vitestArgs,'run','src/ui/auth.lazyRenderer.test.ts','--config','../../packages/protocol/scripts/daemon-schema-memory.config.ts','--maxWorkers=1'],resolve(repo,'apps/cli')],
   ];
