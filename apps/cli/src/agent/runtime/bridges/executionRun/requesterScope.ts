@@ -58,6 +58,21 @@ export function isInstalledAccountExecutionRun(
     && [...recorded, ...launching].every(accountId => accountId === undefined || accountId === installedAccountId);
 }
 
+/**
+ * Whether a Run that names no Account may use this Machine's own Agent sign-in. Only the owner can
+ * have started one of these: a Run saved before the Account was recorded, and a Session start
+ * through a Home whose receipt does not name the owner. Any other Run without an Account may not.
+ */
+export function isUnnamedOwnerExecutionRun(
+  run: Pick<ExecutionRunState, 'requesterWorkAttributionV1' | 'executionAuthorization' | 'nativeRequester'
+    | 'admittedAccountId' | 'admittedWithoutAccount' | 'personStarterAccountId'> | undefined,
+): boolean {
+  if (!run) return false;
+  if (run.admittedAccountId === null) return run.admittedWithoutAccount === 'session_receipt';
+  return [run.admittedAccountId, run.requesterWorkAttributionV1, run.executionAuthorization, run.nativeRequester,
+    run.personStarterAccountId].every(identity => identity === undefined);
+}
+
 /** A side question in a Session that belongs to another Account. */
 export function isSideQuestionForAnotherAccount(
   run: Pick<ExecutionRunState, 'intent' | 'sessionId' | 'admittedAccountId' | 'requesterWorkAttributionV1' | 'executionAuthorization'>,

@@ -17,6 +17,7 @@ import { isPersistedExecutionRunConnectedServicesLaunchIdentityExact, normalizeP
 import type { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
 import { ConnectedServiceSpawnModelUnavailableError, ConnectedServiceSpawnNoEligibleMemberError, ConnectedServiceSpawnResumeUnreachableError } from '../resolveConnectedServiceAuthForSpawn';
 import { ConnectedServiceMaterializationBlockedError } from '../materialize/materializeConnectedServicesForSpawn';
+import type { ConnectedServicesMaterialization } from '../materialization/materializer';
 import { ConnectedServiceAuthGroupQuotaProbeIncompleteError } from '../accountGroups/quotas/preTurnQuotaProbe';
 import {
     buildConnectedServiceCredentialSpawnErrorResult,
@@ -195,6 +196,9 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         isCurrent(): boolean;
     }>) => ReturnType<ConnectedServiceAuthGroupSwitchCoordinator<QualifiedConnectedAccountServiceRef>['switchAfterClassifiedFailure']>;
     resolveAuthForSpawn: ResolveAuthForSpawn;
+    /** The requester's own native home for one Run. Null when isolation already gives the Agent another home. */
+    prepareRequesterHome?(input: Readonly<{ runKey: string; agentId: CatalogAgentId; parentSessionId: string | null;
+        sessionDirectory: string; signal?: AbortSignal }>): Promise<ConnectedServicesMaterialization | null>;
     registerRunTargets: (registration: ExecutionRunTargetRegistration, signal?: AbortSignal) => void | Promise<void>;
     unregisterRunTargets: (runKey: string) => void | Promise<void>;
     /** Run lifetime ends independently from an activation's target retirement. */
@@ -216,6 +220,8 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         /** Fresh materialization must belong to this runner's canonical retained Run. */
         runId?: string;
         controllerOccurrenceId?: string;
+        /** Only a home is prepared; no Account custody follows from this identity. */
+        requesterHome?: true;
     }>) => ExecutionRunRunnerIdentityResult | Promise<ExecutionRunRunnerIdentityResult>;
     acquireAgentPurposeContributions: (input: Readonly<{
         agentId: CatalogAgentId;
@@ -925,6 +931,7 @@ export function createExecutionRunConnectedServicesBridge(
                 runnerPid: input.runnerPid,
                 runId: input.runId,
                 ...(input.controllerOccurrenceId ? { controllerOccurrenceId: input.controllerOccurrenceId } : {}),
+                ...(input.requesterHome ? { requesterHome: true as const } : {}),
             });
             if (runner && 'failureCause' in runner) return runStateUnavailable(runner);
             if (!runner || !runner.isCurrent()) {
@@ -1006,7 +1013,13 @@ export function createExecutionRunConnectedServicesBridge(
                 }
                 let resolved: Awaited<ReturnType<ResolveAuthForSpawn>>;
                 try {
-                    resolved = await deps.resolveAuthForSpawn({
+                    if (input.requesterHome) {
+                        if (!deps.prepareRequesterHome) throw new Error('agent_native_home_unavailable');
+                        const home = await deps.prepareRequesterHome({ runKey, agentId, parentSessionId: runner.parentSessionId,
+                            sessionDirectory: input.cwd, ...(signal ? { signal } : {}) });
+                        resolved = { ...(home ?? { env: {}, cleanupOnFailure: null, cleanupOnExit: null }),
+                            connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null };
+                    } else resolved = await deps.resolveAuthForSpawn({
                         signal,
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
@@ -1060,6 +1073,12 @@ export function createExecutionRunConnectedServicesBridge(
                         cleanupFilesystem: null,
                         contributionLease,
                     });
+                    if (input.requesterHome) {
+                        logger.warn('[DAEMON RUN] Execution-run requester home is unavailable', {
+                            runId: input.runId, agentId, error: sanitizeConnectedServiceDiagnosticError(error) });
+                        return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable,
+                            errorMessage: 'Requester Agent credential isolation unavailable' };
+                    }
                     const currentnessCode = ConnectedServiceRunCurrentnessErrorCodeSchema.safeParse(
                         error && typeof error === 'object' && 'code' in error ? error.code
                             : error instanceof Error ? error.message : null,
@@ -1212,8 +1231,9 @@ export function createExecutionRunConnectedServicesBridge(
                         sessionDirectory: input.cwd,
                         materializedRoot,
                     };
-                    entry.targetsMayBeRegistered = true;
-                    await deps.registerRunTargets({
+                    // A home alone has no account to refresh or switch.
+                    if (!input.requesterHome) entry.targetsMayBeRegistered = true;
+                    if (!input.requesterHome) await deps.registerRunTargets({
                         runKey,
                         runnerPid: input.runnerPid,
                         agentId,

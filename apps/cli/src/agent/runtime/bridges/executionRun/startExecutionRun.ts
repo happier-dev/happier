@@ -251,7 +251,7 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'nativeRequester' | 'retainedProjectContext'> {
+  'signal' | 'resolvedRole' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
   const {
     signal: _signal,
     resolvedRole: _resolvedRole,
@@ -260,6 +260,7 @@ export function omitExecutionRunRoleCompositionContext(
     reviewNarration: _reviewNarration,
     requesterWorkAttributionV1: _requesterWorkAttributionV1,
     admittedAccountId: _admittedAccountId,
+    admittedWithoutAccount: _admittedWithoutAccount,
     nativeRequester: _nativeRequester,
     retainedProjectContext: _retainedProjectContext,
     ...startParams
@@ -895,6 +896,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(args.params.workflowOriginSessionId ? { workflowOriginSessionId: args.params.workflowOriginSessionId } : {}),
       ...(args.params.personStarterAccountId ? { personStarterAccountId: args.params.personStarterAccountId } : {}),
       ...(args.params.admittedAccountId !== undefined ? { admittedAccountId: args.params.admittedAccountId } : {}),
+      ...(args.params.admittedWithoutAccount ? { admittedWithoutAccount: args.params.admittedWithoutAccount } : {}),
       depth,
       intent: args.params.intent,
       ...(args.params.roleId ? { roleId: args.params.roleId } : {}),

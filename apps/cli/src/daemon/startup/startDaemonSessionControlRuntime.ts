@@ -403,6 +403,7 @@ import {
   reattestRunningExecutionRunConnectedServices,
   rehydrateLiveExecutionRunTargets,
 } from '../connectedServices/runs/rehydrateExecutionRunTargets';
+import { createExecutionRunRequesterHomePreparer } from '../connectedServices/runs/requesterHome';
 import { createAdoptedExecutionRunRootCleanup } from '../connectedServices/runs/createAdoptedExecutionRunRootCleanup';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '../connectedServices/runs/runnerIdentity';
 import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
@@ -10614,6 +10615,8 @@ export async function startDaemonSessionControlRuntime(
           if (!retained) await executionRunAccountAccess.release(context);
         }
       },
+      prepareRequesterHome: createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
+        readIsolation: () => params.agentIsolation?.read(), resolveBaseDir: resolveExecutionRunMaterializationBaseDir }),
       registerRunTargets: (registration, signal) => {
         return registerExecutionRunConnectedServicesTarget({ registry: connectedServiceRuntimeRegistry,
           registration, withSessionAccountContext: executionRunAccountAccess.withContext,

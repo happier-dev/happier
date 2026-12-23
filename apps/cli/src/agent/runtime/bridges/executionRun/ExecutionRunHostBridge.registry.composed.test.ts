@@ -292,7 +292,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
           ioMode: 'request_response', modelSelection: null, connectedServices: null,
           ...(nativeSandbox === undefined ? {} : { nativeSandbox }),
-        }, { surface: 'rpc', authority: 'present_user' });
+        }, { surface: 'rpc', authority: 'present_user', runtimeAccountId: fixture.requesterWorkAttributionV1.accountId });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         if (!result.ok) throw new Error(result.errorCode);
         const started = ExecutionRunStartResponseSchema.parse(result.result);
@@ -878,7 +878,8 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         context: { cwd: fixture.directory, sessionId: fixture.session.sessionId }, isExecutionRunsEnabled: () => true,
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       });
-      const caller = { surface: 'rpc', authority: 'present_user' } as const;
+      // The registrar names the host's own Account on every call it dispatches.
+      const caller = { surface: 'rpc', authority: 'present_user', runtimeAccountId: fixture.requesterWorkAttributionV1.accountId } as const;
       const started = await actions.execute('execution.run.start', {
         sessionId: fixture.session.sessionId, intent: 'agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
         instructions: 'Complete without an Ask.', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',

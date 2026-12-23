@@ -343,7 +343,7 @@ it.each(['person', 'agent-session'] as const)('retains the admitted attached Run
   const usagePosts: { guest: boolean; body: unknown }[] = [];
   const hostSessionReceipts: unknown[] = [];
   await withAdmittedSessionRun({
-    fork: true, resume: true, directOwner: true, parentMetadata: parentResume,
+    fork: true, resume: true, directOwner: true, agentNativeHome: true, parentMetadata: parentResume,
     replayTranscript: { guestToken, rows: [], observeRead() {} },
     observeUsagePost: (authorization, body) => usagePosts.push({ guest: authorization === `Bearer ${guestToken}`, body }),
     observeSessionUsageEmit: body => hostSessionReceipts.push(body),

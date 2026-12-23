@@ -282,6 +282,7 @@ async function applyReviewWalkthroughActionInAccountScope(host: Host): Promise<E
   try { started = await host.startRun({ sessionId: first.sessionId, intent: 'scm_diff_summary', backendTarget: target,
     ...(first.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: first.requesterWorkAttributionV1 } : {}),
     ...(first.admittedAccountId !== undefined ? { admittedAccountId: first.admittedAccountId } : {}),
+    ...(first.admittedWithoutAccount ? { admittedWithoutAccount: first.admittedWithoutAccount } : {}),
     ...(selectedReviewer && !request.narrator?.modelId ? selection : {}),
     ...(request.narrator?.modelId ? { modelId: request.narrator.modelId } : {}),
     ...(!selectedReviewer && !request.narrator?.modelId && selected.launchModelId ? { childSelection: 'agentDefault' as const } : {}),

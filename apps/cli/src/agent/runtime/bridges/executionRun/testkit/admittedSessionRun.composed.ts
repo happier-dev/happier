@@ -42,6 +42,8 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import * as processIdentity from '@/daemon/processIdentity';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from '@/daemon/connectedServices/runs/materializeContract';
+import type { CatalogAgentId } from '@/agent/catalog/types';
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { readStoredCredentials, writeCredentialsTokenOnly, writeDaemonState } from '@/persistence';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
@@ -160,6 +162,8 @@ type AdmittedSessionRunOptions = Readonly<{
   /** External executable lookup/process environment; native host composition stays real. */
   nativeToolEnvironment?: Readonly<Record<string, string>>;
   nativeSandboxAvailable?: boolean;
+  /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
+  agentNativeHome?: true;
   machineMetadata?: Readonly<Record<string, unknown>>;
   acpCatalog?(directory: string): ReturnType<typeof AcpCatalogRecordV1Schema.parse>;
   run(fixture: AdmittedSessionRunFixture): Promise<void>;
@@ -186,9 +190,17 @@ export type AdmittedSessionRunFixture = Readonly<{
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
 
+const AGENT_HOME_KEY = 'ATTRIBUTION_AGENT_HOME';
+const agentNativeHomeLaunch = { stateSharingDescriptor: { providerSupportStatus: 'supported',
+  config: { supported: true, modes: ['isolated'], entries: [] },
+  state: { supported: true, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
+  authIsolation: { mode: 'materialized_home', secretEntries: [] },
+  nativeHome: { environmentKey: AGENT_HOME_KEY, defaultRelativePath: '.attribution-agent' } } } as const;
 const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOptions) => definePlugin({
   id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
   entrypoints: { daemon: './daemon.mjs' },
+  ...(options?.agentNativeHome ? { hostAccess: { required: [{ id: 'native-home', capability: 'environment',
+    reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }], optional: [] } } as const : {}),
   ...(options?.profile ? {
     executionRunProfiles: { memory: { id: 'memory', intent: options.profileIntent ?? 'memory_hints', title: 'Admitted memory policy',
       promptAsset: 'memory-prompt', compatibleAgents: ['agent'],
@@ -211,6 +223,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
       factory: () => ({ sessions: { open: request => nativeOpen(request),
         executionRunContextV1: { openConversation: (request, context) => nativeConversationOpen(request, context) } } }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+      ...(options?.agentNativeHome ? { connectedAccountLaunch: agentNativeHomeLaunch } : {}),
     },
   },
 });
@@ -728,6 +741,20 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     stopSession: async () => ({ status: 'not_found' as const }),
     spawnSession: async () => { throw new Error('Unexpected child spawn'); },
     requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
+    // The real home preparation; the fixture stands in only for the daemon's identity lookup.
+    ...(options?.agentNativeHome ? { materializeConnectedServicesForExecutionRun: async input => {
+      if (!input.requesterHome) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
+      const { createExecutionRunRequesterHomePreparer } = await import('@/daemon/connectedServices/runs/requesterHome');
+      const home = await createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
+        readIsolation: () => options.machineRunAgentIsolation?.(attribution).read(),
+        resolveBaseDir: async () => join(directory, 'requester-homes') })({ runKey: input.runId, agentId: input.agentId as CatalogAgentId,
+        parentSessionId: null, sessionDirectory: input.cwd });
+      const connectedServicesBindings = { v: 2 as const, bindingsByServiceId: {} };
+      return { ok: true, activationId: input.activationId, env: home?.env ?? {}, connectedServicesBindings, registration: {
+        v: 1, activationId: input.activationId, runKey: input.runId, agentId: input.agentId, materializationKey: input.runId,
+        connectedServicesBindings, connectedServiceSelectionsEnv: {}, sessionDirectory: input.cwd,
+        materializedRoot: home?.targetMaterializedRoot ?? null } };
+    }, releaseConnectedServicesForExecutionRun: async () => ({ ok: true, released: true }) } satisfies Partial<Parameters<typeof createDaemonControlApp>[0]> : {}),
     verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, controlToken),
     pluginChangeService: pluginChanges,
   });
@@ -824,6 +851,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {
               sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+              ${options?.agentNativeHome ? `connectedAccountLaunch: ${JSON.stringify(agentNativeHomeLaunch)},` : ''}
             });
             return () => onDispose();
           }

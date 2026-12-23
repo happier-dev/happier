@@ -14,7 +14,7 @@ import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
@@ -1767,9 +1767,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? metadata
         : undefined;
     })();
+    const ownRun = isInstalledAccountExecutionRun({ run, launch: opts.projectLaunchContext, installedAccountId: this.runtimeAccountId });
     const runtime = createExecutionRunBridgeRuntime({
-      filterHostEnvironment: !isInstalledAccountExecutionRun({ run, launch: opts.projectLaunchContext,
-        installedAccountId: this.runtimeAccountId }),
+      filterHostEnvironment: !ownRun,
+      requesterHome: !ownRun && !isUnnamedOwnerExecutionRun(run),
       nativeSandbox: opts.nativeSandbox,
       ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
       onToolNormalizationSource: (source) => { toolNormalizationSource = source; },

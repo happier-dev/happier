@@ -18,6 +18,7 @@ import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEn
 import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
 import { retireRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
+import { createExecutionRunRequesterHomePreparer } from '../runs/requesterHome';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 import { resolveConnectedServicesMaterializationBaseDir } from './resolveConnectedServicesMaterializationBaseDir';
 
@@ -52,6 +53,12 @@ describe('Custom ACP requester native home', () => {
         expect(await readdir(material.env.HOME!)).not.toContain('custodian-login');
       }
       expect(materials[0]!.env.HOME).not.toBe(materials[1]!.env.HOME);
+      // A Run on Windows also needs its user folder pointed at that home.
+      const windows = await createExecutionRunRequesterHomePreparer({ activeServerDir: join(root, 'server'), platform: 'win32',
+        readIsolation: () => undefined, resolveBaseDir: async () => join(root, 'materialized') })({
+        runKey: 'windows-run', agentId: 'custom-acp', parentSessionId: null, sessionDirectory: root });
+      expect(windows!.env.HOME).not.toBe(nativeHome);
+      expect(windows!.env.USERPROFILE).toBe(windows!.env.HOME);
       expect(await readFile(join(nativeHome, 'custodian-login'), 'utf8')).toBe('private-fixture');
     } finally {
       for (const material of materials) await material.cleanupOnExit?.();

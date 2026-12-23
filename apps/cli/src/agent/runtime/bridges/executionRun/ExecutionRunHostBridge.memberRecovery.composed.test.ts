@@ -488,7 +488,7 @@ it('requires retained requester custody for detached Workflow origin evidence', 
 });
 
 it('restores member evidence and requester publication authority after sealed Run recovery', async () => {
-  await withAdmittedSessionRun({ resume: true, run: async fixture => {
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, run: async fixture => {
     const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-member-resume-' });
     const registration = createGitScmBackendRuntimeRegistration();
     const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({

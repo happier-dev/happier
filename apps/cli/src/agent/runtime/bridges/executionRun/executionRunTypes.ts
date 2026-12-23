@@ -88,6 +88,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   personStarterAccountId?: string;
   /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */
   admittedAccountId?: string | null;
+  /** The caller was known only through a Session receipt that names no owner. */
+  admittedWithoutAccount?: 'session_receipt';
   /** Exact admitted invocation corpus; host-private and never reconstructed from Run input. */
   workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   intent: ExecutionRunIntent;
@@ -261,6 +263,8 @@ export type ExecutionRunState = Readonly<{
   personStarterAccountId?: string;
   /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */
   admittedAccountId?: string | null;
+  /** The caller was known only through a Session receipt that names no owner. */
+  admittedWithoutAccount?: 'session_receipt';
   sessionId: string | null;
   depth: number;
   intent: ExecutionRunManagerStartParams['intent'];
@@ -395,4 +399,4 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 }>;
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
-  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId'>;
+  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>;

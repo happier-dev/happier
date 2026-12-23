@@ -286,15 +286,18 @@ type RunInvocationContext = ActionExecutorContext & Readonly<{
 }>;
 
 /** The Account a Run is admitted for. This Session's owner receipt names the host's own Account. */
-function readAdmittedRunAccountId(
+function readRunAdmission(
   sessionId: string | null,
   caller: RpcActionExecutorContext | undefined,
   authorization?: ActionExecutorContext['externalActionExecutionAuthorization'],
-): string | null {
+): Pick<ExecutionRunReviewRoundCustody, 'admittedAccountId' | 'admittedWithoutAccount'> {
   const { rpcSessionAuthorization: receipt, ...withoutReceipt } = caller ?? {};
-  const ownsSession = sessionId !== null && receipt?.kind === 'session.write'
-    && receipt.authority === 'sessionOwner' && receipt.sessionId === sessionId;
-  return readAdmittedActionRequesterAccountId(ownsSession ? withoutReceipt : caller, authorization) ?? null;
+  const sessionReceipt = sessionId !== null && receipt?.kind === 'session.write' && receipt.sessionId === sessionId;
+  const ownsSession = sessionReceipt && receipt.authority === 'sessionOwner';
+  const admittedAccountId = readAdmittedActionRequesterAccountId(ownsSession ? withoutReceipt : caller, authorization) ?? null;
+  // A Home that names the owner never sends a start with only this receipt.
+  return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && sessionReceipt && !ownsSession
+    && !carriesNonLocalRequesterAuthority(withoutReceipt) ? 'session_receipt' : undefined };
 }
 
 /** Reconcile an attached start's admitted requester with this host. Launch consumes the result. */
@@ -651,7 +654,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ?? (!qualification?.hasAdmittedRequester && params.context.sessionId === sessionId
             ? await params.context.readRequesterWorkAttributionV1?.() : undefined)
           ?? actionOptions?.requesterWorkAttributionV1;
-      const admittedAccountId = readAdmittedRunAccountId(sessionId, caller,
+      const runAdmission = readRunAdmission(sessionId, caller,
         attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
@@ -711,6 +714,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         installedReviewCustody: _callerInstalledReviewCustody,
         nativeRequester: _callerNativeRequester,
         projectLaunchContext: _callerProjectLaunchContext,
+        admittedWithoutAccount: _callerAdmittedWithoutAccount,
         projectSetupOperation: _callerProjectSetupOperation,
         runReportPolicy: _callerRunReportPolicy,
         personStarterAccountId: _callerPersonStarterAccountId,
@@ -767,7 +771,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(projectSetupOperation ? { projectSetupOperation } : {}),
         accountSettings,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
-        admittedAccountId,
+        ...runAdmission,
         ...(nativeRequester !== undefined ? { nativeRequester } : {}),
         // The accepted Action context supplies role content and write policy;
         // the public request carries identity only.
@@ -1295,7 +1299,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           installedReviewCustody: canUseInstalledAccount ? undefined : 'refused',
           requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(roundContext, params.context.serverId)
             ?? opts?.requesterWorkAttributionV1 ?? sessionOwnerRequester,
-          admittedAccountId: readAdmittedRunAccountId(sessionId, roundContext, opts?.externalActionExecutionAuthorization),
+          ...readRunAdmission(sessionId, roundContext, opts?.externalActionExecutionAuthorization),
         };
       }
       const reviewRoundCapture = roundContext ? {

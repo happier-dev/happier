@@ -145,6 +145,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     const retainedStartContext = {
       ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
       ...(run.admittedAccountId !== undefined ? { admittedAccountId: run.admittedAccountId } : {}),
+      ...(run.admittedWithoutAccount ? { admittedWithoutAccount: run.admittedWithoutAccount } : {}),
       // Follow-up turns consume the live admission of the Run they continue.
       ...(run.installedReviewCustody ? { installedReviewCustody: run.installedReviewCustody } : {}),
       ...(run.requesterReviewPorts ? { requesterReviewPorts: run.requesterReviewPorts } : {}),
@@ -191,6 +192,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           requesterWorkAttributionV1: round.requesterWorkAttributionV1,
           admittedAccountId: round.admittedAccountId,
+          admittedWithoutAccount: round.admittedWithoutAccount,
           installedReviewCustody: round.installedReviewCustody,
           requesterReviewPorts: round.requesterReviewPorts,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,

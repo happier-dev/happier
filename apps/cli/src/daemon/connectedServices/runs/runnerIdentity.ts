@@ -34,7 +34,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
   getApiMachineForSessions(): ApiMachineClient | null;
   isCurrent(): boolean;
 }>): CreateExecutionRunConnectedServicesBridgeDeps['captureRunnerIdentity'] {
-  return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId }) => {
+  return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId, requesterHome }) => {
     const retained = runId === undefined ? { record: null } : await readRetainedRunStateForConnectedServices(runId);
     if ('failureCause' in retained) return retained;
     const record = retained.record;
@@ -51,12 +51,14 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         } else if (!resume?.isCurrent()) return null;
         // A retained conversation can outlive its original daemon. Its exact
         // admitted resume controller owns current custody on the replacement host.
-        const requester = attribution && attribution.accountId !== params.externalActionAccountId
+        // An empty home carries no Account custody, so it needs none.
+        const foreign = !requesterHome && attribution !== undefined && attribution.accountId !== params.externalActionAccountId;
+        const requester = foreign
           ? params.getApiMachineForSessions()?.captureExecutionRunWorkflowRequester(runId) : null;
         // A Workflow borrows its already admitted requester. Attribution alone
         // cannot turn another Account's ordinary detached Run into guest custody.
         if (attribution && (attribution.serverId !== params.serverId || attribution.machineId !== params.machineId
-          || (attribution.accountId !== params.externalActionAccountId && (!requester
+          || (foreign && (!requester
             || record.state.originWorkflowRunId !== requester.workflowRunId
             || attribution.installationId !== readInstallationIdentityIfExistsSync()?.installationId
             || !isDeepStrictEqual(attribution, requester.bootstrap.attribution)

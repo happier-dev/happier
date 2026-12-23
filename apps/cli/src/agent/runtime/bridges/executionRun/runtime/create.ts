@@ -61,6 +61,7 @@ import {
     ExecutionRunConnectedServicesError,
     hasConnectedExecutionRunBinding,
     resolveExecutionRunConnectedServicesEnv,
+    resolveExecutionRunRequesterHome,
     resolveExecutionRunConnectedServicesSelection,
     type ResolvedExecutionRunConnectedServicesSelection,
 } from './connectedServicesEnv';
@@ -175,6 +176,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     /** Resolve the launch environment through the Session's name filter. */
     filterHostEnvironment?: boolean;
+    /** Start the Agent in the requester's own native home. */
+    requesterHome?: boolean;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -431,6 +434,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let connectedServicesEnv: Awaited<
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
+            let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
             try {
                 const providerSource = providerLaunch?.providerBinding?.source;
                 if (providerSource?.kind === 'connected_account' && providerLaunch?.connectedServices) {
@@ -484,6 +488,12 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (connectedServicesEnv && opts.onConnectedServicesRegistration) {
                     await opts.onConnectedServicesRegistration(connectedServicesEnv.registration);
                 }
+                // An account selected for this person already comes with their own home.
+                if (opts.requesterHome && !connectedServicesEnv) {
+                    requesterHome = await trace('requester_home', () => resolveExecutionRunRequesterHome({ signal,
+                        runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
+                        ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
+                }
             } catch (error) {
                 await connectedServicesEnv?.cleanup().catch(() => {});
                 await providerLaunch?.cleanupOnExit?.();
@@ -515,6 +525,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     });
                 } catch (error) {
                     await connectedServicesEnv?.cleanup();
+                    await requesterHome?.cleanup();
                     await providerLaunch?.cleanupOnExit?.();
                     if (
                         error instanceof LaunchSecretReferenceOverlayError
@@ -541,7 +552,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 secretReferenceRedaction?.close();
             };
             const composeIsolationEnvironment = (connected: typeof connectedServicesEnv) => {
-                const prepared = { ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
+                const prepared = { ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
                 const unset = normalizeUnsetEnvKeys([
                     ...(connected?.unsetEnvKeys ?? []),
                     ...(providerLaunch?.unsetEnvKeys ?? []),
@@ -749,6 +760,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     await cleanupExecutionRunIsolationBundle(pluginIsolationBundle);
                 }
                 await connectedServicesEnv?.cleanup();
+                await requesterHome?.cleanup();
                 await providerLaunch?.cleanupOnExit?.();
                 if (providerLaunch || secretReferenceRedaction) {
                     const sanitized = sanitizeExecutionRunError(error, value => secretReferenceRedaction?.redact(
@@ -796,8 +808,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     async () => { closeSecretReference(); },
                 )
                 : withProviderCleanup;
-            return connectedServicesEnv
-                ? withExecutionRunHostRuntimeCleanup(withSecretReferenceCleanup, async () => await connectedServicesEnv?.cleanup())
+            return connectedServicesEnv || requesterHome
+                ? withExecutionRunHostRuntimeCleanup(withSecretReferenceCleanup, async () => await (connectedServicesEnv ?? requesterHome)?.cleanup())
                 : withSecretReferenceCleanup;
         })();
         return await resolvedBackendPromise;
@@ -834,6 +846,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
     /** Resolve the launch environment through the Session's name filter. */
     filterHostEnvironment?: boolean;
+    /** Start the Agent in the requester's own native home. */
+    requesterHome?: boolean;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -914,6 +928,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
             filterHostEnvironment: opts.filterHostEnvironment,
+            requesterHome: opts.requesterHome,
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,

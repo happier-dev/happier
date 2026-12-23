@@ -7,6 +7,14 @@ vi.mock('node:fs', async (importOriginal) => (
   createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>())
 ));
 
+// The daemon's control route is another process; it answers with a prepared home or refuses.
+const requestHome = vi.hoisted(() => vi.fn<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>());
+vi.mock('@/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  requestExecutionRunConnectedServicesMaterialization: requestHome,
+  releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
+}));
+
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
@@ -16,7 +24,7 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
-import { isInstalledAccountExecutionRun } from './requesterScope';
+import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 const SAMPLE_NAMES = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'] as const;
@@ -30,6 +38,7 @@ function readNames(environment: { values: Readonly<Record<string, string>>; unse
     path: Object.hasOwn(environment.values, 'PATH'),
     caBundle: Object.hasOwn(environment.values, 'NODE_EXTRA_CA_CERTS'),
     noProxy: Object.hasOwn(environment.values, 'NO_PROXY'),
+    agentHome: environment.values.EXAMPLE_AGENT_HOME ?? null,
   };
 }
 
@@ -37,10 +46,13 @@ function stubEnvironment() {
   for (const name of SAMPLE_NAMES) vi.stubEnv(name, 'dummy-value');
   vi.stubEnv('NODE_EXTRA_CA_CERTS', '/etc/ssl/dummy-ca.pem');
   vi.stubEnv('NO_PROXY', 'localhost');
+  vi.stubEnv('EXAMPLE_AGENT_HOME', '/machine-owner');
+  requestHome.mockReset().mockImplementation(async input => ({ ok: true, result: { activationId: input.activationId ?? 'activation',
+    env: { EXAMPLE_AGENT_HOME: '/requester' }, connectedServicesBindings: input.connectedServices } }) as never);
 }
 
-const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true };
-const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true };
+const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true, agentHome: '/requester' };
+const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true, agentHome: '/machine-owner' };
 
 it.each([
   { requesterKind: 'requester B', installedAccountId: 'account-a', expected: filtered },
@@ -114,7 +126,7 @@ it.each([
 
 it.each([
   { origin: 'names no Account', receipt: undefined, expected: inherited },
-  { origin: 'has a receipt without an owner', receipt: 'writer', expected: filtered },
+  { origin: 'has a receipt without an owner', receipt: 'writer', expected: { ...filtered, agentHome: null } },
   { origin: 'has the owner receipt', receipt: 'owner', expected: inherited },
   { origin: 'has the owner receipt and Machine admission', receipt: 'admitted owner', expected: inherited },
 ] as const)('records the Account when a Session start $origin', async ({ receipt, expected }) => {
@@ -180,4 +192,29 @@ it('does not match a Run whose record names no Account', () => {
 it('matches no Run while the installed Account is unknown', () => {
   expect(isInstalledAccountExecutionRun({ run: {}, installedAccountId: undefined })).toBe(false);
   expect(isInstalledAccountExecutionRun({ run: own, installedAccountId: undefined })).toBe(false);
+});
+
+it('refuses a Run for another Account when its own home cannot be prepared', async () => {
+  stubEnvironment();
+  requestHome.mockResolvedValue({ ok: false, errorCode: 'requester_agent_credential_isolation_unavailable' } as never);
+  await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+    const { runId } = await fixture.start({ requesterWorkAttributionV1: { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' } });
+    await vi.waitFor(() => expect(fixture.bridge!.get(runId)?.status).not.toBe('running'));
+    expect(fixture.bridge!.get(runId)?.error).toMatchObject({ code: 'requester_agent_credential_isolation_unavailable' });
+    expect(fixture.nativeOpen).not.toHaveBeenCalled();
+  } });
+});
+
+it('lists the only Runs without an Account that keep the Machine’s own Agent home', () => {
+  const producers: Record<string, Parameters<typeof isUnnamedOwnerExecutionRun>[0]> = {
+    'saved before the Account was recorded': {},
+    'Session receipt that names no owner': { admittedAccountId: null, admittedWithoutAccount: 'session_receipt' },
+    'admission that names no Account': { admittedAccountId: null },
+    'saved requester without an Account stamp': { requesterWorkAttributionV1: { ...attribution, accountId: 'account-b' } },
+    'refused native requester': { nativeRequester: null },
+    'saved starter': { personStarterAccountId: 'account-b' },
+    'no Run record': undefined,
+  };
+  expect(Object.keys(producers).filter(name => isUnnamedOwnerExecutionRun(producers[name])))
+    .toEqual(['saved before the Account was recorded', 'Session receipt that names no owner']);
 });

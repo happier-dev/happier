@@ -71,6 +71,8 @@ export const ConnectedServiceRunMaterializeRequestSchema = z.strictObject({
     controllerOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     cwd: z.string().check(z.trim(), z.minLength(1)),
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    /** Prepare only the requester's own native home. It selects no account and grants no custody. */
+    requesterHome: z.optional(z.literal(true)),
     /** Exact retained activation replacement; never a fresh launch or parent Session resume. */
     recovery: z.optional(z.strictObject({ activationId: z.string().check(z.uuid()), nativeResumeId: z.string().check(z.trim(), z.minLength(1)) })),
 });
@@ -172,6 +174,7 @@ export const CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES = {
     modelUnavailable: 'connected_service_run_model_unavailable',
     noEligibleMember: 'no_eligible_member',
     resumeUnavailable: 'provider_session_state_unavailable_for_resume',
+    requesterHomeUnavailable: 'requester_agent_credential_isolation_unavailable',
 } as const;
 
 export const ConnectedServiceRunCurrentnessErrorCodeSchema = z.enum([
@@ -187,7 +190,8 @@ export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictO
             CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.blocked,
             CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,
             CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.noEligibleMember,
-            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable]),
+            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable,
+            CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable]),
         ConnectedServiceRunCurrentnessErrorCodeSchema,
     ]),
     modelId: z.optional(z.string()),
