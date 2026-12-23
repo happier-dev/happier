@@ -411,7 +411,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         const frame = <View style={[styles.container, embedded ? styles.embeddedContainer : null]}>
             <View style={[styles.contentWrapper, embedded ? styles.embeddedContentWrapper : null]}>
                 <EnrolledComputerSetup profileId={pairing.profileId}
-                    onSucceeded={() => setSetupCompletedProfileId(pairing.profileId)}
+                    onContinue={() => setSetupCompletedProfileId(pairing.profileId)}
                     onBack={() => { if (props.onBack) props.onBack(); else router.back(); }} />
             </View>
         </View>;

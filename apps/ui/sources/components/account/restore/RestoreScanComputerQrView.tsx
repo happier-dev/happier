@@ -1572,7 +1572,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
 
     if (desktopEnrollment) {
         const frame = <View style={containerStyle}><View style={contentWrapperStyle}>
-            <EnrolledComputerSetup profileId={desktopEnrollment.profileId} onBack={handleBack} onSucceeded={() => {
+            <EnrolledComputerSetup profileId={desktopEnrollment.profileId} onBack={handleBack} onContinue={() => {
                 const generation = desktopCompletionGenerationRef.current;
                 void (async () => {
                     if (props.onAuthenticated) {

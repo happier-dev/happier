@@ -16,7 +16,8 @@ import { parseToken } from '@/utils/auth/parseToken';
 /** The desktop half of Home enrollment. Registration and service lifecycle stay in setup.thisComputer. */
 export function EnrolledComputerSetup(props: Readonly<{
     profileId: string;
-    onSucceeded: () => void;
+    /** The way on to the Home: after the setup, or without it when it failed (Home's Get set up offers it again). */
+    onContinue: () => void;
     onBack: () => void;
 }>) {
     const profile = getServerProfileById(props.profileId);
@@ -37,7 +38,7 @@ export function EnrolledComputerSetup(props: Readonly<{
         taskId: ownedTaskId,
         adoptExisting: false,
         authRequestApproval: approval,
-        onSucceeded: props.onSucceeded,
+        onSucceeded: props.onContinue,
         onTaskIdChange,
     });
     const [preparationError, setPreparationError] = React.useState(false);
@@ -82,7 +83,7 @@ export function EnrolledComputerSetup(props: Readonly<{
         };
     }, [runner, startSetup]);
 
-    const canRetry = preparationError || Boolean(task.activeTaskSnapshot?.result && !task.activeTaskSnapshot.result.ok);
+    const setupFailed = preparationError || Boolean(task.activeTaskSnapshot?.result && !task.activeTaskSnapshot.result.ok);
     return (
         <View testID="enrolled-computer-setup">
             {!task.activeTaskSnapshot && !preparationError ? <View accessibilityLiveRegion="polite">
@@ -96,12 +97,15 @@ export function EnrolledComputerSetup(props: Readonly<{
                 <AttentionBanner testID="enrolled-computer-setup.error" title={t('settings.systemTaskStartFailed')}
                     details={task.startError ? [task.startError] : undefined} announce="alert" />
             ) : null}
-            {canRetry ? (
+            {setupFailed ? <>
                 <RoundButton testID="enrolled-computer-setup.retry" title={t('common.retry')}
                     size="small" disabled={task.isStarting} action={startSetup} />
-            ) : null}
-            <RoundButton testID="enrolled-computer-setup.back" title={t('common.back')}
-                size="small" display="inverted" onPress={props.onBack} />
+                <RoundButton testID="enrolled-computer-setup.go-home" title={t('terminal.goToHome')}
+                    size="small" display="inverted" disabled={task.isStarting} onPress={props.onContinue} />
+            </> : (
+                <RoundButton testID="enrolled-computer-setup.back" title={t('common.back')}
+                    size="small" display="inverted" onPress={props.onBack} />
+            )}
         </View>
     );
 }

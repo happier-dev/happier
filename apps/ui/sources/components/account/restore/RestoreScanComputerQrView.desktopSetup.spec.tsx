@@ -83,7 +83,7 @@ afterEach(async () => {
     boundary.request.mockReset();
 });
 
-it('a desktop link joins the enrolled Home as a machine before completing, with retry after setup failure', async () => {
+it.each(['retry', 'go-home'] as const)('a desktop link joins the enrolled Home as a machine before completing; after a setup failure the person can choose %s', async (next) => {
     restoreStorage = installLocalStorageMock().restore;
     const existingHome = await adoptHomeProfile({
         descriptor: { serverUrl: 'https://already-focused-desktop.test' }, source: 'manual',
@@ -137,7 +137,7 @@ it('a desktop link joins the enrolled Home as a machine before completing, with 
         if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
         if (command === 'start_system_task') {
             boundary.specs.push(JSON.parse(String(args.specJson)));
-            return { taskId: `link-setup-${boundary.specs.length}` };
+            return { taskId: `${next}-setup-${boundary.specs.length}` };
         }
         if (command === 'get_system_task_snapshot') return { events: [], result: null };
         if (command === 'respond_system_task_prompt') { boundary.answers.push(JSON.parse(String(args.answerJson))); return; }
@@ -158,25 +158,28 @@ it('a desktop link joins the enrolled Home as a machine before completing, with 
     expect(getActiveServerId()).toBe(focusedHome);
 
     await vi.waitFor(() => expect([...boundary.listeners.keys()], screen?.getTextContent())
-        .toContain('systemTasks://task/link-setup-1/result'));
-    await act(async () => boundary.listeners.get('systemTasks://task/link-setup-1/event')?.({ payload: {
-        protocolVersion: 1, taskId: 'link-setup-1', tsMs: Date.now(), type: 'prompt',
+        .toContain(`systemTasks://task/${next}-setup-1/result`));
+    await act(async () => boundary.listeners.get(`systemTasks://task/${next}-setup-1/event`)?.({ payload: {
+        protocolVersion: 1, taskId: `${next}-setup-1`, tsMs: Date.now(), type: 'prompt',
         data: { kind: 'authRequest', responseKind: 'tokenOnly', publicKey: encodeBase64(new Uint8Array(32).fill(3)),
             response: 'opaque-sealed-response', relayUrl: descriptor.canonicalServerUrl, cliProvenance: 'managed' },
     } }));
     await vi.waitFor(() => expect(boundary.answers).toEqual([{ approved: true }]));
-    await act(async () => boundary.listeners.get('systemTasks://task/link-setup-1/result')?.({ payload: {
-        protocolVersion: 1, taskId: 'link-setup-1', ok: false,
+    await act(async () => boundary.listeners.get(`systemTasks://task/${next}-setup-1/result`)?.({ payload: {
+        protocolVersion: 1, taskId: `${next}-setup-1`, ok: false,
         error: { code: 'daemon_service_not_ready', message: 'Background service is not ready yet.' },
     } }));
     expect(authenticated).not.toHaveBeenCalled();
     expect(screen.getTextContent()).toContain('Background service is not ready yet.');
-    await act(async () => screen?.pressByTestId('enrolled-computer-setup.retry'));
-    await vi.waitFor(() => expect(boundary.specs).toHaveLength(2));
-    await vi.waitFor(() => expect(boundary.listeners.has('systemTasks://task/link-setup-2/result')).toBe(true));
-    await act(async () => boundary.listeners.get('systemTasks://task/link-setup-2/result')?.({ payload: {
-        protocolVersion: 1, taskId: 'link-setup-2', ok: true, data: { machineId: 'joined-machine' },
-    } }));
+    await act(async () => screen?.pressByTestId(`enrolled-computer-setup.${next}`));
+    if (next === 'retry') {
+        await vi.waitFor(() => expect(boundary.specs).toHaveLength(2));
+        await vi.waitFor(() => expect(boundary.listeners.has(`systemTasks://task/${next}-setup-2/result`)).toBe(true));
+        expect(screen.findByTestId('enrolled-computer-setup.go-home')).toBeNull();
+        await act(async () => boundary.listeners.get(`systemTasks://task/${next}-setup-2/result`)?.({ payload: {
+            protocolVersion: 1, taskId: `${next}-setup-2`, ok: true, data: { machineId: 'joined-machine' },
+        } }));
+    }
     await vi.waitFor(() => expect(authenticated).toHaveBeenCalledWith({ credentials: { token }, homeServerIdentityId: descriptor.homeServerIdentityId }));
     expect(getActiveServerId()).toBe(focusedHome);
     expect(boundary.replace).not.toHaveBeenCalled();
