@@ -1,3 +1,4 @@
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from './defaultManagedConnectionPolicy.js';
 import type { ReadinessProbeResult, ReadinessRetryLaterReason } from './managedConnectionTypes.js';
 
 const RETRY_REASON_HEADER = 'X-Happier-Retry-Reason';
@@ -17,18 +18,21 @@ function readHeader(headers: RetryLaterHeaderSource, name: string): string | und
   return undefined;
 }
 
-/** Standard `Retry-After`: delta-seconds or an HTTP date. Anything else is no hint. */
+/**
+ * Standard `Retry-After`: delta-seconds or an HTTP date. Anything else is no hint. Whatever answers at the address
+ * chooses this value, so it never holds a client longer than the longest step of the retry policy.
+ */
 export function parseRetryAfterMs(headers: RetryLaterHeaderSource): number | undefined {
   const raw = readHeader(headers, 'Retry-After');
   if (!raw) return undefined;
   const seconds = Number.parseInt(raw, 10);
   if (Number.isFinite(seconds) && seconds > 0) {
-    return seconds * 1000;
+    return Math.min(seconds * 1000, DEFAULT_MANAGED_CONNECTION_POLICY.backoffMaxMs);
   }
   const timestamp = Date.parse(raw);
   if (Number.isFinite(timestamp)) {
     const deltaMs = timestamp - Date.now();
-    if (deltaMs > 0) return deltaMs;
+    if (deltaMs > 0) return Math.min(deltaMs, DEFAULT_MANAGED_CONNECTION_POLICY.backoffMaxMs);
   }
   return undefined;
 }
