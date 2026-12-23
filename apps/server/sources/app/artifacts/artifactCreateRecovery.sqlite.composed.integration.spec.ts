@@ -186,7 +186,8 @@ describe('Artifact creation storage recovery through real HTTP wiring', () => {
                 const created = await store.create(input);
                 expect(created).toMatchObject({ artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 },
                     acknowledged: { access: 'owner', publicAudience: 'none', header: { title: 'Approval' }, body: 'approval' } });
-                expect(await store.create(input)).toEqual(created);
+                // The follow-up writer is bound to its own create; every returned fact is the same.
+                expect(await store.create(input)).toEqual({ ...created, acknowledgedUpdate: expect.any(Function) });
                 expect(fault.reads).toBe(0);
                 expect(await db.artifact.count({ where: { id } })).toBe(1);
             });

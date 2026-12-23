@@ -222,7 +222,11 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
   });
 
   it('repairs full receipt history for Team readers and only the granted Link history for Group Guests', async () => {
-    const [owner, member, guest, ungrantedGuest, removedMember] = await Promise.all(Array.from({ length: 5 }, () => e2eeAccount()));
+    const owner = await e2eeAccount();
+    const member = await currentRecipientAccount();
+    const guest = await currentRecipientAccount();
+    const ungrantedGuest = await currentRecipientAccount();
+    const removedMember = await currentRecipientAccount();
     const team = await db.team.create({ data: { name: 'Deployment readers' } });
     await db.teamMembership.createMany({ data: [
       { teamId: team.id, accountId: owner.id, role: 'owner' },
@@ -330,7 +334,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
           expect(opened.statusCode, artifact.document.kind).toBe(200);
           const { dataEncryptionKey, body } = opened.json();
           const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(dataEncryptionKey),
-            recipientSecretKeyOrSeed: reader.secretKey });
+            recipient: reader.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11() });
           assert(dataKey);
           expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(body), dataKey)).toEqual({
             status: 'authenticated', value: artifact.document,
@@ -404,7 +408,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const opened = await read(movedReceipt.content.id, guest.id);
       expect(opened.statusCode, opened.body).toBe(200);
       const { dataEncryptionKey, body } = opened.json();
-      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(dataEncryptionKey), recipientSecretKeyOrSeed: guest.secretKey });
+      const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(dataEncryptionKey), recipient: guest.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11() });
       assert(dataKey);
       expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(body), dataKey))
         .toEqual({ status: 'authenticated', value: movedReceipt.content.document });

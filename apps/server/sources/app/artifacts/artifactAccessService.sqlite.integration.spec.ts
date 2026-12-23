@@ -54,7 +54,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const account = await db.account.findUniqueOrThrow({ where: { id: fixture.accountId } });
         const current = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [account.id])).get(account.id));
         if (!current) throw new Error('Artifact fixture has no verified current recipient');
-        return { ...account, seal: (dataKey: Uint8Array) => sealAccountRecipientDataKey({
+        return { ...account, currentRecipient: current.recipient, seal: (dataKey: Uint8Array) => sealAccountRecipientDataKey({
             recipient: { kind: 'other', recipient: current.recipient }, purpose: 'artifact', dataKey,
             randomBytes: tweetnacl.randomBytes,
         }) };
@@ -1683,8 +1683,8 @@ describe("Artifact document grants (real SQLite)", () => {
 
     it.each(["account", "team", "group"] as const)("reports committed %s self-revocation without disclosing the remaining grants", async kind => {
         const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
-        const admin = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
-        const remaining = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+        const admin = await artifactRecipient();
+        const remaining = await artifactRecipient();
         const dataKey = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
             purpose: 'artifact',
@@ -1715,7 +1715,7 @@ describe("Artifact document grants (real SQLite)", () => {
         for (const recipient of [admin, remaining]) {
             const fingerprint = census.value.recipients.find(row => row.recipientAccountId === recipient.id)!.contentPublicKeyFingerprint!;
             await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id, recipientAccountId: recipient.id,
-                encryptedDataKey: wrap(recipient.contentPublicKey!), recipientContentPublicKeyFingerprint: fingerprint } });
+                encryptedDataKey: privacyKit.decodeBase64((await recipient.seal(dataKey)).encryptedDataKey), recipientContentPublicKeyFingerprint: fingerprint } });
         }
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
             const grantsUrl = `/v1/artifacts/${artifact.id}/access/grants`;
@@ -1808,10 +1808,9 @@ describe("Artifact document grants (real SQLite)", () => {
     });
 
     it("rotates a shared Artifact key and retains only prepared recipients with live access and current keys", async () => {
-        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
-        const recipients = await Promise.all([0, 1, 2].map(() => db.account.create({
-            data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
-        })));
+        const owner = await artifactRecipient();
+        const targetRecipient = owner.currentRecipient;
+        const recipients = [await artifactRecipient(), await artifactRecipient(), await artifactRecipient()];
         const oldKey = tweetnacl.randomBytes(32);
         const replacementKey = tweetnacl.randomBytes(32);
         const wrap = (key: Uint8Array, publicKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
@@ -1831,13 +1830,13 @@ describe("Artifact document grants (real SQLite)", () => {
         const { readArtifactRecipientCensusInTx } = await import("./artifactAccessService");
         const census = await inTx(tx => readArtifactRecipientCensusInTx(tx, { actorAccountId: owner.id, artifactId: artifact.id }));
         if (!census.ok) throw new Error(census.error);
-        const prepared = recipients.map(recipient => ({ recipientAccountId: recipient.id,
+        const prepared = await Promise.all(recipients.map(async recipient => ({ recipientAccountId: recipient.id,
             recipientContentPublicKeyFingerprint: census.value.recipients.find(row => row.recipientAccountId === recipient.id)!.contentPublicKeyFingerprint!,
-            encryptedDataKey: wrap(replacementKey, recipient.contentPublicKey!),
-        }));
-        for (const envelope of prepared) {
+            encryptedDataKey: (await recipient.seal(replacementKey)).encryptedDataKey,
+        })));
+        for (const [index, envelope] of prepared.entries()) {
             await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id, recipientAccountId: envelope.recipientAccountId,
-                encryptedDataKey: privacyKit.decodeBase64(wrap(oldKey, recipients.find(row => row.id === envelope.recipientAccountId)!.contentPublicKey!)),
+                encryptedDataKey: privacyKit.decodeBase64((await recipients[index]!.seal(oldKey)).encryptedDataKey),
                 recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
         }
         await db.account.update({ where: { id: recipients[1]!.id }, data: createSignedAccountContentBinding() });
@@ -1846,18 +1845,24 @@ describe("Artifact document grants (real SQLite)", () => {
             expectedHeaderVersion: 1, expectedBodyVersion: 1,
             expectedDataEncryptionKey: sourceOwnerEnvelope,
             header: privacyKit.encodeBase64(new Uint8Array([7, 8, 9])), body: privacyKit.encodeBase64(new Uint8Array([10, 11, 12])),
-            dataEncryptionKey: wrap(replacementKey, owner.contentPublicKey!), recipientKeyEnvelopes: prepared, revisions: [], blobs: [],
+            dataEncryptionKey: (await owner.seal(replacementKey)).encryptedDataKey, recipientKeyEnvelopes: [prepared[0]!], revisions: [], blobs: [],
         }] };
-        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee",
+        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient,
             directive: { ...directive, items: [{ ...directive.items[0]!, expectedDataEncryptionKey: wrap(oldKey, owner.contentPublicKey!) }] } })))
             .toEqual({ status: "migration_incomplete" });
+        // The second recipient's key moved on and the third lost access: neither may receive the replacement key.
+        for (const stale of [prepared[1]!, prepared[2]!]) {
+            expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient,
+                directive: { ...directive, items: [{ ...directive.items[0]!, recipientKeyEnvelopes: [prepared[0]!, stale] }] } })))
+                .toEqual({ status: "migration_incomplete" });
+        }
         const invalidEnvelope = Buffer.from(prepared[0]!.encryptedDataKey, 'base64');
-        invalidEnvelope[0] = 255; // An unsupported format, not a well-sized legacy V0 envelope.
-        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee",
+        invalidEnvelope[0] = 255; // An unsupported format, not a well-sized current envelope.
+        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient,
             directive: { ...directive, items: [{ ...directive.items[0]!, recipientKeyEnvelopes: [{ ...prepared[0]!,
                 encryptedDataKey: invalidEnvelope.toString('base64') }] }] } })))
             .toEqual({ status: "invalid_content" });
-        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", directive })))
+        expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient, directive })))
             .toEqual({ status: "applied" });
         const envelopes = await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id } });
         expect(envelopes.map(row => row.recipientAccountId)).toEqual([recipients[0]!.id]);
@@ -1992,9 +1997,7 @@ describe("Artifact document grants (real SQLite)", () => {
 
     it('set-acquires Resource recipients and grants while preserving current-binding skips and input order', async () => {
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
-        const recipients = await Promise.all(Array.from({ length: 3 }, () => db.account.create({
-            data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
-        })));
+        const recipients = [await artifactRecipient(), await artifactRecipient(), await artifactRecipient()] as const;
         const plain = await plainAccount();
         const key = tweetnacl.randomBytes(32);
         const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
@@ -2012,9 +2015,10 @@ describe("Artifact document grants (real SQLite)", () => {
         await db.artifactGrant.createMany({ data: [recipients[0], plain].map(recipient => ({ principalKind: 'account',
             artifactId: artifact.id, accountId: recipient.id, accessLevel: 'edit', createdByAccountId: owner.id,
         })) });
-        const entries = [...recipients, plain, owner].map(recipient => ({ recipientAccountId: recipient.id,
-            encryptedDataKey: privacyKit.encodeBase64(wrap(recipient.contentPublicKey ?? owner.contentPublicKey!)),
-            recipientContentPublicKeyFingerprint: recipient.contentPublicKey ? computeContentPublicKeyFingerprint(recipient.contentPublicKey) : 'unavailable' }));
+        const sealed = await Promise.all(recipients.map(async recipient => ({ recipientAccountId: recipient.id, ...await recipient.seal(key) })));
+        const entries = [...sealed, ...[plain, owner].map(recipient => ({ recipientAccountId: recipient.id,
+            encryptedDataKey: privacyKit.encodeBase64(wrap(owner.contentPublicKey!)),
+            recipientContentPublicKeyFingerprint: recipient.contentPublicKey ? computeContentPublicKeyFingerprint(recipient.contentPublicKey) : 'unavailable' }))];
         await db.account.update({ where: { id: recipients[1].id }, data: createSignedAccountContentBinding() });
         await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: recipients[2].id } });
         const apply = (recipientKeyEnvelopes: typeof entries) => inTx(async tx => {

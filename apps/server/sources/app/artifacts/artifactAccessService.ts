@@ -1283,7 +1283,8 @@ export async function listArtifactHeaderPageForCaller(input: Parameters<typeof l
     }
     // A named approval subject is published together with its indexed state. Unclassified
     // inventory cannot answer a named subject selector and must not trigger a legacy discovery walk.
-    const indexedSubjects = input.kinds?.every(kind => deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
+    // An empty kind list names no subject, so its coverage is still counted.
+    const indexedSubjects = Boolean(input.kinds?.length) && input.kinds?.every(kind => deploymentNoticeEnvironmentIndexedKindV1(kind) !== null
         || input.approvalStates !== undefined && isApprovalArtifactSubjectIndexedKindV1(kind));
     const readCount = async (tx: Tx, candidateAccess: ArtifactListCandidateAccess) => !indexedSubjects && input.approvalSessionIds?.length !== 0
         && (input.kind !== undefined || input.kinds !== undefined || input.sharedFolderId !== undefined || input.browserListed || input.unclassified
@@ -2249,16 +2250,19 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
             || (envelope.encryptedProvenanceDataKey !== undefined) === !!row.provenanceDataEncryptionKey))) {
         return { ok: false, error: 'artifact_invalid_recipient_envelope' };
     }
+    // The caller's facts above name no other Source or folder reader, so recipients come from the whole audience, as in the census.
+    const [audience] = await withArtifactAccessFactsInTx(tx, [row]);
+    const audienceFacts = { ...audience!, sourceReaderAccounts: [...audience!.sourceReaderAccounts, ...candidateReaders] };
     if (teamOwned) {
-        const provenanceRecipients = resolveArtifactProvenanceRecipientAccountIdsFromFacts(recipientFacts);
+        const provenanceRecipients = resolveArtifactProvenanceRecipientAccountIdsFromFacts(audienceFacts);
         if (input.recipientKeyEnvelopes.some(envelope => envelope.encryptedProvenanceDataKey !== undefined
             && !provenanceRecipients.has(envelope.recipientAccountId))) {
             return { ok: false, error: 'artifact_invalid_recipient_envelope' };
         }
         return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx, input, undefined,
-            new Set(resolveArtifactAudienceFromFacts(recipientFacts))) };
+            new Set(resolveArtifactAudienceFromFacts(audienceFacts))) };
     }
-    return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx, input, artifactGrantFacts(recipientFacts)) };
+    return { ok: true, value: await applyArtifactRecipientKeyEnvelopesInTx(tx, input, artifactGrantFacts(audienceFacts)) };
 }
 
 /** Both fenced commits and Account transitions revalidate recipients through this owner. */
