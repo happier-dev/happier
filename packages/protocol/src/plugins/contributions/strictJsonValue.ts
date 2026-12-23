@@ -3,6 +3,11 @@ import { readDeferredDeclarationDescriptor } from './deferredDeclarationFields.j
 // strict JSON. A caller's Object.freeze is shallow and cannot provide that proof.
 const normalizedStrictJsonObjects = new WeakSet<object>();
 
+/** True only for values created and recursively frozen by this strict-JSON owner. */
+export function isNormalizedStrictPluginJsonObject(value: object): boolean {
+  return normalizedStrictJsonObjects.has(value);
+}
+
 // `Object.create(null)` puts an object in V8 dictionary mode, and freezing a dictionary
 // object gives it its own map. Snapshots are retained by the tens of thousands, so build
 // them from a literal: they stay fast and share one map per shape, still without a prototype.
@@ -83,10 +88,31 @@ export function measurePluginJsonUtf8Bytes(value: string, path: string): number 
 // One task shape for the explicit work stack. A visited value is written to
 // `target[key]` (or becomes the root when `target` is undefined); a finish task
 // freezes and publishes its `output` container the same way. No per-value closures.
+type StrictJsonPathNode = Readonly<{
+  parent: StrictJsonPathNode | undefined;
+  segment: string | number;
+}>;
+
+function formatStrictJsonPath(rootPath: string, node: StrictJsonPathNode | undefined): string {
+  if (!node) return rootPath;
+  const segments: Array<string | number> = [];
+  let cursor: StrictJsonPathNode | undefined = node;
+  while (cursor) {
+    segments.push(cursor.segment);
+    cursor = cursor.parent;
+  }
+  let out = rootPath;
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const segment = segments[index]!;
+    out += typeof segment === 'number' ? `[${segment}]` : `.${segment}`;
+  }
+  return out;
+}
+
 type StrictJsonWalkTask = {
   kind: 'visit' | 'finish';
   input: unknown;
-  path: string;
+  pathNode: StrictJsonPathNode | undefined;
   depth: number;
   target: Record<string, unknown> | unknown[] | undefined;
   key: string | number;
@@ -113,16 +139,22 @@ export class StrictPluginJsonTraversalLimitError extends Error {
   }
 }
 
-function strictJsonObjectDescriptors(input: object, path: string): StrictJsonObjectDescriptors {
+function strictJsonObjectDescriptors(
+  input: object,
+  rootPath: string,
+  pathNode?: StrictJsonPathNode,
+): StrictJsonObjectDescriptors {
   const prototype = Object.getPrototypeOf(input);
   if (prototype !== Object.prototype && prototype !== null) {
-    throw new Error(`${path} must contain only plain objects`);
+    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain only plain objects`);
   }
   // One descriptor read per member. Every listed own key must still describe a
   // property: a reflective object that lists a key it cannot describe is refused.
   const descriptors = Object.getOwnPropertyDescriptors(input);
   const ownKeys = Reflect.ownKeys(descriptors);
-  if (ownKeys.length !== Reflect.ownKeys(input).length) throw new Error(`${path} must contain stable own properties`);
+  if (ownKeys.length !== Reflect.ownKeys(input).length) {
+    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
+  }
   const keys: string[] = [];
   for (const key of ownKeys) {
     let descriptor = descriptors[key as string]!;
@@ -140,47 +172,62 @@ function strictJsonObjectDescriptors(input: object, path: string): StrictJsonObj
       // process-local sidecars, not JSON members. Drop those exactly as
       // JSON.stringify does; an enumerable symbol would silently lose an
       // author-visible member and is therefore rejected.
-      if (descriptor.enumerable) throw new Error(`${path} must not contain enumerable symbol keys`);
+      if (descriptor.enumerable) {
+        throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must not contain enumerable symbol keys`);
+      }
       continue;
     }
     if (!('value' in descriptor) || descriptor.enumerable !== true) {
-      throw new Error(`${path}.${key} must be an enumerable data property`);
+      throw new Error(`${formatStrictJsonPath(rootPath, pathNode)}.${key} must be an enumerable data property`);
     }
     keys.push(key);
   }
   return { descriptors, keys };
 }
 
-function strictJsonArrayDescriptors(input: object, path: string): Readonly<{
+function strictJsonArrayDescriptors(
+  input: object,
+  rootPath: string,
+  pathNode?: StrictJsonPathNode,
+): Readonly<{
   descriptors: Readonly<Record<string, PropertyDescriptor>>;
   length: number;
 }> {
   if (Object.getPrototypeOf(input) !== Array.prototype) {
-    throw new Error(`${path} must contain only ordinary arrays`);
+    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain only ordinary arrays`);
   }
   const descriptors = Object.getOwnPropertyDescriptors(input);
   const ownKeys = Reflect.ownKeys(descriptors);
+  if (ownKeys.length !== Reflect.ownKeys(input).length) {
+    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
+  }
   const lengthDescriptor = descriptors.length;
   if (!lengthDescriptor || !('value' in lengthDescriptor) || typeof lengthDescriptor.value !== 'number') {
-    throw new Error(`${path} must contain a dense JSON array`);
+    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain a dense JSON array`);
   }
   const length = lengthDescriptor.value;
   for (let index = 0; index < length; index += 1) {
     const descriptor = descriptors[String(index)];
     if (!descriptor || !('value' in descriptor) || descriptor.enumerable !== true) {
-      throw new Error(`${path} must not contain holes or accessors`);
+      throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must not contain holes or accessors`);
     }
   }
-  for (const key of ownKeys) {
-    if (key === 'length') continue;
-    const descriptor = Object.getOwnPropertyDescriptor(input, key);
-    if (!descriptor) throw new Error(`${path} must contain stable own properties`);
-    if (typeof key === 'symbol') {
-      if (descriptor.enumerable) throw new Error(`${path} must not contain enumerable symbol keys`);
-      continue;
-    }
-    if (!/^\d+$/u.test(key) || String(Number(key)) !== key || Number(key) >= length) {
-      throw new Error(`${path} must not contain extra array properties`);
+  // Loop above already verified all `length` distinct integer index keys plus
+  // `length` itself; only inspect remaining own keys when extra keys exist.
+  if (ownKeys.length > length + 1) {
+    for (const key of ownKeys) {
+      if (key === 'length') continue;
+      const descriptor = descriptors[key as string];
+      if (!descriptor) throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
+      if (typeof key === 'symbol') {
+        if (descriptor.enumerable) {
+          throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must not contain enumerable symbol keys`);
+        }
+        continue;
+      }
+      if (!/^\d+$/u.test(key) || String(Number(key)) !== key || Number(key) >= length) {
+        throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must not contain extra array properties`);
+      }
     }
   }
   return {
@@ -228,7 +275,7 @@ function walkStrictPluginJsonValue(
     else (task.target as Record<string | number, unknown>)[task.key] = value;
   };
   const tasks: StrictJsonWalkTask[] = [{
-    kind: 'visit', input: value, path, depth: 1, target: undefined, key: '', output: undefined,
+    kind: 'visit', input: value, pathNode: undefined, depth: 1, target: undefined, key: '', output: undefined,
   }];
 
   while (tasks.length > 0) {
@@ -247,7 +294,6 @@ function walkStrictPluginJsonValue(
     }
 
     const input = task.input;
-    const path = task.path;
     if (limits && task.depth > limits.maxDepth) {
       throw new StrictPluginJsonTraversalLimitError('depth');
     }
@@ -256,32 +302,51 @@ function walkStrictPluginJsonValue(
       continue;
     }
     if (typeof input === 'number') {
-      if (!Number.isFinite(input)) throw new Error(`${path} must contain finite JSON numbers`);
+      if (!Number.isFinite(input)) throw new Error(`${formatStrictJsonPath(path, task.pathNode)} must contain finite JSON numbers`);
       publish(task, input);
       continue;
     }
-    if (typeof input !== 'object') throw new Error(`${path} must contain strict JSON data`);
+    if (typeof input !== 'object') throw new Error(`${formatStrictJsonPath(path, task.pathNode)} must contain strict JSON data`);
     // Bounded walks must still count every value and depth at their own boundary.
     const admitted = !limits && normalizedStrictJsonObjects.has(input);
     if (admitted && !canonicalOrder) {
       publish(task, input);
       continue;
     }
-    if (ancestors.has(input)) throw new Error(`${path} must not contain cyclic data`);
+    if (ancestors.has(input)) throw new Error(`${formatStrictJsonPath(path, task.pathNode)} must not contain cyclic data`);
     ancestors.add(input);
 
+    const childDepth = task.depth + 1;
     if (Array.isArray(input)) {
-      const { descriptors, length } = admitted ? { descriptors: undefined, length: input.length } : strictJsonArrayDescriptors(input, path);
+      const { descriptors, length } = admitted
+        ? { descriptors: undefined, length: input.length }
+        : strictJsonArrayDescriptors(input, path, task.pathNode);
       if (limits && scheduledValues + length > limits.maxValues) {
         throw new StrictPluginJsonTraversalLimitError('values');
       }
       scheduledValues += length;
       const output = copiesValue ? new Array<unknown>(length) : undefined;
-      tasks.push({ kind: 'finish', input, path, depth: task.depth, target: task.target, key: task.key, output });
+      tasks.push({ kind: 'finish', input, pathNode: task.pathNode, depth: task.depth, target: task.target, key: task.key, output });
       for (let index = length - 1; index >= 0; index -= 1) {
+        const member = descriptors ? descriptors[String(index)]!.value : input[index];
+        if (!limits) {
+          if (member === null || typeof member === 'boolean' || typeof member === 'string') {
+            if (output) output[index] = member;
+            continue;
+          }
+          if (typeof member === 'number') {
+            if (!Number.isFinite(member)) throw new Error(`${formatStrictJsonPath(path, { parent: task.pathNode, segment: index })} must contain finite JSON numbers`);
+            if (output) output[index] = member;
+            continue;
+          }
+          if (typeof member === 'object' && !canonicalOrder && normalizedStrictJsonObjects.has(member)) {
+            if (output) output[index] = member;
+            continue;
+          }
+        }
         tasks.push({
-          kind: 'visit', input: descriptors ? descriptors[String(index)]!.value : input[index],
-          path: `${path}[${index}]`, depth: task.depth + 1,
+          kind: 'visit', input: member,
+          pathNode: { parent: task.pathNode, segment: index }, depth: childDepth,
           target: output, key: index, output: undefined,
         });
       }
@@ -290,7 +355,7 @@ function walkStrictPluginJsonValue(
 
     const { descriptors, keys } = admitted
       ? { descriptors: undefined, keys: Object.keys(input) }
-      : strictJsonObjectDescriptors(input, path);
+      : strictJsonObjectDescriptors(input, path, task.pathNode);
     if (canonicalOrder) keys.sort();
     if (limits && scheduledValues + keys.length > limits.maxValues) {
       throw new StrictPluginJsonTraversalLimitError('values');
@@ -299,15 +364,41 @@ function walkStrictPluginJsonValue(
     // Members are written in order before the record is frozen; the null
     // prototype keeps `__proto__` an ordinary own key.
     const output = copiesValue ? createNullPrototypeSnapshotRecord() : undefined;
-    tasks.push({ kind: 'finish', input, path, depth: task.depth, target: task.target, key: task.key, output });
-    for (let index = keys.length - 1; index >= 0; index -= 1) {
+    tasks.push({ kind: 'finish', input, pathNode: task.pathNode, depth: task.depth, target: task.target, key: task.key, output });
+    // Pre-populate keys in insertion order when copying with inline scalar leaves
+    // so property order matches canonical/original order identically.
+    let firstChildTaskIndex = tasks.length;
+    for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index]!;
       const member = descriptors ? descriptors[key]!.value : (input as Record<string, unknown>)[key];
       if (omitUndefinedObjectMembers && member === undefined) continue;
+      if (!limits) {
+        if (member === null || typeof member === 'boolean' || typeof member === 'string') {
+          if (output) output[key] = member;
+          continue;
+        }
+        if (typeof member === 'number') {
+          if (!Number.isFinite(member)) throw new Error(`${formatStrictJsonPath(path, { parent: task.pathNode, segment: key })} must contain finite JSON numbers`);
+          if (output) output[key] = member;
+          continue;
+        }
+        if (typeof member === 'object' && !canonicalOrder && normalizedStrictJsonObjects.has(member)) {
+          if (output) output[key] = member;
+          continue;
+        }
+      }
+      if (output) output[key] = undefined;
       tasks.push({
-        kind: 'visit', input: member, path: `${path}.${key}`, depth: task.depth + 1,
+        kind: 'visit', input: member, pathNode: { parent: task.pathNode, segment: key }, depth: childDepth,
         target: output, key, output: undefined,
       });
+    }
+    // Reverse only the newly pushed child tasks so LIFO pops visit them in key order
+    // (preserving deterministic first-error path semantics).
+    for (let lo = firstChildTaskIndex, hi = tasks.length - 1; lo < hi; lo += 1, hi -= 1) {
+      const swap = tasks[lo]!;
+      tasks[lo] = tasks[hi]!;
+      tasks[hi] = swap;
     }
   }
 

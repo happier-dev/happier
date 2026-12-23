@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { normalizeStrictJsonValue } from '../json/strictJsonValue.js';
-import { createCanonicalJsonSigningInput } from './canonicalJson.js';
+import { createCanonicalJsonSigningInput, matchesDecodedJsonCanonicalSigningInput } from './canonicalJson.js';
 
 describe('createCanonicalJsonSigningInput', () => {
   it('canonicalizes deep serializable JSON without consuming the call stack', () => {
@@ -45,5 +45,56 @@ describe('createCanonicalJsonSigningInput', () => {
     [undefined],
   ])('fails explicitly for invalid runtime input %#', (value) => {
     expect(() => createCanonicalJsonSigningInput(value as never)).toThrow();
+  });
+});
+
+describe('matchesDecodedJsonCanonicalSigningInput', () => {
+  it('avoids per-key property descriptor allocations for already-admitted strict JSON graphs while still rejecting non-matching or non-strict values', () => {
+    const raw = {
+      pluginId: 'acme.demo',
+      items: Array.from({ length: 12 }, (_, index) => ({
+        id: `item-${index}`,
+        enabled: index % 2 === 0,
+        count: index,
+        nested: { tags: ['a', 'b', 'c'], meta: null },
+      })),
+    };
+    const admitted = normalizeStrictJsonValue(raw);
+    const decoded = JSON.parse(JSON.stringify(raw)) as unknown;
+
+    const getOwnPropDesc = vi.spyOn(Object, 'getOwnPropertyDescriptor');
+    const getOwnPropSymbols = vi.spyOn(Object, 'getOwnPropertySymbols');
+    try {
+      expect(matchesDecodedJsonCanonicalSigningInput(decoded, admitted)).toBe(true);
+      expect(getOwnPropDesc).not.toHaveBeenCalled();
+      expect(getOwnPropSymbols).not.toHaveBeenCalled();
+    } finally {
+      getOwnPropDesc.mockRestore();
+      getOwnPropSymbols.mockRestore();
+    }
+
+    // Behavioral parity: mismatches, extra keys, __proto__, and non-strict accessors still fail closed.
+    const mutated = JSON.parse(JSON.stringify(raw)) as { items: Array<{ count: number }> };
+    mutated.items[0]!.count = 999;
+    expect(matchesDecodedJsonCanonicalSigningInput(mutated, admitted)).toBe(false);
+    expect(matchesDecodedJsonCanonicalSigningInput(JSON.parse('{"__proto__":{"a":1}}'), normalizeStrictJsonValue(JSON.parse('{"__proto__":{"a":1}}')))).toBe(false);
+    const getterObj = {};
+    Object.defineProperty(getterObj, 'a', { enumerable: true, get: () => 1 });
+    expect(matchesDecodedJsonCanonicalSigningInput({ a: 1 }, getterObj)).toBe(false);
+  });
+
+  it('skips per-element Object.getOwnPropertyDescriptor re-reads for valid dense arrays during normalizeStrictJsonValue', () => {
+    const raw = { arr: Array.from({ length: 32 }, (_, i) => i) };
+    const getOwnPropDesc = vi.spyOn(Object, 'getOwnPropertyDescriptor');
+    try {
+      const normalized = normalizeStrictJsonValue(raw);
+      expect(normalized).toEqual(raw);
+      expect(getOwnPropDesc).not.toHaveBeenCalled();
+    } finally {
+      getOwnPropDesc.mockRestore();
+    }
+    const extraArray = [1, 2] as unknown as Record<string, unknown>;
+    extraArray.extra = 'bad';
+    expect(() => normalizeStrictJsonValue(extraArray)).toThrow(/extra array properties/i);
   });
 });
