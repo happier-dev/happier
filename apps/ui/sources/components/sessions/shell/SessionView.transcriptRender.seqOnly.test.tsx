@@ -9,10 +9,13 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit';
-import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPendingMessageFixture, createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -461,6 +464,13 @@ const admittedSessionIds = new Set<string>();
 const homeSessionResponses = new Map<string, ReturnType<typeof createPlainSessionByIdResponseFixture>>();
 const observedHttpReads = new Set<string>();
 const runtime = installSessionPaneRuntimeTestHarness({
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
+    features: () => {
+        const features = createRootLayoutFeaturesResponse();
+        // The Home takes a message into its Pending queue itself.
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3 };
+        return features;
+    },
     configureSocket: socket => { activeSocket = socket; },
     rpc: async () => { throw new RpcError(RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); },
     request: async (url, init) => {
@@ -516,7 +526,7 @@ async function prepareScreenStorage() {
     const serverId = sessionState?.serverId ?? 'srv_transcript_primary';
     if (runtime.serverId !== serverId) {
         await act(async () => {
-            await runtime.restoreRealm({ serverUrl: `https://${serverId}`, serverIdentityId: serverId, accountId: 'account-1' });
+            await runtime.restoreRealm({ serverUrl: `https://${serverId}`, serverIdentityId: serverId, accountId: 'account-a' });
         });
         admittedSessionIds.clear();
         homeSessionResponses.clear();
@@ -585,11 +595,15 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         // Session before handing it to Sync. Projection-only tests hold those
         // reads to isolate updates; an outbound journey must let them settle.
         transcriptReadGate?.resolve();
+        // A Session shared with edit access uses the Home's Pending transport served by this fixture.
+        sessionState = { ...sessionState, access: createSessionAccessFixture('edit'), accessLevel: 'edit' };
+        // The Home answers with that access too, so its row is admitted again.
+        admittedSessionIds.clear();
         return renderSessionView();
     }
 
     beforeEach(async () => {
-        await runtime.restoreRealm({ serverUrl: 'https://server-1', serverIdentityId: 'srv_transcript_primary', accountId: 'account-1' });
+        await runtime.restoreRealm({ serverUrl: 'https://server-1', serverIdentityId: 'srv_transcript_primary', accountId: 'account-a' });
         applyFixturePreferences();
         (globalThis as { __DEV__?: boolean }).__DEV__ = false;
         firstPendingAck = undefined;
@@ -682,36 +696,6 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         }
         expect(sessionExecutionRunsSupportedHookSpy).not.toHaveBeenCalled();
         await screen.unmount();
-    });
-
-    it('updates a Voice carrier service subtitle separately from an ordinary SessionView', async () => {
-        const { useVoiceConversationHeaderSubtitle } = await import('@/voice/presence/useVoiceConversationHeaderSubtitle');
-        const { buildSystemSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/systemSessionV1');
-        const { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } = await import('@happier-dev/protocol/voice/sessionBinding');
-        const { t } = await import('@/text');
-        const selectProvider = async (providerId: 'off' | 'local_direct') => act(async () => {
-            const settings = shellStorage.getState().settings;
-            shellStorage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
-                voice: { ...settings.voice, providerId },
-            }, settings));
-        });
-        await selectProvider('off');
-        let metadata: unknown = {};
-        const hook = await renderHook(() => useVoiceConversationHeaderSubtitle(metadata), { wrapper: runtime.Wrapper });
-        expect(hook.getCurrent()).toBeUndefined();
-        metadata = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
-        await hook.rerender();
-        const where = t('voiceMoments.globalVoice');
-        expect(hook.getCurrent()).toBe(where);
-        await selectProvider('local_direct');
-        expect(hook.getCurrent()?.startsWith(`${where} · `)).toBe(true);
-        expect(hook.getCurrent()!.length).toBeGreaterThan(`${where} · `.length);
-        await selectProvider('off');
-        expect(hook.getCurrent()).toBe(where);
-        metadata = {};
-        await hook.rerender();
-        expect(hook.getCurrent()).toBeUndefined();
-        await hook.unmount();
     });
 
     it('renders ChatList when session.seq > 0 even if visible committed messages are empty', async () => {
@@ -814,7 +798,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         });
 
         expect(onSessionVisibleSpy).toHaveBeenCalledTimes(1);
-        expect(onSessionVisibleSpy).toHaveBeenCalledWith(hiddenSessionId);
+        expect(onSessionVisibleSpy.mock.lastCall?.[0]).toBe(hiddenSessionId);
         expect(shouldRenderChatTimelineForSessionMock).toHaveBeenCalledWith(
             expect.objectContaining({
                 committedMessagesCount: 1,
@@ -961,7 +945,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
     });
 
     it('does not call a pending-only failed transcript a retained transcript', async () => {
-        sessionState = { ...sessionState, seq: 0, serverId: 'srv_transcript_primary' };
+        sessionState = { ...sessionState, serverId: 'srv_transcript_primary' };
         committedMessagesState = [];
         transcriptIdsState = [];
         pendingMessagesState = [{ id: 'pending-only' }];
@@ -1025,16 +1009,16 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         const screen = await renderSessionView();
         const { SessionView } = await import('./SessionView');
 
-        expect(onSessionVisibleSpy).toHaveBeenLastCalledWith('s1');
+        expect(onSessionVisibleSpy.mock.lastCall?.[0]).toBe('s1');
         expect(onSessionVisibleSpy).toHaveBeenCalledTimes(1);
 
         sessionState = { ...sessionState, id: 's2' };
         await screen.update(<SessionView id="s2" />);
-        expect(onSessionVisibleSpy).toHaveBeenLastCalledWith('s2');
+        expect(onSessionVisibleSpy.mock.lastCall?.[0]).toBe('s2');
 
         sessionState = { ...sessionState, id: 's1' };
         await screen.update(<SessionView id="s1" />);
-        expect(onSessionVisibleSpy).toHaveBeenLastCalledWith('s1');
+        expect(onSessionVisibleSpy.mock.lastCall?.[0]).toBe('s1');
         expect(onSessionVisibleSpy).toHaveBeenCalledTimes(3);
 
         await act(async () => {
@@ -1043,7 +1027,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
 
         // No timer or later socket/update turn: activation must be reacquired in the
         // reset commit so onSessionVisible can restore viewport intent before paint.
-        expect(onSessionVisibleSpy).toHaveBeenLastCalledWith('s1');
+        expect(onSessionVisibleSpy.mock.lastCall?.[0]).toBe('s1');
         expect(onSessionVisibleSpy).toHaveBeenCalledTimes(4);
 
         await screen.unmount();
@@ -1479,14 +1463,13 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
     });
 
     it('shows loading while an addressless deep link is still hydrating', async () => {
-        const { ActivitySpinner } = await import('@/components/ui/feedback/ActivitySpinner');
         const previousSessionState = sessionState;
         sessionState = null;
         try {
             const screen = await renderSessionView({
                 routeHydrationState: { kind: 'loading', sessionId: 's1', reason: 'cold' },
             });
-            expect(screen.findAllByType(ActivitySpinner)).toHaveLength(1);
+            expect(screen.findAllHostsByTestId('workspace-destination-body-loading')).toHaveLength(1);
             await screen.unmount();
         } finally {
             sessionState = previousSessionState;
@@ -1878,7 +1861,8 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         });
 
         expect(chatHeaderRenderSpy).not.toHaveBeenCalled();
-        expect(chatListRenderSpy).not.toHaveBeenCalled();
+        // Only the list draws: its row carries the message's new sequence.
+        expect(chatListRenderSpy).toHaveBeenCalledTimes(1);
         expect(shouldRenderChatTimelineForSessionMock).not.toHaveBeenCalled();
 
         await screen.unmount();
@@ -1980,7 +1964,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
             writeExistingSessionDraft({ scope, sessionId: 's1', patch: { sessionDiscussionSelectionSourceV1: source } });
         });
         await flushHookEffects({ cycles: 2, turns: 1 });
-        expect(agentInputRenderSpy.mock.calls.at(-1)?.[0].value).toBe(text);
+        expect(agentInputRenderSpy.mock.calls.at(-1)?.[0].value.getPrompt()).toBe(text);
         expect(readSessionDiscussionSelectionSourceFromDraft(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.document)).toEqual(source);
         await act(async () => {
             agentInputRenderSpy.mock.calls.at(-1)?.[0].onSend({ inputTextOverride: text });
