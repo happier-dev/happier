@@ -9065,6 +9065,7 @@ localTailscale: {
     permissionDenied: "権限がありません",
     clientRequired: 'サインイン済みのデバイスでこのアクションを開いてから、もう一度お試しください。',
     workflowAuthorshipRequired: "このワークフローをあなたが保存したことを Happier で確認できません。コピー（コピー先 → 自分のもの）を作成して、そのコピーを使ってください。",
+    workflowTriggerTargetSaveRequired: "トリガーを開いて保存してください。",
     environmentAuthorshipRequired: "この環境をあなたが保存したことを Happier で確認できません。環境を作り直してください。",
     presetAuthorshipRequired: "このプリセットをあなたが保存したことを Happier で確認できません。開いて一度保存してください。",
     pluginArchiveAuthorshipRequired: "このプラグインアーカイブをあなたが公開したことを Happier で確認できません。更新済みのデバイスから再公開してください。",

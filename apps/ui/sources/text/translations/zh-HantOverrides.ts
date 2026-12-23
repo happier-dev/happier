@@ -7504,6 +7504,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         permissionDenied: '權限被拒絕',
         clientRequired: '請在已登入的裝置上開啟此操作，然後重試。',
         workflowAuthorshipRequired: "Happier 無法確認此工作流程是由你儲存的。請複製它（複製到 → 你的），並使用副本。",
+        workflowTriggerTargetSaveRequired: "開啟觸發條件並儲存。",
         environmentAuthorshipRequired: "Happier 無法確認此環境是由你儲存的。請重新建立。",
         presetAuthorshipRequired: "Happier 無法確認此預設是由你儲存的。請開啟並儲存一次。",
         pluginArchiveAuthorshipRequired: "Happier 無法確認此外掛封存檔是由你發布的。請從已更新的裝置重新發布。",

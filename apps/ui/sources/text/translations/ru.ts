@@ -8499,6 +8499,7 @@ export const ru: TranslationStructure = {
     permissionDenied: "Доступ запрещен",
     clientRequired: 'Откройте это действие на устройстве, где выполнен вход в аккаунт, и повторите попытку.',
     workflowAuthorshipRequired: "Happier не может подтвердить, что вы сохранили этот рабочий процесс. Скопируйте его (Копировать в → Ваши) и используйте копию.",
+    workflowTriggerTargetSaveRequired: "Откройте триггер и сохраните его.",
     environmentAuthorshipRequired: "Happier не может подтвердить, что вы сохранили это окружение. Создайте его заново.",
     presetAuthorshipRequired: "Happier не может подтвердить, что вы сохранили эту предустановку. Откройте и сохраните её один раз.",
     pluginArchiveAuthorshipRequired: "Happier не может подтвердить, что вы опубликовали этот архив плагина. Опубликуйте его снова с обновлённого устройства.",
