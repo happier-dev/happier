@@ -2372,6 +2372,9 @@ account-scoped `usage_limit`: the managed runtime reports the code from a 402 bo
 and a pool moves to its next member. A request larger than the remaining credit can
 move the pool too, because the service may send the same code for it. A 402 for requests
 still in flight or a free-model daily 429 stays on the account.
+The same holds for a pool picked as the model source, directly or through a managed gateway,
+and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
+account (`memberPools` names the pool it came from); the next request uses the new member.
 Renewal, the usage pause and the pool move belong to the Account that owns the binding, not to
 the Session: a guest's account uses the guest's own runtime or none, and a shared account
 stays with the Account that shares it (`resolveBindingAccountRuntime`).

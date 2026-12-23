@@ -43,6 +43,8 @@ export type ManagedProviderExplicitStartCustodyRequest =
     >;
     revalidateRetainedCurrentness?(signal?: AbortSignal, invalidation?: ProviderBrokerRetainedCurrentnessInvalidation): Promise<boolean>;
     signal: AbortSignal;
+    /** The pools the exact Accounts in `purposeBindings` were chosen from. */
+    memberPools?: ManagedProviderExplicitStartCustodyRequest['purposeBindings']['bindings'];
     modelCatalogs?: import('@/plugins/runtime/invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
   }>;
 
@@ -106,6 +108,7 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
   controller?: PluginReloadController;
   accountAuthority?: ManagedProviderInvocationAccountAuthority | null;
   operationClaim?: ManagedProviderExplicitStartCustodyRequest['operationClaim'];
+  memberPools?: ManagedProviderExplicitStartCustodyRequest['memberPools'];
   modelCatalogs?: ManagedProviderExplicitStartCustodyRequest['modelCatalogs'];
   retirementGroup?: ManagedProviderExplicitStartCustodyRequest['retirementGroup'];
   revalidateRetainedCurrentness?: ManagedProviderExplicitStartCustodyRequest['revalidateRetainedCurrentness'];
@@ -210,6 +213,7 @@ function createManagedProviderExplicitStartOperation(input: Readonly<{
               ...(sharedGateway ? { sharedGateway } : {}),
               identity: request.identity,
               purposeBindings: request.purposeBindings,
+              ...(input.memberPools ? { memberPools: input.memberPools } : {}),
               ...(input.modelCatalogs ? { modelCatalogs: input.modelCatalogs } : {}),
               operationClaim: input.operationClaim ?? {
                 kind: 'explicitStart',
@@ -384,6 +388,7 @@ export function createManagedProviderExplicitStartCustody(input: Readonly<{
       const start = createManagedProviderExplicitStartOperation({
         ...input,
         operationClaim: request.operationClaim,
+        ...(request.memberPools ? { memberPools: request.memberPools } : {}),
         ...(request.modelCatalogs ? { modelCatalogs: request.modelCatalogs } : {}),
         ...(request.retirementGroup ? { retirementGroup: request.retirementGroup } : {}),
         ...(request.revalidateRetainedCurrentness

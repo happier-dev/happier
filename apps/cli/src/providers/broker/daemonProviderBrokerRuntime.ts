@@ -270,7 +270,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             });
             return;
           }
-          let acquired = await input.sourceOwner.acquire({
+          const acquired = await input.sourceOwner.acquire({
             share,
             resourceId,
             resourceRevision: expectedResourceRevision,
@@ -284,34 +284,6 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             ...(admittedSourceMember ? { admittedSourceMember } : {}),
             signal: lifetimeController.signal,
           }).catch(preserveBrokerSourceHealthFailure);
-
-          // A changed purpose-binding equality key makes the incumbent
-          // managed-service owner retire A and reject that first B join. Drop
-          // the old joined view, then re-enter the same source owner once so it
-          // can establish the selector's still-current B. No request is
-          // admitted with A after this refresh has failed.
-          if (acquired && !acquired.ok
-            && acquired.sourceOpenFailureReason === 'managed_custody_unavailable'
-            && currentPoolSource && !currentPoolSource.acquired.projection.isCurrent()) {
-            const previous = currentPoolSource;
-            currentPoolSource = null;
-            await releaseProjection(previous.acquired).catch(() => undefined);
-            if (retired) return;
-            acquired = await input.sourceOwner.acquire({
-              share,
-              resourceId,
-              resourceRevision: expectedResourceRevision,
-              brokerMachineId,
-              operation,
-              application: input.application,
-              modelId,
-              sourceRevision,
-              ...(sourceCatalog ? { sourceCatalog } : {}),
-              ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
-              ...(admittedSourceMember ? { admittedSourceMember } : {}),
-              signal: lifetimeController.signal,
-            }).catch(preserveBrokerSourceHealthFailure);
-          }
           if (retired || !acquired?.ok || !acquired.projection.isCurrent()) {
             // The source owner decides semantic retirement. A stale or closed
             // joined view releases only this stream's projection.

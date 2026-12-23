@@ -43,6 +43,7 @@ export type ManagedProviderOperationAuthority = Readonly<{
   listActionFormConnectedAccountOptions?: DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
   activate(input: ConnectedAccountInvocationPurposeBinding & Readonly<{
     requestAuthUses: readonly QualifiedConnectedAccountRequestAuthUseV1[];
+    memberPools?: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0]['memberPools'];
     recordOperationCredentialUse?: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0]['recordOperationCredentialUse'];
   }>): Promise<ManagedProviderOperationAuthorityActivation>;
 }>;
@@ -151,6 +152,7 @@ export function createManagedProviderOperationAuthority(input: Readonly<{
               ...(managedOperation?.credentialConfigurations === undefined ? {} : { credentialConfigurations: managedOperation.credentialConfigurations }),
               isCurrent,
             }, purposes, bindings,
+            ...(operationInput.memberPools ? { memberPools: operationInput.memberPools } : {}),
             ...(operationInput.recordOperationCredentialUse ? { recordOperationCredentialUse: operationInput.recordOperationCredentialUse } : {}),
           }) : null;
       let redactionLease: RedactionLease | null = null;

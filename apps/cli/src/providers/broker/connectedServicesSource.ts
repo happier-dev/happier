@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveManagedProviderBrokerPurpose, resolveTeamCredentialPurposeProvider } from './applicationProjection';
 import type { ProviderConnectionRegistryReader } from './providerConnectionSource';
 import type { TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
@@ -224,7 +225,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
 
     const reopen = async (signal: AbortSignal): Promise<TeamCredentialBrokerOpenedSource
       | Readonly<{ unavailable: TeamCredentialBrokerSourceOpenFailureReason }>> => {
-      const acquired = await observeMaterializationPhase('materialization_invoke', () => acquireBrokerSourceOperation({
+      const acquire = () => observeMaterializationPhase('materialization_invoke', () => acquireBrokerSourceOperation({
         custody: input.custody,
         ...(request.retirementGroup ? { retirementGroup: request.retirementGroup } : {}),
         identity: request.application.implementationIdentity,
@@ -232,6 +233,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
         endpointTemplateId: request.application.endpointTemplateId,
         operationClaim: { kind: 'providerBroker', operation: request.operation },
         purposeBindings,
+        ...(request.source.kind === 'connected_pool' ? { memberPools: [{ purpose, target: request.source.target }] } : {}),
         // Selection already admitted the declared CPX application above.
         sourceEnvelopeTransport: 'cpx-v1',
         ...(catalog ? { modelCatalogs: catalog } : {}),
@@ -239,6 +241,14 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
         isSourceCurrent: async (signal) => !signal.aborted,
         callerSignal: signal,
       }));
+      const acquired = await acquire().catch(async (error: unknown) => {
+        // Once a pool has moved on, the first join only retires the previous Account's gateway.
+        // This admitted request then opens its own.
+        const refusal = ProviderErrorV1Schema.safeParse(error);
+        if (request.source.kind !== 'connected_pool' || signal.aborted
+          || !refusal.success || refusal.data.code !== 'provider_authorization_changed') throw error;
+        return await acquire();
+      });
       if (!acquired) return { unavailable: 'managed_custody_unavailable' };
       if ('unavailable' in acquired) return acquired;
       const { projection, retire } = acquired;

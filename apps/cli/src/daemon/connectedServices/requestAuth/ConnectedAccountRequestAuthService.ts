@@ -63,6 +63,9 @@ export type ConnectedAccountRequestAuthBindingAuthority = Readonly<{
     resolveCurrentBinding(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; signal: AbortSignal }>): Promise<ConnectedAccountRequestAuthResolvedBinding | null>;
     materializeHeaders(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; resolved: ConnectedAccountRequestAuthResolvedBinding;
         materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization']; signal: AbortSignal }>): Promise<HeadersMaterial>;
+    /** The pool this exact Account was chosen from, while the Account is still its current one. */
+    resolveMemberPool?(input: Readonly<{ purpose: QualifiedConnectedAccountPurposeV1; account: QualifiedConnectedAccountRef;
+        signal: AbortSignal }>): Promise<NonNullable<ConnectedAccountRequestAuthResolvedBinding['group']> | null>;
 }>;
 
 export type ConnectedAccountRequestAuthSubject = Readonly<{
@@ -752,6 +755,7 @@ export function createConnectedAccountRequestAuthService(
         signal: AbortSignal,
         allowReplacedCredential = false,
     ): Promise<Readonly<{
+        purpose: QualifiedConnectedAccountPurposeV1;
         resolved: ConnectedAccountRequestAuthResolvedBinding;
         cacheKey: string;
         failureKey: string;
@@ -783,6 +787,7 @@ export function createConnectedAccountRequestAuthService(
             if (!contextMatchesResolved(context, resolved, allowReplacedCredential)) continue;
             const cacheKey = leaseKey(resolved, currentUse.use.materialization, subject, resolveAuthorityScopeId(subject));
             return {
+                purpose: currentUse.binding.purpose,
                 resolved,
                 cacheKey,
                 failureKey: authFailureOperationKey({
@@ -1012,12 +1017,17 @@ export function createConnectedAccountRequestAuthService(
             }
             const outcome = await startRequestAuthOperation(
                 lifetime.signal,
-                () => dependencies.reportQuotaFailure({
-                    subject: input.subject,
-                    resolved: context.resolved,
-                    failure: request.normalizedFailure,
-                    signal: lifetime.signal,
-                }),
+                async () => {
+                    const { account, group } = context.resolved;
+                    const pool = group ?? await input.subject.bindingAuthority?.resolveMemberPool?.({
+                        purpose: context.purpose, account, signal: lifetime.signal });
+                    return await dependencies.reportQuotaFailure({
+                        subject: input.subject,
+                        resolved: pool ? { ...context.resolved, group: pool } : context.resolved,
+                        failure: request.normalizedFailure,
+                        signal: lifetime.signal,
+                    });
+                },
             );
             const parsed = RequestAuthFailureOutcomeV1Schema.parse(outcome);
             return await isFailureCallerCurrentAfterAwait(

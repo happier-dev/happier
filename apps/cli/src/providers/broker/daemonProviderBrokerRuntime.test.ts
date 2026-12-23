@@ -1215,21 +1215,12 @@ describe('startDaemonProviderBrokerRuntime', () => {
     const cleanupB = vi.fn(async () => {});
     const retireB = vi.fn(async () => {});
     const retireOperation = vi.fn(async () => {});
-    let sourceACurrent = true;
     const ownerAcquire = vi.fn<TeamCredentialBrokerSourceOwner['acquire']>()
       .mockResolvedValueOnce({
         ok: true,
         sourceMemberKey: 'connected-account:A',
-        projection: { access: accessA, isCurrent: () => sourceACurrent, cleanup: cleanupA },
+        projection: { access: accessA, isCurrent: () => true, cleanup: cleanupA },
         retire: retireA,
-      })
-      // The incumbent managed-service owner retires the stale A operation
-      // while rejecting the first B establishment. The stream must retry the
-      // canonical owner, never return A for this request, and never select B
-      // itself.
-      .mockImplementationOnce(async () => {
-        sourceACurrent = false;
-        return { ok: false, reasonCode: 'source_unavailable', sourceOpenFailureReason: 'managed_custody_unavailable' };
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -1275,7 +1266,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       sourceMemberKey: 'connected-account:B',
     });
     if (!second || 'reasonCode' in second) throw new Error('Expected replacement Pool source');
-    expect(ownerAcquire).toHaveBeenCalledTimes(3);
+    expect(ownerAcquire).toHaveBeenCalledTimes(2);
     expect(retireA).not.toHaveBeenCalled();
     expect(cleanupA).toHaveBeenCalledOnce();
     expect(retireB).not.toHaveBeenCalled();

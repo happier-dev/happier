@@ -526,6 +526,8 @@ export type ConnectedAccountPurposeBindingOwner =
       bindingSelections?: readonly ConnectedAccountPurposeBindingIntentSelection[];
       accountSelections?: readonly ConnectedAccountPurposeBindingIntentSelection[];
       directMaterialOrigins?: readonly ConnectedAccountTeamDirectMaterialOrigin[];
+      /** The pool an exact Account was chosen from. Requests keep that Account; its limit moves the pool. */
+      memberPools?: readonly QualifiedConnectedAccountPurposeBindingV1[];
       /** Host-only observation port bound to this exact operation lifetime. */
       recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
     }>): ConnectedAccountPurposeBindingLease;
@@ -788,6 +790,7 @@ export function createConnectedAccountPurposeBindingOwner(
     coveredPurposeKeys: ReadonlySet<string>;
     bindingByPurposeKey: ReadonlyMap<string, QualifiedConnectedAccountPurposeBindingV1>;
     bindingSelectionByPurposeKey: ReadonlyMap<string, ConnectedAccountPurposeBindingIntentSelection>;
+    memberPoolByPurposeKey: ReadonlyMap<string, QualifiedConnectedAccountPurposeBindingTargetV1>;
     accountSelectionsByPurposeKey: ReadonlyMap<string, ReadonlyMap<string, ConnectedAccountPurposeBindingIntentSelection>>;
     finiteOperation?: true;
     bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
@@ -1153,6 +1156,14 @@ export function createConnectedAccountPurposeBindingOwner(
       }
       bindingSelectionByPurposeKey.set(key, selection);
     }
+    const memberPoolByPurposeKey = new Map<string, QualifiedConnectedAccountPurposeBindingTargetV1>();
+    for (const { purpose, target } of (input.memberPools ?? []).map(immutableBinding)) {
+      const key = qualifiedPurposeKey(purpose);
+      const member = bindingByPurposeKey.get(key)?.target;
+      if (target.kind !== 'group' || member?.kind !== 'account'
+        || contributionKey(member.account.service) !== contributionKey(target.service)) throw bindingOutOfScope();
+      memberPoolByPurposeKey.set(key, target);
+    }
     const finiteOperation = subject.kind === 'operation' && !subject.sessionId;
     const accountSelectionsByPurposeKey = new Map<string, Map<string, ConnectedAccountPurposeBindingIntentSelection>>();
     for (const selection of input.accountSelections ?? []) {
@@ -1174,6 +1185,7 @@ export function createConnectedAccountPurposeBindingOwner(
       coveredPurposeKeys,
       bindingByPurposeKey,
       bindingSelectionByPurposeKey,
+      memberPoolByPurposeKey,
       accountSelectionsByPurposeKey,
       ...(finiteOperation ? { finiteOperation: true as const } : {}),
       bindings: Object.freeze(parsedBindings),
@@ -1217,6 +1229,12 @@ export function createConnectedAccountPurposeBindingOwner(
         materializeHeaders: async (request: Parameters<ConnectedAccountRequestAuthBindingAuthority['materializeHeaders']>[0]) => {
           if (!isCurrent()) throw new ConnectedAccountRequestAuthError('request_auth_not_active');
           return await materializeRequestAuthBearer({ ...request, subjectId: state.subjectId });
+        },
+        resolveMemberPool: async ({ purpose, account, signal }: Parameters<NonNullable<ConnectedAccountRequestAuthBindingAuthority['resolveMemberPool']>>[0]) => {
+          const pool = isCurrent() ? state.memberPoolByPurposeKey.get(qualifiedPurposeKey(purpose)) : undefined;
+          const current = pool ? await dependencies.resolveTarget(pool, signal) : null;
+          // A pool that already moved on has nothing left to learn from this Account.
+          return current?.group && sameQualifiedConnectedAccountRef(current.account, account) ? current.group : null;
         },
       }),
       isCurrent,

@@ -6553,6 +6553,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             accountAuthority?: ManagedProviderInvocationAccountAuthority;
             identity: PluginContributionRef;
             purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
+            memberPools?: QualifiedConnectedAccountPurposeBindingsV1['bindings'];
             modelCatalogs?: import('./invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
             operationClaim?: Exclude<ManagedProviderRuntimeOperationClaim, { kind: 'sessionDemand' }>
                 | Pick<Extract<ManagedProviderRuntimeOperationClaim, { kind: 'sessionDemand' }>, 'kind' | 'sessionId' | 'runtimeBindingBasis'>;
@@ -6811,6 +6812,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         operationId: operationClaimId,
                         purposes,
                         purposeBindings,
+                        ...(input.memberPools ? { memberPools: input.memberPools } : {}),
                         requestAuthUses: qualifiedRequestAuthUses,
                         isCurrent: readsInvocationCurrent,
                     });
@@ -6976,6 +6978,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             accountAuthority?: ManagedProviderInvocationAccountAuthority;
             identity: PluginContributionRef;
             purposeBindings: QualifiedConnectedAccountPurposeBindingsV1;
+            memberPools?: QualifiedConnectedAccountPurposeBindingsV1['bindings'];
             modelCatalogs?: import('./invocation/services/managedServicesAdapter').ManagedProviderRuntimeInvocationBinding['modelCatalogs'];
             operationClaim?: ManagedProviderRuntimeOperationClaim;
             sharedGateway?: SharedManagedProviderGatewayBinding;
