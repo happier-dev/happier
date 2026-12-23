@@ -365,6 +365,8 @@ export function buildActionExecutorContextForRpc(
                 ...(params.sessionActionOrigin.sourceInputId ? { sourceInputId: params.sessionActionOrigin.sourceInputId } : {}),
                 via: 'action' as const },
             ...(params.sessionActionOrigin.workspaceWrites ? { workspaceWrites: params.sessionActionOrigin.workspaceWrites } : {}),
+            // The Session's own computer decided and sealed this. Only another person's computer consumes it.
+            ...(privateInvocation?.requesterPolicy?.sessionApproval ? { externalRequesterPolicy: privateInvocation.requesterPolicy } : {}),
         } : {}),
         ...(workflowAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(workflowAuthorization) : {}),
         // Machine-only leaves retain their verified Run identity without a

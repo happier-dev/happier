@@ -120,7 +120,7 @@ import { MachineInstallationBindingV1Schema, MachineInstallationRecipientPublica
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
-import type { ExternalActionRequesterAccountContextPurposeV1, InstallationKeyPinV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
+import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1, InstallationKeyPinV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ProjectTrustContentV1, ProjectTrustValueV1, ProjectWorkflowTrustContentV1, ProjectWorkflowTrustValueV1, QualifiedProjectTrustProjectV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import type { MachinePublishedRowV1 } from '../machines/machineContentKeyTransitionV1.js';
 import type { AuthoringMemoryContentV1, AuthoringMemoryValueV1 } from '../account/authoringMemory.js';
@@ -2488,6 +2488,8 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
   sealRequesterAccountContext?(input: Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
     purpose: ExternalActionRequesterAccountContextPurposeV1;
+    /** What this requester's own computer decided for the call. It is sealed for the destination alone. */
+    invocation?: ExternalActionRequesterInvocationV1;
     installationPublicKey: Uint8Array;
     executorKeyPin?: InstallationKeyPinV1 | null;
   }>): Promise<ExternalActionExecutionAuthorizationV1 | null>;

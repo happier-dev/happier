@@ -291,7 +291,7 @@ export class ArtifactEncryptionMaterialUnavailableError extends Error {
   constructor() { super('Artifact encryption material is unavailable'); this.name = 'ArtifactEncryptionMaterialUnavailableError'; }
 }
 
-type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Readonly<{
+type ContentEncryption = Pick<StoredCredentials, 'encryption' | 'accountXWingPublicKey'> & Readonly<{
   /** The admitted content owner may carry its typed unavailable cause without keys. */
   encryptionUnavailable?: ActionExecuteFailure;
 }>;
@@ -336,7 +336,8 @@ async function createCodec(params: Readonly<{
       encode: encodePlainArtifactStoredContent, decode: decodePlainArtifactStoredContent };
   }
   if (params.mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
-  const { encryption } = requireCredentials(params.credentials);
+  // A request from another person's computer names its Account's public key only. That is enough to seal new content to it.
+  const { encryption } = params.credentials.accountXWingPublicKey ? params.credentials : requireCredentials(params.credentials);
   const accountRecipient = await params.readAccountRecipient();
   const useSelf = params.sealAsOwner && hasResourceContentRoot(encryption);
   const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', purpose: params.purpose,
@@ -632,7 +633,7 @@ export function createAccountArtifactStore(params: Readonly<{
   resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
   serverIdentityId?: string;
 }> & (Readonly<{ credentials: StoredCredentials; accountContent?: never }>
-  | Readonly<{ credentials?: never; accountContent: ContentEncryption & Readonly<{ accountId: string; accountXWingPublicKey?: Uint8Array }> }>)) {
+  | Readonly<{ credentials?: never; accountContent: ContentEncryption & Readonly<{ accountId: string }> }>)) {
   // An admitted signed-request owner may supply content-only custody. It cannot
   // manufacture or fall back to an Account/daemon Authorization credential.
   const contentCredentials: ContentEncryption = params.accountContent ?? params.credentials;

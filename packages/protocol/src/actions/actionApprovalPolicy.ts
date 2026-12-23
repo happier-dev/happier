@@ -691,7 +691,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     : shareConsent ? !!settings
       && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true
     : args.defaultConfirmation === true
-    ? readSettingsApproval(settings)
+    ? readSettingsApproval(settings) || args.externalRequesterPolicy?.approvalRequired === true && !args.approvedOperation
     : args.externalRequesterPolicy?.approvalRequired === true ? true
     : typeof args.requiredByPolicy === 'boolean'
     ? args.requiredByPolicy

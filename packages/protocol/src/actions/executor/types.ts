@@ -1418,6 +1418,13 @@ export type ActionExecutorContext = Readonly<{
   /** Local projection of the requester's policy from an admitted installation box. */
   externalRequesterPolicy?: Readonly<{ actionId: ActionId; requestId: string; approvalRequired: boolean;
     providerDescribe?: import('../../providers/connections/describeProjectionV1.js').ProviderDescribeProjectionV1;
+    /** The calling Session's approval facts, sealed by the host that can read that Session. */
+    sessionApproval?: Readonly<{
+      approvalProfileId: string | null;
+      approvalProfileTeamOrGroupDerived: boolean;
+      approvalProfile: import('../approvalProfiles.js').BoundApprovalProfileV1 | null;
+      sessionApprovalConsents: import('../sessionApprovalConsentsV1.js').BoundSessionApprovalConsentsV1;
+    }>;
     /** Set by the wire ingress after Home authenticated the source Session's completed admission. */
     admittedSessionCollector?: true;
   }>;

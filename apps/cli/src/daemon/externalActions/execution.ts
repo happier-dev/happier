@@ -101,7 +101,7 @@ import { createManagedProviderOperationAuthority } from "@/daemon/connectedServi
 import { createMachineSharedProviderGatewayResolver } from "@/providers/lifecycle/sharedGatewayIdentity";
 import type { QualifiedConnectedAccountV4Support } from "@/daemon/connectedServices/qualifiedConnectedAccountV4Support";
 import { acquireWorkflowApprovalRequester, createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
-import { deliverAdmittedExternalActionRoot } from '@/api/externalActionExecutionAuthorization';
+import { deliverAdmittedExternalActionRoot, projectSessionActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { OpenedTargetActionAskV1Schema } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { isAxiosError } from 'axios';
 
@@ -449,13 +449,18 @@ resolveServerFeaturesSnapshot?: () =>
                 credentials, serverHttpBaseUrl: serverUrl, isCurrent: isSessionActionCallerCurrent,
                 ...(context.signal ? { signal: context.signal } : {}) });
             } else {
+              // Another person's computer can open neither this Session nor this person's Settings. Their own computer decides here.
+              const invocation = binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId && credentials.encryption
+                ? await projectSessionActionRequesterInvocation({ actionId, actionInput: input, context, binding, credentials, serverHttpBaseUrl: serverUrl })
+                : undefined;
+              if (invocation && 'ok' in invocation) return { ...invocation, error: invocation.errorCode };
               let result: unknown;
               try {
                 result = await callExactMachineRpc({ credentials, machineId: binding.machineId,
                   serverUrl, authorityCeiling: 'account_automation', method: rpcMethod,
                   request: { v: 1, kind: 'targeted_action_rpc', target, input }, requestId: binding.requestId,
                   timeoutMs: null, requireCurrentMachine: true,
-                  externalAction: { context, effectActionId: actionId,
+                  externalAction: { context, effectActionId: actionId, ...(invocation ? { invocation } : {}),
                     installationId: installation.installationId, privateKey: installation.privateKey },
                   ...(context.signal ? { signal: context.signal } : {}) });
               } catch (error) {

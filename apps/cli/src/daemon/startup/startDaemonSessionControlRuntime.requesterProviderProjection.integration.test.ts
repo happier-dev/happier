@@ -45,13 +45,13 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { decodeStoredCredentials, encodeRequesterCredentials } from '@/persistence';
+import { decodeStoredCredentials, encodeRequesterCredentials, encodeRequesterCustodyCredentials } from '@/persistence';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
-import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
-import { createResourceDataKey, openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { createResourceDataKey, openResourceDataKeyEnvelope, withResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { buildSessionApprovalConsentsHeaderV1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
@@ -90,6 +90,8 @@ it.each([
   ['providers.models.load', 'Agent Session Load Ask from a rotated requester on a shared Machine'],
   ['providers.models.load', 'Agent Session Load Ask when the Home proof names another key'],
   ['providers.models.load', 'Agent Session Load Ask carrying an outsider Account sign-in'],
+  ['providers.models.load', 'Agent Session Load Ask required by the Session profile'],
+  ['providers.models.load', 'Agent Session Load Ask without the Session approval facts'],
   ['providers.models.cancel_load', 'agent Session requester'],
   ['providers.binding.status', 'requester'],
   ['providers.binding.status', 'agent Session requester'],
@@ -113,7 +115,11 @@ it.each([
   const loadAsk = rotatedSharedRequester || catalogOwner === 'Agent Session Load Ask sealed to the requester Account'
     || catalogOwner === 'Agent Session Load Ask from a requester without its own seal key'
     || catalogOwner === 'Agent Session Load Ask when the Home proof names another key'
-    || catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in';
+    || catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in'
+    || catalogOwner === 'Agent Session Load Ask required by the Session profile'
+    || catalogOwner === 'Agent Session Load Ask without the Session approval facts';
+  // The Session's inherited profile asks even though the person allowed Load for this Session.
+  const profileAsk = catalogOwner === 'Agent Session Load Ask required by the Session profile';
   const switchedModelLoad = loadAsk || catalogOwner === 'switched E2EE Agent Session Load and Cancel';
   const withheld = switchedModelLoad || catalogOwner === 'Machine draft with withheld Settings'
     || catalogOwner === 'saved Machine connection with withheld Settings';
@@ -171,12 +177,11 @@ it.each([
     return rest;
   })() : null;
   // requester-a's own Session stays readable with its own key even when an outsider sign-in is sealed.
-  const sourceSessionCredentials = outsider && encryptedRequester
-    ? await encodeRequesterCredentials(encryptedRequester) : sealedRequesterCredentials;
+  const sourceSessionCredentials = encryptedRequester ? await encodeRequesterCustodyCredentials(encryptedRequester, true) : null;
   const createOwnedSession = (id: string, metadata: Record<string, unknown>) => {
     if (switchedModelLoad && encryptedRequester) {
       // The signed source Session predates the Account write switch. Its metadata uses
-      // the predecessor key that the installation-sealed requester credential carries.
+      // the predecessor key that the requester's own computer keeps.
       const credentials = decodeStoredCredentials(sourceSessionCredentials);
       if (credentials?.encryption?.type !== 'dataKey') throw new Error('Expected predecessor Session custody');
       const fields = buildSessionMetadataEnvelopeCreateFields({ credentials,
@@ -561,13 +566,22 @@ it.each([
           sessionActionSource: { machineId: sessionCaller.machineId, installationId: 'requester-source-installation' },
           ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
         } });
+        // The source computer reads the calling Session's own approval facts. This computer cannot open that Session.
+        const allowed = !loadAsk || profileAsk;
+        const sessionApproval = catalogOwner === 'Agent Session Load Ask without the Session approval facts' ? {} : {
+          approvalProfileId: profileAsk ? 'session-asks-first' : null,
+          ...(profileAsk ? { approvalProfileTeamOrGroupDerived: true, approvalProfile: {
+            profile: { id: 'session-asks-first', name: 'Ask first', actions: { [actionId]: { approvalRequiredSurfaces: ['agent' as const] } } },
+            resolution: { status: 'available' as const, requestedId: 'session-asks-first' } } } : {}),
+          sessionApprovalConsents: { sessionId: sessionCaller.sessionId, rows: allowed ? [{ actionId, audience: 'agent' as const, mode: 'allowed' as const }] : [] },
+        };
         const invocation = projectExternalActionRequesterInvocationV1({ actionId, target, authentication,
-          account: { accountId: binding.accountId, serverId: homeId }, context: { surface: 'agent',
+          account: { accountId: binding.accountId, serverId: homeId }, context: { surface: 'agent', ...sessionApproval,
             authority: 'account_automation', actionCaller: { kind: 'session', sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 } },
           requesterPolicy: { requestId, input, settings: requesterSettings.actionsSettingsV1, settingsVersion: 1 },
         });
         if (!invocation || 'ok' in invocation) throw new Error(`Could not project Agent Session ${actionId}`);
-        expect(invocation.requesterPolicy).toMatchObject({ approvalRequired: false });
+        expect(invocation.requesterPolicy).toMatchObject({ approvalRequired: profileAsk });
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
           credentials: requesterCredentials,
@@ -581,7 +595,7 @@ it.each([
           externalActionMachineRequestPrivateKey: installation.privateKey, executor: ingress.executor,
           prepareRequesterAccountContext: async request => {
             const prepared = await prepare(request);
-            if (prepared) expect(prepared.invocation?.requesterPolicy).toMatchObject({ approvalRequired: false });
+            if (prepared) expect(prepared.invocation?.requesterPolicy).toMatchObject({ approvalRequired: profileAsk });
             return prepared;
           },
           resolveTarget: ingress.resolveTarget, resolveEncryption: ingress.resolveEncryption,
@@ -623,34 +637,42 @@ it.each([
       const materialsBeforeLoad = requesterSecretMaterialReads;
       if (loadAsk) {
         const rotatedCredentials = rotatedSharedRequester ? await encodeRequesterCredentials({ token: requesterToken,
-          encryption: { type: 'rotatedContent', contentRoot: randomBytes(32), recoveryLocator: randomBytes(32) },
+          // The rotated sign-in holds the content root that the Home's current proof names.
+          encryption: { type: 'rotatedContent', recoveryLocator: randomBytes(32),
+            contentRoot: withResourceContentRoot(encryptedRequester.encryption, root => root.slice()) },
         }) : undefined;
-        if (rotatedSharedRequester) expect(rotatedCredentials).toEqual({ token: requesterToken });
+        if (rotatedSharedRequester) expect(rotatedCredentials).toEqual({ token: requesterToken, accountXWingPublicKey: expect.any(String) });
         const outcome = await dispatch('load', rotatedCredentials);
         // Nothing reaches the Provider before the Ask is answered.
         expect(providerTransportVisits.filter(visit => visit.startsWith('POST'))).toEqual([]);
         expect(providerDispatches).toBe(0);
         expect(privateCustodianReads).toBe(0);
-        if (catalogOwner === 'Agent Session Load Ask sealed to the requester Account') {
+        if (catalogOwner === 'Agent Session Load Ask without the Session approval facts') {
+          // A missing fact is not "no profile": nothing runs and nothing is asked.
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+        } else if (profileAsk || rotatedSharedRequester || catalogOwner === 'Agent Session Load Ask sealed to the requester Account') {
           // The guest sealed the Ask's key to the requester's own Account, which opens it with its own custody.
           const [ask] = createdAsks;
           expect(createdAsks).toHaveLength(1);
-          expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
-            dataEncryptionKey: String(ask?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
+          const askKey = await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
+            dataEncryptionKey: String(ask?.dataEncryptionKey), purpose: 'artifact' });
+          if (!askKey) throw new Error('Expected the requester to open their Ask');
+          // What waits for the answer names the Provider and has no key.
+          for (const part of [ask?.header, ask?.body]) {
+            expect(JSON.stringify(decryptWithDataKey(decodeBase64(String(part), 'base64'), askKey))).not.toContain(secretValue);
+          }
+          expect(JSON.stringify(decryptWithDataKey(decodeBase64(String(ask?.body), 'base64'), askKey))).toContain('run-gateway');
           expect(outcome).toMatchObject({ ok: false });
         } else if (catalogOwner === 'Agent Session Load Ask from a requester without its own seal key') {
           expect(createdAsks).toEqual([]);
-          expect(outcome).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
-            failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'requester_readmission_required' },
-            effectAttempted: false });
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'approvals_not_supported',
+            failureCause: { nativeErrorReason: 'requester_sign_in_required' }, effectAttempted: false });
           await dispatch('load', await encodeRequesterCredentials(encryptedRequester), '-readmitted');
           expect(createdAsks).toHaveLength(1);
           expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
             dataEncryptionKey: String(createdAsks[0]?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
           expect(providerDispatches).toBe(0);
-        } else if (rotatedSharedRequester) {
-          expect(createdAsks).toEqual([]);
-          expect(outcome).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false });
         } else if (outsider) {
           // Another person's sign-in never becomes requester-a's context, so nothing is asked or run.
           expect(createdAsks).toEqual([]);

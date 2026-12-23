@@ -3800,8 +3800,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return accountOnly ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
         : readHostActionsSettings(caller);
     };
+    // A Machine that cannot open the calling Session consumes the facts its own host sealed. Without them it reads, and refuses.
+    const sealedSessionApproval = admittedRequesterPolicy?.sessionApproval;
+    const sessionApproval = sealedSessionApproval && ctx.actionCaller?.kind === 'session'
+      && ctx.actionCaller.sessionId === sealedSessionApproval.sessionApprovalConsents.sessionId ? sealedSessionApproval : undefined;
+    if (!existingAdmission && sessionApproval) ctx = { ...ctx, ...sessionApproval };
     const skipSessionApprovalReads = Boolean(
-      admittedRequesterPolicy?.admittedSessionCollector
+      sessionApproval
+      || admittedRequesterPolicy?.admittedSessionCollector
       || (admittedRequesterPolicy && (actionId === REVIEW_START_ACTION_ID_V1 || requesterPolicyRoot?.actionId === REVIEW_START_ACTION_ID_V1)),
     );
     if (!existingAdmission && !skipSessionApprovalReads) {

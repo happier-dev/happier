@@ -1287,6 +1287,9 @@ async function admitRequesterAccountActionContextForAccount(
       if (!input.approvedAskReplay) assertCurrentRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot, attestedSettingsVersion);
       accountSettingsContext = null;
     } else if (foreignCustodySettingsWithheld) {
+      if (input.invocation?.requesterPolicy?.sessionApproval) {
+        assertCurrentRequesterActionPolicy(input.invocation.requesterPolicy, invocationRoot, attestedSettingsVersion);
+      }
       accountSettingsContext = null;
     } else if (cachedAccountSettings) {
       assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, cachedAccountSettings.settings);

@@ -36,7 +36,8 @@ import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/o
 import { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootstrapRpcRequestV1,
   SessionRequesterHandoffBootstrapRpcRequestV1Schema, sealSessionRequesterHandoffBootstrapRpcRequestV1,
   SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema, sealSessionRequesterHandoffPreflightBootstrapRpcRequestV1,
-  SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema, sealSessionRequesterHandoffWorkspaceCaptureRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+  SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema, sealSessionRequesterHandoffWorkspaceCaptureRpcRequestV1,
+  type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2,
   type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -160,6 +161,8 @@ type MachineRpcExternalAction = Readonly<{
   installationId: string;
   privateKey: ExternalActionMachineRequestSigningKey;
   deploymentArchive?: DeploymentArchiveContinuation;
+  /** The calling Session's decision, for a destination that can't read the requester's Settings. */
+  invocation?: ExternalActionRequesterInvocationV1;
 }>;
 
 export class MachineRpcEncryptionModeMismatchError extends RpcError {
@@ -928,6 +931,7 @@ export async function callExactMachineRpc(params: Readonly<{
             const publicKey = decodeBase64(encodedKey, 'base64');
             if (encodeBase64(publicKey, 'base64') !== encodedKey) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_invalid');
             const sealed = await seal({ authorization: transportAuthorization,
+              ...(externalAction?.invocation ? { invocation: externalAction.invocation } : {}),
               purpose: { kind: 'machine_rpc', method: params.method, params: request,
                 ...((deploymentChild || creationChild || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source') && reviewedChild ? { reviewedChild } : {}),
                 ...(moveChild && !readinessChild ? { recipient: { machineId, installationId: machineTarget.installationId } } : {}) }, installationPublicKey: publicKey });

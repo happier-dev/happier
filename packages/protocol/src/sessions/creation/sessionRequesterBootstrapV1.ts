@@ -74,7 +74,8 @@ import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAvailability.js';
 import { resolveActionApprovalRouting } from '../../actions/actionApprovalPolicy.js';
-import { resolveProfiledActionsSettingsV1 } from '../../actions/approvalProfiles.js';
+import { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, ApprovalProfileV1Schema, resolveProfiledActionsSettingsV1 } from '../../actions/approvalProfiles.js';
+import { SessionApprovalConsentRowV1Schema } from '../../actions/sessionApprovalConsentsV1.js';
 import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } from '../../actions/executor/deploymentRoleChild.js';
@@ -193,6 +194,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     requestId: z.ZodMiniString;
     approvalRequired: z.ZodMiniBoolean;
     settingsVersion: z.ZodMiniOptional<z.ZodMiniNumber>;
+    sessionApproval: z.ZodMiniOptional<typeof RequesterSessionApprovalV1Schema>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
   selectedProviderConnection: z.ZodMiniOptional<typeof SelectedProviderConnectionV1Schema>;
@@ -208,6 +210,16 @@ type ExternalActionRequesterInvocationV1Shape = {
     target: z.ZodMiniNullable<typeof ExternalActionTargetV1Schema>;
   }, z.core.$strict>>;
 };
+
+/** The calling Session's own approval facts, read where that Session runs and its Account keys are held. */
+const RequesterSessionApprovalV1Schema = lazyZodSchema(() => z.strictObject({
+  approvalProfileId: z.nullable(ApprovalProfileIdV1Schema),
+  approvalProfileTeamOrGroupDerived: z.boolean(),
+  approvalProfile: z.nullable(z.strictObject({
+    profile: z.nullable(ApprovalProfileV1Schema), resolution: ApprovalProfileResolutionV1Schema })),
+  sessionApprovalConsents: z.strictObject({
+    sessionId: z.string().check(z.minLength(1)), rows: z.array(SessionApprovalConsentRowV1Schema) }),
+}));
 
 /** Host-stamped facts inside the existing private box, never a public Action field. */
 export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.extend<
@@ -250,6 +262,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     providerDescribe: z.optional(ProviderDescribeProjectionV1Schema),
     /** The saved Settings behind this decision; the receiver refuses one older than the Home attests. */
     settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
+    /** Present only when a Session made the call and its host read every fact. */
+    sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
   })),
   /** One requester-owned Provider connection, sealed to the addressed installation. */
   selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
@@ -352,6 +366,16 @@ export function attachSavedProviderDescribeV1(
   return { ...invocation, requesterPolicy: { ...policy, providerDescribe: projectProviderDescribeV1(catalog, target) } };
 }
 
+/** The Session's facts travel complete or not at all: the receiver refuses a call without them. */
+function projectRequesterSessionApprovalV1(context: ActionExecutorContext) {
+  const { actionCaller, approvalProfileId, approvalProfile, sessionApprovalConsents } = context;
+  if (actionCaller?.kind !== 'session' || approvalProfileId === undefined || approvalProfileId !== null && !approvalProfile
+    || sessionApprovalConsents?.sessionId !== actionCaller.sessionId) return undefined;
+  return { approvalProfileId, approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived === true,
+    approvalProfile: approvalProfileId === null ? null : approvalProfile!,
+    sessionApprovalConsents: { sessionId: sessionApprovalConsents.sessionId, rows: [...sessionApprovalConsents.rows] } };
+}
+
 /** Preserve the host's admitted caller and exact review across Account transport. */
 export function projectExternalActionRequesterInvocationV1(args: RequesterInvocationProjection):
   ExternalActionRequesterInvocationV1 | null;
@@ -381,7 +405,9 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: availability, effectAttempted: false,
   };
   const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
+  const sessionApproval = projectRequesterSessionApprovalV1(context);
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
+    ...(sessionApproval ? { sessionApproval } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
     ...(settingsVersion === undefined ? {} : { settingsVersion }) } };
 }

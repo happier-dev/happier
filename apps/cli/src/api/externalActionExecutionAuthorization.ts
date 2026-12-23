@@ -72,6 +72,7 @@ import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResult
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1, type RequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -2440,6 +2441,48 @@ async function prepareOriginalAccountAction(
   return { deliver: () => deliverExternalActionRequest({ actionId, serverHttpBaseUrl: homeUrl, body, envelope, headers,
     ...(material ? { material } : {}), ...(binding ? { binding } : {}),
     ...(input.signal ? { signal: input.signal } : {}), isCurrent }) };
+}
+
+/** A Session Agent's Action for another person's computer: the calling Session's own computer reads what it allows. */
+export async function projectSessionActionRequesterInvocation(input: Readonly<{
+  actionId: ActionId;
+  actionInput: unknown;
+  context: ActionExecutorContext;
+  binding: ExternalActionExecutionAuthorizationV1['binding'];
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+}>): Promise<ActionExecuteFailure | ExternalActionRequesterInvocationV1 | undefined> {
+  const { actionId, context, binding, credentials } = input;
+  const { signal, approvalProfileId } = context;
+  const caller = context.actionCaller;
+  if (caller?.kind !== 'session' || !('authentication' in binding)) return undefined;
+  const fail = (): ActionExecuteFailure => ({ ok: false, errorCode: 'approval_context_unavailable',
+    error: 'approval_context_unavailable', effectAttempted: false });
+  try {
+    return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+      const [{ bootstrapAccountSettingsContext }, { createActionSettingsProvider }, { loadSessionApprovalConsentsV1 }] = await Promise.all([
+        import('@/settings/accountSettings/bootstrapAccountSettingsContext'), import('@/settings/actionsSettingsProvider'),
+        import('@happier-dev/protocol/actions/sessionApprovalConsentsV1')]);
+      const [snapshot, approvalProfile, consents] = await Promise.all([
+        bootstrapAccountSettingsContext({ credentials, refresh: 'force', publication: 'invocation', mode: 'blocking',
+          allowCacheFallback: false, expectedAccountEncryptionMode: 'e2ee', honorAccountSettingsModeEnv: false, ...(signal ? { signal } : {}) }),
+        approvalProfileId ? createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials), credentials })
+          .readApprovalProfile!(approvalProfileId, signal) : undefined,
+        loadSessionApprovalConsentsV1(createCredentialedAccountArtifactStore(credentials), caller.sessionId, signal),
+      ]);
+      if (snapshot.source !== 'network') return fail();
+      return projectExternalActionRequesterInvocationV1({ actionId, target: binding.target, authentication: { kind: binding.authentication.kind },
+        account: { accountId: binding.accountId, serverId: binding.serverIdentityId, serverIdentityId: binding.serverIdentityId },
+        context: { ...context, surface: 'agent', authority: 'account_automation', ...(approvalProfile ? { approvalProfile } : {}),
+          sessionApprovalConsents: { sessionId: caller.sessionId, rows: consents?.rows ?? [] } },
+        requesterPolicy: { requestId: binding.requestId, input: input.actionInput,
+          settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion },
+      }) ?? fail();
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    return parseActionExecuteFailure(error) ?? fail();
+  }
 }
 
 /**

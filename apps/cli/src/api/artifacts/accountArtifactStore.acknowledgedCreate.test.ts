@@ -4,9 +4,8 @@ import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decodeStoredCredentials, encodeRequesterCredentials } from '@/persistence';
-import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from './accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from './accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from './accountArtifactStore.testkit';
 
 const { mockGet, mockPost } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn() }));
@@ -171,8 +170,8 @@ describe('acknowledged Account Artifact creation', () => {
       header: { title: 'Ask' }, body: 'asked bytes', authorizationHeaders: async () => ({ Authorization: 'Bearer test' }) };
 
     await expect(store.create(input)).resolves.toMatchObject({ acknowledged: { body: 'asked bytes' } });
-    // A same-id incumbent sealed under another key still opens only through Account custody.
-    await expect(store.create({ ...input, body: 'retried bytes' })).rejects.toBeInstanceOf(PairingContentRelinkRequiredError);
+    // A same-id incumbent sealed under another key still opens only through Account custody, which is not here.
+    await expect(store.create({ ...input, body: 'retried bytes' })).rejects.toBeInstanceOf(ArtifactEncryptionMaterialUnavailableError);
   });
 
   it('honors explicit absent attribution instead of falling back to the account actor', async () => {
