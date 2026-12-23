@@ -1,5 +1,5 @@
 import { defineServerConfigRegistry } from '../serverConfigEntry.js';
-import { ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES } from '../../auth/accountDirectory.js';
+import { ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES } from '../../auth/accountDirectoryLimits.js';
 
 /**
  * Public, canonical and web-app addresses and how they are inferred (plan §3.2).
