@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
-import { expect, it, onTestFailed, onTestFinished } from 'vitest';
+import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/plugin-sdk/resources';
@@ -63,6 +63,10 @@ it.each(cases)('indexes a current-process Account Action approval under its init
       homeConnectionDescriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl,
         revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] },
     } } }));
+    // The Home names itself to this sign-in; new content is sealed to that Home's record of the Account key.
+    vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: serverId } } })));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverId, accountId, accountSecret });
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async request => ({

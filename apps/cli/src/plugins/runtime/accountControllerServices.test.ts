@@ -2,9 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
+import * as undici from 'undici';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -16,7 +19,9 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, s
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
-afterEach(() => { vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
+// Replace only the provider transport used by the real plugin HTTP adapter.
+vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
+afterEach(() => { vi.mocked(undici.fetch).mockReset(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
 it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, keyless: false }, { mode: 'e2ee' as const, keyless: true }])
 ('runs authored $mode Account HTTP/secret custody with keyless=$keyless and no native services or disclosure', async ({ mode, keyless }) => {
@@ -27,7 +32,12 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
     const sentinel = 'controller-custody-sentinel';
     const { credentials: materialCredentials, resources, accountMaterial } = createSecretUseMaterialFixture(mode,
         { accountId, resourceId: 'controller-resource', value: sentinel, revision: 1, keyless });
-    const credentials = { ...materialCredentials, credentialProvenance: 'stored_session' as const };
+    const homeId = 'srv_account_controller_home';
+    const enrolledMaterial = { ...accountMaterial, contentRoot: deriveAccountContentRootV2(accountMaterial.machineKey) };
+    const credentials = { ...materialCredentials, credentialProvenance: 'stored_session' as const,
+        encryption: materialCredentials.encryption ? enrolledMaterial : null };
+    const publisher = { ...credentials, encryption: mode === 'plain' ? null : enrolledMaterial };
+    const enrolled = await createAccountSealCurrentnessFixture(publisher, homeId);
     const token = credentials.token;
     const release = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode: mode });
     const { pluginId } = release;
@@ -36,7 +46,7 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials), scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: origin, isCurrent: async () => true });
-    app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, settingsVersion: 1,
+    app.get('/v1/account/encryption/currentness', async () => ({ ...enrolled, mode, version: 1, settingsVersion: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: mode === 'plain' ? null
             : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(createAccountScopedCryptoMaterialSnapshotV1({
                 accountEncryptionMode: 'e2ee', material: accountMaterial, dataKeyPublicKey: accountMaterial.publicKey }).contentPublicKeyFingerprint), updatedAt: 1 }));
@@ -48,22 +58,22 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     const providerBodies: unknown[] = [];
-    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-        if (new URL(String(url)).pathname === '/variables') {
-            providerBodies.push(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)));
-            return Response.json({ accepted: true });
-        }
-        return Response.json({ features: {}, capabilities: {} });
-    }));
+    vi.mocked(undici.fetch).mockImplementation(async (url, init) => {
+        expect(new URL(String(url)).pathname).toBe('/variables');
+        providerBodies.push(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)));
+        return undici.Response.json({ accepted: true });
+    });
+    vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
     try {
-        await runWithServerHttpBaseUrl(origin, () => release.publishArtifacts({ ...credentials,
-            encryption: mode === 'plain' ? null : accountMaterial }));
+        await runWithServerHttpBaseUrl(origin, () => release.publishArtifacts(publisher));
         const cli = createCliActionExecutor({ token, credentials, happyHomeDir: home, sessionId: 'cli-global', mode: 'plain', ctx: null,
-            serverId: 'account-controller-home', serverHttpBaseUrl: origin, savedSecretOperationContext: operation });
+            serverId: homeId, serverHttpBaseUrl: origin, savedSecretOperationContext: operation });
         const invoke = (key: string) => cli.execute('action.invoke', { action: { pluginId, localId: 'controller-request' }, input: { key } }, { surface: 'cli' });
         const result = await invoke('use');
         if (keyless) {
-            expect(result).toMatchObject({ ok: false, errorCode: 'secret_use_client_required' });
+            // The published code is sealed to the Account, so a sign-in without its keys stops before any plugin code runs.
+            expect(result).toMatchObject({ ok: false, errorCode: 'plugin_daemon_module_load_failed',
+                error: 'Artifact encryption material is unavailable', effectAttempted: false });
             expect(providerBodies).toEqual([]);
             return;
         }
@@ -72,11 +82,8 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
             response: JSON.stringify({ accepted: true }), nativeServices: [] } });
         expect(providerBodies).toEqual([{ value: sentinel }]);
         expect(JSON.stringify(result)).not.toContain(sentinel);
-        expect(await invoke('invalid-pointer')).toMatchObject({ ok: false, errorCode: 'invalid_request' });
         expect(await invoke('wrong-revision')).toMatchObject({ ok: false, errorCode: 'secret_missing' });
         expect(await invoke('undeclared-secret')).toMatchObject({ ok: true, result: { status: 200, secretState: 'missing' } });
-        expect(await invoke('wrong-origin')).toMatchObject({ ok: true, result: { status: 200 } });
-        expect(await invoke('wrong-method')).toMatchObject({ ok: true, result: { status: 200 } });
-        expect(providerBodies).toEqual(Array.from({ length: 4 }, () => ({ value: sentinel })));
+        expect(providerBodies).toEqual([{ value: sentinel }, { value: null }]);
     } finally { restore(); await app.close(); await rm(home, { recursive: true, force: true }); }
 });

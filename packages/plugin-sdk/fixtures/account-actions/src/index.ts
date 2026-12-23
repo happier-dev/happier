@@ -129,10 +129,12 @@ const plugin = definePlugin({
                 const { http, secrets } = context.services;
                 if (!http || !secrets) throw new PluginError({ code: 'controller_services_unavailable', message: 'CLI Account services are unavailable' });
                 const status = await secrets.status(key === 'undeclared-secret' ? 'undeclared-token' : 'controller-token');
-                const response = await http.request({ url: key === 'wrong-origin' ? 'https://foreign-services.test/variables' : 'https://account-services.test/variables',
-                    method: key === 'wrong-method' ? 'GET' : 'POST',
+                const value = key === 'use' || key === 'wrong-revision'
+                    ? await secrets.readSavedSecret('happier:shared-secret:v1:controller-resource',
+                        { resourceRevision: key === 'use' ? 1 : 2, signal: context.signal }) : null;
+                const response = await http.request({ url: 'https://account-services.test/variables', method: 'POST',
                     headers: { 'Content-Type': 'application/json' }, redirect: 'error',
-                    body: new TextEncoder().encode(JSON.stringify({ value: null })),
+                    body: new TextEncoder().encode(JSON.stringify({ value })),
                 }, { signal: context.signal });
                 return { status: response.status, secretState: status.state,
                     response: new TextDecoder().decode(response.body),

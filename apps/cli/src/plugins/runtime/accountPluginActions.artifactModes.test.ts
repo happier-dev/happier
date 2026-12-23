@@ -1,7 +1,7 @@
 import fastify from 'fastify';
 import { resolve } from 'node:path';
 import nacl from 'tweetnacl';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { encodePluginUiArtifactArchiveBodyV1 } from '@happier-dev/protocol/plugins/ui';
@@ -9,9 +9,14 @@ import type { StoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildAuthoredAccountActionRelease, registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { manifest as supabaseManifest } from '../../../../../packages/plugins/deployment-supabase/src/index';
 import { manifest as neonManifest } from '../../../../../packages/plugins/deployment-neon/src/index';
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it.each([
     ['deployment-supabase', supabaseManifest], ['deployment-neon', neonManifest],
@@ -30,11 +35,15 @@ it.each(['plain', 'e2ee'] as const)('publishes a readable authored release throu
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const keys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
     const credentials: StoredCredentials = { token, encryption: keys ? {
-        type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey,
+        type: 'dataKey', machineKey: keys.secretKey, publicKey: keys.publicKey, contentRoot: deriveAccountContentRootV2(keys.secretKey),
     } : null };
     const app = fastify({ bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     const origin = 'http://authored-artifact-home.test';
-    app.get('/v1/account/encryption', async () => ({ mode: encryptionMode, updatedAt: 1 }));
+    const serverId = 'srv_authored_artifact_home';
+    const enrolled = keys ? await createAccountSealCurrentnessFixture(credentials, serverId) : null;
+    const homeFeatures = registerAccountHomeHttp(app, { accountId, serverId, encryptionMode,
+        ...(enrolled ? { contentKeyFingerprint: enrolled.contentKeyFingerprint!, sealRecipient: enrolled } : {}) });
+    vi.stubGlobal('fetch', async () => Response.json(homeFeatures));
     const release = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode });
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
