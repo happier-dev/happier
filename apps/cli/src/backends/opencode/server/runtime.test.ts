@@ -7185,13 +7185,18 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each([false, true])('fails closed when two exact-parent terminal completions are ambiguous (streamed: %s)', async (streamed) => {
+  it.each([
+    { generation: 'v2', firstFinish: 'stop', streamed: false },
+    { generation: 'v2', firstFinish: 'stop', streamed: true },
+    { generation: 'v1', firstFinish: 'length', streamed: false },
+  ] as const)('fails closed on ambiguous $generation terminal completions (streamed: $streamed)', async ({ generation, firstFinish, streamed }) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
     let promptPromise: Promise<void> | null = null;
     try {
       const client = createFakeClient();
+      client.getApiGeneration.mockResolvedValue(generation);
       let promptUserMessageId = '';
       let promptSubmitted = false;
       client.sessionPromptAsync = vi.fn(async (input) => {
@@ -7202,7 +7207,7 @@ describe('createOpenCodeServerRuntime', () => {
         ? buildExactParentAssistantInventory({
             promptMessageId: promptUserMessageId,
             assistants: [
-              { id: 'msg_ambiguous_terminal_first', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'stop', text: 'FIRST' },
+              { id: 'msg_ambiguous_terminal_first', createdAtMs: 1_010, completedAtMs: 1_020, finish: firstFinish, text: 'FIRST' },
               { id: 'msg_ambiguous_terminal_second', createdAtMs: 1_030, completedAtMs: 1_040, finish: 'stop', text: 'SECOND' },
             ],
           })
@@ -7454,7 +7459,8 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each([false, true])('preserves settlement across an uncorrelated V2 failure (prior idle: %s)', async (priorIdle) => {
+  it.each(['no prior idle', 'prior idle', 'idle superseded by busy'] as const)('scopes an uncorrelated V2 failure (%s)', async (status) => {
+    const priorIdle = status !== 'no prior idle';
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let started: Awaited<ReturnType<typeof beginOpenCodePromptForTest>> | undefined;
@@ -7480,8 +7486,18 @@ describe('createOpenCodeServerRuntime', () => {
         error: { type: 'output-limit', message: 'Previous execution failed' },
       });
       await client.__emit({ directory: '/tmp', payload: { type: oldFailure.type, properties: oldFailure.properties } });
+      if (status === 'idle superseded by busy') {
+        const busy = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+        await client.__emit({ directory: '/tmp', payload: { type: busy.type, properties: busy.properties } });
+      }
       if (priorIdle) {
         pendingIdleInventory.resolve([]);
+        if (status === 'idle superseded by busy') {
+          await advanceTimersAndFlush(5);
+          expect(outcome.status).toBe('pending');
+          expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
+          await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+        }
       } else {
         await advanceTimersAndFlush(100);
         expect(outcome.status).toBe('pending');

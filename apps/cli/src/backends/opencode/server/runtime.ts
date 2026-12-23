@@ -1249,6 +1249,9 @@ export function createOpenCodeServerRuntime(params: {
   const observeProviderBusy = (): void => {
     providerObservedBusy = true;
     if (idleSignal?.kind === 'idle') idleSignal = null;
+    else if (idleSignal?.kind === 'failed-execution' && idleSignal.observedIdle) {
+      idleSignal = { kind: 'failed-execution', observedIdle: false };
+    }
   };
   let pendingEventWork: Promise<void> | null = null;
   let nextSettlementEventSequence = 0;
@@ -2725,7 +2728,8 @@ export function createOpenCodeServerRuntime(params: {
     // unique later non-`length` completion, while multiple non-`length` completions remain ambiguous.
     const nonLengthTerminalCandidates = terminalCandidates.filter(([, candidate]) => candidate.finish !== 'length');
     const hasUniquePostLengthTerminal =
-      terminalCandidates.length > 1
+      apiGeneration === 'v2'
+      && terminalCandidates.length > 1
       && nonLengthTerminalCandidates.length === 1
       && nonLengthTerminalCandidates[0] === terminalCandidates[terminalCandidates.length - 1];
     if (terminalCandidates.length > 1 && !hasUniquePostLengthTerminal) return 'ambiguous';
