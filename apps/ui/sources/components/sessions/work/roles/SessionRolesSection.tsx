@@ -3,6 +3,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { readSessionRolesV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { RoleInstructionsOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -388,7 +389,7 @@ function AddSessionRoleForm(props: Readonly<{ sessionId: string; serverId?: stri
             roleId,
             {
                 name: roleName,
-                instructions,
+                instructions: roleInstructionsFromTextV1(instructions),
                 ...(engine ? { engine } : {}),
                 runsAs: resolveRoleRunsAsKindV1(runsAs),
                 workspaceWrites: 'allow',

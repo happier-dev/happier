@@ -1,4 +1,4 @@
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -80,6 +80,7 @@ vi.mock('@/text', async () => {
 
 installDisconnectedServerSocketBoundary();
 const { SessionRolesSection } = await import('./SessionRolesSection');
+const { Item } = await import('@/components/ui/lists/Item');
 const { RoleEnginePicker } = await import('@/components/roles/engine/RoleEngineField');
 const { roleActions } = await import('@/sync/ops/roles/roleActions');
 const { SessionNotesSection } = await import('./SessionNotesSection');
@@ -122,7 +123,7 @@ function writes() {
 const researchRole = {
     roleId: 'session:research',
     name: 'Research',
-    instructions: 'Read and report.',
+    instructions: roleInstructionsFromTextV1('Read and report.'),
     runsAs: { kind: 'background_run', intent: 'task' },
     workspaceWrites: 'deny',
     secondOpinion: 'off',
@@ -215,7 +216,7 @@ describe('Work › Roles and Notes', () => {
         });
         expect(readSessionRolesV1(storage.getState().sessions.worker.metadata)).toBeNull();
         const screen = await renderScreen(<SessionRolesSection sessionId="worker" />);
-        const rows = screen.findAll(node => node.props.testID === 'session-work-roles.row.builder' && node.props.title !== undefined);
+        const rows = screen.findAllByType(Item).filter(node => node.props.testID === 'session-work-roles.row.builder');
         expect(rows).toHaveLength(1);
         expect(declared(screen, 'session-work-roles.all', 'detail')!.props.detail).toBe(`roles.session.inUse:${enabledBuiltInCount}`);
         expect(screen.findByTestId('session-agents-section-count:session-work-roles')!.props.children).toBe('roles.session.countChanged:1');
@@ -469,12 +470,14 @@ describe('Session-only role identity', () => {
             await screen.pressByTestIdAsync('session-work-roles.add');
             await screen.pressByTestIdAsync('session-work-roles.add.new');
             await act(async () => { screen.changeTextByTestId('session-work-roles.addForm.name', name); });
+            await act(async () => { screen.changeTextByTestId('session-work-roles.addForm.instructions', `${name} the change.`); });
             await screen.pressByTestIdAsync('session-work-roles.addForm.submit');
             await vi.waitFor(() => expect(screen.findByTestId('session-work-roles.addForm')).toBeNull());
         }
         const roles = shared.calls.filter(call => call.method === 'session.roles.add')
             .map(call => RoleActionInputSchemasV1['session.roles.add'].parse(call.payload));
         expect(roles.map(input => input.role.name)).toEqual([firstName, secondName]);
+        expect(roles.map(input => readRoleInlineInstructionsV1(input.role.instructions))).toEqual([`${firstName} the change.`, `${secondName} the change.`]);
         expect(new Set(roles.map(input => input.roleId)).size).toBe(2);
     });
 
