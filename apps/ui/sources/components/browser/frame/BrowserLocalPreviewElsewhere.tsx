@@ -7,6 +7,7 @@ import { useLocalServicePresentationFeatures } from '@/components/sessions/local
 import { useLocalServicePublicPreviewState } from '@/sync/domains/local/services/publicPreview/useLocalServicePublicPreviewState';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -71,6 +72,8 @@ export function BrowserLocalPreviewElsewhere(props: Readonly<{
 }>): React.ReactElement {
     const machineIds = React.useMemo(() => [props.machineId], [props.machineId]);
     const machineName = useMachineDisplayNamesById(machineIds)[props.machineId] ?? null;
+    // A Machine that can't be reached runs nothing for this viewer: its presence owner says so instead.
+    const { outage } = useHomeMachineReachability({ serverId: props.serverId, machineId: props.machineId });
     const { publicPreviewFeatureState: sharing, publicPreviewStatusEnabled } = useLocalServicePresentationFeatures(props.serverId);
     const reason = sharing === 'enabled' ? t('browserShell.unavailable.previewElsewhere')
         : !publicPreviewStatusEnabled && (sharing === 'disabled' || sharing === 'unsupported') ? t('browserShell.unavailable.previewElsewhereSharingOff')
@@ -80,7 +83,7 @@ export function BrowserLocalPreviewElsewhere(props: Readonly<{
             testID={`${props.testID}-elsewhere`}
             kind="unavailable"
             iconName="laptop"
-            title={machineName
+            title={outage ? outage.title ?? outage.sentence : machineName
                 ? t('browserShell.unavailable.previewElsewhereTitle', { service: props.serviceTitle, machine: machineName })
                 : t('browserShell.unavailable.previewElsewhereTitleUnknownMachine', { service: props.serviceTitle })}
             reason={reason}

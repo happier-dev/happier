@@ -258,4 +258,29 @@ describe('BrowserLocalPreviewElsewhere', () => {
       await screen.unmount();
     }
   });
+
+  it('says the Machine is offline instead of claiming the service runs there', async () => {
+    const serverId = await home.addHome({ name: 'Offline Elsewhere Home', serverUrl: 'https://browser-elsewhere-offline.test',
+      accountId: 'owner', currentAccount: true });
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'awake', active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+        metadata: createMachineMetadataFixture({ displayName: 'Laptop' }) }),
+      createMachineFixture({ id: 'asleep', active: false, activeAt: 1, presenceProtocolVersion: 1,
+        metadata: createMachineMetadataFixture({ displayName: 'Studio' }) }),
+    ]);
+    const screen = await renderScreen(<>
+      <BrowserLocalPreviewElsewhere testID="awake" serviceTitle="web" machineId="awake" serverId={serverId} />
+      <BrowserLocalPreviewElsewhere testID="asleep" serviceTitle="web" machineId="asleep" serverId={serverId} />
+    </>);
+    try {
+      const title = (testID: string) => screen.findAllByTestId(`${testID}-elsewhere`)
+        .map(node => node.props.title).find(value => typeof value === 'string');
+      await waitForHomeGovernance(() => expect(title('asleep')).toBe(t('machineProcesses.states.offlineTitle', { machine: 'Studio' })));
+      expect(title('awake')).toBe(t('browserShell.unavailable.previewElsewhereTitle', { service: 'web', machine: 'Laptop' }));
+    } finally {
+      await screen.unmount();
+    }
+  });
 });
