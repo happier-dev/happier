@@ -854,6 +854,61 @@ describe('createSessionRunnerRespawnManager', () => {
     });
   });
 
+  it.each([
+    { moment: 'after the retry stood down', duringPresenceCheck: false },
+    { moment: 'during the retry’s presence check', duringPresenceCheck: true },
+  ])('recovers when a replacement left live by a spawn failure exits $moment', async ({ duringPresenceCheck }) => {
+    vi.useFakeTimers();
+    const onRespawnTerminal = vi.fn();
+    const onRespawnSuccess = vi.fn();
+    const predecessor: TrackedSession = {
+      startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
+      spawnOptions: { directory: '/tmp', resume: 'thread-1' },
+    };
+    const replacement = { ...predecessor, pid: 222 };
+    let replacementRunning = false;
+    let reportPresence!: (running: boolean) => void;
+    const pendingPresence = new Promise<boolean>((resolve) => { reportPresence = resolve; });
+    const spawnSession = vi.fn()
+      .mockImplementationOnce(async (_options, admission: import('./sessionRunnerRespawn').SessionRunnerRespawnAdmission) => {
+        admission.trackReplacement(replacement);
+        replacementRunning = true;
+        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED };
+      })
+      .mockResolvedValueOnce({ type: 'success', pid: 333 });
+    const manager = createSessionRunnerRespawnManager({
+      enabled: true,
+      maxRestarts: 2,
+      maxIntendedRestarts: 2,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: () => replacementRunning && duringPresenceCheck ? pendingPresence : replacementRunning,
+      spawnSession,
+      onRespawnTerminal,
+      onRespawnSuccess,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    manager.handleUnexpectedExit(predecessor, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(50);
+    if (!duringPresenceCheck) {
+      expect(onRespawnTerminal).toHaveBeenCalledWith({
+        sessionId: 'sess-1', previousPid: 111, reason: 'already_running',
+      });
+    }
+
+    replacementRunning = false;
+    manager.handleUnexpectedExit(replacement, { reason: 'process-exited', code: 1, signal: null });
+    reportPresence(true);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(onRespawnSuccess).toHaveBeenCalledWith({
+      sessionId: 'sess-1', previousPid: duringPresenceCheck ? 111 : 222, result: { type: 'success', pid: 333 },
+    });
+  });
+
   it('resets restart state when a replacement session is already running before the timer fires', async () => {
     vi.useFakeTimers();
     const spawnSession = vi.fn(async (_opts: unknown) => ({ type: 'success' as const, pid: 123 }));

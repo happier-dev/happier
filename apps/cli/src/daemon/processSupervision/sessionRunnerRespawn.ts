@@ -174,11 +174,15 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   logWarn: (message: string) => void;
 }>): SessionRunnerRespawnManager {
   const stopRequestedBySessionId = new Map<string, StopRequest>();
-  const failedReplacements = new WeakSet<TrackedSession>();
   type PendingRespawn = { timer: NodeJS.Timeout; previousPid: number; replacement?: TrackedSession };
   const stateBySessionId = new Map<
     string,
-    { controller: RestartController; pending: PendingRespawn | null; intended: boolean }
+    {
+      controller: RestartController;
+      pending: PendingRespawn | null;
+      intended: boolean;
+      replacementsAwaitingExit?: Set<TrackedSession>;
+    }
   >();
 
   const getOrCreateController = (sessionId: string): RestartController => {
@@ -248,6 +252,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       existing.controller.resetCrashBudget();
       existing.intended = false;
       existing.pending = null;
+      delete existing.replacementsAwaitingExit;
       return;
     }
     stateBySessionId.delete(sessionId);
@@ -265,7 +270,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
 
     // Spawn failure and the staged exit can report the same replacement.
     const replacement = state.pending?.replacement;
-    if (replacement) failedReplacements.add(replacement);
+    if (replacement) (state.replacementsAwaitingExit ??= new Set()).add(replacement);
 
     const decision = decideRestartForCycle(sessionId, state.controller, event);
     if (decision.type === 'no_restart') {
@@ -295,13 +300,23 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
 
     const isCurrent = () => stateBySessionId.get(sessionId)?.pending?.timer === timer
       && !stopRequestedBySessionId.has(sessionId);
+    const readRunnerPresence = async (): Promise<boolean> => {
+      while (isCurrent()) {
+        const awaitingExit = existing.replacementsAwaitingExit?.size;
+        const running = await params.isSessionAlreadyRunning(sessionId);
+        // A staged exit can overtake a positive presence read. Check again only
+        // when this attempt just consumed an exit for one of its failed children.
+        if (!running || awaitingExit === existing.replacementsAwaitingExit?.size) return running;
+      }
+      return false;
+    };
     const suppress = (reason: 'already_running' | 'stop_requested') => {
       endRespawnCycle(sessionId);
       params.onRespawnTerminal?.({ sessionId, previousPid, reason });
     };
     const timer = setTimeout(() => {
       void (async () => {
-        const alreadyRunning = await params.isSessionAlreadyRunning(sessionId);
+        const alreadyRunning = await readRunnerPresence();
         if (!isCurrent()) return;
         if (alreadyRunning) {
           suppress('already_running');
@@ -314,7 +329,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
           : defaultOptions;
         if (!isCurrent()) return;
         if (params.resolveRespawnOptions) {
-          const replacementRunning = await params.isSessionAlreadyRunning(sessionId);
+          const replacementRunning = await readRunnerPresence();
           if (!isCurrent()) return;
           if (replacementRunning) {
             suppress('already_running');
@@ -441,7 +456,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       };
     },
     handleUnexpectedExit: (trackedSession: TrackedSession, exit: DaemonChildExit, options) => {
-      if (trackedSession.startedBy !== 'daemon' || failedReplacements.has(trackedSession)) return;
+      if (trackedSession.startedBy !== 'daemon') return;
       const sessionId = normalizeSessionId(trackedSession.happySessionId);
       if (!sessionId) return;
       const forceRestart = options?.forceRestart === true;
@@ -452,7 +467,9 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         return;
       }
 
-      const pending = stateBySessionId.get(sessionId)?.pending;
+      const state = stateBySessionId.get(sessionId);
+      const pending = state?.pending;
+      if (pending && state.replacementsAwaitingExit?.delete(trackedSession)) return;
       const retryingOwnReplacement = pending?.replacement === trackedSession;
       if (pending && !retryingOwnReplacement && pending.previousPid !== trackedSession.pid) {
         clearTimer(sessionId);
