@@ -1,15 +1,10 @@
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, getActionSpec } from '@happier-dev/protocol';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+
+import { readCatalogEntriesSnapshot } from '@/agent/catalog/registry';
 
 import { buildSessionTranscriptRetrievalInvocation } from './buildSessionTranscriptRetrievalInvocation';
-
-const { readAgentCatalogSnapshot } = vi.hoisted(() => ({
-  readAgentCatalogSnapshot: vi.fn(),
-}));
-
-vi.mock('@/agent/catalog/snapshot', () => ({
-  readAgentCatalogSnapshot,
-}));
+import type { AgentToolsDelivery } from './resolveAgentToolsDelivery';
 
 /**
  * The replay seed tells the target Agent how to read the history it could not
@@ -20,24 +15,14 @@ vi.mock('@/agent/catalog/snapshot', () => ({
 describe('buildSessionTranscriptRetrievalInvocation', () => {
   const base = { sessionId: 'sess_1', directory: '/home/u/project' };
 
-  beforeEach(() => {
-    readAgentCatalogSnapshot.mockReturnValue({
-      agentDefinitionsById: new Map(),
-      catalogEntriesById: {
-        claude: { id: 'claude', cliSubcommand: 'claude', toolDelivery: 'native_mcp' },
-        pi: { id: 'pi', cliSubcommand: 'pi', toolDelivery: 'native_extension' },
-        cursor: { id: 'cursor', cliSubcommand: 'cursor', toolDelivery: 'shell_bridge' },
-        'com.acme.review/review': {
-          id: 'com.acme.review/review',
-          cliSubcommand: 'acme-review',
-          toolDelivery: 'native_mcp',
-        },
-      },
-    });
+  /** The entry the caller admitted; only its declared delivery decides the form. */
+  const agent = (agentId: string, toolDelivery: AgentToolsDelivery) => ({
+    agentId,
+    agentCatalogEntry: { ...readCatalogEntriesSnapshot().claude!, id: agentId, toolDelivery },
   });
 
   it('renders the action_execute form for a native_mcp Agent, paging backwards from the cursor', () => {
-    const render = buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'claude' });
+    const render = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('claude', 'native_mcp') });
     expect(render).not.toBeNull();
     const rendered = render!(4_200);
     expect(rendered.startsWith('action_execute ')).toBe(true);
@@ -60,7 +45,7 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
   });
 
   it('renders the action_execute form for a native_extension Agent', () => {
-    const render = buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'pi' });
+    const render = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('pi', 'native_extension') });
     expect(render).not.toBeNull();
     const rendered = render!(4_200);
     expect(rendered.startsWith('action_execute ')).toBe(true);
@@ -73,20 +58,20 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
   it('renders the public action form for an installed Agent that declares native MCP delivery', () => {
     const render = buildSessionTranscriptRetrievalInvocation({
       ...base,
-      agentId: 'com.acme.review/review',
+      ...agent('com.acme.review/review', 'native_mcp'),
     });
 
     expect(render?.(4_200)).toContain('action_execute ');
   });
 
   it('omits the cursor when there is no anchor yet, so the first page is the newest one', () => {
-    const render = buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'claude' })!;
+    const render = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('claude', 'native_mcp') })!;
     const payload = JSON.parse(render(null).slice('action_execute '.length)) as { input: { cursor: unknown } };
     expect(payload.input.cursor).toBeNull();
   });
 
   it('renders the CLI bridge form for a shell_bridge Agent, by the tool name the catalog binds', () => {
-    const render = buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'cursor' });
+    const render = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('cursor', 'shell_bridge') });
     expect(render).not.toBeNull();
     const rendered = render!(4_200);
     expect(rendered).toContain("'tools' 'call'");
@@ -102,11 +87,11 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
   it('renders nothing for an Agent the host hands no Happier tools', () => {
     // Both runtime channels are gated on this same catalog declaration, so a
     // pointer would name a tool this Agent was never given.
-    expect(buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'antigravity' })).toBeNull();
+    expect(buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('antigravity', 'unsupported') })).toBeNull();
   });
 
   it('renders nothing without a session to point at', () => {
-    expect(buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'claude', sessionId: '  ' })).toBeNull();
+    expect(buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('claude', 'native_mcp'), sessionId: '  ' })).toBeNull();
   });
 
   /**
@@ -123,7 +108,7 @@ describe('buildSessionTranscriptRetrievalInvocation', () => {
     const spec = getActionSpec('session.transcript.get');
 
     function renderedInput(cursorSeq: number | null): Record<string, unknown> {
-      const rendered = buildSessionTranscriptRetrievalInvocation({ ...base, agentId: 'claude' })!(cursorSeq);
+      const rendered = buildSessionTranscriptRetrievalInvocation({ ...base, ...agent('claude', 'native_mcp') })!(cursorSeq);
       return (JSON.parse(rendered.slice('action_execute '.length)) as { input: Record<string, unknown> }).input;
     }
 
