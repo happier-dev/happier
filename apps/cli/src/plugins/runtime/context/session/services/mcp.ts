@@ -213,7 +213,10 @@ export function createSessionScopedMcpServices(
                         toolName,
                         request.input,
                         {
-                            buildNativeChoices: facts => createMcpPermissionChoices('mcp.elicitation', facts.mcpTool),
+                            // Each request asks something new, such as another link, under the same name.
+                            // No earlier answer, tool setting or automatic mode may answer it.
+                            requireExplicitApproval: 'provider',
+                            nativeChoices: createMcpPermissionChoices('mcp.elicitation', null, { onceOnly: true }),
                             ...(params.owner ? { owner: params.owner } : {}),
                             ...(options?.signal ? { signal: options.signal } : {}),
                         },

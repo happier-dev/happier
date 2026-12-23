@@ -67,7 +67,7 @@ function createMcpInteractionFixture(bindSessionLifetime = true) {
         readScope: async () => ({ permissionHandler }),
     });
     return {
-        session, service, lifetime,
+        session, service, lifetime, permissionHandler,
         async dispose() {
             session.stateReadFailure = null;
             lifetime.abort();
@@ -105,17 +105,17 @@ describe('createSessionScopedMcpServices permission integration', () => {
             const pending = service.elicit({ requestId: 'native-mcp', serverName: 'shell', toolName: 'run_command' });
             await vi.waitFor(() => expect(session.agentState.requests?.['native-mcp']).toBeDefined());
             const offer = session.agentState.requests?.['native-mcp']?.nativeChoices;
+            // Each request asks something new, so no answer can cover the next one.
             expect(offer).toMatchObject({
                 source: 'mcp.elicitation',
                 choices: [
                     { id: 'approved', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
-                    { id: 'approved_for_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session' } },
                     { id: 'denied', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
                     { id: 'abort', label: 'Cancel', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
                 ],
             });
             const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
-            await expect(respond({ id: 'native-mcp', approved: true })).resolves.toMatchObject({
+            await expect(respond({ id: 'native-mcp', approved: true, decision: 'approved_for_session' })).resolves.toMatchObject({
                 ok: false, errorCode: 'permission_response_invalid',
             });
             expect(session.agentState.requests?.['native-mcp']).toBeDefined();
@@ -126,6 +126,31 @@ describe('createSessionScopedMcpServices permission integration', () => {
                 decision: 'approved', nativeChoices: offer,
                 nativeChoice: { requirementId: offer!.requirementId, choiceId: 'approved' },
             });
+        } finally {
+            await fixture.dispose();
+        }
+    });
+    it('asks for every link, whatever was answered before and in every automatic mode', async () => {
+        const fixture = createMcpInteractionFixture();
+        const { service, session, permissionHandler } = fixture;
+        const open = (requestId: string, url: string) => service.elicit({
+            requestId, serverName: 'own', toolName: 'elicitation', input: { mode: 'url', url } });
+        const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+        try {
+            // An answer an earlier version stored for the whole Session must not cover a link either.
+            const earlier = permissionHandler.handleToolCall('earlier', 'mcp__own__elicitation', { mode: 'url', url: 'https://one.example' },
+                { owner: { kind: 'plugin', pluginId: 'happier.agent.test', runtimeId: 'test' } });
+            await respond({ id: 'earlier', approved: true, decision: 'approved_for_session' });
+            await expect(earlier).resolves.toMatchObject({ decision: 'approved_for_session' });
+
+            for (const mode of ['default', 'yolo'] as const) {
+                permissionHandler.setPermissionMode(mode);
+                const second = open(`second-${mode}`, 'https://two.example');
+                await vi.waitFor(() => expect(session.agentState.requests?.[`second-${mode}`]).toMatchObject({
+                    arguments: { url: 'https://two.example' } }));
+                await respond(storedNativeAnswer(session, `second-${mode}`, 'approved'));
+                await expect(second).resolves.toEqual({ status: 'accepted', decision: 'approved' });
+            }
         } finally {
             await fixture.dispose();
         }
@@ -174,61 +199,19 @@ describe('createSessionScopedMcpServices permission integration', () => {
         expect(respond).toBeTypeOf('function');
 
         const input = { command: 'printf happier-permission-wave3' };
-        const approvedForSession = serviceA.elicit({
-            requestId: 'mcp-allow-session',
-            serverName: 'shell',
-            toolName: 'run_command',
-            input,
-        });
-
-        await vi.waitFor(() => expect(session.agentState.requests?.['mcp-allow-session']).toMatchObject({
+        const approved = serviceA.elicit({ requestId: 'mcp-allow', serverName: 'shell', toolName: 'run_command', input });
+        await vi.waitFor(() => expect(session.agentState.requests?.['mcp-allow']).toMatchObject({
             tool: 'mcp__shell__run_command',
             arguments: input,
             owner: ownerA,
         }));
+        await respond?.(storedNativeAnswer(session, 'mcp-allow', 'approved'));
+        await expect(approved).resolves.toEqual({ status: 'accepted', decision: 'approved' });
 
-        const firstAnswer = storedNativeAnswer(session, 'mcp-allow-session', 'approved_for_session');
-        await respond?.(firstAnswer);
-        await expect(approvedForSession).resolves.toEqual({
-            status: 'accepted',
-            decision: 'approved_for_session',
-        });
-        expect(session.agentState.completedRequests?.['mcp-allow-session']).toMatchObject({
-            status: 'approved',
-            decision: 'approved_for_session',
-            owner: ownerA,
-        });
-
-        await expect(serviceA.elicit({
-            requestId: 'mcp-auto-owner-a',
-            serverName: 'shell',
-            toolName: 'run_command',
-            input,
-        })).resolves.toEqual({
-            status: 'accepted',
-            decision: 'approved_for_session',
-        });
-        expect(session.agentState.requests?.['mcp-auto-owner-a']).toBeUndefined();
-        expect(session.agentState.completedRequests?.['mcp-auto-owner-a']).toMatchObject({
-            status: 'approved',
-            decision: 'approved_for_session',
-            owner: ownerA,
-        });
-
-        const ownerBRequest = serviceB.elicit({
-            requestId: 'mcp-owner-b',
-            serverName: 'shell',
-            toolName: 'run_command',
-            input,
-        });
-        await vi.waitFor(() => expect(session.agentState.requests?.['mcp-owner-b']).toMatchObject({
-            tool: 'mcp__shell__run_command',
-            arguments: input,
-            owner: ownerB,
-        }));
-        expect(await settledState(ownerBRequest)).toBe('pending');
+        const denied = serviceB.elicit({ requestId: 'mcp-owner-b', serverName: 'shell', toolName: 'run_command', input });
+        await vi.waitFor(() => expect(session.agentState.requests?.['mcp-owner-b']).toMatchObject({ owner: ownerB }));
         await respond?.(storedNativeAnswer(session, 'mcp-owner-b', 'denied'));
-        await expect(ownerBRequest).resolves.toEqual({
+        await expect(denied).resolves.toEqual({
             status: 'declined',
             decision: 'denied',
         });
