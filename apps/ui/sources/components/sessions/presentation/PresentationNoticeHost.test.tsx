@@ -1,10 +1,12 @@
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 
 import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice } from './presentationNotices';
 import { PresentationNoticeHost } from './PresentationNoticeHost';
+import { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -105,5 +107,23 @@ describe('PresentationNoticeHost', () => {
         expect(readPresentationNotice()).toBeNull();
         await React.act(async () => { publishPresentationNotice({ key: 'saved', message: 'Saved', severity: 'info' }); });
         expect(screen.findByTestId('current-session-presentation-notice-dismiss')).toBeNull();
+    });
+
+    it.each([
+        { card: 'stands on the bottom edge', bottomGap: 12, cleared: true },
+        { card: 'was moved up, away from the notice', bottomGap: 500, cleared: false },
+    ])('keeps off a docked New session card that $card', async ({ bottomGap, cleared }) => {
+        const height = 160;
+        const y = Dimensions.get('window').height - bottomGap - height;
+        function DockedCard() {
+            const report = useReportSessionCockpitComposerChromeHeight(true);
+            React.useEffect(() => { report(0, 0, 0, { x: 200, y, width: 700, height, centred: false }); }, [report]);
+            return null;
+        }
+        publishPresentationNotice({ key: 'first-use', message: 'Runs on another Machine', severity: 'info', sticky: true });
+        const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><DockedCard /><PresentationNoticeHost /></SessionCockpitChromeRegistryProvider>);
+        const { bottom } = flattenTestStyle(screen.findByTestId('presentation-notice-stack')?.props.style);
+        if (cleared) expect(bottom).toBeGreaterThan(bottomGap + height);
+        else expect(bottom).toBeLessThan(bottomGap);
     });
 });

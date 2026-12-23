@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { Animated, Platform, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { Animated, Platform, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 
@@ -32,6 +32,7 @@ import {
     useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerChromeHeight,
     useSessionCockpitComposerChromeTop,
+    useSessionCockpitComposerRects,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { resolveVoicePresenceContentBottom } from '@/components/voice/presence/voicePresenceGeometry';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
@@ -168,6 +169,8 @@ function PositionedNoticeStack(props: StackProps) {
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
     const composerTopFromBottom = useSessionCockpitComposerChromeTop();
+    const composerRects = useSessionCockpitComposerRects();
+    const { height: windowHeight } = useWindowDimensions();
     const keyboardHeight = useKeyboardHeight();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
     const [stackHeight, setStackHeight] = React.useState(0);
@@ -199,7 +202,11 @@ function PositionedNoticeStack(props: StackProps) {
     const chromeBottom = resolveVoicePresenceContentBottom({ safeAreaBottom: safeArea.bottom, bottomChromeHeight,
         composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
     // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
-    const dockBottom = Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12);
+    const chromeDockBottom = Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12);
+    // A docked New session card reports where it stands, not a band: one that reaches into the notice's place is cleared too.
+    const cardTop = composerRects.reduce((top, rect) => windowHeight - rect.y - rect.height < chromeDockBottom + stackHeight
+        ? Math.max(top, windowHeight - rect.y) : top, 0);
+    const dockBottom = Math.max(chromeDockBottom, cardTop === 0 ? 0 : cardTop + theme.space.s12);
     const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
