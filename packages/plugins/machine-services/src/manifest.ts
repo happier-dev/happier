@@ -12,6 +12,7 @@ import { environmentHealthActions, retainedHealthActions } from './healthResults
 import { monitorActions } from './monitorWebhooks.js';
 import { monitorCapabilityContributions, monitorDefinitions, monitorKinds, monitorObserved } from './monitorDefinitions.js';
 import { composeRuntime } from './compose.js';
+import { dockerRuntime } from './docker.js';
 import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema,
     HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema,
     HealthCheckHttpConfigV1ProtocolSchema } from '@happier-dev/plugin-sdk';
@@ -146,7 +147,7 @@ export const plugin = definePlugin({
         scope: { executables: [{ kind: 'systemTool', id: 'systemctl' }, { kind: 'systemTool', id: 'journalctl' }],
             envKeys: ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'LC_ALL'] },
     }, { id: 'docker-process', capability: 'process',
-        reason: 'Discover and observe existing Compose projects and read their native container logs.',
+        reason: 'Discover, observe and control existing Docker containers and Compose projects, and read their native logs.',
         scope: { executables: [{ kind: 'systemTool', id: 'docker' }] },
     }, { id: 'journal-source', capability: 'filesystem',
         reason: 'Observe native journal changes only while a service log continuation is open.',
@@ -159,6 +160,7 @@ export const plugin = definePlugin({
     projectNativeAdapters: {
         systemd: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: systemdRuntime },
         compose: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: composeRuntime },
+        'docker-container': { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: dockerRuntime },
     },
 });
 

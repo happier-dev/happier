@@ -1789,6 +1789,11 @@ with a typed result. Requester-chosen workspace roots remain physical-owner-only
 at the shared native/upload source acquisition owner. Missing signed role never
 grants Use deployment authority; existing owner/Manage behavior is retained.
 
+In 0.3 development, Machine Services can discover and watch standalone Docker
+containers visible to the daemon's Docker connection. A Watch retains the
+engine ID and full container ID through reads, controls and logs. Containers
+with a Compose project label appear through the Compose project's watch path.
+
 In 0.3 development, stored Compose from a catalog, paste or definition edit
 keeps file references and relative bind sources within the captured source
 folder. A source that depends on a path outside that folder needs a repository.
