@@ -4,11 +4,12 @@ import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSett
 import { collectStaticTranslationKeys } from '../../../../../../scripts/testing/assertPluginTranslationCoverage';
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 
-it('projects every shared Capture and Form message in every app locale', async () => {
+it('projects every shared Collection, Capture and Form message in every app locale', async () => {
     const sourceRoot = new URL('../../../../../../packages/plugin-ui/src/', import.meta.url);
     const keys = collectStaticTranslationKeys([
         { sourceRoot, prefix: 'happier.plugin-ui.capture.' },
         { sourceRoot, prefix: 'happier.plugin-ui.form.' },
+        { sourceRoot, prefix: 'happier.plugin-ui.collection.' },
     ]);
     expect(keys.size).toBeGreaterThan(0);
 

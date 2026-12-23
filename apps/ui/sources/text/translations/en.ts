@@ -3475,6 +3475,10 @@ const enUi = {
     captureStatement: "Statement",
     captureQueries: "Queries",
     captureNoQueries: "No queries in this window",
+    collectionHint: { move: "move", open: "open", close: "close", columns: "columns", cards: "cards", table: "table", select: "select", peek: "peek", back: "back", anything: "anything" },
+    collectionPeek: "Peek",
+    collectionResizeColumn: ({ title }: { title: string }) => `Resize ${title}`,
+    collectionColumns: "Columns",
     agentActionStartNeedsTask: "This action names no task, so it opens the composer.",
   },
 };
