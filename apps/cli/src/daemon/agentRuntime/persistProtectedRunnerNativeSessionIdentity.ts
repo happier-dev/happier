@@ -55,7 +55,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   const { bootstrap } = runtime;
   const { credentials } = bootstrap;
   if (bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId
-    || credentials.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) return false;
+    || !credentials.encryption || credentials.encryption.type === 'legacy' || !credentials.encryption.contentRoot) return false;
 
   const opened = publication.kind === 'open' ? publication : undefined;
   const identity = bootstrap.allowNativeAccountCredentials ? opened?.identity : undefined;

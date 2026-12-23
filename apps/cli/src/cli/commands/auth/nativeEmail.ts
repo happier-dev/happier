@@ -32,7 +32,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
+import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -1216,7 +1216,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         assertStillCaptured(captured);
         legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
         contentRoot ??= deriveAccountContentRootV2(parsed.bytes);
-        const encryption = { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
+        // After a recovery-key replacement only the current root counts; the original key stays only for older content.
+        const replaced = parsed.locator && !plain
+          ? { type: 'rotatedContent' as const, contentRoot, recoveryLocator: parsed.locator, legacyContentKey } : null;
+        const dataKey = { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
           publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey };
         // Save the Home first: a refusal here still signs out, and leaves no Machine this computer can't use.
         phase = 'credential_persistence';
@@ -1249,7 +1252,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const signOut = retireUnadmittedSignIn;
         retireUnadmittedSignIn = undefined;
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
-          credentials: { token, encryption: plain ? null : encryption },
+          credentials: { token, encryption: plain ? null : replaced ?? dataKey },
           ...(rePair ? { rePair } : { forceNew: true }),
           runtimeOrigin: serverApiUrl,
         }).catch(error => {
@@ -1261,7 +1264,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         if (!rePair) signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
-        await writeCredentialsDataKey({ token, ...encryption, ...(plain ? { accountE2eeCustody: 'historical' } : {}) });
+        if (replaced) await writeRotatedTerminalCredentials(token, replaced);
+        else await writeCredentialsDataKey({ token, ...dataKey, ...(plain ? { accountE2eeCustody: 'historical' } : {}) });
         await saveSignedInHome(captured);
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
         if (!plain) {

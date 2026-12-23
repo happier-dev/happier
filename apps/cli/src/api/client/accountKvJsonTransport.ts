@@ -173,9 +173,8 @@ function makePredecessorHistoryReader(input: Readonly<{
   const accountId = readAccountIdFromToken(token);
   if (!accountId || !encryption || !input.currentness.signingKeyFingerprint
     || credentialProvenance === 'api_token' || requesterSessionCredentialScope) return undefined;
-  // Native recovery sign-in stores a verified rotated root with the original content key and no locator.
   const locator = encryption.type === 'dataKey' ? undefined : encryption.recoveryLocator;
-  if (encryption.type !== 'dataKey' && !locator) return undefined;
+  if (!locator) return undefined;
   const authorizationHeaders = input.authorizationHeaders ?? { Authorization: `Bearer ${token}` };
   // The host carries requester metadata on Symbols alongside the HTTP proof.
   const headers = new Headers(Object.entries(authorizationHeaders));

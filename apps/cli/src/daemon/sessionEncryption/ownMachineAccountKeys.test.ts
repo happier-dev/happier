@@ -37,11 +37,11 @@ it.each([
   expect(completed.encryption).toEqual({ type: 'dataKey', publicKey, machineKey, contentRoot });
 });
 
-it('gives only the current root after a recovery-key replacement', async () => {
+it('gives the current root after a recovery-key replacement, never the recovery key', async () => {
   const recoveryLocator = new Uint8Array(32).fill(12);
   const daemon = installed({ type: 'legacy', secret, recoveryLocator, legacyContentKey: new Uint8Array(32).fill(13) });
   const completed = await attach(daemon, requester, prove(daemon));
-  expect(completed.encryption).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator });
+  expect(completed.encryption).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator, legacyContentKey: new Uint8Array(32).fill(13) });
 });
 
 describe('the Account key proof', () => {

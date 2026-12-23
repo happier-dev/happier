@@ -24,7 +24,8 @@ function projectInstalledAccountKeys(installed: StoredCredentials, custody: Acco
   const { encryption } = installed;
   if (encryption.type !== 'legacy') return encryption;
   const contentRoot = deriveAccountContentRootV2(encryption.secret);
-  if (encryption.recoveryLocator) return { type: 'rotatedContent', contentRoot, recoveryLocator: encryption.recoveryLocator };
+  if (encryption.recoveryLocator) return { type: 'rotatedContent', contentRoot, recoveryLocator: encryption.recoveryLocator,
+    ...(encryption.legacyContentKey ? { legacyContentKey: encryption.legacyContentKey } : {}) };
   const machineKey = resolveAccountContentSecretKey(encryption);
   return { type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot };
 }

@@ -2,6 +2,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import tweetnacl from 'tweetnacl';
 
 import { sealSavedSecretResourceRecipientEnvelopesV1, type AccountResourceSealActorV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -77,10 +78,10 @@ type OpenCliPrivateLabelInput = Readonly<{
 export function deriveCliPrivateLabelAccountKey(
   encryption: AccountEncryptionCredentials | null | undefined,
 ): Uint8Array | null {
-  if (!encryption || encryption.type === 'rotatedContent') return null;
-  const source = encryption.type === 'legacy' ? encryption.secret : encryption.machineKey;
-  if (source.byteLength !== tweetnacl.box.secretKeyLength) return null;
-  return resolveAccountContentSecretKey(encryption);
+  const material = encryption && resolveCliAccountScopedPredecessorMaterial({ encryption });
+  if (!material) return null;
+  const source = material.type === 'legacy' ? material.secret : material.machineKey;
+  return source.byteLength === tweetnacl.box.secretKeyLength ? resolveAccountContentSecretKey(material) : null;
 }
 
 function censusUrl(endpoint: string, recipientCensusPath: string): string {

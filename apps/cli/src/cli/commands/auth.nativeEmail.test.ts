@@ -325,13 +325,9 @@ describe('native email and recovery CLI commands', () => {
     let retainedHistoryReads = 0;
     app.post(ACCOUNT_RECOVERY_HISTORY_PATH_V1, async request => {
       expect(request.headers.authorization).toBe(`Bearer ${terminalBearer}`);
-      if (readingSettings) {
-        retainedHistoryReads++;
-        expect(request.body).toEqual({ homeId, accountId });
-      } else {
-        historyRequested = true;
-        expect(request.body).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
-      }
+      expect(request.body).toEqual({ homeId, accountId, locator: binding.ed25519Pk });
+      if (readingSettings) retainedHistoryReads++;
+      else historyRequested = true;
       return { binding, possessionSignature, historyCapsule: field(history) };
     });
     let settingsReads = 0;
@@ -407,8 +403,8 @@ describe('native email and recovery CLI commands', () => {
       expect(identifiers(material)).toEqual(identifiers({ type: 'legacy', secret: predecessor }));
       expect(identifiers(material)).not.toEqual(identifiers({ type: 'legacy', secret }));
 
-      if (stored?.encryption?.type !== 'dataKey' || !stored.encryption.contentRoot) {
-        throw new Error('Expected native recovery login to persist a data key and the current content root');
+      if (stored?.encryption?.type !== 'rotatedContent') {
+        throw new Error('Expected native recovery login to persist the current content root of a replaced key');
       }
       readingSettings = true;
       const counts = () => ({

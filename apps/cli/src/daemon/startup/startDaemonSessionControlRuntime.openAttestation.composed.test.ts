@@ -30,6 +30,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -343,18 +344,21 @@ it('reports the typed refusal of a protected provider identity write to the runn
   expect(patch).not.toHaveBeenCalled();
 });
 
-it.each(['guest', 'owner'] as const)('seals protected reopen metadata in one read and write as the Machine %s', async requester => {
+it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const)('seals protected reopen metadata in one read and write as the Machine %s with the %s recovery key', async (requester, recoveryKey) => {
   const sessionId = 'project-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
   const machine = nacl.box.keyPair();
   const contentRoot = nacl.randomBytes(32);
-  const credentials = { token, encryption: {
-    type: 'dataKey' as const, machineKey: machine.secretKey, publicKey: machine.publicKey, contentRoot,
-  } };
+  const recoveryLocator = nacl.randomBytes(32);
+  const credentials = { token, encryption: recoveryKey === 'replaced'
+    ? { type: 'rotatedContent' as const, contentRoot, recoveryLocator }
+    : { type: 'dataKey' as const, machineKey: machine.secretKey, publicKey: machine.publicKey, contentRoot } };
   const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
   const currentness = createAccountEncryptionCurrentnessFixture({
     mode: 'e2ee', accountScopedWriteV2At: 1, settingsVersion: 1,
     contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(machine.publicKey),
+    ...(recoveryKey === 'replaced' ? { signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) } : {}),
   });
   const settings = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
     writePolicy, kind: 'account_settings', material: { type: 'contentRoot', contentRoot },

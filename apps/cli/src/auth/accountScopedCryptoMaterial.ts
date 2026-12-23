@@ -17,12 +17,11 @@ export function resolveCliAccountScopedCryptoMaterial(
 ): AccountScopedContentCryptoMaterial | null {
     const { encryption } = credentials;
     if (!encryption) return null;
-    if (encryption.type === 'rotatedContent') return { type: 'contentRoot', contentRoot: encryption.contentRoot };
     if (encryption.type === 'dataKey') {
         return { type: 'dataKey', machineKey: encryption.machineKey, contentRoot: encryption.contentRoot };
     }
-    const contentRoot = deriveAccountContentRootV2(encryption.secret);
-    if (!encryption.recoveryLocator) return { type: 'legacy', secret: encryption.secret, contentRoot };
+    const contentRoot = encryption.type === 'rotatedContent' ? encryption.contentRoot : deriveAccountContentRootV2(encryption.secret);
+    if (encryption.type === 'legacy' && !encryption.recoveryLocator) return { type: 'legacy', secret: encryption.secret, contentRoot };
     if (predecessor === 'read' && encryption.legacyContentKey) {
         return { type: 'dataKey', machineKey: encryption.legacyContentKey, predecessorReadOnly: true, contentRoot };
     }

@@ -43,7 +43,8 @@ export async function resolveTerminalProvisioningMaterial(
     const derivedRoot = encryption?.type === 'legacy' && encryption.recoveryLocator
       ? deriveAccountContentRootV2(encryption.secret)
       : null;
-    const material = encryption?.type === 'rotatedContent' ? encryption
+    const material = encryption?.type === 'rotatedContent'
+      ? { type: 'rotatedContent' as const, contentRoot: encryption.contentRoot, recoveryLocator: encryption.recoveryLocator }
       : derivedRoot && encryption?.type === 'legacy' && encryption.recoveryLocator
         ? { type: 'rotatedContent' as const, contentRoot: derivedRoot, recoveryLocator: encryption.recoveryLocator }
         : null;

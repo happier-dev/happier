@@ -215,8 +215,10 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       expect(await f.login(freshDevice, f.currentKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 1 });
 
       const fresh = await f.artifactStore(freshDevice);
-      expect(fresh.credentials.encryption?.type).toBe('dataKey');
-      expect(fresh.credentials.encryption).not.toHaveProperty('recoveryLocator');
+      // Only the current root proves this Account to its own computer; the original key stays for older content.
+      expect(fresh.credentials.encryption).toMatchObject({ type: 'rotatedContent', legacyContentKey: f.account.legacyContentKey });
+      const { resolveAccountProofKeys } = await import('@/auth/accountProofKeys');
+      expect(resolveAccountProofKeys(fresh.credentials)).toEqual({ contentRoot: f.account.contentRoot });
       for (const id of [artifactId, 'older']) {
         expect(await f.countReads(() => fresh.store.read(id))).toMatchObject({
           value: { header: { title: written.title }, body: 'original body' }, historyReads: 1 });
@@ -247,8 +249,8 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       await f.keepApproverBinding(machineId, (await f.reopen(dir)).credentials.token, f.account.original);
 
       f.home.state.phase = 'replaced';
-      // Only the sign-in's own history read: its original content key already opens the Machine.
-      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 1 });
+      // The sign-in's own read, then one for the Machine still under the original key.
+      expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 2 });
 
       const currentPin = computeContentPublicKeyFingerprint(Buffer.from(f.account.currentness.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
       expect(f.home.state.machines.get(machineId)?.contentPublicKeyFingerprint).toBe(currentPin);
@@ -396,7 +398,7 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
         expect(old.publicFeatureReads - oldFeatureReads).toBe(mode === routes[0] ? 0 : 1);
         expect(moved.state.publicFeatureReads).toBe(1);
         expect(moved.state.signIns).toBe(1);
-        expect(moved.state.historyReads).toBe(1);
+        expect(moved.state.historyReads).toBe(2);
         expect((await f.reopen(dir, currentAddress)).serverId).toBe(serverId);
         const again = await f.registerSavedMachine(dir, currentAddress);
         expect(again).toMatchObject({ registered: { machineId, rotated: false } });

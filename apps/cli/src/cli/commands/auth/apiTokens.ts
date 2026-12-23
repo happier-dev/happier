@@ -193,15 +193,15 @@ async function prepareEncryption(
     import('@/features/serverFeaturesClient'),
   ]);
   const material = credentials.encryption;
-  if (!material || material.type === 'rotatedContent' || currentness.mode !== 'e2ee' || !currentness.contentKeyFingerprint
-    || (material.type === 'legacy' ? material.secret : material.machineKey).length !== 32) {
+  if (!material || currentness.mode !== 'e2ee' || !currentness.contentKeyFingerprint
+    || (material.type === 'legacy' ? material.secret : material.type === 'dataKey' ? material.machineKey : material.contentRoot).length !== 32) {
     throw new ApiTokenCommandError('api_token_encryption_not_ready');
   }
   const features = await fetchServerFeaturesSnapshot({ serverUrl, signal });
   const serverIdentityId = features.status === 'ready' ? features.features.capabilities.serverIdentity.serverIdentityId : null;
   if (!serverIdentityId) throw new ApiTokenCommandError('unsupported');
   const writeV2 = currentness.accountScopedWriteV2At != null;
-  const locator = material.type === 'legacy' ? material.recoveryLocator : undefined;
+  const locator = material.type === 'dataKey' ? undefined : material.recoveryLocator;
   const contentRoot = writeV2
     ? material.type === 'legacy' ? deriveAccountContentRootV2(material.secret) : material.contentRoot?.slice()
     : undefined;
@@ -237,6 +237,7 @@ async function prepareEncryption(
         throw new ApiTokenCommandError('api_token_encryption_stale');
       }
     } else {
+      if (material.type === 'rotatedContent') throw new ApiTokenCommandError('api_token_encryption_not_ready');
       contentPrivateKey = resolveAccountContentSecretKey(material);
     }
 

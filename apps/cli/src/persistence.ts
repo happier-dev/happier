@@ -695,7 +695,8 @@ export type AccountEncryptionCredentials =
     type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array
   }
   | {
-    type: 'rotatedContent', contentRoot: Uint8Array, recoveryLocator: Uint8Array
+    /** `legacyContentKey` only reads and names what the Account made before the replacement. */
+    type: 'rotatedContent', contentRoot: Uint8Array, recoveryLocator: Uint8Array, legacyContentKey?: Uint8Array
   };
 
 /**
@@ -810,7 +811,8 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
         }
       : credentials.rotatedContent
         ? { type: 'rotatedContent', contentRoot: decodeBase64(credentials.rotatedContent.contentRoot),
-            recoveryLocator: decodeBase64(credentials.rotatedContent.recoveryLocator) }
+            recoveryLocator: decodeBase64(credentials.rotatedContent.recoveryLocator),
+            ...(credentials.legacyContentKey ? { legacyContentKey: decodeBase64(credentials.legacyContentKey) } : {}) }
         : null;
   const accountXWingPublicKey = credentials.accountXWingPublicKey ?? credentials.encryption?.accountXWingPublicKey;
   return { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
@@ -870,7 +872,8 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
     return { token: credentials.token, rotatedContent: {
       contentRoot: encodeBase64(credentials.encryption.contentRoot),
       recoveryLocator: encodeBase64(credentials.encryption.recoveryLocator),
-    }, ...refresh, ...custody };
+    }, ...(credentials.encryption.legacyContentKey ? { legacyContentKey: encodeBase64(credentials.encryption.legacyContentKey) } : {}),
+      ...refresh, ...custody };
   }
   return credentials.encryption?.type === 'legacy'
     ? { token: credentials.token, secret: encodeBase64(credentials.encryption.secret),
@@ -961,6 +964,7 @@ export function appendStoredEncryptionMaterial(hash: Hash, encryption: StoredCre
       hash.update('rotatedContent\0');
       append(encryption.contentRoot);
       append(encryption.recoveryLocator);
+      append(encryption.legacyContentKey);
       break;
   }
 }
@@ -994,7 +998,10 @@ export function sameStoredCredentials(
   }
   if (left.encryption.type === 'rotatedContent' && right.encryption.type === 'rotatedContent') {
     return sameCredentialBytes(left.encryption.contentRoot, right.encryption.contentRoot)
-      && sameCredentialBytes(left.encryption.recoveryLocator, right.encryption.recoveryLocator);
+      && sameCredentialBytes(left.encryption.recoveryLocator, right.encryption.recoveryLocator)
+      && (left.encryption.legacyContentKey && right.encryption.legacyContentKey
+        ? sameCredentialBytes(left.encryption.legacyContentKey, right.encryption.legacyContentKey)
+        : left.encryption.legacyContentKey === right.encryption.legacyContentKey);
   }
   return false;
 }

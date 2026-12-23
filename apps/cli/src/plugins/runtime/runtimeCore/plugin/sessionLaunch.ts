@@ -196,6 +196,10 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
         && value.encryption.recoveryLocator instanceof Uint8Array
         && value.encryption.recoveryLocator.byteLength === 32
     ) {
+        const { legacyContentKey } = value.encryption;
+        if (legacyContentKey !== undefined && (!(legacyContentKey instanceof Uint8Array) || legacyContentKey.byteLength !== 32)) {
+            return null;
+        }
         return {
             token: value.token,
             ...custody,
@@ -203,6 +207,7 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
                 type: 'rotatedContent',
                 contentRoot: value.encryption.contentRoot,
                 recoveryLocator: value.encryption.recoveryLocator,
+                ...(legacyContentKey ? { legacyContentKey } : {}),
             },
         };
     }

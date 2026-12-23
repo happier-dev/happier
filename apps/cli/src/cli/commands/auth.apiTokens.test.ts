@@ -680,13 +680,6 @@ describe('trusted auth api-tokens commands', () => {
         expect(output.text()).not.toMatch(/hapc_v1|hap_v1|DO_NOT_DISCLOSE/);
         return;
       }
-      if (kind === 'rootOnlyAfterRotation') {
-        expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_not_ready' } });
-        expect(enrollmentReads).toBe(0);
-        expect(historyReads).toBe(0);
-        expect(createCount).toBe(0);
-        return;
-      }
       if (kind === 'reissueStaleRotation') {
         expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_stale' } });
         expect(enrollmentReads).toBe(0);
