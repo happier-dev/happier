@@ -8461,6 +8461,16 @@ export async function verifyExternalActionMachineRpcExecution(
         ...(managedGuestActivity ? { managedGuestActivity } : {}) };
 }
 
+/**
+ * A command on a managed Machine is admitted when it starts, not when its Ask was made: no later Home route
+ * asks for the guest's access again. The Machine's owner and every other Action are decided elsewhere.
+ */
+export async function admitsManagedExecRoot(binding: ExternalActionExecutionAuthorizationBindingV1): Promise<boolean> {
+    if (binding.actionId !== MANAGED_EXEC_ACTION_ID_V1 || binding.accountId === binding.custodianAccountId) return true;
+    return (await resolveManagedActionMachineAdmissionInTx(db, { actorAccountId: binding.accountId,
+        machineId: binding.machineId, actionId: binding.actionId, executionBinding: binding })).kind === 'admitted';
+}
+
 export async function verifyExternalActionExecutionAuthorizationCurrentness(
     proof: ExternalActionExecutionRequestProof & Readonly<{ outerActionId: string }>,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
@@ -8495,6 +8505,11 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     // steps spend. A guest who lost that role asks again. The owner's daemon marks only the replay of a stored Ask;
     // running work and an older daemon carry no mark and get the checks above. On managed Machines and delegated presets
     // the root carries the controller owner's role, not the guest's; their own Home routes decide the guest's access.
+    // Exec has no such route, so its replay is decided here.
+    if (proof.approvedAskReplay && !await admitsManagedExecRoot(verified.binding)) {
+        return refuseExternalActionExecutionRequest('credential_action_admission', proof, {
+            ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+    }
     const carriesControllerRole = verified.binding.managedAdmission !== undefined || verified.binding.managedAcquireDelegation === true
         || verified.binding.sessionPresetAcquisition?.admission?.delegated === true;
     if (proof.approvedAskReplay && verified.binding.admittedMachineRole === 'manage' && !carriesControllerRole

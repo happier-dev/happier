@@ -101,7 +101,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readCurrentManagedFiniteWakeCustodyInTx } from '@/app/machines/managed/managedWake';
 import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrincipalInTx,
-    isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
+    admitsManagedExecRoot, isOriginalAccountExecutionAction, isOriginalAccountHandoffAction, resolveExternalActionExecutionMachineAdmissionInTx,
     readExternalActionSessionSpawnAdmission,
     readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource,
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal, readExternalActionBindingAuthority,
@@ -501,7 +501,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
             retainDisconnectedDiagnostic: true,
             authentication: { authenticationAuthority: current.authority, authenticationEvidence: current.authenticationEvidence } });
     if (!admission || admission.kind !== 'admitted' || admission.installationId !== root.installationId
-        || admission.custodianAccountId !== root.custodianAccountId) return refuseRootRelay('machine_admission_after_principal');
+        || admission.custodianAccountId !== root.custodianAccountId
+        || !await admitsManagedExecRoot(root)) return refuseRootRelay('machine_admission_after_principal');
     // A person-presented start, restart or retry is new work: it passes the same
     // Environment admission its mint ran, once, before any dispatch.
     let nativeAdmission: ReturnType<typeof projectExternalActionDeploymentNativeEnvelopeAdmissionV1>;
