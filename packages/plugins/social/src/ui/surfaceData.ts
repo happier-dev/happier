@@ -16,7 +16,10 @@ import {
 } from './model.js';
 import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
-export function providerOperand(account: HistoryRow['account']) {
+type ProviderOperand = Readonly<{ account: HistoryRow['account'] }> | Readonly<{ contributedAccount: HistoryRow['account'] }>;
+
+/** Exactly one key is present, so the result is a plain JSON Action input. */
+export function providerOperand(account: HistoryRow['account']): ProviderOperand {
   return account.service.pluginId === SOCIAL_PLUGIN_ID ? { account } : { contributedAccount: account };
 }
 
