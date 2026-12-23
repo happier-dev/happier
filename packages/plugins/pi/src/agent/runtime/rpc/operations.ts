@@ -4,7 +4,7 @@ import { createMcpCatalogPermissionChoiceV1, type InteractionTransientApprovalAu
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
-import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { isPluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import { buildPiModelDiscoveryExtensionSource, parsePiModelDiscoveryRecord } from '../../models/discoveryExtension.js';
@@ -332,10 +332,6 @@ type RuntimeOperationsWithRecordHandler = PiRuntimeTurnOperations & Readonly<{
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-}
-
-function isPiRpcClientDisposedError(error: unknown): boolean {
-  return error instanceof Error && error.message === 'Pi RPC client disposed';
 }
 
 class PiRpcSubmissionOutcomeUnknownError extends Error {
@@ -1259,11 +1255,15 @@ function createRuntimeOperations(params: Readonly<{
       if (!cancellation) return false;
       pendingCancellation = cancellation;
       try {
+        await params.rpc.send({ type: 'clear_queue' }).catch((error: unknown) => {
+          if (isPluginError(error) && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') throw error;
+          params.logger.warn('[PiRuntime] Could not clear queued input before Stop');
+        });
         await params.cancelBlockingExtensionUiRequests();
         await params.rpc.send({ type: 'abort' }, 30_000);
       } catch (error) {
         if (pendingCancellation === cancellation) pendingCancellation = null;
-        if (isPiRpcClientDisposedError(error)) return true;
+        if (isPluginError(error) && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') return true;
         if (
           cancellation.finalBoundaryObserved
           && activeTurn?.turnId === cancellation.turnId

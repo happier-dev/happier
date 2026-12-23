@@ -81,6 +81,7 @@ type Capture = {
   promptWriteError?: Error;
   spawnSignal?: AbortSignal;
   handleDisposeCount?: number;
+  pendingSteering?: string[];
 };
 
 function createRuntimeContext(capture: Capture) {
@@ -93,6 +94,18 @@ function createRuntimeContext(capture: Capture) {
       } };
     },
     async write(record: JsonValue) {
+      if (isRecord(record) && record.type === 'clear_queue' && typeof record.id === 'string') {
+        const steering = capture.pendingSteering?.splice(0) ?? [];
+        await capture.listener?.({
+          type: 'response', id: record.id, command: 'clear_queue', success: true,
+          data: { steering, followUp: [] },
+        });
+        return;
+      }
+      if (capture.pendingSteering && isRecord(record) && record.type === 'prompt'
+        && record.streamingBehavior === 'steer' && typeof record.message === 'string') {
+        capture.pendingSteering.push(record.message);
+      }
       if (isRecord(record) && record.type === 'get_commands' && typeof record.id === 'string') {
         capture.commandCatalogRequestCount = (capture.commandCatalogRequestCount ?? 0) + 1;
         await capture.commandCatalogGate;
@@ -3708,6 +3721,37 @@ describe('createPiRuntimeOperations', () => {
     }));
 
     await runtime.dispose();
+  });
+
+  it('discards an accepted steering message before stopping the Pi turn', async () => {
+    const capture: Capture = { specs: [], written: [], pendingSteering: [] };
+    const runtime = await createRuntime(capture);
+    try {
+      const first = sendPrompt(runtime, 'first turn');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await expect(first).resolves.toEqual({ status: 'admitted' });
+
+      const steer = sendPrompt(runtime, 'unread addition', {
+        inputIds: ['pi-steer'],
+        delivery: { kind: 'steer', turnId: 'pi-turn-1' },
+      });
+      await waitForWrittenCount(capture, 2);
+      await ackLastCommand(capture);
+      await expect(steer).resolves.toEqual({ status: 'admitted' });
+      expect(capture.pendingSteering).toEqual(['unread addition']);
+
+      const stop = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
+      await waitForWrittenCount(capture, 3);
+      expect(capture.written.at(-1)).toMatchObject({ type: 'abort' });
+      const remainingAtAbort = [...capture.pendingSteering!];
+      await emit(capture, { type: 'agent_end', willRetry: false });
+      await ackLastCommand(capture);
+      await expect(stop).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+      expect(remainingAtAbort).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('terminalizes an acknowledged abort as cancelled once and admits a successor turn', async () => {

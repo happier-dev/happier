@@ -6,6 +6,7 @@ export type PiRpcCommand =
   | { id: string; type: 'prompt'; message: string; streamingBehavior?: 'steer' | 'followUp'; images?: PiRpcImage[] }
   | { id: string; type: 'compact'; customInstructions?: string }
   | { id: string; type: 'steer'; message: string }
+  | { id: string; type: 'clear_queue' }
   | { id: string; type: 'abort' }
   | { id: string; type: 'new_session' }
   | { id: string; type: 'clone' }
