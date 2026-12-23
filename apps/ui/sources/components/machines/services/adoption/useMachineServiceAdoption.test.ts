@@ -106,6 +106,26 @@ it('captures a value-free review once, then applies the reviewed digest with con
     bindings, requestKey: adoptCalls()[0]!.payload.requestKey, profiles: [] });
 });
 
+it('sends the person\'s confirmation with Apply so the Machine can admit the direct-confirmation Action', async () => {
+  adoptionTransport.mockResolvedValue(review);
+  const hook = await mount();
+  await act(async () => { await hook.getCurrent().review([]); });
+  // The receiving Machine has no presenter: Apply is admitted only when the press carries its confirmation.
+  const confirmations: unknown[] = [];
+  await answerExternalActionAccountForHome(homes, serverId, { machineId, actionId: 'machines.services.adopt',
+    tokenEpoch: 0, failure: parseActionExecuteFailure,
+    execute: (_input, context) => {
+      confirmations.push(context.invocation.presentUserConfirmation);
+      return context.invocation.presentUserConfirmation
+        ? { kind: 'adopted', environmentId: 'env-1', revision: 2, targetLinkId: 'link-1' }
+        : { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' };
+    } });
+  await act(async () => { await hook.getCurrent().apply({ destination, bindings }); });
+  expect(confirmations).toHaveLength(1);
+  expect(confirmations[0]).toMatchObject({ actionId: 'machines.services.adopt' });
+  expect(hook.getCurrent().state).toMatchObject({ kind: 'adopted', environmentId: 'env-1' });
+});
+
 it('keeps a partial adoption truthful and continues it under the same request', async () => {
   let applies = 0;
   adoptionTransport.mockImplementation(async ({ payload }: { payload: { mode: string } }) => {
