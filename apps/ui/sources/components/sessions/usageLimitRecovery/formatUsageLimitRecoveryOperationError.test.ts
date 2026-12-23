@@ -32,6 +32,11 @@ describe('formatUsageLimitRecoveryOperationError', () => {
         expect(message).not.toContain('_');
     });
 
+    it('says the Session cannot be reached by this person instead of a generic failure', () => {
+        expect(formatUsageLimitRecoveryOperationError({ status: 'unsupported', error: 'target_unavailable', errorCode: 'target_unavailable' }))
+            .toBe(t('errors.actionTargetUnavailable'));
+    });
+
     it.each([
         { errorCode: 'codex_reset_credit_sign_in_required', message: t('newSession.codexCloud.signInRequired') },
         { errorCode: 'codex_reset_credit_rejected', message: t('errors.operationFailed') },

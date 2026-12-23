@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useConnectedServiceRecoveryCreditMachineTarget } from '@/hooks/server/connectedServices/useConnectedServiceRecoveryCreditMachineTarget';
@@ -117,7 +118,10 @@ export function useAccountUsageResetAction(params: Readonly<{
                 return execution;
             } else if (failure) {
                 if (failure.errorCode !== 'cancelled' && !isActionApprovalDeclinedErrorCode(failure.errorCode)) {
-                    await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('errors.operationFailed')));
+                    // The Machine can heartbeat while its daemon serves no RPC, so the reset was never attempted.
+                    await Modal.alert(t('common.error'), failure.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+                        ? t('connectedServices.quota.recoveryCreditMachineUnavailable')
+                        : resolveActionExecutionErrorMessage(failure, t('errors.operationFailed')));
                 }
             } else if (result?.ok) {
                 const noticeKey = resolveConnectedServiceQuotaRecoveryCreditReceiptNoticeKey(result.receipt.status);

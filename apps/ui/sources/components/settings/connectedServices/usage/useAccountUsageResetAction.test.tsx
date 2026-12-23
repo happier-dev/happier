@@ -34,6 +34,7 @@ import { QualifiedConnectedAccountQuotaResponseV4Schema } from '@happier-dev/pro
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { Modal } from '@/modal';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { resetScopedMachineTransportCacheForTests } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { readFreshRecoveryCreditObservationTime } from '@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation';
@@ -58,7 +59,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
-it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check',
+it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'silent-machine', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check',
     'unconfirmed-provider-receipt', 'consumed-without-projection', 'confirmed-consume', 'cancel-wait', 'detail-machine-withdrawn', 'inventory-admission', 'plugin-inventory-admission'] as const)('settles the Connected Account reset through the shared Action (%s)', async decision => {
     const bridge = await loadSyncSingletonForTests();
     const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
@@ -201,6 +202,10 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
         }
         const execution = decision === 'machine-rpc-failed'
             ? { ok: false, errorCode: 'machine_rpc_failed', error: 'Machine refused this request', effectAttempted: false, failureCause: refusalCause }
+            // The Machine heartbeats, but its daemon serves no RPC; the relay withholds the transport's own text.
+            : decision === 'silent-machine'
+                ? { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, effectAttempted: false,
+                    failureCause: { ...refusalCause, phase: 'rpc.forward', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE } }
             : readResetExecution();
         return { ...(respondAfter ? { respondAfter } : {}), ...answerExecution(execution) };
     } });
@@ -496,6 +501,11 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
             expect(await request).toMatchObject({ ok: false, errorCode: 'machine_rpc_failed', effectAttempted: false, failureCause: refusalCause });
             expect(spends).toHaveLength(1);
             expect(applied).toBe(false);
+        } else if (decision === 'silent-machine') {
+            expect(await request).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+            expect(hook.getCurrent().outcome).toBeNull();
+            expect(applied).toBe(false);
+            expect(Modal.alert).toHaveBeenCalledWith('common.error', 'connectedServices.quota.recoveryCreditMachineUnavailable');
         } else if (decision === 'lost-machine-ack') {
             expect(await request).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
             expect(hook.getCurrent()).toMatchObject({ outcome: { kind: 'unknown', errorCode: 'outcome_unknown' } });

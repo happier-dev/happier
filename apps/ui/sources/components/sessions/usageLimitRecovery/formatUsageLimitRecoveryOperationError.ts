@@ -21,7 +21,8 @@ export function formatUsageLimitRecoveryOperationError(result: Readonly<{
         errorCode: result.errorCode ?? result.error ?? 'session_usage_limit_recovery_control_failed',
     }) : null;
     const status = result.status ?? (normalized?.ok === false ? normalized.status : 'unsupported');
-    if (status === 'outcome_unknown' || action === 'consume_reset_credit') {
+    // An Action refused before the control ran arrives as unsupported and keeps its own sentence.
+    if (status === 'outcome_unknown' || status === 'unsupported' || action === 'consume_reset_credit') {
         const actionFailure = resolveActionExecutionErrorMessage({
             code: status === 'outcome_unknown' ? status : result.errorCode,
         }, '', { closedCodesOnly: true });
