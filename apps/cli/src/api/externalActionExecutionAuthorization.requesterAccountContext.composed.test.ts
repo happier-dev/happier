@@ -2752,9 +2752,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   it.each([
     { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
+    { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'refused Team pick', triggerSelection: [beforeAction], teamPick: 'refused' },
     { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost' },
-  ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ triggerSelection, teamPick }) => {
+  ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ selection, triggerSelection, teamPick }) => {
+    const unfinishedUpgrade = selection === 'unfinished Account upgrade';
     const { ACCOUNT_SCOPED_BLOB_V2_PREFIX } = await import('@happier-dev/protocol/crypto/accountScopedCipherEnvelope');
     const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
     const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -2780,18 +2782,18 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       deliveryMode: 'direct', slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose: 'model-inference' } },
     }] satisfies SessionTeamCredentialBindingIntentListV1;
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
+      ...(unfinishedUpgrade ? { requesterAccountScopedWriteV2At: null } : {}),
       ...(teamPick ? { teamPick: { bindings: teamCredentialBindings, response: teamPick } } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
       encryptedBirth: { installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
         observeBirth: birth => {
-          expect(birth.ownerMetadata).toMatchObject({
-            t: 'encrypted',
-            c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
+          if (!unfinishedUpgrade) expect(birth.ownerMetadata).toMatchObject({
+            t: 'encrypted', c: expect.stringMatching(new RegExp(`^${ACCOUNT_SCOPED_BLOB_V2_PREFIX}`)),
           });
           dataKey = decodeBase64(birth.sessionDataKey);
           expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(birth.dataEncryptionKey), contentRoot, purpose: 'session' })).toEqual(dataKey);
           const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: birth.ownerMetadata,
-            material: { type: 'legacy', secret: requesterSecret, contentRoot } });
+            material: { type: 'legacy', secret: requesterSecret, ...(unfinishedUpgrade ? {} : { contentRoot }) } });
           expect(opened).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId,
             ...(triggerSelection.length === 0 ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }) } } });
         },

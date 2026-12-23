@@ -2176,9 +2176,10 @@ async function prepareOriginalAccountAction(
       if (!sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
-        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) {
+        if (account.mode !== 'e2ee' || readAccountE2eeCustody(input.credentials) !== 'active' || !await isCurrent()) {
           return fail('requester_account_material_unavailable');
         }
+        // The Session key wrap requires the root even when Account metadata still uses the predecessor format.
         const key = await resolveSessionEncryptionContext(input.credentials, { suite: 'self' });
         const sessionId = randomUUID();
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({

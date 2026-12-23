@@ -863,7 +863,8 @@ describe('captured Account Action response decoding', () => {
         ]);
     });
 
-    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+        const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
         const ownAccount = caller === 'own connected account';
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
@@ -877,7 +878,7 @@ describe('captured Account Action response decoding', () => {
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const requesterSecret = new Uint8Array(32).fill(71);
-        const captured = await captureEncryptedActionHome(requesterSecret, 1);
+        const captured = await captureEncryptedActionHome(requesterSecret, unfinishedUpgrade ? null : 1);
         const custodianSecret = new Uint8Array(32).fill(72);
         const custodianEd = nacl.sign.keyPair.fromSeed(custodianSecret);
         const installedEd = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
@@ -942,7 +943,8 @@ describe('captured Account Action response decoding', () => {
                 contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session' })).toEqual(sessionDataKey);
             // The other person's Machine can't add to these later, and the person's app finds the Session by them.
             expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
-                material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) } }))
+                material: { type: 'legacy', secret: requesterSecret,
+                    ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } }))
                 .toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId, path: '/tmp' } } });
             expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 }))

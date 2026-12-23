@@ -643,6 +643,7 @@ async function resolveActionTransportCrypto(
 async function resolveActionAccountOwnerCrypto(
     account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
     authority?: Awaited<ReturnType<typeof readActionAccountWriteAuthority>>,
+    options?: Readonly<{ includeContentRoot: true }>,
 ): Promise<ActionAccountOwnerCrypto> {
     const { identity, writePolicy } = authority ?? await readActionAccountWriteAuthority(account, signal, usage);
     if (identity?.rotatedContentKeyFingerprint) {
@@ -661,7 +662,8 @@ async function resolveActionAccountOwnerCrypto(
         return { kind: 'account_owner', writePolicy, material: { type: 'contentRoot', contentRoot } };
     }
     const material = identity ? resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: account.credentials,
-        accountCurrentness: identity, serverId: account.serverId, includeContentRoot: writePolicy.writeRule === 'current' })?.material
+        accountCurrentness: identity, serverId: account.serverId,
+        includeContentRoot: options?.includeContentRoot === true || writePolicy.writeRule === 'current' })?.material
         : resolveAccountScopedCryptoMaterialFromCredentials(account.credentials);
     if (!material || writePolicy.writeRule === 'current' && !material.contentRoot) throw new AccountScopedContentRootRequiredError();
     return { kind: 'account_owner', writePolicy, material: projectExternalActionAccountMaterialV2(material) };
@@ -1076,9 +1078,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
                 installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
                 try {
-                    const { material: ownerMaterial, writePolicy } = await resolveActionAccountOwnerCrypto(account, params.signal, 'fresh-authority');
+                    // The Account write policy selects the metadata format independently of the Session key wrap.
+                    const { material: ownerMaterial, writePolicy } = await resolveActionAccountOwnerCrypto(
+                        account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true });
                     const contentRoot = ownerMaterial.contentRoot;
-                    if (!contentRoot || writePolicy.writeRule !== 'current') return failure('requester_account_material_unavailable');
+                    if (!contentRoot) return failure('requester_account_material_unavailable');
                     const projection = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(root.machineId, spawnInput) });
                     if (!projection.ok) return failure('invalid_parameters');
                     const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: async dataKey =>
