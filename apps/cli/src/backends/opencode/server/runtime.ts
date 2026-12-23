@@ -3709,11 +3709,14 @@ export function createOpenCodeServerRuntime(params: {
             reconcileProviderRequestInventory(permissionRequests, (c) => c.permissionList(), parsePermissionRequest, handlePermissionAskedBestEffort, discovery),
             reconcileProviderRequestInventory(questionRequests, (c) => c.questionList(), parseQuestionRequest, handleQuestionAskedBestEffort, discovery),
           ]);
-          if (results.every(Boolean)) {
-            if (providerRequestDiscovery === discovery) providerRequestDiscovery = null;
-          } else {
-            scheduleProviderRequestRetry();
+          const inventoriesRead = results.every(Boolean);
+          if (
+            providerRequestDiscovery === discovery
+            && (inventoriesRead || (!isTurnInFlight() && sidechainIdByRemoteSessionId.size === 0))
+          ) {
+            providerRequestDiscovery = null;
           }
+          if (!inventoriesRead) scheduleProviderRequestRetry();
         }
       } finally {
         authoritativeRequestInventoryRefreshInFlight = false;

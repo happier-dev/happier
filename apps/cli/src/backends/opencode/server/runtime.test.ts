@@ -10506,6 +10506,26 @@ describe('createOpenCodeServerRuntime', () => {
       await flushTranscriptCommitMicrotasks();
       expect(outcome.status).toBe('pending');
       expect(JSON.stringify(session.getMetadataSnapshot())).not.toContain('old_user');
+
+      client.sessionMessagesListRaw.mockResolvedValue([
+        {
+          info: { id: 'replacement_user', role: 'user', sessionID: 'ses_1', time: { created: 20 } },
+          parts: [{ type: 'text', text: 'hello' }],
+        },
+        {
+          info: {
+            id: 'replacement_assistant', role: 'assistant', sessionID: 'ses_1', parentID: 'replacement_user',
+            finish: 'stop', time: { created: 21, completed: 22 },
+          },
+          parts: [{ type: 'text', text: 'OK' }],
+        },
+      ]);
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await expect.poll(() => JSON.stringify(session.getMetadataSnapshot())).toContain('replacement_user');
+      await expect(nextPrompt).resolves.toBeUndefined();
     } finally {
       finishInventory?.([]);
       await runtime.cancel();
@@ -14212,6 +14232,28 @@ describe('OpenCode V2 steer delivery', () => {
       ]);
     } finally {
       finishInventory?.([]);
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('does not retry discovery indefinitely while a reconnected session has no live work', async () => {
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
+    });
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-finished' });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(runtime.isTurnInFlight()).toBe(false);
+
+      vi.useFakeTimers();
+      client.permissionList.mockRejectedValue(new Error('inventory unavailable'));
+      const priorPermissionReads = client.permissionList.mock.calls.length;
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.permissionList.mock.calls.length - priorPermissionReads).toBe(1);
+    } finally {
+      vi.useRealTimers();
       await runtime.reset();
       await promptPromise.catch(() => undefined);
     }
