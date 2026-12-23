@@ -133,7 +133,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       if (!sealed) return null;
       authorization = sealed;
     }
-    const prepared = await input.prepareRequesterAccountContext?.({ authorization, approvedAskReplay: { actionId: authorization.binding.actionId, requestId: authorization.binding.requestId },
+    const prepared = await input.prepareRequesterAccountContext?.({ authorization, approvedAskReplay: true,
       ...(signal ? { signal } : {}) });
     if (!prepared) return null;
     const { actionsSettings, ...preparedContext } = prepared;

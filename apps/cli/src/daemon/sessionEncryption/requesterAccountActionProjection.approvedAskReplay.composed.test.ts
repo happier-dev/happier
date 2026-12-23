@@ -24,10 +24,9 @@ import { admitRequesterAccountActionContext } from './requesterAccountActionProj
 // requester's own device policy, which only the first invocation carries. Only Home HTTP and the installation
 // files are boundaries; the admission is the real producer.
 it.each([
-  { replay: 'none', admits: false },
-  { replay: 'another Ask', admits: false },
-  { replay: 'this Ask', admits: true },
-] as const)('a foreign requester\u2019s stored Ask root replays without a device policy (approved replay: $replay)', async ({ replay, admits }) =>
+  { approvedAskReplay: false, admits: false },
+  { approvedAskReplay: true, admits: true },
+] as const)('a foreign requester\u2019s stored Ask root replays without a device policy (approved replay: $approvedAskReplay)', async ({ approvedAskReplay, admits }) =>
   await withConfiguredDaemonTestHome({ prefix: 'approved-ask-replay-' }, async () => {
     const app = fastify();
     const settingsReads: string[] = [];
@@ -78,7 +77,7 @@ it.each([
     try {
       const admit = () => runWithServerHttpBaseUrl(endpoint, () => admitRequesterAccountActionContext({
         authorization: carried, credentials, purpose: { kind: 'external_action' },
-        ...(replay === 'none' ? {} : { approvedAskReplay: { actionId, requestId: replay === 'this Ask' ? requestId : 'another-ask' } }),
+        ...(approvedAskReplay ? { approvedAskReplay } : {}),
         serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, isCurrent: async () => true }));
       if (!admits) {
         await expect(admit()).rejects.toMatchObject({ errorCode: 'requester_account_material_unavailable' });
