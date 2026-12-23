@@ -2,6 +2,9 @@
 import * as React from 'react';
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
@@ -29,7 +32,9 @@ import { ActionInputFormModal } from '@/components/plugins/actions/ActionInputFo
 import type { ActionInputForm, ActionInputFormSubmissionResult } from '@/components/plugins/actions/actionInputForm';
 import { changeTextTestInstance, expandDisclosureAsync, pressTestInstanceAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary,
@@ -103,12 +108,14 @@ describe('configures a prebound guided deployment and bound health starters', ()
 
 // Host-owned setup now crosses the Account Action HTTP boundary. The simulated
 // daemon delegates action.invoke to the same external plugin handler replies.
-async function restoreServerAccountForTest(params: Parameters<typeof restoreAccount>[0] & { machineId?: string; peerMachineId?: string }) {
+async function restoreServerAccountForTest(params: Parameters<typeof restoreAccount>[0] & {
+    machineId?: string; peerMachineId?: string; installationId?: string;
+}) {
     const { accountId, serverIdentityId } = params;
     if (!accountId || !serverIdentityId) throw new Error('Expected an identified Health Account');
     const createBoundary = (machineId: string) => createExternalActionAccountHttpBoundary({
         serverUrl: params.serverUrl, serverIdentityId, accountId,
-        machineId, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+        machineId, installationId: params.installationId, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
         failure: value => {
             const result = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(value);
             return result.success && !result.data.ok ? { errorCode: result.data.code, error: result.data.message ?? result.data.code,
@@ -126,7 +133,7 @@ async function restoreServerAccountForTest(params: Parameters<typeof restoreAcco
     });
     const boundary = await createBoundary(params.machineId ?? healthSetupFixture().machineId);
     const peer = params.peerMachineId ? await createBoundary(params.peerMachineId) : null;
-    return restoreAccount({ ...params, credentials: { token: createServedHomeAccountToken(accountId, true) },
+    const connection = await restoreAccount({ ...params, credentials: { token: createServedHomeAccountToken(accountId, true) },
         request: async (input, init) => {
             let response: Response | null;
             try {
@@ -146,6 +153,7 @@ async function restoreServerAccountForTest(params: Parameters<typeof restoreAcco
             if (response) return response;
             return params.request?.(input, init) ?? null;
         } });
+    return { ...connection, watcherMachines: [boundary.machine, ...(peer ? [peer.machine] : [])] };
 }
 
 it('keeps the Health Event sentence when the Machine catalog is present or absent', async () => {
@@ -1548,6 +1556,14 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     const accountId = 'native-add-check';
     const serverIdentityId = 'srv_native_add_check';
     const http = createHomeHubArtifactHttpBoundary(accountId);
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const subject = { kind: 'environment' as const, environmentId: telemetry ? 'cmwvm7d9q007u9gew94nd3zk5' : 'production' };
+    const deploymentEnvironment = { serverId: serverIdentityId, projectSourceId: 'production-source', environmentId: subject.environmentId };
+    const installationId = 'fixture-installation';
+    const environment = createDeploymentEnvironmentHeaderV1({
+        serverId: serverIdentityId, id: subject.environmentId, projectSourceId: deploymentEnvironment.projectSourceId,
+        owner: { kind: 'account', accountId }, controllerMachineId: collectorMachineId ?? healthSetupFixture().machineId,
+    });
     const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
     const workflows = createWorkflowAutomationHttpBoundary();
     const peerMachineId = 'eadc2422-b42b-478d-97b1-af9b530d5f09';
@@ -1557,12 +1573,16 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     let refusedByHome = 0;
     let refreshWatcherProjection = () => {};
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-add-check.test',
-        serverIdentityId, accountId, machineId: collectorMachineId, peerMachineId: outcome === 'switched' ? peerMachineId : undefined, request: async (input, init) => {
-            const path = new URL(String(input)).pathname;
+        serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineId: outcome === 'switched' ? peerMachineId : undefined, request: async (input, init) => {
+            const url = new URL(String(input));
+            const path = url.pathname;
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'] && exactIntentRead)
                 return Response.json(exactIntentRead);
             if (path === '/v1/features' || path === '/v1/features/authenticated')
                 return Response.json(createRootLayoutFeaturesResponse());
+            if (path === `/v1/deployments/environments/${environment.id}` && (init?.method ?? 'GET') === 'GET')
+                return Response.json({ ok: true, environment, targetLinks: [] });
+            if (path.startsWith('/v1/artifacts')) return artifacts.handle(`${path}${url.search}`, init) ?? http.request(input, init);
             if (outcome === 'replyLostAfterSave' && path.startsWith('/v3/automations/') && init?.method === 'DELETE') {
                 throw new TypeError('Connection unavailable for compensation');
             }
@@ -1597,7 +1617,7 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected Add check Account');
-    const { machineId, pluginId, event, fresh, inputs, projection, httpAction } = healthSetupFixture(
+    const { machineId, pluginId, event, inputs, projection, httpAction } = healthSetupFixture(
         connection.serverId, serverIdentityId, true, { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' },
         PLUGIN_MANIFEST, collectorMachineId, outcome === 'secondCheck',
     );
@@ -1615,14 +1635,13 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         intent: { pluginId, enabled: true, desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [], revision: 'health-declaration' },
         release: null, uiArtifacts: [], packageAssets: [], currentDeclaration: null,
         machineDeclarations: [machineId, ...(peer ? [peer.machineId] : [])].map(id => ({
-            machineId: id, machineInstallationId: 'health-installation', declaration: { declarationDigestSha256 },
+            machineId: id, machineInstallationId: installationId, declaration: { declarationDigestSha256 },
         })),
     };
     exactIntentRead = { ...intentRead, declarationBodies: [{ declarationDigestSha256, manifest: admitted.manifest }] };
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
         availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId, response: intentRead }],
     } });
-    const subject = { kind: 'environment' as const, environmentId: telemetry ? 'cmwvm7d9q007u9gew94nd3zk5' : 'production' };
     const setupSubject = machineService ? { kind: 'machineService' as const, machineId, serviceId: 'systemd:health' } : subject;
     const sourceInstanceId = createHealthCheckSourceInstanceIdV1(setupSubject);
     const setupInput = HealthCheckSetupInputV1ProtocolSchema.parse({ v: 1, subject: setupSubject,
@@ -1705,9 +1724,26 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const activeAt = Date.now();
-        await publishMachineInventoryForTest(lifetime.scope,
-            [fresh.machineTarget.machine, ...(peer ? [peer.fresh.machineTarget.machine] : [])]
-                .map(machine => ({ ...machine, activeAt })));
+        const watchers = connection.watcherMachines.map(row => createHydratedPlainMachineFixture({
+            id: row.id, accountId, machine: {
+                active: true, activeAt, installationId, installationPublicKey: row.installationPublicKey, presenceProtocolVersion: 1,
+            },
+        }));
+        await publishMachineInventoryForTest(lifetime.scope, watchers);
+        // Pin both installed watchers in the saved Environment. These cases exercise saving
+        // and reopening the trigger; savedHealthWatcherPinRecovery covers writing a new pin.
+        const savedHealthWatcherPins = watchers.map(watcher => {
+            const key = readMachineInstallationPublicKey(watcher.installationPublicKey);
+            if (!key) throw new Error('Expected the served watcher installation key');
+            return { machineId: watcher.id, installationId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(key) };
+        });
+        const { content } = createDeploymentEnvironmentDetailV1({ environment });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(connection.serverId);
+        try {
+            await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: 'deployment-environment.v1', title: content.name }, body: JSON.stringify({ ...content, savedHealthWatcherPins }) });
+        } finally { account.dispose(); }
         const seed = subjectStarterEventSeed('addCheck', {
             subject: { ...subject, machineId }, controllerMachineId: machineId,
             ...(telemetry ? { newContributedCheck: {
@@ -1718,7 +1754,6 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
         });
         if (!seed) throw new Error('Expected the Environment Add check seed');
         const onClose = vi.fn();
-        const deploymentEnvironment = { serverId: serverIdentityId, projectSourceId: 'production-source', environmentId: subject.environmentId };
         if (machineService) {
             const { createMachineServiceHealthSetupSeedV1 } = await import('../../../../../../packages/plugins/machine-services/src/healthSetup');
             const { createPluginOpenAutomationEventHandler } = await import('@/components/plugins/surfaces/pluginOpenAutomationEventHostApi');
@@ -2005,8 +2040,6 @@ it.each(['submitted', 'machineService', 'invalidDefinition', 'replyLostAndCompen
                 const { DeploymentEnvironmentSettingsPanel } = await import('@/components/projects/deployments/DeploymentEnvironmentSettingsPanel');
                 const { ServiceCheckPage } = await import('@/components/projects/deployments/ServiceCheckPage');
                 const { createDeploymentReadControllerV1 } = await import('@happier-dev/deployments');
-                const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
-                const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
                 const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
                 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
                 const { createRealAppRouteElement } = await import('@/dev/testkit/render/renderRealAppRoute');
