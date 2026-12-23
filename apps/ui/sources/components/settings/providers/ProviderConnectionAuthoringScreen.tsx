@@ -230,9 +230,11 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const { describeProviderConnections, probeProviderDraft, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const focused = useIsFocused();
+    // A preview the Machine refuses describes no Provider, so one only the Machine declares needs its list to show its form.
+    const [machineListNeeded, setMachineListNeeded] = React.useState(false);
     // Built-in drafts already receive the Machine facts in their exact preview response.
     const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId,
-        machineConnectionChecks: !props.contributionKey || Boolean(props.managedDeployment) });
+        machineConnectionChecks: !props.contributionKey || Boolean(props.managedDeployment) || machineListNeeded });
     const refreshConnections = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
     }, [query.refresh]);
@@ -546,6 +548,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             setAuthoringPreviewLoading(false);
             if (result.status === 'error') {
                 setAuthoringPreviewError(result.error);
+                if (!bundledDefinition) setMachineListNeeded(true);
                 return;
             }
             setAuthoringDescription({ serverId, machineId: previewMachineId, result });
