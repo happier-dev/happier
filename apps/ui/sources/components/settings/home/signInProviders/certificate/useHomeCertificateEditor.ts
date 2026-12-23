@@ -1,12 +1,16 @@
 import * as React from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import type { HomeMtlsMappingReviewV1 } from '@happier-dev/protocol/home/governance';
 
+import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
+import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
-import { buildHomeSettingWrite, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
+import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import { useHomeSettingsWrite } from '../../governance/useHomeSettingsWrite';
+import { confirmHomeCertificateMapping } from './HomeCertificateMappingReviewSheet';
 import {
     homeCertificateDraftActions,
     useHomeCertificateDraft,
@@ -43,9 +47,10 @@ export type HomeCertificateEditor = Readonly<{
     editable: boolean;
     writing: boolean;
     stage: (key: string, value: HomeSettingDraftValue | null) => void;
+    replaceValues: (values: HomeSettingDraft) => void;
     cancel: () => void;
     /** True once the draft is saved (or had nothing to save); a refused or pending write keeps it and says false. */
-    save: () => Promise<boolean>;
+    save: (focusReturnRef?: FocusReturnRef) => Promise<boolean>;
 }>;
 
 /**
@@ -54,6 +59,11 @@ export type HomeCertificateEditor = Readonly<{
  */
 export function useHomeCertificateEditor(context: HomeAdministrationContext, home: HomeSettingsRead): HomeCertificateEditor {
     const store = useHomeCertificateDraftStore(context.scope);
+    const mountedStore = React.useRef<typeof store | null>(null);
+    React.useLayoutEffect(() => {
+        mountedStore.current = store;
+        return () => { mountedStore.current = null; };
+    }, [store]);
     const values = useHomeCertificateDraft(store, selectValues);
     const errors = useHomeCertificateDraft(store, selectErrors);
     const failure = useHomeCertificateDraft(store, selectFailure);
@@ -72,12 +82,19 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const onFailure = React.useCallback((message: string) => homeCertificateDraftActions.setFailure(store, message), [store]);
     const { writing, write } = useHomeSettingsWrite({ context, home, onFieldError, onFailure });
 
-    const stage = React.useCallback((key: string, value: HomeSettingDraftValue | null) => homeCertificateDraftActions.stage(store, key, value), [store]);
+    const stage = React.useCallback((key: string, value: HomeSettingDraftValue | null) => {
+        if (settings) homeCertificateDraftActions.stage(store, key, value, settings);
+    }, [settings, store]);
+    const replaceValues = React.useCallback((next: HomeSettingDraft) => {
+        if (settings) homeCertificateDraftActions.replaceValues(store, next, settings);
+    }, [settings, store]);
     const cancel = React.useCallback(() => homeCertificateDraftActions.clear(store), [store]);
-    const save = React.useCallback(async () => {
-        if (!settings) return false;
-        const draft = store.getState().values;
-        const built = buildHomeSettingWrite(settings.entries, draft);
+    const saving = React.useRef(false);
+    const save = React.useCallback(async (focusReturnRef?: FocusReturnRef) => {
+        if (saving.current || !settings) return false;
+        const { values: draft, baseline } = store.getState();
+        if (!baseline) return true;
+        const built = buildHomeSettingWrite(baseline.entries, draft);
         if (!built.ok) {
             for (const key of built.invalidKeys) homeCertificateDraftActions.setError(store, key, t('homeSettings.row.invalid'));
             return false;
@@ -87,15 +104,49 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
             return true;
         }
         homeCertificateDraftActions.setFailure(store, null);
-        // A refused or pending write keeps the draft: the owner's edits stay where they made them.
-        if (!(await write({ key: null, values: built.values }))) return false;
-        homeCertificateDraftActions.clear(store);
-        return true;
-    }, [settings, store, write]);
+        const request = { key: null, values: built.values, expectedRevision: baseline.revision };
+        const reviewChange = async (mtlsMappingCursor?: string): Promise<Readonly<{
+            saved: boolean;
+            review: HomeMtlsMappingReviewV1 | null;
+        }>> => {
+            let review: HomeMtlsMappingReviewV1 | null = null;
+            const saved = await write({
+                ...request,
+                ...(mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor }),
+                onMappingReview: (result) => { review = result; },
+            });
+            return { saved, review };
+        };
+
+        saving.current = true;
+        try {
+            const proposed = await reviewChange();
+            if (mountedStore.current !== store) return false;
+            if (proposed.review) {
+                const confirmation = await confirmHomeCertificateMapping({
+                    serverId: context.scope.serverId,
+                    canManageAccounts: context.projection.capabilities.manageAccounts,
+                    focusReturnRef,
+                    review: proposed.review,
+                    onPage: async (cursor) => (await reviewChange(cursor)).review,
+                });
+                if (!confirmation || mountedStore.current !== store || store.getState().values !== draft) return false;
+                if (!(await write({ ...request, mtlsMappingConfirmation: confirmation }))) return false;
+            } else if (!proposed.saved) {
+                return false;
+            }
+            if (mountedStore.current !== store || store.getState().values !== draft) return false;
+            homeCertificateDraftActions.clear(store);
+            if (proposed.review) announceAccessibilityMessage(t('homeGovernance.certificate.mappingReview.saved'));
+            return true;
+        } finally {
+            saving.current = false;
+        }
+    }, [context.projection.capabilities.manageAccounts, context.scope.serverId, settings, store, write]);
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
     return React.useMemo(
-        () => ({ store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, cancel, save }),
-        [store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, cancel, save],
+        () => ({ store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save }),
+        [store, entries, method, state, values, errors, failure, dirty, dirtySections, editable, writing, stage, replaceValues, cancel, save],
     );
 }

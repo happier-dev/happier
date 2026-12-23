@@ -9,6 +9,8 @@ import {
     HomeMailDeliveryReadinessV1Schema,
     HomeMailDeliveryTestResultV1Schema,
     HomeMtlsTestResultV1Schema,
+    HomeMtlsMappingReviewV1Schema,
+    type HomeMtlsMappingReviewV1,
     type HomeMtlsTestResultV1,
     HomeReachabilityV1Schema,
     HomeRetentionDryRunResultV1Schema,
@@ -495,6 +497,8 @@ export async function setHomeSettings(params: Readonly<{
     expectedRevision: number;
     values: Readonly<Record<string, unknown>>;
     secrets?: Readonly<Record<string, HomeSettingSecretWriteV1>>;
+    mtlsMappingConfirmation?: string;
+    mtlsMappingCursor?: string;
     /** Discard: the Home returns every pending restart value to what its server started with. */
     discardPendingRestart?: true;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeSettingsProjectionV1>> {
@@ -504,6 +508,8 @@ export async function setHomeSettings(params: Readonly<{
         input: {
             expectedRevision: params.expectedRevision,
             values: params.values,
+            ...(params.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: params.mtlsMappingConfirmation }),
+            ...(params.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: params.mtlsMappingCursor }),
             ...(params.secrets && Object.keys(params.secrets).length > 0 ? { secrets: params.secrets } : {}),
             ...(params.discardPendingRestart ? { discardPendingRestart: true as const } : {}),
         },
@@ -517,6 +523,12 @@ export async function setHomeSettings(params: Readonly<{
         });
     }
     return outcome;
+}
+
+export function readHomeMtlsMappingReview(failure: HomeDomainFailure): HomeMtlsMappingReviewV1 | null {
+    if (failure.code !== 'home_mtls_mapping_review') return null;
+    const parsed = HomeMtlsMappingReviewV1Schema.safeParse(failure.details);
+    return parsed.success ? parsed.data : null;
 }
 
 export function testHomeMtls(params: Readonly<{

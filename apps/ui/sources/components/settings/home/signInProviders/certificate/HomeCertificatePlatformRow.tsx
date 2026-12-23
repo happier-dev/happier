@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -73,6 +74,8 @@ function StateLeading(props: Readonly<{ state: HomeCertificateState }>) {
 export const HomeCertificateSaveBar = React.memo(function HomeCertificateSaveBar(props: Readonly<{ editor: HomeCertificateEditor; testID: string }>) {
     const { editor } = props;
     const { theme } = useUnistyles();
+    const saveControl = React.useRef<HappierFocusable | null>(null);
+    const attachSaveControl = React.useCallback((target: HappierFocusable | null) => { saveControl.current = target; }, []);
     return (
         <>
             {editor.failure ? (
@@ -96,7 +99,8 @@ export const HomeCertificateSaveBar = React.memo(function HomeCertificateSaveBar
                                 title={t('common.save')}
                                 loading={editor.writing}
                                 disabled={!editor.editable || editor.writing}
-                                onPress={() => { void editor.save(); }}
+                                controlRef={attachSaveControl}
+                                onPress={() => { void editor.save(saveControl); }}
                             />
                         </>
                     )}

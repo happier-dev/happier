@@ -53,7 +53,6 @@ import {
     type HomeCertificateEntries,
     type HomeCertificateSectionId,
 } from './homeCertificateSettings';
-import { homeCertificateDraftActions } from './homeCertificateDraft';
 import { useHomeCertificateReach } from './homeCertificateReach';
 import type { HomeCertificateEditor } from './useHomeCertificateEditor';
 
@@ -380,7 +379,7 @@ function OpeningSection(props: SectionProps) {
                     value={automatic.certificate}
                     disabled={!writable}
                     accessibilityLabel={t('homeGovernance.certificate.signInAutomatically')}
-                    onValueChange={(on) => homeCertificateDraftActions.replaceValues(editor.store, stageHomeCertificateAutomatic(entries, editor.store.getState().values, on))}
+                    onValueChange={(on) => editor.replaceValues(stageHomeCertificateAutomatic(entries, editor.store.getState().values, on))}
                 />
             )}
             showDivider={false}

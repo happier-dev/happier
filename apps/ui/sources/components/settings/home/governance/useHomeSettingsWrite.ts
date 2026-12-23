@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { validateServerConfigText } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type {
+  HomeMtlsMappingReviewV1,
   HomeSettingEntryV1,
   HomeSettingSecretWriteV1,
 } from '@happier-dev/protocol/home/governance';
 
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { Modal } from '@/modal';
-import { setHomeSettings } from '@/sync/ops/home/homeGovernanceOperations';
+import { readHomeMtlsMappingReview, setHomeSettings } from '@/sync/ops/home/homeGovernanceOperations';
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from './homeAdministrationContext';
@@ -62,6 +63,10 @@ export type HomeSettingsWriteRequest = Readonly<{
   values: Readonly<Record<string, unknown>>;
   secrets?: Readonly<Record<string, HomeSettingSecretWriteV1>>;
   discardPendingRestart?: true;
+  expectedRevision?: number;
+  mtlsMappingConfirmation?: string;
+  mtlsMappingCursor?: string;
+  onMappingReview?: (review: HomeMtlsMappingReviewV1) => void;
 }>;
 
 /**
@@ -91,12 +96,15 @@ export function useHomeSettingsWrite(
     async (request: HomeSettingsWriteRequest): Promise<boolean> => {
       const current = settingsRef.current;
       if (!current) return false;
+      const expectedRevision = request.expectedRevision ?? current.revision;
       setWriting(true);
       try {
         const outcome = await setHomeSettings({
           scope: context.scope,
-          expectedRevision: current.revision,
+          expectedRevision,
           values: request.values,
+          ...(request.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: request.mtlsMappingConfirmation }),
+          ...(request.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: request.mtlsMappingCursor }),
           ...(request.secrets ? { secrets: request.secrets } : {}),
           ...(request.discardPendingRestart
             ? { discardPendingRestart: true as const }
@@ -104,7 +112,7 @@ export function useHomeSettingsWrite(
         });
         if (outcome.kind === 'succeeded') {
           home.adoptSettings(outcome.value, {
-            expectedRevision: current.revision,
+            expectedRevision,
             ...(!request.discardPendingRestart && {
               changedKeys: [...Object.keys(request.values), ...Object.keys(request.secrets ?? {})],
             }),
@@ -123,6 +131,11 @@ export function useHomeSettingsWrite(
               t('homeSettings.page.conflictBody'),
             );
           home.reload();
+          return false;
+        }
+        const review = readHomeMtlsMappingReview(outcome.failure);
+        if (review && request.onMappingReview) {
+          request.onMappingReview(review);
           return false;
         }
         const invalid = homeSettingsFieldFailure(outcome.failure);

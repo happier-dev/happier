@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -113,8 +114,9 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
     const { title, subtitle } = heading(step, restart);
 
     const { save, writing, editable } = editor;
+    const saveControl = React.useRef<HappierFocusable | null>(null);
     const saveAndContinue = React.useCallback(async () => {
-        if (await save()) setStep('saved');
+        if (await save(saveControl)) setStep('saved');
     }, [save]);
     const openPolicies = React.useCallback(() => {
         onClose();
@@ -158,6 +160,7 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
                     title={t('homeGovernance.certificate.setupSaveAndContinue')}
                     loading={writing}
                     disabled={!editable || writing}
+                    controlRef={(target) => { saveControl.current = target; }}
                     onPress={() => { void saveAndContinue(); }}
                 />
             ) : (

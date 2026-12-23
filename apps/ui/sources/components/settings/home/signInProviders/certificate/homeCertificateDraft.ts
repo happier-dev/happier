@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
+import type { HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import type { HomeSettingDraft, HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import type { HomeCertificateSectionId } from './homeCertificateSettings';
+
+type HomeCertificateDraftBaseline = Pick<HomeSettingsProjectionV1, 'entries' | 'revision'>;
 
 /**
  * The one unsaved copy of a Home's certificate settings (Plan 2 U1 "One draft per platform"): the wide card's open
@@ -15,6 +18,8 @@ import type { HomeCertificateSectionId } from './homeCertificateSettings';
  */
 export type HomeCertificateDraftState = Readonly<{
   values: HomeSettingDraft;
+  /** The Home settings against which the first edit was made. */
+  baseline: HomeCertificateDraftBaseline | null;
   /** The refusal a key's last write or check gave, said beside its field. */
   errors: Readonly<Record<string, string>>;
   /** A refusal that names no field (governance notice, conflict), said under the card. */
@@ -25,6 +30,7 @@ export type HomeCertificateDraftState = Readonly<{
 
 const EMPTY: HomeCertificateDraftState = Object.freeze({
   values: Object.freeze({}),
+  baseline: null,
   errors: Object.freeze({}),
   failure: null,
   open: null,
@@ -72,22 +78,33 @@ function omit<V>(record: Readonly<Record<string, V>>, key: string): Readonly<Rec
   return next;
 }
 
+function updateValues(
+  state: HomeCertificateDraftState,
+  values: HomeSettingDraft,
+  settings: HomeCertificateDraftBaseline,
+  errors = state.errors,
+): HomeCertificateDraftState {
+  return {
+    ...state,
+    values,
+    baseline: Object.keys(values).length > 0 ? state.baseline ?? settings : null,
+    errors,
+    failure: null,
+  };
+}
+
 /** The draft's edits; each keeps the store's previous state when nothing changes. */
 export const homeCertificateDraftActions = Object.freeze({
-  stage(store: StoreApi<HomeCertificateDraftState>, key: string, value: HomeSettingDraftValue | null): void {
+  stage(store: StoreApi<HomeCertificateDraftState>, key: string, value: HomeSettingDraftValue | null, settings: HomeCertificateDraftBaseline): void {
     store.setState((state) => {
       const current = state.values[key];
       if (value === null && current === undefined && state.errors[key] === undefined) return state;
-      return {
-        ...state,
-        values: value === null ? omit(state.values, key) : { ...state.values, [key]: value },
-        errors: omit(state.errors, key),
-        failure: null,
-      };
+      const values = value === null ? omit(state.values, key) : { ...state.values, [key]: value };
+      return updateValues(state, values, settings, omit(state.errors, key));
     });
   },
-  replaceValues(store: StoreApi<HomeCertificateDraftState>, values: HomeSettingDraft): void {
-    store.setState((state) => (state.values === values ? state : { ...state, values, failure: null }));
+  replaceValues(store: StoreApi<HomeCertificateDraftState>, values: HomeSettingDraft, settings: HomeCertificateDraftBaseline): void {
+    store.setState((state) => (state.values === values ? state : updateValues(state, values, settings)));
   },
   setError(store: StoreApi<HomeCertificateDraftState>, key: string, message: string | null): void {
     store.setState((state) => {
@@ -106,7 +123,7 @@ export const homeCertificateDraftActions = Object.freeze({
     store.setState((state) =>
       state.values === EMPTY.values && state.errors === EMPTY.errors && state.failure === null
         ? state
-        : { ...state, values: EMPTY.values, errors: EMPTY.errors, failure: null },
+        : { ...state, values: EMPTY.values, baseline: null, errors: EMPTY.errors, failure: null },
     );
   },
 });
