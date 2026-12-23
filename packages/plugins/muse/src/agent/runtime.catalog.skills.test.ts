@@ -4,7 +4,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { AgentRuntimeJsonValueSchema, type AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentSessionRuntimeHarness } from '@happier-dev/plugin-sdk/testing';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol';
-import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
+import { projectNativeSkillCatalog } from '@happier-dev/agent-session-host/nativeSkillCatalog';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createAdmittedMuseSessionFixture } from './testkit/admittedSession.test-support.js';
 import { readMuseRecord } from './events.js';

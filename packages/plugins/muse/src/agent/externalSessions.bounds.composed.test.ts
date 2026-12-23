@@ -27,6 +27,13 @@ import { museExternalSessionsContribution } from './externalSessions.js';
 import { readMuseRecord } from './events.js';
 import { createMuseMspProcessFixture, readMuseMspProcessAudit } from './testkit/mspProcess.js';
 
+// Loading the App's readers and the Server's writer can take most of a minute on a busy host.
+vi.setConfig({ testTimeout: 120_000 });
+
+// The page reader publishes reactions to the App's live store, which needs React Native. No page here
+// belongs to a signed-in reader, so that store is never reached; the reader itself stays real.
+vi.mock('../../../../../apps/ui/sources/sync/api/session/sessionMessageReactions', () => ({ publishSessionMessagePageReactions: vi.fn() }));
+
 let publicationTx: Tx | null = null;
 const publicationDbBoundary = createDbTransactionMock(() => {
   if (!publicationTx) throw new Error('No publication transaction');
@@ -176,15 +183,16 @@ it('advances through captured nonvisual native events without inventing transcri
         const page = value(await fixture.callbacks.pageTranscript({ ...fixture.invocation, source: fixture.source,
           remoteSessionId: id, direction: 'older', maxItems: 100 }));
         expect(page.items.length).toBeGreaterThan(0);
-        // Count full page serializations in the producer. The host measures
-        // its admitted/qualified result through the iterative Protocol owner.
+        // The producer measures its page once and the host its qualified copy
+        // once. A second measurement of either page is the cost this guards.
         const pageSerializations = stringify.mock.calls.filter(([result]) => {
           const envelope = readMuseRecord(result);
           const payload = readMuseRecord(envelope.value);
           return envelope.ok === true && Array.isArray(payload.items)
             && payload.items.length === page.items.length && typeof payload.tailCursor === 'string';
         });
-        expect(pageSerializations).toHaveLength(1);
+        expect(pageSerializations).toHaveLength(2);
+        expect(new Set(pageSerializations.map(([result]) => result)).size).toBe(2);
         return page;
       } finally { stringify.mockRestore(); }
     })();
@@ -213,16 +221,22 @@ it.each(['plain', 'e2ee'] as const)('publishes and renders repeated native Tool 
   const activeServerDir = await mkdtemp(join(tmpdir(), 'muse-import-reader-'));
   const physical = new Map<string, Record<string, unknown>>();
   let seq = 0;
+  const { prismaRuntime } = await import('../../../../../apps/server/sources/storage/prisma');
   // Only Prisma persistence is substituted; storage admission, stable identity,
   // byte-backed ciphertext, transaction/after-commit and both readers stay real.
   const tx = {
     session: { findUnique: async () => ({ encryptionMode, currentStorageState: 'machine_only' }),
-      update: async () => ({ seq: ++seq, accountId: 'account', tag: null }) },
-    sessionMessage: { findMany: async () => [...physical.values()],
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: 'published-'+seq, updatedAt: data.createdAt, sourceCreatedAt: null, sourceUpdatedAt: null,
-          transcriptObservationProvenance: null, deliveryResolution: null, ...data };
-        physical.set(String(data.localId), row); return row;
+      update: async ({ data }: { data: { seq: { increment: number } } }) =>
+        ({ seq: seq += data.seq.increment, accountId: 'account', tag: null }) },
+    sessionMessage: { findMany: async ({ where }: { where: { seq?: { gte: number; lte: number } } }) =>
+      [...physical.values()].filter(row => !where.seq
+        || (Number(row.seq) >= where.seq.gte && Number(row.seq) <= where.seq.lte)),
+      createMany: async ({ data }: { data: Record<string, unknown>[] }) => {
+        for (const row of data) physical.set(String(row.localId), { id: 'published-'+row.seq, updatedAt: row.createdAt,
+          transcriptObservationProvenance: null, deliveryResolution: null, ...row,
+          // A database reads Prisma's JSON-null write sentinel back as null.
+          content: row.content === prismaRuntime.JsonNull ? null : row.content });
+        return { count: data.length };
       } },
   } as unknown as Tx;
   publicationTx = tx;

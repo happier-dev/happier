@@ -73,6 +73,8 @@ it.each([
   })).toMatchObject({ ok: false, code, retryable });
 });
 
+// Starts the real plugin host and native processes.
+vi.setConfig({ testTimeout: 60_000 });
 it('discovers, links and pages native history through all six admitted callbacks without attaching a conversation', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-external-'));
   async function recording(name: string) {
