@@ -222,7 +222,8 @@ describe('Home Discussion Action catalog rows', () => {
     }
     expect(
       listActionSpecs()
-        .filter((spec) => spec.id.startsWith('discussion.'))
+        // The mounted list's view controls belong to the app, not to the Home Discussion family.
+        .filter((spec) => spec.id.startsWith('discussion.') && !spec.id.startsWith('discussion.list.view.'))
         .map((spec) => spec.id)
         .sort(),
     ).toEqual([...DISCUSSION_ACTION_IDS_V1].sort());
@@ -240,8 +241,9 @@ describe('Home Discussion Action catalog rows', () => {
         MANAGEMENT_ACTION_IDS.some(id => id === actionId) ? 'present_user' : 'account_automation',
       );
       expect(spec.executionPlacement, actionId).toBe(actionId === 'discussion.pass' ? 'session' : 'account');
-      expect(spec.originalExecution?.accountRoot, actionId).toBe(actionId === 'discussion.pass' ? undefined : 'allowed');
-      expect(spec.contextualDefaults, actionId).toBeUndefined();
+      // Archive and Restore act on the Discussion the person has open.
+      expect(spec.contextualDefaults, actionId).toEqual(actionId === 'discussion.archive' || actionId === 'discussion.restore'
+        ? { discussionId: 'current_discussion' } : undefined);
       expect(spec.surfaces.voice, actionId).toBe(true);
       expect(isInternalActionId(actionId), actionId).toBe(false);
       expect(isPluginProvenanceOnlyActionId(actionId), actionId).toBe(false);

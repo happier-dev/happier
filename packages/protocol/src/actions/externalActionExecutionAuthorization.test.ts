@@ -470,6 +470,7 @@ it('binds a receiver HTTP request to the retained controller-signed child packet
     serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation',
     actionId: 'deployments.deploy', requestId: 'root-request', target,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), accountEncryptionMode: 'plain',
+    deploymentChildRoot: true,
   } });
   const routing = { v: 1, kind: 'member', actionId: 'deployments.deploy', input, machineId: 'receiver',
     installationId: 'receiver-installation', deploymentId: 'deployment', actionOperationId: 'operation',
@@ -478,6 +479,9 @@ it('binds a receiver HTTP request to the retained controller-signed child packet
     params: 'encrypted-child', originalActionEnvelope, externalActionExecution: { v: 1, authorization,
       effectActionId: 'deployments.deploy', target, installationId: 'controller-installation',
       machineSignature: 'a'.repeat(86), deploymentChildRouting: routing } } as const;
+  const { deploymentChildRoot: _marker, ...unmarkedBinding } = authorization.binding;
+  expect(() => projectDeploymentChildExecutionProofV1({ ...deploymentChildExecution, externalActionExecution: {
+    ...deploymentChildExecution.externalActionExecution, authorization: { ...authorization, binding: unmarkedBinding } } })).toThrow();
   const request = { authorizationToken: authorization.token, effectActionId: 'deployments.deploy', target,
     installationId: 'receiver-installation', requestId: 'root-request', method: 'POST',
     path: '/v1/deployments/environments/environment/deployments/deployment/transitions',
@@ -564,6 +568,7 @@ it('binds the controller proof when its admitted receiver signs an archive phase
     serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation',
     actionId: 'deployments.deploy', requestId: 'root-request', target,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'plain',
+    deploymentChildRoot: true,
   } });
   const sourcePacket = { method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId: 'child-request', params: 'encrypted-child',
     originalActionEnvelope: envelope, externalActionExecution: { v: 1, authorization, effectActionId: 'deployments.deploy',
@@ -1052,7 +1057,7 @@ it.each(['plain', 'e2ee'] as const)('binds a Session-list Action to its exact so
   const target = { kind: 'machine', machineId: 'controller' } as const;
   const input = { sessionIds: ['session-b', 'session-a'], pinned: true };
   const envelope = mode === 'plain' ? { v: 1, requestId: 'pin-batch', target, input } as const
-    : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    : sealExternalActionRequestV2({ writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding: { serverIdentityId: 'srv_home', accountId: 'actor', actionId, requestId: 'pin-batch', target,
         authentication: { kind: 'account', tokenEpoch: 1 } }, input,
       material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2) });
