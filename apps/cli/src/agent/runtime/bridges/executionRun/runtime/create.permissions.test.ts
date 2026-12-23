@@ -63,7 +63,7 @@ describe('execution run permission handler', () => {
 
       await expect(handler.handleToolCall(`tool-${permissionMode}`, 'bash', {
         command: 'bash -lc "echo hi"',
-      })).resolves.toEqual({ decision: 'approved_for_session' });
+      })).resolves.toEqual({ decision: 'approved' });
       expect(published).toEqual([]);
     },
   );

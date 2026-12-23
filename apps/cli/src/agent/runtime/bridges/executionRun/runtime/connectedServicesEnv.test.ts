@@ -216,6 +216,9 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         const deps = { ...createDeps(), resolveSessionSpawnDefaults: resolveSessionSpawnConnectedServicesDefaultsPayload };
         const executor = createActionExecutor({
             ...createUnavailableActionTransportDeps(),
+            // The Session's place crosses the Machine transport; Review admission stays real.
+            sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+                active: true, activeAt: 1, encryption: null, path: '/tmp/project', machineId: 'machine_1' } }),
             reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
             executionRunStart: async (_sessionId, raw) => {
                 const input = ExecutionRunStartRequestSchema.parse(raw);
@@ -230,8 +233,10 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         });
         const input = projectActionWorkflowSelectionInputV1('review.start', {
             sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review.',
+            scope: 'repository', reviewRound: { reviewId: 'workflow-review', roundOrdinal: 1 },
         }, { connectedServices: selection });
-        expect(await executor.execute('review.start', input, { surface: 'ui' })).toMatchObject({
+        const started = await executor.execute('review.start', input, { surface: 'ui' });
+        expect(started, JSON.stringify(started)).toMatchObject({
             ok: true, result: { results: [{ ok: true }] },
         });
         if (native) expect(deps.requestMaterialization).not.toHaveBeenCalled();
@@ -352,7 +357,8 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                 code: 'connected_service_binding_unsupported', retryable: false,
             } },
         });
-        expect(result.runtimeIssueV1?.failureCause).not.toHaveProperty('providerErrorMessage');
+        // A Run read is scoped to its requester, so it says which service to remove.
+        expect(result.runtimeIssueV1?.failureCause).toHaveProperty('providerErrorMessage', expect.stringContaining(serviceId));
         expect(JSON.stringify(result)).not.toContain('private-resource');
         expect(deps.requestMaterialization).not.toHaveBeenCalled();
         expect(loggerWarnMock).toHaveBeenCalledExactlyOnceWith('[EXECUTION RUN] Connected Services selection refused', {

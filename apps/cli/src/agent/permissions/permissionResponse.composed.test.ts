@@ -42,6 +42,7 @@ import { mutateMcpServerCatalogRowInTx, readMcpServerCatalogRowInTx } from '../.
 import { answerSessionPermission } from '../../../../ui/sources/sync/ops/sessionPermissionAnswers';
 import { renderHook, createDeferred } from '../../../../ui/sources/dev/testkit';
 import { act } from 'react-test-renderer';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -242,6 +243,11 @@ describe('Session permission responses through production UI Actions and the aut
             await connect(caller);
             const serverId = await homes.addHome({ name: 'Permission approval Home', serverUrl: url, accountId: account.id });
             homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+            // The answer first asks this Home for the Session's computer.
+            homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+                body: await createMachineReadBatchResponseFixture(body, id => id === machine.id
+                    ? createPlainMachineRowFixture({ id, accountId: account.id }) : null).json(),
+            }) });
             const token = homes.findByServerUrl(url)?.token;
             if (!token) throw new Error('Missing synthetic Home Account credential');
             const rpcReplies: unknown[] = [];
@@ -274,6 +280,8 @@ describe('Session permission responses through production UI Actions and the aut
                 },
             });
             installHomeGovernanceBoundaries(homes);
+            // The restored App finishes its own first Account reads; only what the Ask causes is counted.
+            await vi.waitFor(() => expect(homes.requests.some(request => request.path === '/v1/account/authoring-memory')).toBe(true));
             const requestsBeforeArrival = homes.requests.length;
             const uiSession = installSessionActionFixture({ homes, storage, serverId, session: { id: row.id,
                 agentState: button === 'nativeBashPlugin' ? AgentStateSchema.parse(JSON.parse(persisted.agentState!)) : null,
@@ -286,7 +294,8 @@ describe('Session permission responses through production UI Actions and the aut
             if (button === 'misboundAction') {
                 const other = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
                 actionSessionId = other.id;
-                installSessionActionFixture({ homes, storage, serverId, session: { id: other.id, encryptionMode: 'plain' } });
+                installSessionActionFixture({ homes, storage, serverId, session: { id: other.id, encryptionMode: 'plain',
+                    metadata: { path: '/fixture', host: 'fixture', machineId: machine.id } } });
             }
             const actions = createAppSessionTranscriptActions(actionSessionId, serverId);
             if (isMcp) {
@@ -422,11 +431,12 @@ describe('Session permission responses through production UI Actions and the aut
                 // another admitted Session, which has no responding publisher.
                 expect(emittedMethods).toEqual([`${actionSessionId}:session.permission.respond`]);
                 expect(rpcReplies.at(-1)).toMatchObject({ ok: false });
-                // The existing transport classifies this unreserved relay
-                // refusal as unconfirmed; keep its error visible and prevent a
-                // blind second answer while the actual request remains pending.
-                await vi.waitFor(() => expect(screen.findHostByTestId('permission-footer.answer-unconfirmed')).not.toBeNull());
-                expect(screen.findHostByTestId('permission-footer.allow')?.props.accessibilityState).toMatchObject({ disabled: true });
+                // The relay proves that nothing ran, so the person sees the
+                // failure and can answer the still pending request again.
+                expect(rpcReplies.at(-1)).toMatchObject({ errorCode: 'target_unavailable', effectAttempted: false });
+                await vi.waitFor(() => expect(screen.findHostByTestId('permission-footer.action-error')).not.toBeNull());
+                expect(screen.findHostByTestId('permission-footer.answer-unconfirmed')).toBeNull();
+                expect(screen.findHostByTestId('permission-footer.allow')?.props.accessibilityState).toMatchObject({ disabled: false });
                 expect(state.requests?.[requestId]).toMatchObject({ turnId });
                 expect(state.completedRequests?.[requestId]).toBeUndefined();
                 return;

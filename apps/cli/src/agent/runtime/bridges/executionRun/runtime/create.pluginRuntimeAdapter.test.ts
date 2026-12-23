@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   accountSettingsParse,
   AgentSessionProviderBindingV1Schema,
+  normalizePluginBackendCapabilitiesV1,
   ProviderBoundModelRefSchema,
   sealSavedSecretResourceStoredContentV1,
   type SecretReferenceOverlayV1,
@@ -32,6 +33,16 @@ const requestExecutionRunConnectedServiceRuntimeAuthRefreshMock = vi.fn(async (.
 }));
 const prepareExecutionRunProviderLaunchMock = vi.fn();
 const OPENAI_CODEX_ACCOUNT_SERVICE_ID = 'happier.agent.codex/openai-codex';
+// Image input is left out: only the opened runtime knows whether it accepts pictures.
+const PUBLISHED_BACKEND_CAPABILITIES = {
+  executionRun: { supported: true },
+  session: {
+    media: { emitsSessionMedia: { supported: false }, nativeImageGeneration: { supported: false } },
+    contextCompaction: {
+      events: { supported: false }, manualTrigger: { supported: false }, transcriptInference: { supported: false },
+    },
+  },
+};
 
 vi.mock('@/agent/runtime/registry/engineRegistry', () => ({
   resolveBackendEngineAdapterResolution: (...args: unknown[]) => resolveBackendEngineAdapterResolutionMock(...args),
@@ -453,7 +464,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         provenance: 'external',
         source: { kind: 'path' },
         runtimeKind: 'native',
-        capabilities: { executionRun: true },
+        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
       },
       agent: {
         id: 'acme.sample.provider',
@@ -570,7 +581,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         provenance: 'external',
         source: { kind: 'path' },
         runtimeKind: 'native',
-        capabilities: { executionRun: true },
+        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
       },
       agent: {
         id: 'acme.sample.provider',
@@ -684,7 +695,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         provenance: 'external',
         source: { kind: 'path' },
         runtimeKind: 'native',
-        capabilities: { executionRun: true },
+        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
       },
       agent: {
         id: 'acme.sample.provider',
@@ -759,7 +770,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         provenance: 'external',
         source: { kind: 'path' },
         runtimeKind: 'native',
-        capabilities: { executionRun: true },
+        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
       },
       agent: {
         id: 'acme.sample.provider',
@@ -821,7 +832,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -884,7 +895,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         name: 'runtime.capabilities',
         payload: {
           executionRun: { supported: true },
-          backend: { executionRun: true },
+          backend: PUBLISHED_BACKEND_CAPABILITIES,
         },
       }),
     ]));
@@ -908,7 +919,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -961,7 +972,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -1020,7 +1031,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         name: 'runtime.capabilities',
         payload: {
           executionRun: { supported: true },
-          backend: { executionRun: true },
+          backend: PUBLISHED_BACKEND_CAPABILITIES,
         },
       }),
       expect.objectContaining({
@@ -1051,7 +1062,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -1130,7 +1141,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -1164,7 +1175,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -1215,7 +1226,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	        provenance: 'external',
 	        source: { kind: 'path' },
 	        runtimeKind: 'native',
-	        capabilities: { executionRun: true },
+	        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
 	      },
 	      agent: {
 	        id: 'acme.sample.provider',
@@ -1317,7 +1328,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         provenance: 'built_in',
         source: { kind: 'built_in' },
         runtimeKind: 'acp',
-        capabilities: { executionRun: true },
+        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
       },
       agent: {
         id: 'codex',
@@ -1439,7 +1450,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
           provenance: 'built_in',
           source: { kind: 'built_in' },
           runtimeKind: 'native',
-          capabilities: { executionRun: true },
+          capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
         },
         agent: {
           id: 'pi',
@@ -1508,7 +1519,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         provenance: 'built_in',
         source: { kind: 'built_in' },
         runtimeKind: 'acp',
-        capabilities: { executionRun: true },
+        capabilities: normalizePluginBackendCapabilitiesV1({ executionRun: true }),
       },
       agent: {
         id: 'codex',

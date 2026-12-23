@@ -59,6 +59,9 @@ vi.mock('@/agent/runtime/registry/engineRegistry', () => ({
 
 import { createExecutionRunRuntime } from './create';
 
+// Every engine resolution names its Agent; startup reads that Agent's catalog entry.
+const PI_AGENT = { id: 'pi', provenance: 'built_in', source: { kind: 'built_in' } };
+
 describe('createExecutionRunRuntime (pi)', () => {
   beforeEach(() => {
     resolveBackendEngineAdapterResolutionMock.mockReset();
@@ -69,6 +72,7 @@ describe('createExecutionRunRuntime (pi)', () => {
     const createExecutionRunBackendMock = vi.fn(() => runtime);
     resolveBackendEngineAdapterResolutionMock.mockResolvedValue({
       backendId: 'pi',
+      agent: PI_AGENT,
       engineAdapter: {
         runtimeCore: {
           createExecutionRunBackend: createExecutionRunBackendMock,
@@ -122,6 +126,7 @@ describe('createExecutionRunRuntime (pi)', () => {
     } as const;
     resolveBackendEngineAdapterResolutionMock.mockResolvedValue({
       backendId: 'pi',
+      agent: PI_AGENT,
       engineAdapter: {
         runtimeCore: {
           createExecutionRunBackend: createExecutionRunBackendMock,
@@ -164,6 +169,7 @@ describe('createExecutionRunRuntime (pi)', () => {
 
       resolveBackendEngineAdapterResolutionMock.mockResolvedValue({
         backendId: 'pi',
+        agent: PI_AGENT,
         engineAdapter: {
           runtimeCore: {
             createExecutionRunBackend: () => {
