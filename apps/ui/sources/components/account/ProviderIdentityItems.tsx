@@ -62,8 +62,8 @@ function certificateTeamAddress(
     return teamId ? { serverId, teamId } : undefined;
 }
 
-function createCertificateRowProvider(displayName: string, badgeIconName?: string | null): ProviderIdentityRowProvider {
-    return { id: 'mtls', displayName, ...(badgeIconName ? { badgeIconName } : {}) };
+function createCertificateRowProvider(displayName: string): ProviderIdentityRowProvider {
+    return { id: 'mtls', displayName };
 }
 
 type ProviderDescriptor = Readonly<{
@@ -522,7 +522,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             for (const descriptor of catalog.descriptors) {
                 if (!descriptor.canConnect && !getLinkedProvider(props.profile, descriptor.id)) continue;
                 const provider = descriptor.id === 'mtls'
-                    ? createCertificateRowProvider(descriptor.displayName, descriptor.iconHint)
+                    ? createCertificateRowProvider(descriptor.displayName)
                     : getAuthProvider(descriptor.id, {
                         displayName: descriptor.displayName,
                         ...(descriptor.iconHint ? { badgeIconName: descriptor.iconHint } : {}),
@@ -549,7 +549,6 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             const provider = id === 'mtls'
                 ? existing?.provider ?? createCertificateRowProvider(
                     management?.descriptor.displayName ?? t('settingsAccount.deviceSignIns.methods.certificate'),
-                    management?.descriptor.iconHint,
                 )
                 : (management
                 ? getAuthProvider(id, {
@@ -630,7 +629,6 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                     key={targetKey}
                     scope={accountScope}
                     displayName={provider.displayName}
-                    badgeIconName={provider.badgeIconName}
                     linked={getLinkedProvider(props.profile, provider.id) !== null}
                     connectAvailable={connectAvailable === true}
                     management={management}

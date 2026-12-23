@@ -3,7 +3,6 @@ import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { oauthProviderIconName } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { ACCOUNT_SECURITY_SETTINGS } from '@/components/settings/account/accountSecuritySettings';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
@@ -29,7 +28,6 @@ import {
 
 export type AccountCertificateIdentityItemProps = AccountCertificateIdentityInput & Readonly<{
     displayName: string;
-    badgeIconName?: string | undefined;
     /** The Team that requires this certificate, when it is one: its sign-in page is the way out. */
     managedTeamAddress?: Readonly<{ serverId: string; teamId: string }> | undefined;
 }>;
@@ -82,8 +80,8 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
     const state = useAccountCertificateIdentity(props);
     const { theme } = useUnistyles();
     const router = useRouter();
-    const iconName = oauthProviderIconName('mtls', { displayName: props.displayName, iconHint: props.badgeIconName ?? null });
-    const icon = <Icon name={iconName} color={theme.colors.text.secondary} />;
+    // The certificate's own mark, as on its card and on the Home's Certificate row.
+    const icon = <Icon name="seal-check" color={theme.colors.text.secondary} />;
 
     // Account → Security, Certificate (Plan 2 AS1–AS5, lab certificate-final-1220 as1/as5): Connect while
     // unlinked; once linked, a quiet "Connected" with Replace and Disconnect from account in its menu, and any

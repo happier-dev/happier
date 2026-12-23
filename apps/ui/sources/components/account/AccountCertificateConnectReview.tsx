@@ -2,15 +2,15 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { CertificateCard } from '@/components/homes/certificate/CertificateCard';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { useHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useProfile } from '@/sync/store/hooks';
@@ -57,6 +57,7 @@ export function confirmAccountCertificateConnection(input: Readonly<{
             onHostUnmount: () => settle(false),
             // A stray click outside never answers a consent; Close, Escape and the decisions do.
             closeOnBackdrop: false,
+            webPlacement: 'top',
             chrome: {
                 kind: 'card',
                 header: 'question',
@@ -64,7 +65,9 @@ export function confirmAccountCertificateConnection(input: Readonly<{
                 // The Action confirmation card's own id: hosts and tests answer every Action review the same way.
                 testID: 'actions.confirmation-review.modal',
                 phonePresentation: 'sheet',
-                dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, maxHeightRatio: 0.9, size: 'dialog' },
+                scrollHost: 'bounded',
+                bodyScroll: 'auto',
+                dimensions: { size: 'md' },
             },
         });
         if (input.signal?.aborted) onAbort();
@@ -76,8 +79,9 @@ function AccountCertificateConnectReview(props: ReviewProps & CustomModalInjecte
     const { review, onAnswer, onClose, setChrome } = props;
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
+    const gutter = useFlowSheetGutterPx();
     useServerProfilesGeneration();
-    const homeName = useHomeDisplayLabel(props.serverId ? getServerProfileById(props.serverId) : null);
+    const homeName = useHomeSentenceLabel(props.serverId ? getServerProfileById(props.serverId) : null);
     const replace = review.intent === 'replace';
     const name = review.displayName?.trim() || null;
 
@@ -94,7 +98,6 @@ function AccountCertificateConnectReview(props: ReviewProps & CustomModalInjecte
                 <ModalCardFooterActions cancel={{ onPress: () => answer(false), testID: `${TESTID}.cancel` }}>
                     <RoundButton
                         testID={`${TESTID}.confirm`}
-                        size="normal"
                         title={replace ? t('settingsAccount.replaceCertificate') : t('settingsAccount.connect')}
                         onPress={() => answer(true)}
                     />
@@ -113,7 +116,7 @@ function AccountCertificateConnectReview(props: ReviewProps & CustomModalInjecte
     }], [accountName]);
 
     return (
-        <View style={styles.body} testID={TESTID}>
+        <View style={[styles.body, { paddingHorizontal: gutter }]} testID={TESTID}>
             <CertificateCard label={name ?? t('homesJourneys.certificate.unnamed')} testID={`${TESTID}.card`} />
             <HappierMetadata entries={facts} theme={pluginTheme} testID={`${TESTID}.facts`} />
         </View>
@@ -121,9 +124,7 @@ function AccountCertificateConnectReview(props: ReviewProps & CustomModalInjecte
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // Card chrome pads only its header and footer; the body stands on the title's edge.
     body: {
-        paddingHorizontal: theme.space.s16,
         gap: theme.space.s16,
     },
 }));

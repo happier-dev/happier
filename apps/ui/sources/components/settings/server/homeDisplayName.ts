@@ -163,6 +163,12 @@ export function useHomeDisplayLabel(profile: HomeDisplayProfile | null | undefin
     return React.useSyncExternalStore(subscribeHomeDisplayLabel, getLabel, getLabel);
 }
 
+/** The same label inside a mounted surface's sentence ("Sign in to this Home with it"). */
+export function useHomeSentenceLabel(profile: HomeDisplayProfile | null | undefined): string {
+    const getLabel = React.useCallback(() => resolveHomeSentenceLabel(profile, ''), [profile]);
+    return React.useSyncExternalStore(subscribeHomeDisplayLabel, getLabel, getLabel);
+}
+
 function subscribeHomeDisplayLabel(listener: () => void): () => void {
     const unsubscribeFeatures = subscribeServerFeaturesSnapshot(listener);
     const unsubscribeActive = subscribeActiveServer(listener);
