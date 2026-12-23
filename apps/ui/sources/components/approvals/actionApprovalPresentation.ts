@@ -1,3 +1,4 @@
+import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -353,7 +354,12 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const botDraftTitle = draft?.isBot ? resolveBotDraftActionTitle(spec.id) : null;
     const pluginUpdateTitle = spec.id === 'plugins.install' && readPluginInstallApprovalChange(input.preview) === 'update'
         ? t('settingsPlugins.updatePluginTitle') : null;
-    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    // One Action allows and stops collection. Its title says which, because allowing also reads what is already there.
+    // A settled request keeps its reviewed facts in place of the switch it carried.
+    const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
+    const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
+        : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
+    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1

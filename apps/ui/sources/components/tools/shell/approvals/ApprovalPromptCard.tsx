@@ -51,7 +51,7 @@ import {
 } from '@/components/approvals/ProjectCommandApprovalFacts';
 import { useComputerApprovalChoice } from '@/components/approvals/useComputerApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from '@/components/approvals/useEnvironmentBindingApprovalChoice';
-import { useActionApprovalReview, readApprovalCannotRunReason } from '@/components/approvals/actionApprovalReview';
+import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from '@/components/approvals/actionApprovalReview';
 import { ResourceProposalBody, ResourceProposalModeChip } from '@/components/approvals/resourceProposal/ResourceProposalBody';
 import { useResourceProposalApprovalMode } from '@/components/approvals/resourceProposal/useResourceProposalApprovalMode';
 import { resolveResourceProposalLabels } from '@/components/approvals/resourceProposal/resourceProposalLabels';
@@ -646,7 +646,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable}
                     approveDisabled={approvalWithheld}
-                    approveAccessibilityHint={approvalWithheld ? cannotRun ?? t('approvals.approveUnavailableHint') : undefined}
+                    approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission) : undefined}
                     disabledReason={approvalDisabledReason}
                     isDeciding={isDeciding}
                     onApprove={() => { void onDecision('approve'); }}

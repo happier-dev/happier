@@ -317,23 +317,29 @@ function readAccountSignInReading(id: string, signIns: readonly AccountSignIn[] 
         : { text: t('settingsAccount.deviceSignIns.requestNotListed'), named: false, explained: true };
 }
 
-/** A card's fields, title and review open at once: they share one list read while it is in flight. */
-const signInReadsInFlight = new Map<string, Promise<readonly AccountSignIn[] | null>>();
-function readSharedApprovalSignIns(scope: Readonly<{ serverId: string; accountId: string }>, signal: AbortSignal) {
-    const key = `${scope.serverId}\u0000${scope.accountId}`;
-    const pending = signInReadsInFlight.get(key);
-    if (pending) return pending;
-    const read = (async () => {
-        const account = await captureLazyActionAccountContext(scope.serverId, signal);
+/**
+ * A request's fields, title and review open at once: they share one read while it is in flight. One of them closing
+ * never fails it for the others, so it takes no reader's signal.
+ */
+const referenceReadsInFlight = new Map<string, Promise<unknown>>();
+function shareApprovalReferenceRead<T>(scope: Readonly<{ serverId: string; accountId: string }>, key: string,
+    read: (account: LazyActionAccountContext) => Promise<T>): Promise<T | null> {
+    const sharedKey = `${scope.serverId}\u0000${scope.accountId}\u0000${key}`;
+    const pending = referenceReadsInFlight.get(sharedKey);
+    if (pending) return pending as Promise<T | null>;
+    const shared = (async () => {
+        const account = await captureLazyActionAccountContext(scope.serverId);
         try {
-            return account.accountId === scope.accountId ? await readApprovalSignIns(account, signal) : null;
+            return account.accountId === scope.accountId ? await read(account) : null;
         } finally {
             account.dispose();
         }
-    })().finally(() => signInReadsInFlight.delete(key));
-    signInReadsInFlight.set(key, read);
-    return read;
+    })().finally(() => referenceReadsInFlight.delete(sharedKey));
+    referenceReadsInFlight.set(sharedKey, shared);
+    return shared;
 }
+const readSharedApprovalSignIns = (scope: Readonly<{ serverId: string; accountId: string }>) =>
+    shareApprovalReferenceRead(scope, 'accountSignIns', account => readApprovalSignIns(account));
 
 /**
  * The reading of a sign-out request's device, from the reviewing Account's own device list on the approval's Home.
@@ -511,6 +517,32 @@ export function useApprovalHomeLayoutItemReading(approvalServerId: string | null
     };
 }
 
+/** What the App itself reads from the Home to name this reference, or null when it reads nothing for it. */
+function approvalReferenceLookup(reference: ApprovalReference | undefined): Readonly<{ key: string;
+    read: (account: LazyActionAccountContext) => Promise<string | null> }> | null {
+    if (!reference) return null;
+    const key = JSON.stringify(reference);
+    if (isApprovalUsageReference(reference)) {
+        return { key, read: account => readApprovalUsageText(reference, account, readUsageSourceHomeDir(reference, account.serverId)) };
+    }
+    if (reference.kind === 'privateLabel') return { key, read: account => readApprovalPrivateLabel(reference, account) };
+    if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
+        return { key: JSON.stringify([reference.kind, reference.id, reference.kind === 'machinePreset' && reference.homeId]),
+            read: account => readMachineCatalogReferenceName(reference, account) };
+    }
+    if (isTeamDomainReference(reference)) return { key, read: account => readTeamDomainReference(reference, account) };
+    if (reference.kind !== 'approvalProfile' || getBuiltInApprovalProfileV1(reference.id)) return null;
+    return { key: JSON.stringify([reference.kind, reference.id]),
+        read: async account => (await readApprovalProfileDescriptor(account, reference.id))?.name ?? null };
+}
+
+/** That one read. It always settles, named or not, so a review can hold Approve until it has. */
+export function useApprovalReferenceLookup(reference: ApprovalReference | undefined, approvalServerId: string | null) {
+    const lookup = approvalReferenceLookup(reference);
+    return useScopedSharingRead(lookup?.key ?? null, approvalServerId,
+        async scope => lookup ? await shareApprovalReferenceRead(scope, lookup.key, lookup.read) : null);
+}
+
 export function useApprovalReferenceReading(reference: ApprovalReference | undefined, literal: string, approvalServerId: string | null,
     /** A page opened by a link mounts no Session list, so it settles a Session reference with one exact read. */
     options?: Readonly<{ exactRead?: boolean }>): ApprovalReferenceReading {
@@ -589,7 +621,6 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const credentialProjection = useApprovalTeamCredentialResource(credentialResourceId, approvalServerId);
     const principal = useApprovalPrincipalName(credentialAudience
         ? credentialAudiencePrincipal(credentialAudience, credentialProjection.resource?.teamId) : reference, approvalServerId);
-    const profileId = reference?.kind === 'approvalProfile' && !getBuiltInApprovalProfileV1(reference.id) ? reference.id : null;
     const nativeModel = reference?.kind === 'agentModel' ? reference : null;
     const modelTarget = nativeModel?.target && areServerProfileIdentifiersEquivalent(nativeModel.target.serverId, approvalServerId)
         ? nativeModel.target : null;
@@ -598,26 +629,11 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         modelId: modelTarget ? nativeModel?.id : null,
         machineId: modelTarget?.machineId, cwd: modelTarget?.cwd, serverId: modelTarget ? approvalServerId : null,
     });
+    const lookup = useApprovalReferenceLookup(reference, approvalServerId);
     const machineCatalogReference = reference?.kind === 'machinePreset' || reference?.kind === 'machinePool' ? reference : null;
     const teamReference = isTeamDomainReference(reference) ? reference : null;
     const privateLabel = reference?.kind === 'privateLabel' ? reference : null;
     const usageReference = isApprovalUsageReference(reference) ? reference : null;
-    const lookupKey = usageReference ? JSON.stringify(usageReference) : privateLabel ? JSON.stringify(privateLabel) : machineCatalogReference ? JSON.stringify([machineCatalogReference.kind,
-        machineCatalogReference.id, machineCatalogReference.kind === 'machinePreset' && machineCatalogReference.homeId])
-        : teamReference ? JSON.stringify(teamReference) : profileId === null ? null : JSON.stringify(['approvalProfile', profileId]);
-    const lookup = useScopedSharingRead(lookupKey, approvalServerId, async (scope, signal) => {
-        const account = await captureLazyActionAccountContext(scope.serverId, signal);
-        try {
-            if (account.accountId !== scope.accountId) return null;
-            if (usageReference) return await readApprovalUsageText(usageReference, account, readUsageSourceHomeDir(usageReference, scope.serverId), signal);
-            if (privateLabel) return await readApprovalPrivateLabel(privateLabel, account, signal);
-            if (teamReference) return await readTeamDomainReference(teamReference, account, signal);
-            return machineCatalogReference ? await readMachineCatalogReferenceName(machineCatalogReference, account, signal)
-                : profileId === null ? null : (await readApprovalProfileDescriptor(account, profileId, signal))?.name ?? null;
-        } finally {
-            account.dispose();
-        }
-    });
     const signInReading = useApprovalAccountSignInReading(reference, approvalServerId);
     const discussion = useApprovalDiscussionTitle(reference, approvalServerId);
     const teamCredentialResourceName = useApprovalTeamCredentialResourceName(
@@ -650,8 +666,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         providerConnection, providerModelName, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
         principalName: principal.name, principalResolving: principal.resolving,
-        approvalProfileName: profileId === null ? undefined : lookup.value ?? undefined,
-        approvalProfileResolving: profileId !== null && lookup.resolving,
+        approvalProfileName: reference?.kind !== 'approvalProfile' ? undefined : lookup.value ?? undefined,
+        approvalProfileResolving: reference?.kind === 'approvalProfile' && lookup.resolving,
         nativeModelCatalog,
         teamCredentialResourceName, teamCredentialExternalKeyName, signInIdentityName, teamDirectorySourceName, teamInvitationName, homeLayoutItemName,
         privateLabelName: privateLabel ? lookup.value : null,
@@ -941,8 +957,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'usageSource' || reference?.kind === 'usageResetLimits') {
         if (sources.usageText) return { text: sources.usageText, named: true };
         if (sources.usageResolving) return { text: t('common.loading'), named: false, resolving: true };
-        return reference.kind === 'usageSource' ? { text: t('common.unavailable'), named: false }
-            : { text: t('approvals.usageReview.limitsUnreadable'), named: false, explained: true };
+        return { text: t(reference.kind === 'usageSource' ? 'approvals.usageReview.sourceUnreadable' : 'approvals.usageReview.limitsUnreadable'),
+            named: false, explained: true };
     }
     if (reference?.kind === 'homeSetupStep') {
         return { text: sources.homeSetupStepName ?? t('common.unavailable'), named: sources.homeSetupStepName != null };

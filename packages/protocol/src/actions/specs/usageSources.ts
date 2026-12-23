@@ -9,40 +9,105 @@ import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS as inputs, USAGE_SOURCE_ACTION_OUTPUT
 type SourceSpec<K extends UsageSourceActionId> = PreNormalizedActionSpec & Readonly<{
   id: K; inputSchema: (typeof inputs)[K]; outputSchema: (typeof outputs)[K];
 }>;
+type SourceReview = NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
+type ReviewFields = NonNullable<SourceReview['inputHints']>['fields'];
+/** Every review names its source and Machine first, and never carries the folder: the App reads the name when the page opens. */
+function sourceReview(fields: ReviewFields, review: Pick<SourceReview, 'inputSchema' | 'projectInput'>): SourceReview {
+  return {
+    ...review, technicalInputPaths: ['serverId'], retainInputOnSettlement: true,
+    referenceForField: (path, value, input) => path === 'sourceId' && typeof value === 'string'
+      ? { kind: 'usageSource', id: value, machineId: (input as { machineId: string }).machineId } : undefined,
+    inputHints: { fields: [
+      { path: 'sourceId', title: 'Source', widget: 'text' },
+      { path: 'machineId', title: 'Machine', widget: 'text' },
+      ...fields,
+      { path: 'serverId', title: 'Server', widget: 'text' },
+    ] },
+  };
+}
+const reviewLine = (path: string, title: string, ...options: readonly (readonly [value: string, label: string, labelKey: string])[]) => ({
+  path, title, widget: 'select' as const, options: options.map(([value, label, key]) => ({ value, label, labelKey: key })),
+});
 const deletion = inputs[USAGE_SOURCE_HISTORY_DELETE_ACTION_ID];
 /** What the admitted deletion removes. The collector withdraws consent for every deletion, a dated one included. */
 const deletionReviewSchema = lazyZodSchema(() => z.strictObject({
   serverId: deletion.shape.serverId, machineId: deletion.shape.machineId, sourceId: deletion.shape.sourceId,
   scope: z.enum(['all', 'dates']), fromAtMs: z.optional(z.number()), untilAtMs: z.optional(z.number()), collection: z.literal('stops'),
+  // Requests settled before these lines existed keep the facts they stored.
+  keeps: z.optional(z.literal('happier_sessions')),
 }));
 function projectDeletionReview(raw: unknown) {
   const { dateRange, ...source } = deletion.parse(raw);
   const dated = dateRange?.startMs !== undefined || dateRange?.endMs !== undefined;
-  return { ...source, scope: dated ? 'dates' as const : 'all' as const, collection: 'stops' as const,
+  return { ...source, scope: dated ? 'dates' as const : 'all' as const, collection: 'stops' as const, keeps: 'happier_sessions' as const,
     ...(dateRange?.startMs === undefined ? {} : { fromAtMs: dateRange.startMs }),
     ...(dateRange?.endMs === undefined ? {} : { untilAtMs: dateRange.endMs }) };
 }
-const deletionReview = {
-  technicalInputPaths: ['serverId'], inputSchema: deletionReviewSchema, projectInput: projectDeletionReview, retainInputOnSettlement: true,
-  referenceForField: (path, value, input) => path === 'sourceId' && typeof value === 'string'
-    ? { kind: 'usageSource', id: value, machineId: (input as z.infer<typeof deletionReviewSchema>).machineId } : undefined,
-  inputHints: { fields: [
-    { path: 'sourceId', title: 'Source', widget: 'text' },
-    { path: 'machineId', title: 'Machine', widget: 'text' },
-    { path: 'scope', title: 'Deletes', widget: 'select', options: [
-      { value: 'all', label: 'Everything collected from this source', labelKey: 'approvals.usageReview.deletesAll' }, { value: 'dates', label: 'Only usage from these dates', labelKey: 'approvals.usageReview.deletesDates' }] },
-    { path: 'fromAtMs', title: 'From', widget: 'number' },
-    { path: 'untilAtMs', title: 'Until', widget: 'number' },
-    { path: 'collection', title: 'Collection', widget: 'select', options: [
-      { value: 'stops', label: 'Stops until you allow it again', labelKey: 'approvals.usageReview.collectionStops' }] },
-    { path: 'serverId', title: 'Server', widget: 'text' },
-  ] },
-} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
+const collectionStops = ['stops', 'Stops until you allow it again', 'approvals.usageReview.collectionStops'] as const;
+const deletionReview = sourceReview([
+  reviewLine('scope', 'Deletes', ['all', 'Everything collected from this source', 'approvals.usageReview.deletesAll'],
+    ['dates', 'Only usage from these dates', 'approvals.usageReview.deletesDates']),
+  { path: 'fromAtMs', title: 'From', widget: 'number' },
+  { path: 'untilAtMs', title: 'Until', widget: 'number' },
+  reviewLine('keeps', 'Keeps', ['happier_sessions', "Usage from Happier sessions isn't affected.", 'usage.board.sources.deleteKeeps']),
+  reviewLine('collection', 'Collection', collectionStops),
+], { inputSchema: deletionReviewSchema, projectInput: projectDeletionReview });
+
+const target = inputs[USAGE_SOURCE_STOP_ACTION_ID];
+const collectionReviewSchema = lazyZodSchema(() => z.strictObject({
+  ...target.shape, reads: z.optional(z.literal('existing_and_new')), stores: z.optional(z.literal('numbers')),
+  collection: z.optional(z.enum(['starts', 'stops_keeping_history'])),
+}));
+/** Allowing also reads the records already on the Machine; stopping keeps what was collected. Both stop requests read the same. */
+const collectionReview = (allows: (raw: unknown) => boolean) => sourceReview([
+  reviewLine('reads', 'Reads', ['existing_and_new', 'Usage records already there that Happier hasn’t read yet, and new ones as they appear',
+    'approvals.usageReview.readsHistory']),
+  reviewLine('stores', 'Stores', ['numbers', 'Happier keeps usage numbers, never prompts, replies or files', 'usage.board.sources.privacyShort']),
+  reviewLine('collection', 'Collection', ['starts', 'Starts now and continues until you stop it', 'approvals.usageReview.collectionStarts'],
+    ['stops_keeping_history', 'Stops. Usage already collected stays.', 'approvals.usageReview.collectionStopsKeeps']),
+], { inputSchema: collectionReviewSchema, projectInput: raw => {
+  const { serverId, machineId, sourceId } = raw as z.infer<typeof target>;
+  return { serverId, machineId, sourceId, ...(allows(raw)
+    ? { reads: 'existing_and_new', stores: 'numbers', collection: 'starts' } : { collection: 'stops_keeping_history' }) };
+} });
+
+const dismissal = inputs[USAGE_SOURCE_DISMISS_ACTION_ID];
+const dismissalReview = sourceReview([
+  reviewLine('list', 'Sources list', ['hides', 'Hides this source. Nothing is collected or deleted.', 'approvals.usageReview.listHides'],
+    ['restores', 'Shows this source again. Nothing is collected until you allow it.', 'approvals.usageReview.listRestores']),
+], { inputSchema: lazyZodSchema(() => z.strictObject({ ...target.shape, list: z.enum(['hides', 'restores']) })), projectInput: raw => {
+  const { dismissed = true, ...source } = dismissal.parse(raw);
+  return { ...source, list: dismissed ? 'hides' : 'restores' };
+} });
+
+const rootChange = inputs[USAGE_SOURCE_ROOT_SET_ACTION_ID];
+/** The folder itself stays with the live request; its review can only say whether one was named. */
+const folderObservationSchema = lazyZodSchema(() => z.strictObject({ ...target.shape, folder: z.optional(z.enum(['named', 'default'])) }));
+function projectFolderChange(raw: unknown) {
+  const change = rootChange.safeParse(raw);
+  if (!change.success) return folderObservationSchema.safeParse(raw).data ?? {};
+  const { root, ...source } = change.data;
+  return { ...source, folder: root === null ? 'default' as const : 'named' as const };
+}
+const folderReview = sourceReview([
+  reviewLine('folder', 'Folder', ['named', 'A folder named in the request. Its path isn’t kept here, so check it with whoever asked.', 'approvals.usageReview.folderNamed'],
+    ['default', 'Default folder', 'usage.board.sources.defaultFolder']),
+  reviewLine('collection', 'Collection', collectionStops),
+], { inputSchema: lazyZodSchema(() => z.strictObject({ ...folderObservationSchema.shape, collection: z._default(z.literal('stops'), 'stops') })),
+  projectInput: projectFolderChange });
+const reviews: Partial<Record<UsageSourceActionId, SourceReview>> = {
+  [USAGE_SOURCE_HISTORY_DELETE_ACTION_ID]: deletionReview,
+  [USAGE_SOURCE_CONSENT_SET_ACTION_ID]: collectionReview(raw => inputs[USAGE_SOURCE_CONSENT_SET_ACTION_ID].parse(raw).enabled),
+  [USAGE_SOURCE_STOP_ACTION_ID]: collectionReview(() => false),
+  [USAGE_SOURCE_DISMISS_ACTION_ID]: dismissalReview,
+  [USAGE_SOURCE_ROOT_SET_ACTION_ID]: folderReview,
+};
 function spec<K extends UsageSourceActionId>(id: K, title: string, summary: string, personDescription: string, read = false): SourceSpec<K> {
   const dismiss = id === USAGE_SOURCE_DISMISS_ACTION_ID;
   return {
     id, approval: { result: 'required' }, title, description: summary,
-    ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const, approvalPresentation: deletionReview } : {}),
+    ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const } : {}),
+    ...(reviews[id] ? { approvalPresentation: reviews[id] } : {}),
     returnsContent: 'none',
     safety: read || dismiss ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
     ...(id === USAGE_SOURCE_STOP_ACTION_ID || id === USAGE_SOURCE_ROOT_SET_ACTION_ID
@@ -69,9 +134,10 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
     bindings: { ...(!dismiss ? { rpcMethod: id } : {}), mcpToolName: id.replaceAll('.', '_') },
     inputSchema: inputs[id], outputSchema: outputs[id],
     projectObservationInput: value => {
+      if (id === USAGE_SOURCE_ROOT_SET_ACTION_ID) return projectFolderChange(value);
       const parsed = inputs[id].safeParse(value);
-      // Live-only approval records already contain this projection, without
-      // root/consent operands. Public reads must preserve its safe target ids.
+      // Approval records can already contain this projection, without consent
+      // operands. Public reads must preserve its safe target ids.
       const observed = parsed.success ? parsed : inputs[USAGE_SOURCE_GET_ACTION_ID].safeParse(value);
       if (!observed.success) return {};
       return { serverId: observed.data.serverId, machineId: observed.data.machineId,

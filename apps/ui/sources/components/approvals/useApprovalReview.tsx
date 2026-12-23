@@ -68,7 +68,7 @@ import { ConfidentialSecretApproval, type ConfidentialSecretTrayPresentation } f
 import { SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isResetCreditNotUsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from './confidentialSecretApprovalModel';
-import { useActionApprovalReview, readApprovalCannotRunReason } from './actionApprovalReview';
+import { useActionApprovalReview, readApprovalCannotRunReason, readApprovalWithheldHint } from './actionApprovalReview';
 import { useComputerApprovalChoice } from './useComputerApprovalChoice';
 import { useEnvironmentBindingApprovalChoice } from './useEnvironmentBindingApprovalChoice';
 import { openComputerTargetPickerForSession } from '@/components/computer/openComputerTargetPickerForSession';
@@ -385,6 +385,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       ? describeApprovalRequestFields(reviewedBindingRequest ?? parsed.request, undefined, undefined, targetPresentation.fieldPresentation)
       : null), [approveAdmission, language, parsed, reviewedBindingRequest, targetPresentation.fieldPresentation]);
   const approvalWithheld = approveAdmission?.status === 'unavailable';
+  const subjectResolving = approveAdmission?.status === 'unavailable' && approveAdmission.reason === 'subject_resolving';
   const invocationUnavailable = approveAdmission?.status === 'unavailable' && approveAdmission.reason === 'live_invocation_unavailable';
   // A request that can never run says why here too, in the card's words (owner ruling C3).
   const cannotRun = readApprovalCannotRunReason(approveAdmission);
@@ -792,7 +793,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const approveDisabled = isDeciding || approvalWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld);
   // Why Approve is off, in the words its hint uses; a host that shows no button says the same thing.
   const approveWithheldReason = approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable')
-    : approvalWithheld ? cannotRun ?? t('approvals.approveUnavailableHint') : null;
+    : approvalWithheld ? readApprovalWithheldHint(approveAdmission) : null;
   // Cancel request withdraws it. Decline records a rejection. Neither runs the Action.
   // While before checks hold the Action, the same bar answers them as the transcript card does: a shared check's
   // consent (Allow · Skip, Allow only where this Account may author it) and Cancel for a running check.
@@ -806,7 +807,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}
       destructive={targetPresentation.decision?.destructive === true && !consent && !checking}
       irreversible={(review?.irreversible === true || targetPresentation.irreversible) && !confidentialAction && !consent && !checking}
-      note={!consent && !checking && approveDisabled ? approveWithheldReason : null}
+      // A name still loading is already said on its row; a line that comes and goes here would move the buttons.
+      note={!consent && !checking && approveDisabled && !subjectResolving ? approveWithheldReason : null}
       noteTestID="approvals.approve-disabled-note"
       layout={compactViewport || handoffTargetPresentation ? 'stacked' : 'inline'}
       approve={invocationUnavailable || checking ? undefined : consent ? (canAllow ? {

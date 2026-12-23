@@ -1438,9 +1438,10 @@ export function describeApprovalActionFields(input: Readonly<{
   const settled = input.status && ['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(input.status);
   // Safe presentation data is not executable input. Only terminal history or a
   // live-only continuation can read its declared schema from stored review.
+  // Settling drops the preview; a live-only request's own arguments are that same safe projection.
   const storedReview = review?.inputSchema && (settled || spec.approvalInputCustody === 'live_only')
     ? review.inputSchema.safeParse(spec.approvalInputCustody === 'live_only'
-      ? readApprovalPresentationPreview(input)?.actionArgs : input.actionArgs) : null;
+      ? readApprovalPresentationPreview(input)?.actionArgs ?? input.actionArgs : input.actionArgs) : null;
   if (review?.projectInput && !storedReview?.success && !spec.inputSchema.safeParse(input.actionArgs).success) {
     // History settled before this review was retained kept no operands to show.
     if (settled && input.actionArgs == null) return { rows: [], unrepresentable: null };

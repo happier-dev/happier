@@ -21,15 +21,16 @@ function describeRequest(actionId: string, actionArgs: unknown, status: 'open' |
 }
 const machine = { title: 'Machine', value: 'machine-1', reference: { kind: 'machine', id: 'machine-1' } };
 const collection = { title: 'Collection', value: 'Stops until you allow it again' };
+const keeps = { title: 'Keeps', value: "Usage from Happier sessions isn't affected." };
+const named = { title: 'Source', value: 'source-1', reference: { kind: 'usageSource', id: 'source-1', machineId: 'machine-1' } };
 const session = { title: 'Session', reference: { kind: 'session', id: 'session-1' } };
 
 describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
-    it('names the source, says everything goes and that collection stops', () => {
+    it('names the source, says what goes, what stays and that collection stops', () => {
         const described = describeRequest(DELETE, source, status);
         expect(described.unrepresentable).toBeNull();
         expect(readable(described.rows)).toEqual([
-            { title: 'Source', value: 'source-1', reference: { kind: 'usageSource', id: 'source-1', machineId: 'machine-1' } },
-            machine, { title: 'Deletes', value: 'Everything collected from this source' }, collection,
+            named, machine, { title: 'Deletes', value: 'Everything collected from this source' }, keeps, collection,
         ]);
     });
 
@@ -42,13 +43,38 @@ describe.each(['open', 'executed'] as const)('an %s usage approval', status => {
         expect(described.unrepresentable).toBeNull();
         expect(readable(described.rows).slice(2)).toEqual([
             { title: 'Deletes', value: 'Only usage from these dates' },
-            ...dates.map(([title, at]) => ({ title, value: String(at), valueFormat: 'timestamp' })), collection,
+            ...dates.map(([title, at]) => ({ title, value: String(at), valueFormat: 'timestamp' })), keeps, collection,
         ]);
     });
 
     it('reads an empty date range as everything, as the deletion does', () => {
         expect(readable(describeRequest(DELETE, { ...source, dateRange: {} }, status).rows))
             .toContainEqual({ title: 'Deletes', value: 'Everything collected from this source' });
+    });
+
+    it('says that allowing also reads the records already there, and what is stored', () => {
+        const described = describeRequest('usage.sources.consent.set', { ...source, enabled: true }, status);
+        expect(described.unrepresentable).toBeNull();
+        expect(readable(described.rows)).toEqual([named, machine,
+            { title: 'Reads', value: 'Usage records already there that Happier hasn’t read yet, and new ones as they appear' },
+            { title: 'Stores', value: 'Happier keeps usage numbers, never prompts, replies or files' },
+            { title: 'Collection', value: 'Starts now and continues until you stop it' }]);
+    });
+
+    it.each([['usage.sources.consent.set', { ...source, enabled: false }], ['usage.sources.stop', source]] as const)(
+        'says that stopping through %s keeps what was collected', (actionId, input) => {
+            const described = describeRequest(actionId, input, status);
+            expect(described.unrepresentable).toBeNull();
+            expect(readable(described.rows)).toEqual([named, machine, { title: 'Collection', value: 'Stops. Usage already collected stays.' }]);
+        });
+
+    it.each([
+        [{}, 'Hides this source. Nothing is collected or deleted.'],
+        [{ dismissed: false }, 'Shows this source again. Nothing is collected until you allow it.'],
+    ])('names the source a list change is about (%o)', (change, value) => {
+        const described = describeRequest('usage.sources.dismiss', { ...source, ...change }, status);
+        expect(described.unrepresentable).toBeNull();
+        expect(readable(described.rows)).toEqual([named, machine, { title: 'Sources list', value }]);
     });
 
     const codexUnstated = { title: 'Limit', value: 'Codex doesn\'t say which limits this resets' };
@@ -104,6 +130,14 @@ describe.each(['openai-codex', 'claude-subscription'])('a settled %s reset', ser
             .toEqual(serviceId === 'claude-subscription' && keepsLimit ? [text ? true : undefined] : []);
     });
 });
+
+it.each(['usage.sources.consent.set', 'usage.sources.stop', 'usage.sources.history.delete'])(
+    'still reads a %s request settled before these lines were stored', actionId => {
+        const stored = actionId === DELETE ? { ...source, scope: 'all', collection: 'stops' } : source;
+        const described = describeApprovalActionFields({ actionId, actionArgs: stored, status: 'executed' });
+        expect(described.unrepresentable).toBeNull();
+        expect(readable(described.rows).slice(0, 2)).toEqual([named, machine]);
+    });
 
 it('leaves a settled Session reset to its own notice', () => {
     expect(settledRows('session.usageLimit.consumeResetCredit', sessionReset, 'executed', { ok: true, result: { ok: true } })

@@ -152,7 +152,7 @@ describe('Usage source Action admission', () => {
   it('does not project private roots into Action observations', () => {
     const spec = getActionSpec(ActionIdSchema.parse('usage.sources.root.set'));
     expect(spec.projectObservationInput?.({ serverId: 'home', machineId: 'machine', sourceId: 'opaque-root', root: '/private/source' }))
-      .toEqual({ serverId: 'home', machineId: 'machine', sourceId: 'opaque-root' });
+      .toEqual({ serverId: 'home', machineId: 'machine', sourceId: 'opaque-root', folder: 'named' });
     expect(spec.projectObservationOutput?.({ source: { root: { path: '/private/source' } } })).toEqual({});
   });
 
@@ -201,10 +201,20 @@ describe('Usage source Action admission', () => {
     expect(projectApprovalRequestForPublicRead(open)).toMatchObject({ actionArgs: observation });
     if (actionId === 'usage.sources.root.set') {
       expect(describeApprovalRequestFields(open).rows).toContainEqual(expect.objectContaining({
-        path: 'sourceId', value: 'old-root',
+        path: 'sourceId', value: 'old-root', reference: { kind: 'usageSource', id: 'old-root', machineId: 'machine' },
       }));
+      // The stored request says a folder was named and what changing it does; the path stays with the live invocation.
+      for (const request of [open, persisted.at(-1)!]) {
+        const described = describeApprovalRequestFields(request);
+        expect(described.unrepresentable).toBeNull();
+        expect(described.rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.path, row.value]] : [])).toEqual([
+          ['sourceId', 'old-root'], ['machineId', 'machine'],
+          ['folder', 'A folder named in the request. Its path isn’t kept here, so check it with whoever asked.'],
+          ['collection', 'Stops until you allow it again'],
+        ]);
+      }
       expect(projectApprovalRequestForPublicRead(open)).toMatchObject({
-        actionArgs: { serverId: 'home', machineId: 'machine', sourceId: 'old-root' },
+        actionArgs: { serverId: 'home', machineId: 'machine', sourceId: 'old-root', folder: 'named' },
       });
     }
     expect(persisted.at(-1)?.status).toBe('executed');

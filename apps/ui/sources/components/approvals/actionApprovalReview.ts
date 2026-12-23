@@ -20,7 +20,7 @@ import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
 import { readActionApprovalConfirmLabel, readActionApprovalSubject } from './actionApprovalPresentation';
-import { useApprovalAccountSignInReading } from './approvalReferenceReading';
+import { useApprovalAccountSignInReading, useApprovalReferenceLookup } from './approvalReferenceReading';
 import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
@@ -28,6 +28,9 @@ export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalReq
     | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalExecutorUnavailableReason;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
     /** The request acts on something this review can't name (a device the person's own list can't confirm). */
+    /** The App is still reading what the request acts on. The read settles, named or not, and Approve comes back. */
+    | Readonly<{ status: 'unavailable'; reason: 'subject_resolving';
+        presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
     | Readonly<{ status: 'unavailable'; reason: 'subject_unnamed'; message: string;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>;
 
@@ -46,6 +49,12 @@ export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmis
     if (admission?.status === 'unavailable' && admission.reason === 'subject_unnamed') return admission.message;
     if (admission?.status !== 'unavailable' || admission.reason !== 'cannot_run') return null;
     return admission.cause === 'missing_machine' ? t('approvals.cannotRunNoMachine') : t('approvals.cannotRun');
+}
+
+/** Why Approve is off, for every surface's button hint. A subject still being read says so and nothing else. */
+export function readApprovalWithheldHint(admission: ActionApprovalReviewAdmission | null | undefined): string {
+    return admission?.status === 'unavailable' && admission.reason === 'subject_resolving' ? t('common.loading')
+        : readApprovalCannotRunReason(admission) ?? t('approvals.approveUnavailableHint');
 }
 
 export type ActionApprovalReview = Readonly<{
@@ -75,7 +84,7 @@ function readRetainedSetupRequest(request: ApprovalRequest | null) {
 }
 
 function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null,
-    unnamedSubject: string | null): ActionApprovalReviewAdmission {
+    unnamedSubject: string | null, subjectResolving: boolean): ActionApprovalReviewAdmission {
     const admission = resolveApprovalRequestApproveAdmission(request);
     if (admission.status !== 'available') return admission;
     if (unnamedSubject !== null) return { status: 'unavailable', reason: 'subject_unnamed', message: unnamedSubject, presentation: admission.presentation };
@@ -86,20 +95,22 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
         || !readProjectSetupTrustRequestOperationV1(setup, { kind: 'found', operation: retainedOperation.snapshot }))) {
         return { status: 'unavailable', reason: 'cannot_run', cause: 'project_setup_review_unavailable', presentation: admission.presentation };
     }
-    return admission;
+    return subjectResolving ? { status: 'unavailable', reason: 'subject_resolving', presentation: admission.presentation } : admission;
 }
 
 /**
  * Review consumes the existing retained-operation push; it never probes the target again. A device sign-out also reads
  * the person's own device list on `serverId` (the approval's Home): one it can't read keeps Approve off on every surface.
+ * Any other subject the App looks up holds Approve only until that read settles.
  */
 export function useActionApprovalReview(request: ApprovalRequest, serverId?: string | null): ActionApprovalReview;
 export function useActionApprovalReview(request: ApprovalRequest | null, serverId?: string | null): ActionApprovalReview | null;
 export function useActionApprovalReview(request: ApprovalRequest | null, serverId?: string | null): ActionApprovalReview | null {
     const language = usePreferredLanguage(request !== null);
     const subject = request?.status === 'open' ? readActionApprovalSubject(request) : undefined;
-    const signInReading = useApprovalAccountSignInReading(subject?.kind === 'accountSignIn' ? subject : undefined,
-        serverId ?? (request?.v === 2 ? request.executionOriginV1?.serverId : null) ?? null);
+    const subjectServerId = serverId ?? (request?.v === 2 ? request.executionOriginV1?.serverId : null) ?? null;
+    const signInReading = useApprovalAccountSignInReading(subject?.kind === 'accountSignIn' ? subject : undefined, subjectServerId);
+    const subjectResolving = useApprovalReferenceLookup(subject, subjectServerId).resolving;
     // Approve stays off until the person's list has named the device, not only once it has failed to.
     const unnamedSubject = signInReading?.withholdsApproval || signInReading?.resolving ? signInReading.text : null;
     const setup = React.useMemo(() => readRetainedSetupRequest(request), [request]);
@@ -109,8 +120,8 @@ export function useActionApprovalReview(request: ApprovalRequest | null, serverI
     });
     const effectiveRetained = setup ? retained : null;
     return React.useMemo(
-        () => (request ? readActionApprovalReview(request, effectiveRetained, unnamedSubject) : null),
-        [request, effectiveRetained, language, unnamedSubject],
+        () => (request ? readActionApprovalReview(request, effectiveRetained, unnamedSubject, subjectResolving) : null),
+        [request, effectiveRetained, language, unnamedSubject, subjectResolving],
     );
 }
 
@@ -122,8 +133,8 @@ export function readApprovalDocEditProposal(request: Pick<ApprovalRequest, 'acti
 
 /** Shared presentation only; the approval decision Action still owns execution admission. */
 export function readActionApprovalReview(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null = null,
-    unnamedSubject: string | null = null): ActionApprovalReview {
-    const admission = request.status === 'open' ? resolveReviewApproveAdmission(request, retainedOperation, unnamedSubject) : null;
+    unnamedSubject: string | null = null, subjectResolving = false): ActionApprovalReview {
+    const admission = request.status === 'open' ? resolveReviewApproveAdmission(request, retainedOperation, unnamedSubject, subjectResolving) : null;
     const confidentialAction = isConfidentialSecretApprovalAction(request.actionId);
     const confidential = readConfidentialSecretApproval(request);
     const confidentialInputs = readConfidentialActionInputsApproval(request);
@@ -152,7 +163,9 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || readDeploymentReviewApproval(request) !== null
         // A device sign-out is decided where the device is named from the person's own list, never by a one-tap row.
         || readActionApprovalSubject(request)?.kind === 'accountSignIn';
-    const simple = request.v === 2 && request.status === 'open' && admission?.status === 'available'
+    // Where a request is decided never changes while its subject is being read, so a row's button can't turn into another.
+    const simple = request.v === 2 && request.status === 'open'
+        && (admission?.status === 'available' || admission?.reason === 'subject_resolving')
         && spec !== null && spec.inputSchema.safeParse(request.actionArgs).success && !requiresReview;
     return { admission, confidentialAction, confidential, confidentialInputs, capabilityEnable, petImport, promptDocUpdate, docEditProposal, resourceProposal,
         visualPreview, simple, workspaceFileSource: readApprovalFileSource(request),
