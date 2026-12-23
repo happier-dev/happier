@@ -118,6 +118,7 @@ const DECLARATION_CLOSURE_GENUINE_EXPORTS = [
 ] as const;
 
 const DECLARATION_REFINED_EXPORTS = new Set([
+  'readAgentSessionRuntimeRetryAttempt',
   'HandoffExistingStateRequestV1',
   'TERMINAL_BRACKETED_PASTE_END',
   'TERMINAL_BRACKETED_PASTE_START',
@@ -321,6 +322,28 @@ function namedExportsFromSpecifier(
 // Settled canonical projections absent from the historical finalProjection fixture.
 // Direct symbol identity and private-export guards below remain authoritative.
 const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
+  'AgentConversationOpener',
+  'AgentHistoricalSourceTranscriptEvent',
+  'AgentSourceTranscriptObservation',
+  'ClaudeHandoffExportDiagnosticV1',
+  'ClaudeHandoffTargetImportDiagnosticV1',
+  'DEFAULT_AGENT_RUNTIME_QUOTA_FRESHNESS_MS',
+  'agentSessionMcpStreamableHttp',
+  'buildAgentSessionAccountUsageSnapshot',
+  'compareVersions',
+  'createAgentSessionPreAdmissionOutput',
+  'describeCloudInputCustodyUnknown',
+  'isNewerVersion',
+  'isWindowsSystemEnvKey',
+  'projectAgentSessionModelsSnapshot',
+  'publishAgentSessionInputCustody',
+  'readAgentExecutionRunConversationFactory',
+  'readAgentSessionRuntimeRetryAttempt',
+  'readCodexAppServerTransport',
+  'readDistinctNativeForkChildSessionId',
+  'readLegacyCodexRuntimeHandle',
+  'readNonBlankOpaqueIdentifier',
+  'sessionRuntimeScheduledWakesEqual',
   'AgentAccountSettingsContributionV1',
   'AgentSessionCompactionCapability',
   'AgentSessionCompactionIdleCapability',
