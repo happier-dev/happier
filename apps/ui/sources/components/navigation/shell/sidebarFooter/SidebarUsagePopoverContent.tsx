@@ -95,6 +95,11 @@ export type UsagePopoverSession = Readonly<{
     nextMove: string | null;
 }>;
 
+/** A missing connected account remains scoped when the Session has its own reading or a retry. */
+export function usagePopoverHasSessionScope(accountKey: string | null, hasOwnReading: boolean, hasReadFailure: boolean): boolean {
+    return accountKey !== null || hasOwnReading || hasReadFailure;
+}
+
 /** From this many signed-out accounts on, they are one line with their count (each still one press away). */
 const SIGNED_OUT_FOLD_AT = 3;
 
@@ -163,11 +168,12 @@ export function SidebarUsagePopoverView(props: Readonly<{
     /** The header's chart: the Usage page, the whole picture behind this preview. */
     onOpenUsage: () => void;
     onSignInAgain?: (account: ConnectedServiceAccountNeedingSignIn) => void;
+    /** Present when this view is scoped to the Session and can widen to the rail. */
+    onShowAllAccounts?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const { usage, privacy, session } = props;
     const facts = props.facts ?? NO_FACTS;
-    const [widened, setWidened] = React.useState(false);
     const [signedOutOpen, setSignedOutOpen] = React.useState(false);
     const signedOutRegionId = React.useId();
     // Opened at the end of the scroll, the group's rows would land below the fold with only its chevron changed: the
@@ -227,8 +233,7 @@ export function SidebarUsagePopoverView(props: Readonly<{
     const sessionSignedOut = session?.accountKey && !sessionAccount
         ? facts.accountsNeedingSignIn.find((account) => account.key === session.accountKey) ?? null
         : null;
-    const scoped = session != null && !widened
-        && (session.accountKey !== null || session.ownSignIn !== null || props.quotaReadFailure !== undefined);
+    const scoped = props.onShowAllAccounts !== undefined;
     const total = accounts.length + facts.accountsNeedingSignIn.length;
     const nothing = total === 0 && !scoped;
     const refresh = props.refresh;
@@ -423,7 +428,7 @@ export function SidebarUsagePopoverView(props: Readonly<{
                 </View>
             ) : null}
             {keysNote ? <Text testID="sidebar-usage-footnote" style={styles.scopeLine}>{keysNote}</Text> : null}
-            {scoped ? <ActionListSection
+            {props.onShowAllAccounts ? <ActionListSection
                 separatorAbove
                 actions={[{
                     id: 'all-accounts',
@@ -438,7 +443,7 @@ export function SidebarUsagePopoverView(props: Readonly<{
                             <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
                         </View>
                     ),
-                    onPress: () => setWidened(true),
+                    onPress: props.onShowAllAccounts,
                 }]}
             /> : null}
         </View>

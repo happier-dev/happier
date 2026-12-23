@@ -452,7 +452,7 @@ describe('SidebarUsagePopoverContent', () => {
             additionalWithoutUsage?: readonly ConnectedServiceAccountWithoutUsage[];
             refresh?: import('./SidebarUsagePopoverContent').UsagePopoverRefresh;
         }> = {}) {
-            const { SidebarUsagePopoverView } = await import('./SidebarUsagePopoverContent');
+            const { SidebarUsagePopoverView, usagePopoverHasSessionScope } = await import('./SidebarUsagePopoverContent');
             const { buildUsageSummary, buildUsageSummaryCache } = await import('@/components/hub/usage/useUsageSummary');
             const { presentConnectedAccountIdentity } = await import('@/sync/domains/connectedServices/maskAccountEmail');
             const hidden = options.hidden ?? false;
@@ -472,25 +472,32 @@ describe('SidebarUsagePopoverContent', () => {
                     ...(options.additionalWithoutUsage ?? []),
                 ],
             });
-            return renderScreen(
-                <SidebarUsagePopoverView
-                    usage={usage}
-                    privacy={{
-                        hidden,
-                        setHidden: options.setHidden ?? (() => {}),
-                        present: (input) => presentConnectedAccountIdentity({
+            function PopoverFixture() {
+                const [widened, setWidened] = React.useState(false);
+                const session = options.session;
+                const scoped = session && !widened && usagePopoverHasSessionScope(session.accountKey, session.ownSignIn !== null, false);
+                return (
+                    <SidebarUsagePopoverView
+                        usage={usage}
+                        privacy={{
                             hidden,
-                            label: input.label ?? null,
-                            labelKind: input.labelKind,
-                            email: input.email ?? null,
-                            accountId: input.accountId ?? null,
-                        }),
-                    }}
-                    session={options.session}
-                    refresh={options.refresh}
-                    onOpenConnectedServices={() => {}} onOpenUsage={() => {}}
-                />,
-            );
+                            setHidden: options.setHidden ?? (() => {}),
+                            present: (input) => presentConnectedAccountIdentity({
+                                hidden,
+                                label: input.label ?? null,
+                                labelKind: input.labelKind,
+                                email: input.email ?? null,
+                                accountId: input.accountId ?? null,
+                            }),
+                        }}
+                        session={session}
+                        onShowAllAccounts={scoped ? () => setWidened(true) : undefined}
+                        refresh={options.refresh}
+                        onOpenConnectedServices={() => {}} onOpenUsage={() => {}}
+                    />
+                );
+            }
+            return renderScreen(<PopoverFixture />);
         }
 
         it.each([false, true])('presents the provider display name according to identity privacy (hidden=%s)', async hidden => {

@@ -26,10 +26,10 @@ function group(policy: Record<string, unknown>) {
 }
 
 async function build(bindings: Record<string, unknown>, options: Readonly<{ groups?: never[]; viewModel?: never }> = {}) {
-    const { buildUsagePopoverSession } = await import('./SessionUsagePopoverContent');
+    const { buildUsagePopoverSession, resolveUsagePopoverSessionBinding } = await import('./SessionUsagePopoverContent');
     const { buildUsageSummary } = await import('@/components/hub/usage/useUsageSummary');
     return buildUsagePopoverSession({
-        metadata: { connectedServices: { v: 2, bindingsByServiceId: bindings } },
+        binding: resolveUsagePopoverSessionBinding({ connectedServices: { v: 2, bindingsByServiceId: bindings } }, 'claude'),
         agentId: 'claude',
         viewModel: options.viewModel ?? null,
         groups: options.groups ?? [],

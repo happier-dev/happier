@@ -39,14 +39,14 @@ export type UsagePopoverPrivacy = Readonly<{
 }>;
 
 /** The data every Usage popover reads (rail and session): usage, the facts beside it, the privacy setting. */
-export function useUsagePopoverData(): Readonly<{
+export function useUsagePopoverData(pollAccountKey?: string | null): Readonly<{
     usage: UsageSummary;
     facts: SidebarUsageAccountFacts;
     privacy: UsagePopoverPrivacy;
     refresh: UsagePopoverRefresh;
 }> {
-    const quota = useConnectedServiceQuotaSummaries({ fetchPolicy: 'poll' });
-    const usage = useUsageSummaryFromQuota(quota);
+    const quota = useConnectedServiceQuotaSummaries({ fetchPolicy: 'poll', pollAccountKey });
+    const usage = useUsageSummaryFromQuota(quota, { readsAllAccounts: pollAccountKey === undefined });
     const accounts = React.useMemo(() => {
         const byKey: Record<string, UsagePopoverAccountFacts> = {};
         for (const summary of quota.summaries) {

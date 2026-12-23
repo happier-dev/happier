@@ -21,14 +21,16 @@ export { buildUsageSummary, buildUsageSummaryCache, type UsageSummary, type Usag
  * Reads keep the quota owner's exact Account/ref admission; explicit provider refresh stays separate.
  */
 export function useUsageSummary(options: Readonly<{ load: 'visible' | 'cache' }>): UsageSummary {
+    const readsAllAccounts = options.load === 'visible';
     return useUsageSummaryFromQuota(useConnectedServiceQuotaSummaries({
-        fetchPolicy: options.load === 'visible' ? 'poll' : 'cache_only',
-    }));
+        fetchPolicy: readsAllAccounts ? 'poll' : 'cache_only',
+    }), { readsAllAccounts });
 }
 
 /** Project the same retained summary for a surface that already observes quota. */
 export function useUsageSummaryFromQuota(
     { summaries, accountsWithoutUsage }: Pick<ReturnType<typeof useConnectedServiceQuotaSummaries>, 'summaries' | 'accountsWithoutUsage'>,
+    { readsAllAccounts }: Readonly<{ readsAllAccounts: boolean }>,
 ): UsageSummary {
     const scope = useActiveServerAccountScope();
     const serverId = scope?.serverId ?? null;
@@ -37,8 +39,11 @@ export function useUsageSummaryFromQuota(
     const live = React.useMemo(() => buildUsageSummaryCache(summaries), [summaries]);
 
     React.useEffect(() => {
-        if (live && serverId && accountId) saveUsageSummaryWarmCache(serverId, accountId, live);
-    }, [accountId, live, serverId]);
+        if (!readsAllAccounts || !live || !serverId || !accountId) return;
+        // Keep the last Account snapshot while the wider set of readings is still arriving.
+        if (accountsWithoutUsage.some(account => account.state === 'loading')) return;
+        saveUsageSummaryWarmCache(serverId, accountId, live);
+    }, [accountId, accountsWithoutUsage, live, readsAllAccounts, serverId]);
 
     const saved = React.useMemo(
         () => (serverId && accountId ? loadUsageSummaryWarmCache(serverId, accountId) : null),

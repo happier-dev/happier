@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { buildUsageSummary } from '@/components/hub/usage/useUsageSummary';
-import { buildUsagePopoverSession } from '@/components/navigation/shell/sidebarFooter/SessionUsagePopoverContent';
+import { buildUsagePopoverSession, resolveUsagePopoverSessionBinding } from '@/components/navigation/shell/sidebarFooter/SessionUsagePopoverContent';
 import {
     SidebarUsagePopoverView,
     type SidebarUsageAccountFacts,
@@ -106,14 +106,14 @@ function useFixture(scope: 'rail' | 'session' | 'stale') {
         },
     }), [now]);
     const session = React.useMemo(() => (scope === 'session' ? buildUsagePopoverSession({
-        metadata: {
+        binding: resolveUsagePopoverSessionBinding({
             connectedServices: {
                 v: 2,
                 bindingsByServiceId: {
                     [buildQualifiedPluginContributionKey(CLAUDE)]: { source: 'connected', selection: 'group', groupId: 'work-pool', profileId: 'work' },
                 },
             },
-        },
+        }, 'claude'),
         agentId: 'claude',
         viewModel: null,
         // The Work pool picks the account with the most left and switches on its own.
@@ -127,6 +127,7 @@ function useFixture(scope: 'rail' | 'session' | 'stale') {
 
 function UsageFrame(props: Readonly<{ scope: 'rail' | 'session' | 'stale'; phone: boolean }>) {
     const fixture = useFixture(props.scope);
+    const [widened, setWidened] = React.useState(false);
     return (
         <View style={props.phone ? styles.sheet : styles.popover} testID={`usage-frame-${props.scope}`}>
             <SidebarUsagePopoverView
@@ -134,6 +135,7 @@ function UsageFrame(props: Readonly<{ scope: 'rail' | 'session' | 'stale'; phone
                 facts={fixture.facts}
                 privacy={fixture.privacy}
                 session={fixture.session}
+                onShowAllAccounts={fixture.session && !widened ? () => setWidened(true) : undefined}
                 onOpenConnectedServices={noop}
                 onOpenUsage={noop}
                 onSignInAgain={noop}

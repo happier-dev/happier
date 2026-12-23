@@ -25,6 +25,7 @@ import {
     SidebarUsagePopoverView,
     useUsagePopoverData,
     useUsagePopoverHandlers,
+    usagePopoverHasSessionScope,
     type UsagePopoverSession,
 } from './SidebarUsagePopoverContent';
 
@@ -53,7 +54,7 @@ export function describePoolNextMove(params: Readonly<{
  * signs in on its own shows its gauge's windows; an unknown account shows every account.
  */
 export function buildUsagePopoverSession(params: Readonly<{
-    metadata: unknown;
+    binding: ReturnType<typeof resolveUsagePopoverSessionBinding>;
     agentId: string | null;
     viewModel: ConnectedServiceQuotaGaugeViewModel | null;
     groups: readonly ConnectedAccountGroupV4[];
@@ -64,7 +65,7 @@ export function buildUsagePopoverSession(params: Readonly<{
 }>): UsagePopoverSession {
     const agentId = params.agentId ?? '';
     const agent = isBundledAgentId(agentId) ? resolveAgentCatalogTitle(agentId) : null;
-    const account = resolveSessionUsageAccount({ metadata: params.metadata, agentId });
+    const { account, accountKey } = params.binding;
     const findGroup = (service: Readonly<{ pluginId: string; localId: string }>, groupId: string) => params.groups.find((group) => (
         group.ref.groupId === groupId
         && group.ref.service.pluginId === service.pluginId
@@ -141,6 +142,15 @@ export function buildUsagePopoverSession(params: Readonly<{
     };
 }
 
+export function resolveUsagePopoverSessionBinding(metadata: unknown, agentId: string | null) {
+    const account = resolveSessionUsageAccount({ metadata, agentId: agentId ?? '' });
+    const accountKey = account.status === 'known' ? connectedServiceProfileKey({
+        serviceId: buildQualifiedPluginContributionKey(account.account.service),
+        profileId: account.account.accountId,
+    }) : null;
+    return { account, accountKey };
+}
+
 /**
  * The composer ring's popover (lab `csvc` U3): the rail's Usage popover scoped to this session's
  * account, with "All accounts" to widen it. Mounted only while the popover is open.
@@ -157,7 +167,12 @@ export function SessionUsagePopoverContent(props: Readonly<{
 }>) {
     const router = useRouter();
     const handlers = useUsagePopoverHandlers({ close: props.close, router });
-    const data = useUsagePopoverData();
+    const [widened, setWidened] = React.useState(false);
+    const { metadata, agentId, viewModel } = props;
+    const binding = React.useMemo(() => resolveUsagePopoverSessionBinding(metadata, agentId), [metadata, agentId]);
+    const hasOwnReading = binding.account.status === 'not_connected' && (viewModel?.allMeterRows.length ?? 0) > 0;
+    const scoped = !widened && usagePopoverHasSessionScope(binding.accountKey, hasOwnReading, props.quotaReadFailure !== undefined);
+    const data = useUsagePopoverData(scoped ? binding.accountKey : undefined);
     const groups = useProfile(profile => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
     const { onUseReset } = props;
     const resetPending = props.resetPending === true;
@@ -166,14 +181,14 @@ export function SessionUsagePopoverContent(props: Readonly<{
         [onUseReset, resetPending],
     );
     const session = React.useMemo(() => buildUsagePopoverSession({
-        metadata: props.metadata,
-        agentId: props.agentId,
-        viewModel: props.viewModel,
+        binding,
+        agentId,
+        viewModel,
         groups,
         usage: data.usage,
         present: data.privacy.present,
         resetAction,
-    }), [data.privacy.present, data.usage, groups, props.agentId, props.metadata, props.viewModel, resetAction]);
+    }), [binding, agentId, viewModel, data.privacy.present, data.usage, groups, resetAction]);
     return (
         <SidebarUsagePopoverView
             usage={data.usage}
@@ -181,6 +196,7 @@ export function SessionUsagePopoverContent(props: Readonly<{
             privacy={data.privacy}
             refresh={data.refresh}
             session={session}
+            onShowAllAccounts={scoped ? () => setWidened(true) : undefined}
             quotaReadFailure={props.quotaReadFailure}
             onOpenConnectedServices={handlers.openConnectedServices}
             onOpenUsage={handlers.openUsage}

@@ -162,17 +162,23 @@ function projectQualifiedQuotaForLegacyUi(params: Readonly<{
     return projected;
 }
 
+type QuotaSnapshotOptions = Readonly<{
+    fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy;
+    /** Undefined polls all accounts and null polls none. Cached observations remain available. */
+    pollAccountKey?: string | null;
+}>;
+
 export function useConnectedServiceQuotaSnapshots(
     profiles: ReadonlyArray<LegacyConnectedServiceQuotaProfileRefInput>,
-    options?: Readonly<{ fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }>,
+    options?: QuotaSnapshotOptions,
 ): LegacyConnectedServiceQuotaSnapshotsResult;
 export function useConnectedServiceQuotaSnapshots(
     profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
-    options?: Readonly<{ fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }>,
+    options?: QuotaSnapshotOptions,
 ): ConnectedServiceQuotaSnapshotsResult;
 export function useConnectedServiceQuotaSnapshots(
     profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
-    options: Readonly<{ fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy }> = {},
+    options: QuotaSnapshotOptions = {},
 ): ConnectedServiceQuotaSnapshotsResult {
     // Presentation starts and stops loading by subscription: a retained host hidden and shown again
     // renders only when an entry changed while it was hidden.
@@ -189,6 +195,7 @@ export function useConnectedServiceQuotaSnapshots(
             ? buildQualifiedQuotaCredentialScope(credentials, activeServer)
             : '';
     const fetchPolicy = options.fetchPolicy ?? 'poll';
+    const pollAccountKey = options.pollAccountKey;
     const resolveAccountMode = useCredentialScopedAccountModeResolver({ credentials, credentialScope });
     const assertLegacyOperationAllowed =
         useConnectedServiceLegacyOperationAdmission();
@@ -341,7 +348,9 @@ export function useConnectedServiceQuotaSnapshots(
         if (fetchPolicy !== 'poll') return;
         return followSignal(presentation, (presented) => {
             if (!presented) return;
-            const releases = loadContexts.map((registration) =>
+            const registrations = pollAccountKey === undefined ? loadContexts
+                : loadContexts.filter(registration => registration.profileKey === pollAccountKey);
+            const releases = registrations.map((registration) =>
                 registration.kind === 'v4'
                     ? retainQualifiedQuotaSnapshotPolling(registration.key, registration.loadContext)
                     : retainQuotaSnapshotPolling(registration.key, registration.loadContext));
@@ -349,7 +358,7 @@ export function useConnectedServiceQuotaSnapshots(
                 for (const release of releases) release();
             };
         });
-    }, [fetchPolicy, loadContexts, presentation]);
+    }, [fetchPolicy, loadContexts, pollAccountKey, presentation]);
 
     const refresh = React.useCallback(async (keys?: readonly string[]) => {
         const selected = keys ? new Set(keys) : null;

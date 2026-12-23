@@ -324,6 +324,7 @@ export function useConnectedServiceAccountIdentityPresentation(includePoolLabels
 export function useConnectedServiceQuotaSummaries(options?: Readonly<{
     /** `cache_only`: summarise what this launch already read; never start a read (a hub). */
     fetchPolicy?: ConnectedServiceQuotaSnapshotsFetchPolicy;
+    pollAccountKey?: string | null;
     /** When supplied, observe quota only for these exact Accounts. Identity labels remain available. */
     accountRefs?: readonly QualifiedConnectedAccountRef[];
 }>): Readonly<{
@@ -390,7 +391,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         errorsByKey,
         backoffRetryAtByKey,
         refresh,
-    } = useConnectedServiceQuotaSnapshots(scopedQuotaInputs, { fetchPolicy: options?.fetchPolicy });
+    } = useConnectedServiceQuotaSnapshots(scopedQuotaInputs, options);
     const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
     const { summaries, accountsWithoutUsage, keysWithoutLimits } = React.useMemo(() => {
         const next: ConnectedServiceQuotaSummary[] = [];
