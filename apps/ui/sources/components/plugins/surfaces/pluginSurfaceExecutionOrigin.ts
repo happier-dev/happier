@@ -132,7 +132,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     pluginId: string;
     projection: PluginUiProjectionModel | null | undefined;
     entry?: Pick<PluginUiPhysicalSurfacePlacementProjection, 'id'>
-        & Partial<Pick<PluginUiPhysicalSurfacePlacementProjection, 'binding'>> | null;
+        & Partial<Pick<PluginUiPhysicalSurfacePlacementProjection, 'binding' | 'pagePlacementId'>> | null;
     enabled: boolean;
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
@@ -308,7 +308,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         const projection = addressed ? addressed.publication.getSnapshot().pluginUiProjection
             : accountLifetime ? readCurrentAppShellPluginUiProjection({ scope: accountLifetime.scope, declarationsOnly: true }) : null;
         const entry = params.entry && projection
-            ? projection.surfacePlacementsById[params.entry.id] ?? projection.settingsPagesById[params.entry.id]
+            ? projection.surfacePlacementsById[params.entry.pagePlacementId ?? params.entry.id] ?? projection.settingsPagesById[params.entry.id]
                 ?? projection.composerControlsById[params.entry.id] ?? projection.composerRegionsById[params.entry.id]
                 ?? projection.composerReferencesById[params.entry.id]
             : null;

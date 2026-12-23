@@ -35,6 +35,7 @@ import {
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { resolvePluginPages } from '../pages/pluginPages';
 import { isPluginSurfaceMachineBound, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
@@ -709,6 +710,17 @@ describe('plugin surface execution requirement', () => {
             await hook.rerender();
             // A presence flap withdraws executable authority while keeping the mounted producer.
             expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(true);
+            // The page's own column is mounted under its own id and runs on the page's Machine.
+            const shownPage = pageEntryForRender!;
+            const column = resolvePluginPages({ target: { kind: 'app' }, placements: [{ ...shownPage, column: {
+                binding: shownPage.binding, renderer: shownPage.renderer, availability: shownPage.availability } }],
+            })[0]?.columnPlacement;
+            expect(column?.id).not.toBe(shownPage.id);
+            pageEntryForRender = column;
+            await hook.rerender();
+            expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(true);
+            pageEntryForRender = shownPage;
+            await hook.rerender();
             await act(async () => publishPresence(machineId, false));
             await hook.rerender();
             expect(hook.getCurrent().selection.canExecute).toBe(false);

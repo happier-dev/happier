@@ -2168,7 +2168,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const requesterAccountProjection = accountUnionMount ? availabilityReader?.readAccountUiProjection() : null;
     const requesterAccountEntry = descriptor?.contributionKind === 'settingsPage'
         ? requesterAccountProjection?.settingsPagesById[descriptor.id]
-        : descriptor ? requesterAccountProjection?.surfacePlacementsById[descriptor.id] : undefined;
+        : descriptor ? requesterAccountProjection?.surfacePlacementsById[descriptor.pagePlacementId ?? descriptor.id] : undefined;
     // Renderer byte selection cannot admit a retained Machine requester while
     // Availability already owns this exact destination under Account custody.
     const expectedRequesterOrigin = React.useMemo(() => readPluginUiAccountExecutableOrigin(requesterAccountEntry),

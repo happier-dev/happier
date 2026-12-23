@@ -155,6 +155,7 @@ import {
     readPluginSurfaceComposerMountBinding,
     readPluginSurfaceEphemeralMountBinding,
 } from './pluginSurfaceMountBinding';
+import { resolvePluginPages, selectPluginPagePlacements } from '../pages/pluginPages';
 import { projectPluginUiTheme } from './pluginUiThemeProjection';
 import {
     notifyComposerPresentationTargetChanged,
@@ -15701,6 +15702,54 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         expect(initialSignal.aborted).toBe(true);
         expect(replacementProps.renderContext?.signal.aborted).toBe(false);
         await screen.unmount();
+    });
+
+    it("admits the Account reads of a page's own column", async () => {
+        await primeGeneratedArtifact();
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        const { pluginId, artifactId, artifactDigest } = generatedIdentity;
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+            intent: { pluginId, desiredVersion: '3.2.1', enabled: true, offlineUiHosting: 'enabled',
+                writableCollections: [], revision: 'intent-1' },
+            release: { ref: { pluginId, version: '3.2.1' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({
+                    schemaVersion: 2, id: pluginId, version: '3.2.1', displayName: 'Account page column',
+                    engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
+                    contributes: { ui: {
+                        renderers: [{ id: 'native-panel', kind: 'reactNative', artifact: artifactId, requiredHostMethods: ['context'] }],
+                        views: [{ id: 'account-page', container: 'appPage', title: 'Account page', target: { kind: 'app' },
+                            placement: { kind: 'rail' }, renderer: 'native-panel', column: { renderer: 'native-panel' } }],
+                    } },
+                }),
+                collectionContracts: [],
+                uiSlots: [{ contributionId: 'native-panel', artifactId, tier: 'reactNative', platform: 'web', artifactDigest,
+                    hostUiApiRange: '^1.0.0',
+                    artifactGraph: createGeneratedProjection().reactNativeBundlesById['reactNativeBundle:acme.browser:native-panel']!.artifactGraph }],
+                packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] },
+            }, packageAssets: [], uiArtifacts: [],
+        });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+            intentReads: [{ pluginId, response }], materializations: [], snapshots: [] } });
+        const projection = readPluginAccountAvailability(scope).readAccountUiProjection()!;
+        const page = resolvePluginPages({ target: { kind: 'app' },
+            placements: selectPluginPagePlacements(projection, { container: 'appPage', targetKind: 'app' }) })[0]!;
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(() => React.createElement('View')) };
+        for (const placement of [page.placement, page.columnPlacement!]) {
+            reactNativeSurfaceProps.length = 0;
+            const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                machineId: null, serverId: 'server_1', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
+                reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+            }}><PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web" />
+            </AppShellPluginUiProjectionValueProvider>);
+            await vi.waitFor(() => expect(reactNativeSurfaceProps.length).toBeGreaterThan(0));
+            expect((reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext.surface.requesterExecutionReady,
+                placement.id).toBe(true);
+            await screen.unmount();
+        }
     });
 
     it.each([false, true])('retains an Account page renderer across equivalent parent and Availability publications until custody changes (cold Machine binding=%s)', async coldMachineBinding => {

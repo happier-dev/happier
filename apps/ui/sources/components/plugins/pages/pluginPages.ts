@@ -80,6 +80,7 @@ function resolvePluginPageColumnPlacement(
     return Object.freeze({
         ...placement,
         id: `${placement.id}:column`,
+        pagePlacementId: placement.id,
         binding: column.binding,
         renderer: column.renderer,
         // The column shares this page's unresolved producer selection. Its own

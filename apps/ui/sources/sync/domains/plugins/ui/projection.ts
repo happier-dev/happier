@@ -252,6 +252,8 @@ type PluginUiSurfacePlacementProjectionFields = UnknownRecord & Readonly<{
     rightSidebar?: UnknownRecord;
     /** An app page's own shell column: its admitted binding, renderer and availability. */
     column?: PluginUiAppPageColumnProjection;
+    /** On a page's column placement: the published page it belongs to. Its own `id` names only the mount. */
+    pagePlacementId?: string;
     widgetAreas?: readonly PluginUiWidgetAreaDeclarationV1[];
     routeAliases?: readonly PluginUiAppPageRouteAliasV1[];
     failureActions?: PluginUiFailureActionsBindingV1;
