@@ -8,8 +8,9 @@ import {
     type SessionDataKeyEnvelopeDuePageV1,
 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import type { ServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { runWithServerAccountScopeRequestGuard, type ServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
@@ -24,6 +25,31 @@ export type BoundEnvelopeAuthority = Readonly<{
 }>;
 export type BoundEnvelopeCollection = BoundEnvelopeAuthority & Readonly<{ sessionId: string }>;
 
+export type SessionEnvelopeAuthorityOptions = Readonly<{
+    scope: ServerAccountScope;
+    signal?: AbortSignal;
+    isCurrent?: () => boolean;
+}>;
+
+export async function runWithSessionEnvelopeAuthority<TResult>(
+    options: SessionEnvelopeAuthorityOptions,
+    operation: (bound: BoundEnvelopeAuthority) => Promise<TResult>,
+): Promise<TResult> {
+    return await runWithServerAccountScopeRequestGuard({
+        scope: options.scope,
+        isCurrent: options.isCurrent,
+        signal: options.signal,
+        staleError: () => new SessionAccessApiError('scope_changed'),
+    }, async guard => {
+        guard.check();
+        return await runWithServerRequestAuthorityForServerAccountScope({
+            scope: options.scope,
+            activeRequest: async () => { throw new SessionAccessApiError('scope_changed'); },
+            signal: guard.signal,
+        }, async authority => await operation({ authority, guard }));
+    });
+}
+
 function envelopeCollectionPath(sessionId: string): string {
     return `/v2/sessions/${encodeURIComponent(sessionId)}/data-key/envelopes`;
 }
@@ -37,7 +63,7 @@ function envelopePageQuery(cursor: string | null, state: SessionDataKeyEnvelopeC
 
 async function requestEnvelopeCollection(bound: Readonly<{
     authority: Pick<ServerAccountRequestAuthority, 'request'>;
-    guard: ServerAccountScopeRequestGuard;
+    guard: Pick<ServerAccountScopeRequestGuard, 'check'> & Readonly<{ signal?: AbortSignal }>;
 }>,
     params: Readonly<{ path: string; init?: RequestInit }>): Promise<unknown> {
     bound.guard.check();
@@ -78,7 +104,7 @@ export async function readSessionDataKeyEnvelopeDuePage(
 /** One captured authority spans discovery and every mutation of a preparation pass. */
 export function createEnvelopeTransport(bound: Readonly<{
     authority: Pick<ServerAccountRequestAuthority, 'request' | 'readTransport'>;
-    guard: ServerAccountScopeRequestGuard;
+    guard: Pick<ServerAccountScopeRequestGuard, 'check'> & Readonly<{ signal?: AbortSignal }>;
     sessionId: string;
 }>,
     state: SessionDataKeyEnvelopeCollectionState = 'action_required') {

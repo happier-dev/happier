@@ -249,13 +249,15 @@ describe('Home Account encryption material lifetime', () => {
                     applySessions: () => {}, log: { log: () => {} },
                 });
                 const before = requests.length;
-                const readable = { encryptedContentAvailability: 'ready', historicalContentReadOnly: true,
+                const readable = { encryptedContentAvailability: 'ready',
                     metadata: { summary: { text: 'Retained Machine Session' } } };
                 const ownedRow = { ...owned, ownerMetadata, agentState: null };
                 try {
-                    await expect(open(ownedRow, ownedEnvelope, true)).resolves.toMatchObject({ ok: true, session: {
+                    const ownedResult = await open(ownedRow, ownedEnvelope, true);
+                    expect(ownedResult).toMatchObject({ ok: true, session: {
                         ...readable, ownerMetadataView: workspace,
                     } });
+                    expect(ownedResult.session?.historicalContentReadOnly).toBeUndefined();
                     expect.soft(requests.splice(before), 'one Home history POST for predecessor owner metadata and the by-ID Session key')
                         .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
                     await expect(open(ownedRow, ownedEnvelope, false)).resolves.toMatchObject({ ok: true, session: {
@@ -265,7 +267,7 @@ describe('Home Account encryption material lifetime', () => {
                     expect(requests.splice(before), 'only owner metadata may read history without Session demand')
                         .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);
                     await expect(open(recipient, envelope(), true)).resolves.toMatchObject({ ok: true, session: {
-                        ...readable, access: { role: 'recipient' },
+                        ...readable, historicalContentReadOnly: true, access: { role: 'recipient' },
                     } });
                     expect(requests.splice(before), 'recipient-only demand still opens its independently admitted historical key')
                         .toEqual([ACCOUNT_RECOVERY_HISTORY_PATH_V1]);

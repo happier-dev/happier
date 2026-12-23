@@ -43,7 +43,7 @@ function normalizeId(raw: unknown): string {
  */
 export type ScopedSessionCryptoContext =
   | Readonly<{ encryptionMode: 'plain'; sessionDataKey: null }>
-  | Readonly<{ encryptionMode: 'e2ee'; sessionDataKey: Uint8Array }>
+  | Readonly<{ encryptionMode: 'e2ee'; sessionDataKey: Uint8Array; viewerRole: 'owner' | 'recipient' }>
   | Readonly<{ encryptionMode: 'legacy_fallback'; sessionDataKey: null }>
   | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null; httpStatus?: 404; hydrationState?: SessionDataKeyHydrationState }>;
 
@@ -78,7 +78,7 @@ async function hydrateScopedSessionCryptoContext(params: Readonly<{
   const state = hydration.states.get(params.sessionId);
   if (state === 'legacy_fallback_ready') return { encryptionMode: 'legacy_fallback', sessionDataKey: null };
   const sessionDataKey = hydration.sessionKeys.get(params.sessionId);
-  return state === 'ready' && sessionDataKey ? { encryptionMode: 'e2ee', sessionDataKey }
+  return state === 'ready' && sessionDataKey ? { encryptionMode: 'e2ee', sessionDataKey, viewerRole: params.viewerRole }
     : { encryptionMode: 'unknown', sessionDataKey: null, ...(state ? { hydrationState: state } : {}) };
 }
 
@@ -92,13 +92,14 @@ export async function initializeScopedSessionReader(params: Readonly<{
   serverId: string;
   context: ScopedSessionCryptoContext;
   encryption: Readonly<{
-    initializeSessions: (keys: Map<string, Uint8Array | null>, scope?: Readonly<{ serverId?: string }>) => Promise<unknown>;
+    initializeSessions: (keys: Map<string, Uint8Array | null>, scope?: Readonly<{ serverId?: string; mayRefreshOwnKey?: (sessionId: string) => boolean }>) => Promise<unknown>;
   }>;
 }>): Promise<boolean> {
   if (params.context.encryptionMode !== 'e2ee' && params.context.encryptionMode !== 'legacy_fallback') return false;
+  const mayRefreshOwnKey = params.context.encryptionMode === 'e2ee' && params.context.viewerRole === 'owner';
   await params.encryption.initializeSessions(
     new Map([[params.sessionId, params.context.sessionDataKey]]),
-    { serverId: params.serverId },
+    { serverId: params.serverId, ...(mayRefreshOwnKey ? { mayRefreshOwnKey: () => true } : {}) },
   );
   return true;
 }

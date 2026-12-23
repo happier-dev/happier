@@ -133,6 +133,8 @@ export type ScopedRpcSessionEncryptionContext = Readonly<{
      * consumer working a whole page asks for it instead of fanning the singular call out itself.
      */
     decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
+    /** The Account's own current recipient key, for resealing the owner's copy of a Session key. */
+    readOwnAccountXWingPublicKey?: Encryption['readOwnAccountXWingPublicKey'];
     initializeSessions: (
         keys: Map<string, Uint8Array | null>,
         scope?: EncryptionScopeInput,

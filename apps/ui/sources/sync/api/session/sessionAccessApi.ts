@@ -17,9 +17,10 @@ import type { SessionCollaborationAvailability } from '@/hooks/session/useSessio
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { readTransferableSessionDataKey, readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { encryptDataKeyForPublicShare } from '@/sync/encryption/publicShareEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { searchUsersPageByUsername } from '@/sync/api/social/apiFriends';
@@ -198,11 +199,10 @@ async function materializeSessionGrant(params: Readonly<{
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
     }
-    const key = await readTransferableSessionKey({
+    const key = await readOwnTransferableSessionKey({ ...params, check: checkEncryptionScope,
         session: requiresLayoutMigration
             ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
             : snapshot.servedKeyRow ?? null,
-        encryption,
     });
     checkEncryptionScope();
     if (key) {
@@ -252,6 +252,7 @@ async function materializeSessionGrant(params: Readonly<{
 async function materializePublicLinkCreateMaterial(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;
+    signal?: AbortSignal;
     sessionId: string;
 }>): Promise<Readonly<{
     lookupId: string;
@@ -289,13 +290,12 @@ async function materializePublicLinkCreateMaterial(params: Readonly<{
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { ...material, checkCurrentness: checkEncryptionScope };
     }
-    const sessionDataKey = await readTransferableSessionDataKey({
+    const key = await readOwnTransferableSessionKey({ ...params, check: checkEncryptionScope,
         session: snapshot.servedKeyRow ?? null,
-        encryption,
     });
     checkEncryptionScope();
-    if (!sessionDataKey) throw new SessionAccessApiError('session_data_key_unavailable');
-    const encryptedDataKey = await encryptDataKeyForPublicShare(sessionDataKey, material.secret);
+    if (!key) throw new SessionAccessApiError('session_data_key_unavailable');
+    const encryptedDataKey = await encryptDataKeyForPublicShare(key.dataKey, material.secret);
     checkEncryptionScope();
     return { ...material, encryptedDataKey, checkCurrentness: checkEncryptionScope };
 }
@@ -384,7 +384,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
             let checkMaterializationCurrentness = check;
             if (actionId === 'session.public_link.create') {
                 const { sessionId } = publicInput as { sessionId: string };
-                const materialized = await materializePublicLinkCreateMaterial({ authority, check, sessionId });
+                const materialized = await materializePublicLinkCreateMaterial({ authority, check, sessionId, signal });
                 publicLinkMaterial = materialized.encryptedDataKey === undefined
                     ? { lookupId: materialized.lookupId, keyDerivation: 'fragment_v1' }
                     : { lookupId: materialized.lookupId, keyDerivation: 'fragment_v1', encryptedDataKey: materialized.encryptedDataKey };
@@ -397,8 +397,8 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     const snapshot = await readKeySnapshot(sessionId);
                     check();
                     if (snapshot.session.encryptionMode !== 'plain') {
-                        const key = await readTransferableSessionKey({
-                            session: snapshot.servedKeyRow ?? null, encryption: authority.context.encryption,
+                        const key = await readOwnTransferableSessionKey({ authority, sessionId, check, signal,
+                            session: snapshot.servedKeyRow ?? null,
                         });
                         check();
                         if (key) await updateSessionShareStatement({ scope: authority.scope, sessionId, key,

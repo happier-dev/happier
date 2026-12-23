@@ -275,6 +275,10 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         } : {}),
                         signingKeyFingerprint, rotatedContentKeyFingerprint }),
                 });
+                encryption.bindOwnSessionKeyRefresh(async (sessionId, expectedDataKey) => {
+                    const { ensureOwnSessionDataKeyCurrent } = await import('@/sync/api/session/refreshOwnSessionDataKey');
+                    return await ensureOwnSessionDataKeyCurrent({ scope: { serverId, accountId }, sessionId, isCurrent, expectedDataKey });
+                });
             } else {
                 if (!resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: material, accountCurrentness: identity })) {
                     throw new AccountEncryptionMaterialUnavailableError('Account material does not match the persisted key binding');

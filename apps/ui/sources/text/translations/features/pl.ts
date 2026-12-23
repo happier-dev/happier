@@ -3183,7 +3183,7 @@ const pl: Copy = {
     keepEncryptionKeyAction: 'Zachowaj klucze i kontynuuj',
     keepEncryptionKeyFailed: 'Nie udało się zaktualizować tego urządzenia. Spróbuj ponownie.',
     rotateRecoveryKey: "Zastąp klucz",
-    rotateRecoveryKeyConsequence: "Nastąpi wylogowanie na wszystkich urządzeniach, także na tym. Trzeba będzie ponownie sparować maszyny, a tokeny API przestaną działać.",
+    rotateRecoveryKeyConsequence: "Nastąpi wylogowanie na wszystkich urządzeniach, także na tym. Trzeba będzie ponownie sparować maszyny, a tokeny API i osadzenia przestaną działać.",
     rotateRecoveryKeyFailed: "Nie udało się zmienić klucza odzyskiwania.",
     rotateRecoveryKeyBackupInvalid: "Sprawdź format bieżącego klucza odzyskiwania i spróbuj ponownie.",
     rotateRecoveryKeyBackupStale: "Rozpocznij zmianę od nowa, używając klucza odzyskiwania, który obecnie pozwala się zalogować.",

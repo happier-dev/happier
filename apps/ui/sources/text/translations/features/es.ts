@@ -3066,7 +3066,7 @@ const es: Copy = {
     keepEncryptionKeyAction: 'Conservar claves y continuar',
     keepEncryptionKeyFailed: 'No se pudo actualizar este dispositivo. Inténtalo de nuevo.',
     rotateRecoveryKey: "Reemplazar clave",
-    rotateRecoveryKeyConsequence: "Se cerrará tu sesión en todos los dispositivos, incluido este. Tendrás que volver a vincular tus máquinas y tus tokens de API dejarán de funcionar.",
+    rotateRecoveryKeyConsequence: "Se cerrará tu sesión en todos los dispositivos, incluido este. Tendrás que volver a vincular tus máquinas, y tus tokens de API e inserciones dejarán de funcionar.",
     rotateRecoveryKeyFailed: "No se pudo cambiar tu clave de recuperación.",
     rotateRecoveryKeyBackupInvalid: "Comprueba el formato de tu clave de recuperación actual e inténtalo de nuevo.",
     rotateRecoveryKeyBackupStale: "Reinicia el cambio con la clave de recuperación que te permite iniciar sesión ahora.",

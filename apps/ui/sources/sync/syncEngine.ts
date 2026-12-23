@@ -4344,6 +4344,14 @@ class Sync {
             const address = normalizeSessionAddress(session?.serverId, sessionId);
             if (address) this.readSessionSystemRecordObservation(address)?.repository.refreshObserved({ session: address });
             if (demand) {
+                if (!demand.aborted && !this.embedSessionScope && address && isSessionSurfaceVisible(sessionId, address.serverId)) {
+                    const encryption = areServerProfileIdentifiersEquivalent(address.serverId, getActiveServerSnapshot().serverId)
+                        ? this.encryption : readScopedAccountEncryption(address.serverId);
+                    const reader = encryption?.getSessionEncryption(sessionId);
+                    if (reader?.isOwnKeyRefreshOwed) {
+                        fireAndForget(reader.refreshOwnKey(), { tag: 'Sync.onSessionVisible.ownerKeyRefresh' });
+                    }
+                }
                 fireAndForget(this.observeCloudSessionTranscript(sessionId, demand), {
                     tag: 'Sync.onSessionVisible.cloudTranscript',
                 });

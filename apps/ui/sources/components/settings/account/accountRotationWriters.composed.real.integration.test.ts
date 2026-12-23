@@ -71,6 +71,13 @@ import { upsertSessionFolder } from '@/sync/ops/sessionOrganization/upsertSessio
 import { createSavedSecretResource, setSavedSecretResourceGrants, updateSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { repairTeamResourceEnvelopes } from '@/sync/ops/teams/resourceEnvelopeRepairs';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { registerSessionAccessGrantRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionAccessGrantRoutes';
+import { registerSessionPatchRoute } from '../../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
+import { registerSessionDataKeyEnvelopeRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { markSessionSurfaceHidden, markSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingCensusResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
@@ -136,6 +143,7 @@ beforeAll(async () => {
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
             HAPPIER_FEATURE_PETS_SYNC__ENABLED: '1',
             HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+            HAPPIER_FEATURE_SHARING_SESSION__ENABLED: '1',
             HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
             HAPPIER_FEATURE_SESSIONS_DRAFTS__ENABLED: '1',
             HAPPIER_PUBLIC_SERVER_URL: homeUrl,
@@ -153,6 +161,9 @@ beforeAll(async () => {
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
     registerReviewCommentRoutes(app);
     registerSessionOrganizationRoutes(app);
+    registerSessionDataKeyEnvelopeRoutes(app);
+    registerSessionAccessGrantRoutes(app);
+    registerSessionPatchRoute(app);
     registerSessionListingRoutes(app);
     registerSessionReadBatchRoute(app);
     taskRoutes(app);
@@ -1313,7 +1324,15 @@ it('reopens retained Session owner metadata and display after Account rotation',
         const { storage } = await import('@/sync/domains/state/storage');
         const sync = getSyncSingleton();
         await sync.refreshSessions({ awaitSessionListHydration: true });
-        expect.soft(storage.getState().sessionListRowsByServerId[homeId]?.[id]?.metadata?.name, 'retained Session list title').toBe(title);
+        const { retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const visible = [{ serverId: homeId, sessionId: id }];
+        const release = retainVisibleSessionListSurfaces(visible);
+        try {
+            await sync.hydrateSessionListRows(visible, { contentDemand: 'list-display' });
+            expect.soft(storage.getState().sessionListRowsByServerId[homeId]?.[id]?.metadata?.name, 'retained Session list title').toBe(title);
+        } finally {
+            release();
+        }
         await sync.ensureSessionVisibleForMessageRoute(id, { serverId: homeId, forceRefresh: true, hydrateMessages: false });
         expect.soft(storage.getState().sessions[id]?.ownerMetadataView, 'retained Session detail owner metadata').toMatchObject({ name: title, path });
         expect(await db.session.findUnique({ where: { id }, select: { ownerMetadata: true, displayProjectionV1: true } }))
@@ -1322,6 +1341,76 @@ it('reopens retained Session owner metadata and display after Account rotation',
         await mounted.dispose();
         setRuntimeFetch(requestRealHome);
     }
+});
+
+it('refreshes an older Session owner copy on opening after two recovery-key replacements', async () => {
+    const owner = await newAccount();
+    const guest = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, guest.accountId);
+    if (!('secret' in owner.credentials)) throw new Error('Expected predecessor Account key material');
+    const root = deriveAccountContentRootV2(decodeBase64(owner.credentials.secret, 'base64url'));
+    const key = new Uint8Array(randomBytes(32));
+    const [metadata] = await new AES256Encryption(key).encrypt([{ v: 1, summary: { text: 'Before replacement', updatedAt: 1 } }]);
+    const material = resolveAccountScopedCryptoMaterialFromCredentials(owner.credentials, true, true);
+    if (!material) throw new Error('Expected predecessor Account key material');
+    const currentness = await fetchAccountEncryptionCurrentness(owner.credentials, { request: requestFor(owner.credentials) });
+    const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+    const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+        ownerMetadata: { v: 1, workspace: { name: 'Retained Session', path: '/workspace/retained' } }, material, writePolicy, randomBytes,
+    }));
+    const { id } = await db.session.create({ data: {
+        accountId: owner.accountId, tag: randomUUID(), encryptionMode: 'e2ee',
+        metadata: encodeBase64(metadata!, 'base64'), metadataVersion: 1, metadataLayoutVersion: 1, ownerMetadata,
+    } });
+    const envelope = Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', dataKey: key, contentRoot: root, randomBytes }));
+    await db.sessionDataKeyEnvelope.create({ data: { sessionId: id, recipientAccountId: owner.accountId, encryptedDataKey: envelope } });
+    const first = await rotate(owner);
+    const credentials = await rotate({ accountId: owner.accountId, credentials: first });
+    await withMountedAccount(credentials, async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const sync = getSyncSingleton();
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+        const demand = new AbortController();
+        markSessionSurfaceVisible(id, homeId);
+        try {
+            expect(await sync.ensureSessionVisibleForMessageRoute(id, { serverId: homeId, forceRefresh: true, hydrateMessages: false }))
+                .toMatchObject({ kind: 'available' });
+            expect(storage.getState().sessions[id]?.encryptedContentAvailability).toBe('ready');
+            expect(storage.getState().sessions[id]?.historicalContentReadOnly, 'the owner can edit the open Session').toBeUndefined();
+            sync.onSessionVisible(id, demand.signal);
+            const reader = sync.encryption?.getSessionEncryption(id);
+            if (!reader) throw new Error('Expected the open Session reader');
+            await sync.patchSessionMetadataWithRetry(id, metadata => ({
+                ...metadata, summary: { text: 'After both replacements', updatedAt: 2 },
+            }), { serverId: homeId });
+            await vi.waitFor(async () => {
+                const refreshed = await db.sessionDataKeyEnvelope.findUniqueOrThrow({
+                    where: { sessionId_recipientAccountId: { sessionId: id, recipientAccountId: owner.accountId } },
+                });
+                expect(readEncryptedDataKeyEnvelopeV1Base64Tag(encodeBase64(refreshed.encryptedDataKey, 'base64'))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+            });
+            const { executeSessionAccessHttpAction } = await import('@/sync/api/session/sessionAccessApi');
+            await expect(executeSessionAccessHttpAction({
+                scope: { serverId: homeId, accountId: owner.accountId },
+                availability: 'available',
+                actionId: 'session.access.grant.set',
+                input: { sessionId: id, subject: { kind: 'account', accountId: guest.accountId }, accessLevel: 'view', canApprovePermissions: false },
+            })).resolves.toMatchObject({ changed: true });
+        } finally {
+            demand.abort();
+            markSessionSurfaceHidden(id, homeId);
+        }
+    });
+    await withMountedAccount(guest.credentials, async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        await expect(getSyncSingleton().ensureSessionVisibleForMessageRoute(id, {
+            serverId: homeId, forceRefresh: true, hydrateMessages: false,
+        })).resolves.toMatchObject({ kind: 'available' });
+        const opened = storage.getState().sessions[id];
+        expect(opened?.ownerMetadataView ?? null).toBeNull();
+        expect(opened?.encryptedContentAvailability).toBe('ready');
+        expect(opened?.metadata?.summary?.text).toBe('After both replacements');
+    });
 });
 
 async function withMountedAccount<T>(credentials: AuthCredentials, run: (resealStatus: readonly number[]) => Promise<T>,

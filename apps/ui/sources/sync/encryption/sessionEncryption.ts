@@ -14,6 +14,7 @@ import type { RawRecord } from "@happier-dev/session-core/raw";
 
 import { DecryptedMessage } from '../domains/state/storageTypes';
 import { Metadata, MetadataSchema, AgentState, AgentStateSchema } from '@happier-dev/session-core/state';
+import type { OwnSessionKeyRefresh } from './encryption';
 import { EncryptionCache } from './encryptionCache';
 import { Decryptor, Encryptor, SecretBoxEncryption, type DecryptOptions } from './encryptor';
 import { runWithInFlightDedupe } from '../runtime/orchestration/runWithInFlightDedupe';
@@ -72,11 +73,23 @@ export class SessionEncryption {
         private readonly readHistoricalSecretbox?: (
             read: (key: Uint8Array, signal: AbortSignal) => Promise<MessageReactionV1 | null>,
         ) => Promise<MessageReactionV1 | null>,
+        private readonly ownKeyRefresh?: OwnSessionKeyRefresh,
     ) {
         this.sessionId = sessionId;
         this.encryptor = encryptor;
         this.cache = cache;
         this.equalityKeyMaterial = equalityKeyMaterial;
+    }
+
+    /** The owner's own copy of this Session's key still opens only through recovery history. */
+    get isOwnKeyRefreshOwed(): boolean {
+        return this.ownKeyRefresh?.isOwed() ?? false;
+    }
+
+    /** Reseal the owner's own copy to their current recovery key; every write waits for the same refresh. */
+    async refreshOwnKey(): Promise<boolean> {
+        if (!this.isCurrent()) return false;
+        return !this.ownKeyRefresh || await this.ownKeyRefresh.run();
     }
 
     sealMessageReaction(targetId: string, actorId: string, reaction: MessageReactionV1) {

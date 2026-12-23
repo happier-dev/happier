@@ -2305,6 +2305,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     const canPublish = (id: string) => isSessionCurrent(id) && (!inlineIds || inlineIds.has(id));
     // Choose demand from the full page before removing already hydrated rows.
     // Otherwise each refresh promotes another eager slice of historical Sessions.
+    const ownSessionIds = new Set(rows.filter(row => readSessionAccessRole(row, { allowLegacy: true }) === 'owner').map(row => row.id));
     const dataKeyHydrationPlan = createSessionDataKeyHydrationPlan({
         // Retaining a previously opened key is not current consumer demand.
         // Reconcile changed envelopes when the row is demanded again.
@@ -2312,7 +2313,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             id: session.id,
             encryptionMode: session.encryptionMode,
             dataEncryptionKey: session.dataEncryptionKey,
-            viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
+            viewerRole: ownSessionIds.has(session.id) ? 'owner' : 'recipient',
         })),
         credentialKind: readSessionDataKeyCredentialKind(credentials),
         sessionDataKeys: stagedKeys,
@@ -2336,6 +2337,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 encryption,
                 sessionDataKeys: stagedKeys,
                 sessionDataKeyEnvelopes: stagedEnvelopes,
+                ...(sessionDataKeyEnvelopes ? { opened: { keys: sessionDataKeys, envelopes: sessionDataKeyEnvelopes } } : {}),
                 scope: dataKeyHydrationScope,
                 isInteractiveSession: hasInteractiveRowDemand,
                 capturedScope: capturedEncryptionGeneration,
@@ -2358,6 +2360,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                     signal: dataKeyHydrationSignal,
                     shouldContinue: isDataKeyHydrationCurrent,
                     isSessionCurrent,
+                    mayRefreshOwnKey: id => ownSessionIds.has(id),
                 }),
             );
             if (initializedScope) capturedEncryptionGeneration = initializedScope;

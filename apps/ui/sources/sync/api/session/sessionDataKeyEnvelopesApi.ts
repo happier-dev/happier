@@ -27,22 +27,17 @@ import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import type { SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { addRecipientsToShareStatementV1, shareStatementAdmitsAudienceAccountV1, shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import {
-    runWithServerRequestAuthorityForServerAccountScope,
-} from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import {
     SessionSnapshotReadError,
 } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { readSessionBatchForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
-import {
-    runWithServerAccountScopeRequestGuard,
-} from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
 import type { SessionAccessRequestOptions } from './sessionAccessApi';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
-import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
+import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
+import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, runWithSessionEnvelopeAuthority, type SessionEnvelopeAuthorityOptions, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
 import { readSessionDetailAccessProjectionVersion } from './sessionDetailAccessProjection';
 export type { SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
@@ -65,27 +60,6 @@ export type { SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnve
 export type SessionDataKeyEnvelopeRequestOptions = SessionAccessRequestOptions & Readonly<{
     sessionId: string;
 }>;
-
-type SessionEnvelopeAuthorityOptions = Pick<SessionAccessRequestOptions, 'scope' | 'signal' | 'isCurrent'>;
-
-async function runWithSessionEnvelopeAuthority<TResult>(
-    options: SessionEnvelopeAuthorityOptions,
-    operation: (bound: BoundEnvelopeAuthority) => Promise<TResult>,
-): Promise<TResult> {
-    return await runWithServerAccountScopeRequestGuard({
-        scope: options.scope,
-        isCurrent: options.isCurrent,
-        signal: options.signal,
-        staleError: () => new SessionAccessApiError('scope_changed'),
-    }, async guard => {
-        guard.check();
-        return await runWithServerRequestAuthorityForServerAccountScope({
-            scope: options.scope,
-            activeRequest: async () => { throw new SessionAccessApiError('scope_changed'); },
-            signal: guard.signal,
-        }, async authority => await operation({ authority, guard }));
-    });
-}
 
 async function runWithEnvelopeCollectionAuthority<TResult>(
     options: SessionDataKeyEnvelopeRequestOptions,
@@ -320,10 +294,12 @@ export async function readSessionDataKeyEnvelopeCollectionPage(
  */
 async function openBoundSessionKey(
     bound: BoundEnvelopeCollection,
-    encryption: Parameters<typeof readTransferableSessionKey>[0]['encryption'],
     isCurrent: () => boolean,
 ): ReturnType<typeof readTransferableSessionKey> {
-    const readRow = () => readServedSessionKeyRow({ authority: bound.authority, sessionId: bound.sessionId, check: () => {} });
+    const check = () => {
+        if (!isCurrent()) throw new SessionAccessApiError('scope_changed');
+    };
+    const readRow = () => readServedSessionKeyRow({ authority: bound.authority, sessionId: bound.sessionId, check });
     let row = await readRow();
     if (!isCurrent()) return null;
     // Only a Session this device holds an envelope for can be moved; without one there is nothing to share.
@@ -333,7 +309,8 @@ async function openBoundSessionKey(
         row = await readRow();
         if (!isCurrent()) return null;
     }
-    return await readTransferableSessionKey({ session: row, encryption });
+    return await readOwnTransferableSessionKey({ authority: bound.authority, sessionId: bound.sessionId, session: row,
+        check, signal: bound.guard.signal });
 }
 
 /**
@@ -412,9 +389,9 @@ export async function prepareSessionDataKeyEnvelopesForScope(
         // A keyless plain Session opens nothing at all. A stale envelope on a Session the Home now
         // reports as plain is not a reason to run recipient cryptography, so this is decided from
         // the mode rather than from whether some bytes happen to be present.
-        const sessionKey = sessionEncryptionMode === 'plain' || keyUnavailable
+        const sessionKey = sessionEncryptionMode === 'plain' || !encryption
             ? null
-            : await openBoundSessionKey(bound, encryption ?? null, isCurrent);
+            : await openBoundSessionKey(bound, isCurrent);
         if (!isCurrent()) {
             return {
                 status: 'scope_changed',

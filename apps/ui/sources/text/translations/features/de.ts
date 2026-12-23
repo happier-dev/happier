@@ -3184,7 +3184,7 @@ const de: Copy = {
     keepEncryptionKeyAction: 'Schlüssel behalten und fortfahren',
     keepEncryptionKeyFailed: 'Dieses Gerät konnte nicht aktualisiert werden. Versuche es erneut.',
     rotateRecoveryKey: "Schlüssel ersetzen",
-    rotateRecoveryKeyConsequence: "Du wirst auf allen Geräten abgemeldet, auch auf diesem. Deine Computer müssen erneut gekoppelt werden, und deine API-Tokens funktionieren nicht mehr.",
+    rotateRecoveryKeyConsequence: "Du wirst auf allen Geräten abgemeldet, auch auf diesem. Deine Computer müssen erneut gekoppelt werden, und deine API-Tokens und Einbettungen funktionieren nicht mehr.",
     rotateRecoveryKeyFailed: "Dein Wiederherstellungsschlüssel konnte nicht geändert werden.",
     rotateRecoveryKeyBackupInvalid: "Prüfe das Format deines aktuellen Wiederherstellungsschlüssels und versuche es erneut.",
     rotateRecoveryKeyBackupStale: "Starte den Wechsel mit dem Wiederherstellungsschlüssel neu, mit dem du dich aktuell anmelden kannst.",

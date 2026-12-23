@@ -255,6 +255,8 @@ export async function hydrateSessionDataKeys(params: Readonly<{
     encryption: SessionDataKeyHydrationEncryption;
     sessionDataKeys: Map<string, Uint8Array>;
     sessionDataKeyEnvelopes?: Map<string, string>;
+    /** The Account's live keys: one a visible Session opened during this pass outlives this pass's own refusal. */
+    opened?: Readonly<{ keys: ReadonlyMap<string, Uint8Array>; envelopes: ReadonlyMap<string, string> }>;
     scope?: EncryptionScopeInput;
     isInteractiveSession?: (id: string) => boolean;
     capturedScope?: EncryptionGenerationScope | null;
@@ -314,7 +316,9 @@ export async function hydrateSessionDataKeys(params: Readonly<{
 
     for (const entry of params.plan.entries) {
         const openedKey = entry.needsDecrypt
-            ? decryptedBySessionId.get(entry.sessionId) ?? null
+            ? decryptedBySessionId.get(entry.sessionId)
+                ?? (params.opened?.envelopes.get(entry.sessionId) === entry.envelope
+                    ? params.opened?.keys.get(entry.sessionId) ?? null : null)
             : entry.cachedKey;
         const state: SessionDataKeyHydrationState = entry.settledState
             ?? (isValidSessionDataKey(openedKey) ? 'ready' : 'unopenable_envelope');

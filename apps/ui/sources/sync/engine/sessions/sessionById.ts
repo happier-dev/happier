@@ -86,6 +86,7 @@ import type { ScopedBatchResolutionContext } from '@/sync/runtime/orchestration/
 
 type SessionEncryption = {
   readonly historicalReadOnly?: boolean;
+  readonly isOwnKeyRefreshOwed?: boolean;
   decryptSessionSnapshotStateResult?: SessionContentEncryption['decryptSessionSnapshotStateResult'];
   decryptAgentStateResult?: (version: number, value: string | null | undefined) => Promise<AgentStateOpenResult>;
   encryptRaw?: (payload: unknown) => Promise<string>;
@@ -102,7 +103,7 @@ export type SessionByIdEncryption = {
   decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
     sessionKeys: Map<string, Uint8Array | null>,
-    options?: import('@/sync/encryption/encryption').EncryptionScopeInput,
+    options?: import('@/sync/encryption/encryption').SessionEncryptionScopeInput,
   ) => Promise<EncryptionGenerationScope | null | void>;
   getSessionEncryption: (sessionId: string) => SessionEncryption | null;
   removeSessionEncryption?: (sessionId: string) => EncryptionGenerationScope | null | void;
@@ -830,6 +831,7 @@ async function fetchAndApplySessionByIdWithHistory(
     },
     sessionDataKeys: requestSessionDataKeys,
     ...(requestSessionDataKeyEnvelopes ? { sessionDataKeyEnvelopes: requestSessionDataKeyEnvelopes } : {}),
+    ...(params.sessionDataKeyEnvelopes ? { opened: { keys: params.sessionDataKeys, envelopes: params.sessionDataKeyEnvelopes } } : {}),
     scope: hydrationScope,
     shouldContinue: isHydrationCurrent,
   }));
@@ -840,6 +842,7 @@ async function fetchAndApplySessionByIdWithHistory(
       ...hydrationScope,
       sessionId,
       shouldContinue: isHydrationCurrent,
+      mayRefreshOwnKey: () => viewerRole === 'owner',
     }));
     if (initializedScope) capturedEncryptionGeneration = initializedScope;
     if (!isHydrationCurrent()) return staleResult();

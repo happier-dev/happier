@@ -3165,7 +3165,7 @@ const pt: Copy = {
     keepEncryptionKeyAction: 'Manter chaves e continuar',
     keepEncryptionKeyFailed: 'Não foi possível atualizar este dispositivo. Tente novamente.',
     rotateRecoveryKey: "Substituir chave",
-    rotateRecoveryKeyConsequence: "Sua sessão será encerrada em todos os dispositivos, incluindo este. Você precisará emparelhar suas máquinas novamente, e seus tokens de API deixarão de funcionar.",
+    rotateRecoveryKeyConsequence: "Sua sessão será encerrada em todos os dispositivos, incluindo este. Você precisará emparelhar suas máquinas novamente, e seus tokens de API e suas incorporações deixarão de funcionar.",
     rotateRecoveryKeyFailed: "Não foi possível alterar sua chave de recuperação.",
     rotateRecoveryKeyBackupInvalid: "Verifique o formato da chave de recuperação atual e tente novamente.",
     rotateRecoveryKeyBackupStale: "Reinicie a troca com a chave de recuperação que permite que você entre agora.",

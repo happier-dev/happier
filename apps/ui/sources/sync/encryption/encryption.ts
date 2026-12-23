@@ -113,7 +113,12 @@ export type DataKeyOpeningScopeInput = EncryptionScopeInput & Readonly<{
 export type SessionEncryptionScopeInput = EncryptionScopeInput & Readonly<{
     /** Rechecked after async opening and immediately before installing each Session. */
     isSessionCurrent?: (sessionId: string) => boolean;
+    /** Whether a write may refresh this Session's key copy; only its owner's copy can be. */
+    mayRefreshOwnKey?: (sessionId: string) => boolean;
 }>;
+
+/** Reseals the owner's own copy of a Session key that opened only through recovery history. */
+export type OwnSessionKeyRefresh = Readonly<{ isOwed: () => boolean; run: () => Promise<boolean> }>;
 
 export type MachineEncryptionContextInput = Readonly<{
     /** Envelope this viewer can open; distinct from the owner's write identity on shared rows. */
@@ -308,6 +313,8 @@ export class Encryption {
     private readonly accountMaterialLifetime = new AbortController();
     private rotatedContentRoot: Uint8Array | Promise<Uint8Array | undefined> | undefined;
     private accountMaterialCurrentness: () => boolean = () => true;
+    private ownSessionKeyRefresh: ((sessionId: string, dataKey: Uint8Array) => Promise<boolean>) | undefined;
+    private readonly ownSessionKeyRefreshes = new WeakMap<Uint8Array, Promise<boolean>>();
     private cache: EncryptionCache;
     private aesBatchConcurrencyLimit = DEFAULT_AES_BATCH_CONCURRENCY_LIMIT;
     // Per-instance worker object. This is the cross-account fence: the queue registry
@@ -369,6 +376,25 @@ export class Encryption {
 
     private isAccountMaterialCurrent(): boolean {
         return !this.accountMaterialLifetime.signal.aborted && this.accountMaterialCurrentness();
+    }
+
+    /** The Account owner's step that reseals the owner's own copy of a Session key; answers whether that copy is current. */
+    bindOwnSessionKeyRefresh(refresh: (sessionId: string, dataKey: Uint8Array) => Promise<boolean>): void {
+        this.ownSessionKeyRefresh = refresh;
+    }
+
+    /** Opening and writing through the same retained reader share its in-flight refresh. */
+    private async refreshOwnSessionKey(sessionId: string, dataKey: Uint8Array): Promise<boolean> {
+        if (!this.historicalDataKeys.has(dataKey)) return true;
+        let refresh = this.ownSessionKeyRefreshes.get(dataKey);
+        if (!refresh) {
+            if (!this.ownSessionKeyRefresh) return false;
+            refresh = this.ownSessionKeyRefresh(sessionId, dataKey).finally(() => { this.ownSessionKeyRefreshes.delete(dataKey); });
+            this.ownSessionKeyRefreshes.set(dataKey, refresh);
+        }
+        if (!await refresh) return false;
+        this.historicalDataKeys.delete(dataKey);
+        return true;
     }
 
     /** Credential withdrawal retires existing readers and pending pure openings together. */
@@ -646,6 +672,7 @@ export class Encryption {
         dataEncryptionKey: Uint8Array | null,
         scopeInput: EncryptionScopeInput = {},
         isReaderCurrent?: () => boolean,
+        refreshOwnKey?: () => Promise<boolean>,
     ): Promise<Encryptor & Decryptor> {
         if (!dataEncryptionKey) {
             if (this.fallbackEncryption) return this.fallbackEncryption;
@@ -668,7 +695,11 @@ export class Encryption {
         });
         if (!this.historicalDataKeys.has(dataEncryptionKey)) return cipher;
         return {
-            encrypt: async () => { throw new AccountEncryptionMaterialUnavailableError('This historical resource is read-only'); },
+            encrypt: async data => {
+                // The key stays the same, so the write goes on once the owner's own copy is current.
+                if (await refreshOwnKey?.()) return await cipher.encrypt(data);
+                throw new AccountEncryptionMaterialUnavailableError('This historical resource is read-only');
+            },
             decrypt: cipher.decrypt.bind(cipher),
             decryptBase64: cipher.decryptBase64.bind(cipher),
         } satisfies Encryptor & Decryptor & Base64Decryptor;
@@ -696,6 +727,7 @@ export class Encryption {
             dataKey: Uint8Array | null;
             fingerprint: string;
             historicalReadOnly: boolean;
+            ownKeyRefresh: OwnSessionKeyRefresh | undefined;
             encryptor: Encryptor & Decryptor;
             reader: { current: SessionEncryption | null };
         }>> = [];
@@ -710,9 +742,16 @@ export class Encryption {
                 ? previousScope.accountId !== scope.accountId || previousScope.serverId !== scope.serverId
                 : false;
             // Skip only when both key and owner scope are unchanged; scope changes need a fresh native binding.
-            const historicalReadOnly = dataKey ? this.historicalDataKeys.has(dataKey) : this.fallbackEncryption === null;
+            const ownKeyRefresh: OwnSessionKeyRefresh | undefined = dataKey && this.historicalDataKeys.has(dataKey)
+                && this.ownSessionKeyRefresh && scopeInput.mayRefreshOwnKey?.(sessionId) ? {
+                    isOwed: () => this.historicalDataKeys.has(dataKey),
+                    run: () => this.refreshOwnSessionKey(sessionId, dataKey),
+                } : undefined;
+            const historicalReadOnly = !ownKeyRefresh
+                && (dataKey ? this.historicalDataKeys.has(dataKey) : this.fallbackEncryption === null);
             if (existing && existingFingerprint === fingerprint && !scopeChanged
-                && existing.historicalReadOnly === historicalReadOnly) {
+                && existing.historicalReadOnly === historicalReadOnly
+                && existing.isOwnKeyRefreshOwed === (ownKeyRefresh !== undefined)) {
                 continue;
             }
 
@@ -722,6 +761,7 @@ export class Encryption {
                 dataKey,
                 scope,
                 () => reader.current !== null && this.sessionEncryptions.get(sessionId) === reader.current,
+                ownKeyRefresh?.run,
             );
             if (!shouldContinue()) return null;
 
@@ -730,6 +770,7 @@ export class Encryption {
                 dataKey,
                 fingerprint,
                 historicalReadOnly,
+                ownKeyRefresh,
                 encryptor,
                 reader,
             });
@@ -751,6 +792,7 @@ export class Encryption {
             const currentScope = this.sessionEncryptionScopes.get(entry.sessionId);
             if (currentExisting && this.sessionKeyFingerprints.get(entry.sessionId) === entry.fingerprint
                 && currentExisting.historicalReadOnly === entry.historicalReadOnly
+                && currentExisting.isOwnKeyRefreshOwed === (entry.ownKeyRefresh?.isOwed() ?? false)
                 && currentScope?.accountId === scope.accountId && currentScope.serverId === scope.serverId) {
                 continue;
             }
@@ -774,6 +816,7 @@ export class Encryption {
                     ? read => this.withHistoricalSessionSecretboxKey(
                         () => this.sessionEncryptions.get(entry.sessionId) === sessionEnc, read)
                     : undefined,
+                entry.ownKeyRefresh,
             );
             entry.reader.current = sessionEnc;
             this.sessionEncryptions.set(entry.sessionId, sessionEnc);

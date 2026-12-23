@@ -225,6 +225,7 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
 
             const maybeEncryption = candidate as Partial<{
                 historicalReadOnly: SessionEncryption['historicalReadOnly'];
+                isOwnKeyRefreshOwed: SessionEncryption['isOwnKeyRefreshOwed'];
                 encryptRaw: (payload: unknown) => Promise<string>;
                 decryptRaw: (ciphertext: string) => Promise<unknown>;
                 decryptSessionSnapshotStateResult: SessionEncryption['decryptSessionSnapshotStateResult'];
@@ -239,6 +240,7 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
 
             return {
                 ...(maybeEncryption.historicalReadOnly === true ? { historicalReadOnly: true } : {}),
+                ...(maybeEncryption.isOwnKeyRefreshOwed === true ? { isOwnKeyRefreshOwed: true } : {}),
                 ...(typeof maybeEncryption.decryptSessionSnapshotStateResult === 'function' ? {
                     decryptSessionSnapshotStateResult: maybeEncryption.decryptSessionSnapshotStateResult.bind(maybeEncryption),
                 } : {}),
@@ -517,6 +519,8 @@ async function completeAuthorizedFullRead(params: Parameters<typeof maintainAuth
     if (params.requestedTuple || params.awaitDisplayProjectionMaintenance) return maintainAuthorizedFullRead(params);
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
     if (!snapshot || snapshot.mode === 'shared_editor' || readCredentialAuthorityKind(params.credentials.token) !== 'account') return params.result;
+    // Reading never refreshes the owner's key copy, so display maintenance waits until it is current.
+    if (params.encryption.getSessionEncryption(params.sessionId)?.isOwnKeyRefreshOwed) return params.result;
     const serverId = params.readParams.serverId;
     if (!serverId) {
         console.warn('[SessionDisplay] Owner display maintenance deferred; full read has no captured Home');
@@ -653,6 +657,9 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     // Ordinary reads collect the tuple for optional maintenance. Only a
     // requested writer capture or explicit recovery needs a new acquisition.
     const fresh = params.fresh ?? params.includeMetadataTupleMutationSnapshot === true;
+    // A person's write may open their own Session through recovery history; writing then refreshes their key copy.
+    const isHistoricalSessionDemandCurrent = params.isHistoricalSessionDemandCurrent
+        ?? (params.includeMetadataTupleMutationSnapshot === true ? () => true : undefined);
     const currentSettings = storage.getState().settings;
     // An unqualified request cannot establish a Home from mutable focus.
     // Keep unknown provenance conservative instead of inventing authority.
@@ -698,7 +705,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             sessionId: params.sessionId,
             prefetched: params.prefetched,
             contentDemand: params.contentDemand,
-            isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+            isHistoricalSessionDemandCurrent,
             serverId: params.serverId ?? null,
             credentials: params.activeCredentials,
             accountCurrentness: accountCurrentnessSource.peek(),
@@ -786,7 +793,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         sessionId: params.sessionId,
         prefetched: params.prefetched,
         contentDemand: params.contentDemand,
-        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
+        isHistoricalSessionDemandCurrent,
         serverId: context.targetServerId,
         credentials: context.credentials,
         accountCurrentness: accountCurrentnessSource.peek(),

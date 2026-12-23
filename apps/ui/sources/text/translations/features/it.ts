@@ -3178,7 +3178,7 @@ const it: Copy = {
     keepEncryptionKeyAction: 'Conserva le chiavi e continua',
     keepEncryptionKeyFailed: 'Impossibile aggiornare questo dispositivo. Riprova.',
     rotateRecoveryKey: "Sostituisci la chiave",
-    rotateRecoveryKeyConsequence: "Verrai disconnesso da tutti i dispositivi, compreso questo. Dovrai associare di nuovo le tue macchine e i tuoi token API smetteranno di funzionare.",
+    rotateRecoveryKeyConsequence: "Verrai disconnesso da tutti i dispositivi, compreso questo. Dovrai associare di nuovo le tue macchine, e i tuoi token API e incorporamenti smetteranno di funzionare.",
     rotateRecoveryKeyFailed: "Impossibile cambiare la chiave di recupero.",
     rotateRecoveryKeyBackupInvalid: "Controlla il formato della chiave di recupero attuale e riprova.",
     rotateRecoveryKeyBackupStale: "Ricomincia la sostituzione con la chiave di recupero con cui puoi accedere ora.",
