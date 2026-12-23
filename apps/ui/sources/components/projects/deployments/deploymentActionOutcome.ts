@@ -4,7 +4,7 @@ import type { DeploymentFailureRecoveryDestinationV1, DeploymentRefusalRequestV1
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { readDeploymentTemplateInstantiationPartialV1 as readDeploymentPartialResult } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 export { readDeploymentPartialResult };
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -173,6 +173,10 @@ export async function runDeploymentAction(
   return outcome;
 }
 
+/** The person's own Cancel on a press's review is their answer, not a refusal to report where they pressed. */
+const isDeclinedPress = (outcome: DeploymentActionOutcome | null) =>
+  outcome?.kind === 'refused' && isActionApprovalDeclinedErrorCode(outcome.code);
+
 type DeploymentPressOptions = Readonly<{
   openReceipt?: boolean;
   request?: DeploymentRefusalRequestV1;
@@ -209,6 +213,7 @@ export function useDeploymentPress(
     busy.current = false;
     if (options?.signal?.aborted) return;
     setRunning(false);
+    if (isDeclinedPress(result)) return;
     if (result.kind === 'receipt' && options?.openReceipt !== false) {
       onOpenReceipt(result.deploymentId);
       return;
@@ -268,7 +273,7 @@ export function useDeploymentChangePress(
     }
     busy.current = false;
     setRunning(false);
-    setOutcome(next ?? saved);
+    setOutcome(isDeclinedPress(next) ? null : next ?? saved);
     if (next === null) onSettled();
     return next === null;
   }, [review, onSettled]);

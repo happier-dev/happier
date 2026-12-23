@@ -466,6 +466,8 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
       }
       // The Overview stays where the person is: its banner offers the receipt, the page never jumps there (R17-D7).
       if (openResult === 'opened') expect(openedReceipts).toEqual([]);
+      // Cancel on the review is the person's answer, not a failed deploy.
+      else if (openResult === 'declined') expect(screen.findByTestId('project-deployments.outcome.refused.other')).toBeNull();
       else expect(screen.findByTestId('project-deployments.outcome.refused.other')).not.toBeNull();
       if (openResult === 'unsupported-forge') {
         expect(openedReceipts).toEqual([]);

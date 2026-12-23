@@ -6,7 +6,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
 
-import { deploymentPartialRecoveryTab, readDeploymentActionResult, runDeploymentAction, useDeploymentChangePress } from './deploymentActionOutcome';
+import { deploymentPartialRecoveryTab, readDeploymentActionResult, runDeploymentAction, useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
@@ -43,6 +43,18 @@ it('keeps the native Domain save and the outside check refusal together', async 
     expect(refreshed).toHaveBeenCalledOnce();
     expect(hook.getCurrent().outcome).toBeNull();
     expect(hook.getCurrent().followup).toEqual(healthCoverage);
+  } finally { await hook.unmount(); }
+});
+
+it('reports nothing when the person answers their own review with Cancel', async () => {
+  const declined = async () => { throw new HappyError('approval_canceled', false, { code: 'approval_canceled' }); };
+  const settled = vi.fn();
+  const hook = await renderHook(() => ({ deploy: useDeploymentPress({ request: vi.fn() }, vi.fn()), change: useDeploymentChangePress(null, settled) }));
+  try {
+    await act(async () => { await hook.getCurrent().deploy.press(declined); await hook.getCurrent().change.press(declined); });
+    expect(hook.getCurrent().deploy).toMatchObject({ running: false, outcome: null });
+    expect(hook.getCurrent().change).toMatchObject({ running: false, outcome: null });
+    expect(settled).not.toHaveBeenCalled();
   } finally { await hook.unmount(); }
 });
 
