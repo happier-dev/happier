@@ -41,6 +41,8 @@ type AcpWire = Readonly<{
   continueAfterDenial?: true;
   steering?: 'injected' | 'kiro' | 'fx' | 'prompt';
   emptyReplyFails?: true;
+  /** Takes the first message without any sign of it. */
+  quietStart?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
 }>;
@@ -210,6 +212,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             prompts.push({ text: promptText(params.prompt),
               model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
+            if (wire.quietStart && turnId === 0) continue;
             if (wire.journal === 'kimi') journal(params.sessionId, { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } });
             if (wire.emptyReplyFails || wire.journal === 'kimi' || wire.steering === 'prompt') {
               update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: promptText(params.prompt) } });
@@ -327,12 +330,14 @@ export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime,
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { continueAfterDenial: true, authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime);
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi' });
+export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', quietStart: true });
 export const withQwenEngine = acpEngine('qwen', createQwenAgentRuntime);
 export const withKiroEngine = acpEngine('kiro', createKiroAgentRuntime, { steering: 'kiro' });
 export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);
 export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx' });
 export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt' });
+export const withQuietAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt', quietStart: true });
 export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, { configured: true });
 export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
 

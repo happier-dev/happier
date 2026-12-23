@@ -3992,8 +3992,12 @@ export class AcpBackend implements CatalogAcpBackend {
 
   /** Stop native work independently of publication, then recover through the canonical startup deadline. */
   private async cancelProviderSession(sessionId: string): Promise<void> {
+    const cancelledTurnGeneration = this.turnGeneration;
     const foregroundCancellation = this.rawPromptRequest && this.connection
-      ? this.connection.peer.cancel({ sessionId }).catch(error => logger.debug('[AcpBackend] Foreground cancel before close failed', error))
+      ? this.connection.peer.cancel({ sessionId }).then(
+        // As in cancelAcpSession: the prompt is stopped, not lost, when the connection closes before it showed any effect.
+        () => { this.settlePendingPromptSubmissionEffect(cancelledTurnGeneration, 'completion'); },
+        error => logger.debug('[AcpBackend] Foreground cancel before close failed', error))
       : undefined;
     this.failPendingResponseWait(makeAbortError('Cancelled by user'));
     const sourceStopped = this.stopProviderTurnSource();
@@ -4018,6 +4022,7 @@ export class AcpBackend implements CatalogAcpBackend {
         // close and process teardown, so reopening (and replaying) the session only delays Stop.
         await sourceStopped;
       } else if (restart) {
+        if (foregroundCancellation) await withGracefulTeardownBound(foregroundCancellation);
         await this.cleanupInitializedProcessConnection({ graceMs: 250 });
         await sourceStopped;
         await this.loadSession(sessionId);
