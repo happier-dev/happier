@@ -131,11 +131,12 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       }));
     },
 
-    clear() {
-      for (const entry of writerByStreamKey.values()) {
+    clear(matches?: (args: TArgs) => boolean) {
+      for (const [streamKey, entry] of writerByStreamKey) {
+        if (matches && !matches(entry.args)) continue;
         entry.writer.discard();
+        writerByStreamKey.delete(streamKey);
       }
-      writerByStreamKey.clear();
     },
   };
 }

@@ -1342,7 +1342,6 @@ export function createOpenCodeServerRuntime(params: {
   const resetTurnEventState = () => {
     clearIdleWithoutTerminalAssistantTimer();
     pendingTurnToolForwardingWork = new Set<Promise<void>>();
-    clearStreamWriters();
     turnStreamKey = null;
     turnPromptActive = false;
     turnActivitySeen = false;
@@ -1374,6 +1373,7 @@ export function createOpenCodeServerRuntime(params: {
     pendingTaskChildSessionDiscoveryCallKeys.clear();
     // Native child sessions belong to the runtime, not the parent foreground turn.
     // Preserve their projection/dedupe state across completion, cancellation and new turns.
+    transcriptStreamBridge.clear((stream) => stream.sidechainId === null);
     const activeChildPrefixes = Array.from(activeNativeChildren, (child) => `${child.remoteSessionId}:`);
     const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>, keep?: (key: string) => boolean): void => {
       for (const key of entries.keys()) {
@@ -1495,7 +1495,7 @@ export function createOpenCodeServerRuntime(params: {
       // ignore
     }
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason });
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason });
     surfaceOpenCodeRuntimeFailure(cause, error);
     rejectTurn(error);
   };
@@ -1714,7 +1714,7 @@ export function createOpenCodeServerRuntime(params: {
     }
     if (sessionId) abortOpenCodeSessionAfterFailedTurn(sessionId);
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
     surfaceOpenCodeRuntimeFailure('status_error', error);
     rejectTurn(error);
   };
@@ -1898,7 +1898,7 @@ export function createOpenCodeServerRuntime(params: {
     if (!turnPromptActive) return;
 
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'permission_protocol_error' }).finally(() => {
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'permission_protocol_error' }).finally(() => {
       surfaceOpenCodeRuntimeFailure('permission_blocked', error);
     });
     rejectTurn(error ?? new Error('OpenCode permission request could not be validated'));
@@ -2479,15 +2479,11 @@ export function createOpenCodeServerRuntime(params: {
     transcriptStreamBridge.enableDurableCommitsForStream(buildTranscriptStreamArgsForMessage(remoteSessionId, messageID));
   };
 
-  const clearStreamWriters = () => {
-    transcriptStreamBridge.clear();
-  };
-
-  const flushAndClearStreamWriters = async (opts: {
-    reason: 'tool-call-boundary' | 'turn-end' | 'abort';
+  const flushForegroundStreamWriters = async (opts: {
+    reason: 'turn-end' | 'abort';
     interruptedReason?: string;
   }) => {
-    await transcriptStreamBridge.flushAll(opts);
+    await transcriptStreamBridge.flushStreamsMatching({ ...opts, matches: (stream) => stream.sidechainId === null });
   };
 
   const flushStreamWritersForSidechainBoundary = async (sidechainId: string | null): Promise<void> => {
@@ -2655,7 +2651,7 @@ export function createOpenCodeServerRuntime(params: {
           : new Error('OpenCode provider session error');
       const terminalMarkerId = ensureActiveLifecycleMarkerId();
       setThinking(false);
-      await flushAndClearStreamWriters({
+      await flushForegroundStreamWriters({
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
@@ -2746,7 +2742,7 @@ export function createOpenCodeServerRuntime(params: {
       reason: string;
     };
     setThinking(false);
-    void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: code }).finally(() => {
+    void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: code }).finally(() => {
       params.session.sendAgentMessage(provider, failureMarker);
       void params.session.sessionTurnLifecycle?.failTurn({
         provider,
@@ -4199,7 +4195,7 @@ export function createOpenCodeServerRuntime(params: {
           void maybeResolveTurnOnIdleSignal();
         } else {
           settleThinkingOnOpenCodeIdleSignal();
-          return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
+          return flushForegroundStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
         }
         settleThinkingOnOpenCodeIdleSignal();
       }
@@ -4218,7 +4214,7 @@ export function createOpenCodeServerRuntime(params: {
         void maybeResolveTurnOnIdleSignal();
       } else {
         settleThinkingOnOpenCodeIdleSignal();
-        return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
+        return flushForegroundStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
       }
       settleThinkingOnOpenCodeIdleSignal();
       return;
@@ -4234,7 +4230,7 @@ export function createOpenCodeServerRuntime(params: {
       if (!isExpectedExplicitCancelError && openCodeErrorLooksLikeContextOverflow(rec.error ?? rec)) {
         compactionInProgress = true;
         setThinking(false);
-        void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'context_overflow_compaction' }).catch(() => {});
+        void flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'context_overflow_compaction' }).catch(() => {});
         const sanitizedErrorPreview = formatErrorForUi(rec.error ?? rec, { maxChars: 1_000 }).trim();
         sendContextCompactionEvent({
           type: 'context-compaction',
@@ -4268,7 +4264,7 @@ export function createOpenCodeServerRuntime(params: {
           }
         }
       };
-      const flushPromise = flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
+      const flushPromise = flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'session_error' });
       if (turnPromptActive) {
         void flushPromise.finally(surfaceSessionError);
       } else {
@@ -4722,7 +4718,7 @@ export function createOpenCodeServerRuntime(params: {
         model = await resolvePromptModelOverride(paramsWithMeta.meta);
       } catch (error) {
         setThinking(false);
-        await flushAndClearStreamWriters({
+        await flushForegroundStreamWriters({
           reason: 'abort',
           interruptedReason: 'provider_session_error',
         });
@@ -4757,7 +4753,7 @@ export function createOpenCodeServerRuntime(params: {
             : error;
           if (!turnDeferred) throw failure;
           setThinking(false);
-          await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'native_command_error' });
+          await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'native_command_error' });
           if (isAbortLikeError(failure)) {
             params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: ensureActiveLifecycleMarkerId() });
           } else {
@@ -4854,7 +4850,7 @@ export function createOpenCodeServerRuntime(params: {
           throw error;
         }
         setThinking(false);
-        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'prompt_async_error' });
+        await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'prompt_async_error' });
         if (isAbortLikeError(error)) {
           params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: ensureActiveLifecycleMarkerId() });
         } else {
@@ -5020,7 +5016,7 @@ export function createOpenCodeServerRuntime(params: {
           });
         }
         setThinking(false);
-        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'compact_context_error' });
+        await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'compact_context_error' });
         rejectTurn(error);
         throw error;
       } finally {
@@ -5074,7 +5070,7 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       setThinking(false);
-      await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
+      await flushForegroundStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
       if (cancelledProviderTurnId) {
         await surfacePrimarySessionRuntimeIssue({
           cause: 'cancelled',
@@ -5095,6 +5091,7 @@ export function createOpenCodeServerRuntime(params: {
       const acquisition = clientAcquisition;
       if (acquisition) acquisition.cancelled = true;
       const operation = Promise.resolve().then(async () => {
+        transcriptStreamBridge.clear(() => true);
         rejectTurn(new Error('OpenCode runtime reset'));
         resetRuntimeState();
         connectedBrokerPreflight = null;

@@ -67,12 +67,24 @@ export function createOpenCodeTranscriptStreamBridge(params: {
     publishedText: string;
     tailStreamKey?: string;
   };
-  const admittedStreams = new Set<string>();
+  const admittedStreams = new Map<string, StreamArgs>();
   const runs = new Set<ThinkingRun>();
   const activeRuns = new Map<string, ThinkingRun>();
   let nextRun = 0;
   const scopeKey = (args: StreamArgs) => JSON.stringify([args.remoteSessionId, args.sidechainId]);
   const isAdmitted = (args: StreamArgs, streamKey: string) => args.sidechainId !== null || admittedStreams.has(streamKey);
+
+  const clearProjection = (matches: (args: StreamArgs) => boolean): void => {
+    for (const [streamKey, args] of admittedStreams) {
+      if (matches(args)) admittedStreams.delete(streamKey);
+    }
+    for (const run of runs) {
+      if (!matches(run.args)) continue;
+      runs.delete(run);
+      const scope = scopeKey(run.args);
+      if (activeRuns.get(scope) === run) activeRuns.delete(scope);
+    }
+  };
 
   const publishRun = (run: ThinkingRun) => {
     const text = Array.from(run.parts)
@@ -140,7 +152,7 @@ export function createOpenCodeTranscriptStreamBridge(params: {
       bridge.overrideAssistantText(args);
     },
     enableDurableCommitsForStream(args: StreamArgs) {
-      admittedStreams.add(args.streamKey);
+      if (args.sidechainId === null) admittedStreams.set(args.streamKey, args);
       bridge.enableDurableCommitsForStream(args);
       for (const run of runs) {
         if (run.parts.has(args.streamKey)) publishRun(run);
@@ -156,34 +168,27 @@ export function createOpenCodeTranscriptStreamBridge(params: {
       }
     },
     flushStreamsMatching(args: { reason: FlushReason; interruptedReason?: string; matches: (args: StreamArgs) => boolean }) {
-      for (const run of runs) {
-        if (!args.matches(run.args)) continue;
-        const scope = scopeKey(run.args);
-        if (activeRuns.get(scope) === run) activeRuns.delete(scope);
-        if (args.reason === 'tool-call-boundary') {
-          // The writer can finish the admitted prefix now. Keep the unresolved
-          // contributions in this closed run so role confirmation can publish
-          // them without replaying text already sent or joining the next run.
+      if (args.reason === 'tool-call-boundary') {
+        for (const run of runs) {
+          if (!args.matches(run.args)) continue;
+          const scope = scopeKey(run.args);
+          if (activeRuns.get(scope) === run) activeRuns.delete(scope);
+          // Keep unresolved reasoning so role confirmation can publish it
+          // without replaying the admitted prefix or joining the next run.
           for (const key of run.parts.keys()) {
             if (isAdmitted(run.args, key)) run.parts.delete(key);
           }
           run.publishedText = '';
+          if (run.parts.size === 0) runs.delete(run);
         }
-        if (args.reason !== 'tool-call-boundary' || run.parts.size === 0) runs.delete(run);
+      } else {
+        clearProjection(args.matches);
       }
       return bridge.flushStreamsMatching(args);
     },
-    flushAll(args: { reason: FlushReason; interruptedReason?: string }) {
-      runs.clear();
-      activeRuns.clear();
-      admittedStreams.clear();
-      return bridge.flushAll(args);
-    },
-    clear() {
-      runs.clear();
-      activeRuns.clear();
-      admittedStreams.clear();
-      bridge.clear();
+    clear(matches: (stream: StreamArgs) => boolean) {
+      clearProjection(matches);
+      bridge.clear(matches);
     },
   };
 }

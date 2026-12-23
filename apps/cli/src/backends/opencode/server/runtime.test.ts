@@ -11598,63 +11598,81 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('keeps background Task output and attention routed after the parent completes, until child termination', async () => {
+  it.each(['completes', 'is cancelled'] as const)('keeps background Task output and attention routed after the parent %s', async (parentOutcome) => {
+    vi.stubEnv('HAPPIER_STREAM_INITIAL_CHECKPOINT_MS', '1000000');
+    const userSession = createFakeSession();
+    userSession.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
     const permissionHandler = createFakePermissionHandler();
-    const { client, session, runtime, promptPromise, onThinkingChange } = await beginOpenCodePromptForTest({ permissionHandler });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-      id: 'task-background-part', type: 'tool', sessionID: 'ses_1', messageID: 'task-parent-message',
-      callID: 'background-task', tool: 'task', state: { status: 'completed',
-        input: { description: 'Background task' }, output: 'launch acknowledged',
-        metadata: { sessionId: 'ses_child', background: true } },
-    } } } });
-    await flushTranscriptCommitMicrotasks();
-    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
-      expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
-    ]);
-    const legacyChildRuns = sentAgentMessagesOfType(session, 'tool-call').filter((call) => (call as { callId?: string }).callId !== 'background-task');
-    expect(legacyChildRuns).toEqual([expect.objectContaining({
-      name: 'SubAgent', input: expect.objectContaining({ sidechainId: 'ses_child' }),
-    })]);
-    const legacyChildRunId = (legacyChildRuns[0] as { callId: string }).callId;
-    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
-    await promptPromise;
-    const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
-    await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'child-message', completed: null });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-      id: 'child-text', type: 'text', sessionID: 'ses_child', messageID: 'child-message',
-    } } } });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
-      sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Late child output',
-    } } });
-    await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-      id: 'child-tool', type: 'tool', sessionID: 'ses_child', messageID: 'child-tool-message',
-      callID: 'child-tool-call', tool: 'bash', state: { status: 'running', input: { command: 'echo child' } },
-    } } } });
-    await client.__emit({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'idle' } } } });
-    expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
-    await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
-      id: 'child-question', sessionID: 'ses_child', questions: [{ question: 'Continue?', header: 'Question', options: [] }],
-    } } });
-    await expect.poll(() => client.questionReply.mock.calls.length).toBe(1);
-    await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: {
-      id: 'child-permission', sessionID: 'ses_child', permission: 'bash', patterns: ['echo child'],
-    } } });
-    await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
-    await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_child', messageId: 'child-message' });
-    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
-      .some((row) => row.body.message === 'Late child output')).toBe(true);
-    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ callId: legacyChildRunId, output: { status: 'completed', sidechainId: 'ses_child' } }),
-    ]));
-    expect(sentAgentMessagesOfType(session, 'tool-call').filter((value) => (value as { callId?: string }).callId === 'background-task')).toHaveLength(1);
-    expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);
-    expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
-    await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
-      id: 'late-retired-question', sessionID: 'ses_child', questions: [{ question: 'Retired?', options: [] }],
-    } } });
-    await flushTranscriptCommitMicrotasks();
-    expect(client.questionReply).toHaveBeenCalledTimes(1);
-    await runtime.reset();
+    const { client, session, runtime, promptPromise, onThinkingChange } = await beginOpenCodePromptForTest({ permissionHandler, session: userSession });
+    try {
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'task-background-part', type: 'tool', sessionID: 'ses_1', messageID: 'task-parent-message',
+        callID: 'background-task', tool: 'task', state: { status: 'completed',
+          input: { description: 'Background task' }, output: 'launch acknowledged',
+          metadata: { sessionId: 'ses_child', background: true } },
+      } } } });
+      await flushTranscriptCommitMicrotasks();
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
+      ]);
+      const legacyChildRuns = sentAgentMessagesOfType(session, 'tool-call').filter((call) => (call as { callId?: string }).callId !== 'background-task');
+      expect(legacyChildRuns).toEqual([expect.objectContaining({
+        name: 'SubAgent', input: expect.objectContaining({ sidechainId: 'ses_child' }),
+      })]);
+      const legacyChildRunId = (legacyChildRuns[0] as { callId: string }).callId;
+      await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'child-message', completed: null });
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'child-text', type: 'text', sessionID: 'ses_child', messageID: 'child-message',
+      } } } });
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
+        sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Before parent completion. ',
+      } } });
+      expect(getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })).toEqual([]);
+      if (parentOutcome === 'completes') {
+        await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
+        await promptPromise;
+      } else {
+        const assertCancelled = expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+        await runtime.cancel();
+        await assertCancelled;
+      }
+      const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
+        sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Late child output',
+      } } });
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'idle' } } } });
+      expect(getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })).toEqual([]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'child-tool', type: 'tool', sessionID: 'ses_child', messageID: 'child-tool-message',
+        callID: 'child-tool-call', tool: 'bash', state: { status: 'running', input: { command: 'echo child' } },
+      } } } });
+      expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
+        id: 'child-question', sessionID: 'ses_child', questions: [{ question: 'Continue?', header: 'Question', options: [] }],
+      } } });
+      await expect.poll(() => client.questionReply.mock.calls.length).toBe(1);
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: {
+        id: 'child-permission', sessionID: 'ses_child', permission: 'bash', patterns: ['echo child'],
+      } } });
+      await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
+      await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_child', messageId: 'child-message' });
+      await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
+        .some((row) => row.body.message === 'Before parent completion. Late child output')).toBe(true);
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: legacyChildRunId, output: { status: 'completed', sidechainId: 'ses_child' } }),
+      ]));
+      expect(sentAgentMessagesOfType(session, 'tool-call').filter((value) => (value as { callId?: string }).callId === 'background-task')).toHaveLength(1);
+      expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);
+      expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {
+        id: 'late-retired-question', sessionID: 'ses_child', questions: [{ question: 'Retired?', options: [] }],
+      } } });
+      await flushTranscriptCommitMicrotasks();
+      expect(client.questionReply).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      await runtime.reset();
+    }
   });
 
   it('streams Task child session deltas and tool calls into a sidechain (during the turn)', async () => {
