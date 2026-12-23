@@ -646,7 +646,7 @@ type RequesterStartSelection = Readonly<{
 }>;
 type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
 
-type RequesterStartInput = Readonly<{ kind: 'session' }>
+type RequesterStartInput = Readonly<{ kind: 'session'; signIn: 'account' | 'terminal' }>
     | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
     | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
 
@@ -1365,8 +1365,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     let requesterStart: RequesterStartAdmission['requesterStart'];
     const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
         && start.installationId === row.installationId ? start : undefined;
-    if (!access.owned && !signedStart && (requesterCustody || start?.kind === 'session')) {
-        const directSessionStart = start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId)
+    // Only an Account sign-in can be placed on another person's installation; a paired terminal keeps custody checks.
+    const accountSessionStart = start?.kind === 'session' && start.signIn === 'account';
+    if (!access.owned && !signedStart && (requesterCustody || accountSessionStart)) {
+        const directSessionStart = accountSessionStart && isScopedSessionStartActionIdV1(input.actionId)
             && custodyMethod === undefined;
         const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
             && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;

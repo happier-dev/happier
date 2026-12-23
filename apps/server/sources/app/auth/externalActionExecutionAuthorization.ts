@@ -520,8 +520,9 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
-        /** The select route proved an exact person's Session start or a scoped Review, including its Agent Session requester. */
-        directSessionStart?: true;
+        /** The select route proved an exact person's Session start or a scoped Review, including its Agent Session requester.
+         * `terminal`: a paired terminal signed it, so it carries no Account sign-in to another person's installation. */
+        directSessionStart?: 'account' | 'terminal';
         /** Disclosure of this exact present Account Workflow Start, verified at mint. */
         workflowReviewerCustodianAccountId?: string;
         nativePurpose?: 'machine_npm_profile_acquisition';
@@ -566,7 +567,7 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
         sessionPluginChild: input.executionBinding ? input.executionBinding.sessionPluginChild
             : projectExternalActionSessionPluginChildV1({ actionId: input.actionId, envelope: input.envelope, sessionActionOrigin: origin }),
         restrictedReviewStartCodec: input.executionBinding?.restrictedReviewStartCodec
-            ?? (input.directSessionStart === true && input.actionId === REVIEW_START_ACTION_ID_V1 ? true : undefined) })) {
+            ?? (input.directSessionStart === 'account' && input.actionId === REVIEW_START_ACTION_ID_V1 ? true : undefined) })) {
         return admission;
     }
     // Installed Agent lifecycle Actions use the requester's Account custody.
@@ -902,7 +903,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         : undefined;
     const requesterStart = native ? signedPlacement ? { kind: 'signed' as const, placement: signedPlacement,
         custodianAccountId: native.custodianAccountId, installationId: native.installationId } : undefined
-        : input.directSessionStart && !sessionSpawnAdmission?.managedPresetAcquisition ? { kind: 'session' as const }
+        : input.directSessionStart && !sessionSpawnAdmission?.managedPresetAcquisition
+            ? { kind: 'session' as const, signIn: input.directSessionStart }
             : input.workflowReviewerCustodianAccountId ? { kind: 'workflow_review' as const,
                 custodianAccountId: input.workflowReviewerCustodianAccountId } : undefined;
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,

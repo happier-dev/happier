@@ -1153,9 +1153,13 @@ export function registerExternalActionRoutes(
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const accountAuthentication = 'authentication' in principal && principal.authentication.kind === 'account';
-            const freshPersonStart = isScopedStartAction && directMachineRoot && accountAuthentication
+            const personRootStart = isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
+            const freshPersonStart = personRootStart && accountAuthentication;
             const directSessionStart = freshPersonStart && body.data.envelope.v === 2;
+            // A paired terminal's start is still the person's own; it only carries no Account sign-in.
+            const terminalSessionStart = personRootStart && body.data.envelope.v === 2
+                && 'authentication' in principal && principal.authentication.kind === 'terminal';
             const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
             const workflowReviewerCustodianAccountId = directMachineRoot && !body.data.sessionActionOrigin
                 && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
@@ -1171,7 +1175,8 @@ export function registerExternalActionRoutes(
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}) })
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
-                    ...(directSessionStart ? { directSessionStart } : {}),
+                    ...(directSessionStart ? { directSessionStart: 'account' as const }
+                        : terminalSessionStart ? { directSessionStart: 'terminal' as const } : {}),
                     ...(workflowReviewerCustodianAccountId ? { workflowReviewerCustodianAccountId } : {}),
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}),
                     ...(requesterOperationRead ? { requesterOperationRead } : {}),

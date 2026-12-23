@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
+import type { Server } from 'socket.io';
 import tweetnacl from 'tweetnacl';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
+import type { Fastify as AppFastify } from '@/app/api/types';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
 import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { issueHostedRestrictedEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
@@ -11,6 +19,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { isScopedSessionLaunch } from '../../../../cli/src/daemon/spawn/scopedSessionLaunch';
 import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/commitDaemonLaunchSession';
 
@@ -21,7 +30,8 @@ import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/comm
 describe('a person’s own Session start on their hosted Restricted guest', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-hosted-guest-start-', initAuth: true });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-hosted-guest-start-', initAuth: true,
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 120_000);
     afterAll(async () => { await harness.close(); });
 
@@ -55,7 +65,7 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
         const { account, machineId } = await enrollHostedGuest();
 
         const admission = await inReadSnapshot(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
-            actorAccountId: account.id, machineId, actionId: 'session.spawn_new', carrier: 'select', directSessionStart: true,
+            actorAccountId: account.id, machineId, actionId: 'session.spawn_new', carrier: 'select', directSessionStart: 'account',
             authentication: { authenticationAuthority: 'present_user' } }));
         expect(admission).toMatchObject({ kind: 'denied',
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } });
@@ -82,5 +92,69 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
             .catch(error => ({ thrown: String(error) }));
         expect(outcome).not.toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
         expect(getOrCreateSession).toHaveBeenCalled();
+    });
+    it('gives a paired CLI terminal’s start the same typed Run-only refusal at the select route', async () => {
+        const { account, machineId } = await enrollHostedGuest();
+        // The daemon transport is the system boundary; Home's route, admission and refusal run for real.
+        const forwarded: unknown[] = [];
+        const forwardRpc = (async (request: unknown) => {
+            forwarded.push(request);
+            return { ok: false, error: 'daemon_boundary', errorCode: 'daemon_boundary' };
+        }) as unknown as ExternalActionForwardRpcCall;
+        const app = Fastify({ logger: false }) as unknown as AppFastify;
+        enableAuthentication(app);
+        registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
+            io: { to: () => ({ emit: () => undefined }) } as unknown as Server, forwardRpc }) });
+        try {
+            // An E2EE Account's CLI start is a sealed V2 envelope; Home sees only its non-content target.
+            const mint = (token: string) => app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new'),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId, envelope: { v: 2, requestId: randomUUID(),
+                    target: { kind: 'machine', machineId }, payload: { t: 'encrypted', c: 'sealed-session-start' } } } });
+            const runOnly = { code: 'target_unavailable',
+                diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
+            // The paired terminal signs in from the person's own laptop, which Home names as the drive caller.
+            const laptopSignIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'terminal' } });
+            await db.machine.create({ data: { id: randomUUID(), accountId: account.id, signInId: laptopSignIn.id, active: true,
+                installationId: randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+                metadata: 'sealed-metadata', dataEncryptionKey: null, operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+            const terminal = await auth.createToken(account.id, undefined,
+                { signIn: { existing: laptopSignIn.id }, kind: 'terminal', authority: 'account_automation' });
+            const appToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const refusals = [await mint(terminal), await mint(appToken)];
+            expect(refusals.map(response => ({ status: response.statusCode, body: response.json() })))
+                .toMatchObject([{ status: 409, body: runOnly }, { status: 409, body: runOnly }]);
+            expect(forwarded).toEqual([]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('still admits a paired terminal’s start on another person’s Restricted Machine, keeping its custody path', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
+            accessClass: 'restricted', installationId: randomUUID(),
+            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            dataEncryptionKey: Uint8Array.from(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+                requesterExecutionIsolation: { protocolVersions: [1] },
+                externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        const admit = (directSessionStart: 'account' | 'terminal') => inReadSnapshot(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            actorAccountId: requester.id, machineId: machine.id, actionId: 'session.spawn_new', carrier: 'select', directSessionStart,
+            authentication: { authenticationAuthority: directSessionStart === 'account' ? 'present_user' : 'account_automation' } }));
+
+        const terminal = await admit('terminal');
+        expect(terminal).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id });
+        // Only an Account sign-in is placed on another person's installation.
+        expect(terminal).not.toHaveProperty('requesterStart');
+        expect(await admit('account')).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id,
+            requesterStart: { placement: 'scoped' } });
     });
 });

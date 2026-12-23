@@ -51,7 +51,7 @@ import { resolveRequestedSessionDirectoryIntent } from '@/agent/runtime/resolveR
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
-import { createForegroundAdmissionError, DirectProviderLaunchError } from './foregroundAdmissionFailure';
+import { createForegroundActionExecutionError, createForegroundAdmissionError, DirectProviderLaunchError } from './foregroundAdmissionFailure';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import {
   buildScopedProcessEnv,
@@ -527,7 +527,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           const execution = await requestDaemonSignedRootActionExecution({ actionId: 'session.spawn_new', input,
             surface: 'cli', actionRequestId: attemptId, target: { kind: 'machine', machineId: executionTarget.machineId } },
           { ...(params.context.signal ? { signal: params.context.signal } : {}) });
-          if (!execution.ok) throw Object.assign(new Error(execution.error), { code: execution.errorCode });
+          if (!execution.ok) throw createForegroundActionExecutionError(execution);
           if (await tryHandleApprovalRequestCreated({ envelopeKind: 'session_create', json: false, result: execution.result })) {
             throw foregroundHandoffComplete;
           }
