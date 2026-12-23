@@ -486,7 +486,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
                     }
-                    return await createDocument({ artifactId: args.artifactId, header: args.header, body, savedBy, signal });
+                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header: args.header, body, savedBy, signal });
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);

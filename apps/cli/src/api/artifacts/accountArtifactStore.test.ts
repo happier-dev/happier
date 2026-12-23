@@ -4167,6 +4167,36 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       revision: { headerVersion: 2, bodyVersion: 2 } });
   });
 
+  it('creates an encrypted item for the Team it names, with its members’ keys, and never settles for a personal one', async () => {
+    const ownerSecret = randomBytes(32), memberSecret = randomBytes(32);
+    const member = await createArtifactOwnerRecipientFixture({ homeId: SEALING_HOME_ID, accountId: 'member', accountSecret: memberSecret });
+    const memberPublic = x25519.getPublicKey(memberSecret), signingSecret = randomBytes(32), signingPublic = ed25519.getPublicKey(signingSecret);
+    const store = createAccountArtifactStore({ credentials: ownerCredentials('e2ee', ownerSecret), getAccountEncryptionMode: async () => 'e2ee' });
+    const readPaths: string[] = [];
+    mockGet.mockImplementation(async (url: string) => {
+      readPaths.push(new URL(url).pathname + new URL(url).search);
+      return { status: 200, data: { teamId: 'team-1', recipients: [{ recipientAccountId: 'member',
+        contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(member.signedXWingRecipient.binding).bindingFingerprint, ...member,
+        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available',
+          accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(memberPublic),
+          contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+            accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: memberPublic })) } }] } };
+    });
+    const owner = { kind: 'team', teamId: 'team-1' } as const;
+    const acknowledge = (stored: object) => mockPost.mockImplementationOnce(async (_url: string, input: { id: string }) => ({ status: 200,
+      data: { id: input.id, headerVersion: 1, bodyVersion: 1, ...stored } }));
+    acknowledge({ owner, access: 'admin', canManageGrants: true, canDelete: true });
+    await store.create({ owner, header: { kind: 'markdown', title: 'Team page' }, body: 'Team text' });
+    const wire = mockPost.mock.calls[0]?.[1];
+    expect(readPaths).toEqual(['/v1/artifacts/access/create-recipients?teamId=team-1']);
+    expect(wire).toMatchObject({ owner, provenanceDataEncryptionKey: expect.any(String), recipientKeyEnvelopes: [{ recipientAccountId: 'member' }] });
+    const memberKey = await openEnvelopeAs(deviceCustody(memberSecret), wire.recipientKeyEnvelopes[0].encryptedDataKey);
+    expect(decryptWithDataKey(decodeBase64(wire.body), memberKey!)).toMatchObject({ body: 'Team text' });
+
+    acknowledge({ ownerAccountId: 'owner', access: 'owner' });
+    await expect(store.create({ owner, header: { title: 'Kept personal' }, body: 'text' })).rejects.toMatchObject({ code: 'artifact_owner_mismatch' });
+  });
+
   it.each(['credentialed', 'signed content-only'] as const)('prepares a late Team recipient through the fenced envelope writer (%s)', async custody => {
     const viewerSecret = randomBytes(32);
     const viewerPublic = x25519.getPublicKey(viewerSecret);

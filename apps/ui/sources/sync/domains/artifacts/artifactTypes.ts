@@ -3,6 +3,7 @@ import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifac
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactCallerAccessV1, ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -173,6 +174,8 @@ export type DecryptedArtifact =
  * Request to create a new artifact
  */
 export interface ArtifactCreateRequest {
+    owner?: ArtifactOwnerV1;
+    recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[];
     reviewMetadata?: ReviewMetadataWriteV1;
     idScope?: ArtifactIdScopeV1;
     approvalState?: ApprovalArtifactStateV1 | null;

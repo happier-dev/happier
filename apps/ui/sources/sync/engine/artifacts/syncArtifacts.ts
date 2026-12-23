@@ -37,6 +37,7 @@ import {
     createArtifactAccessApi,
     fetchArtifact as fetchArtifactApi,
     fetchArtifactListPage,
+    fetchTeamArtifactCreateRecipients,
     fetchArtifactReadBatch,
     encodeArtifactListCursor,
     postArtifactKindWriteBatch,
@@ -334,11 +335,13 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
     credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
     accountRecipient?: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>>;
     existingArtifact?: Pick<DecryptedArtifact, 'access' | 'owner' | 'canManageGrants'>;
+    /** A new sealed Team item gets its managers' private metadata key even when it states no author. */
+    initializeTeamKey?: true;
 }>): Promise<ArtifactProvenanceWrite> {
-    if (!params.provenance || params.existingArtifact && !canWriteArtifactRevisionProvenanceV1({ mode: params.mode,
+    if (!params.provenance && !params.initializeTeamKey || params.existingArtifact && !canWriteArtifactRevisionProvenanceV1({ mode: params.mode,
         owner: params.existingArtifact.owner, canManageGrants: params.existingArtifact.canManageGrants })) return { write: {} };
-    if (params.mode === 'plain') return { write: { provenance: await sealArtifactPrivateRevisionMetadata({ ...params,
-        provenance: params.provenance }), provenanceDataEncryptionKey: null } };
+    if (params.mode === 'plain') return { write: params.provenance ? { provenance: await sealArtifactPrivateRevisionMetadata({ ...params,
+        provenance: params.provenance }), provenanceDataEncryptionKey: null } : {} };
     const cached = params.artifactDataKeys.get(params.artifactId);
     if (!cached) throw new Error('Artifact content key is unavailable');
     if (cached.provenanceEnvelope && !cached.provenanceDataKey)
@@ -369,7 +372,7 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
         ownerEnvelope = prepared;
         ownerFingerprint = protectedOwner?.recipientContentPublicKeyFingerprint;
     }
-    return { write: { provenance: await sealArtifactPrivateRevisionMetadata({ ...params, provenance: params.provenance, dataKey }),
+    return { write: { ...(params.provenance ? { provenance: await sealArtifactPrivateRevisionMetadata({ ...params, provenance: params.provenance, dataKey }) } : {}),
         ...(initializeKey ? { provenanceDataEncryptionKey: ownerEnvelope } : {}),
         ...(ownerFingerprint ? { expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}) },
         candidate: { provenanceEnvelope: envelope, provenanceDataKey: dataKey },
@@ -1813,6 +1816,8 @@ export type CreateArtifactWithHeaderParams = {
     homeId?: string;
     isCurrent?: () => boolean;
     artifactId?: string;
+    /** Omitted creates a personal item. */
+    owner?: ArtifactCreateRequest['owner'];
     signal?: AbortSignal;
     header: Readonly<Record<string, unknown>>;
     body: ArtifactBodyInput;
@@ -1900,9 +1905,20 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     }
 
     // Create the request
-    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, artifactId, bodyVersion: 1, mode: accountMode, provenance, accountRecipient });
+    const sealedTeamKey = params.owner?.kind === 'team' ? artifactDataKeys.get(artifactId) : undefined;
+    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, artifactId, bodyVersion: 1, mode: accountMode, provenance, accountRecipient,
+        ...(sealedTeamKey ? { initializeTeamKey: true } : {}) });
+    // The Team's current members get their keys with the item, so none of them starts with a locked one.
+    const recipientKeyEnvelopes = params.owner?.kind === 'team' && sealedTeamKey ? await sealArtifactRecipientKeyEnvelopesV1({
+        dataKey: sealedTeamKey.dataKey, provenanceDataKey: privateMetadata.candidate?.provenanceDataKey,
+        recipients: await fetchTeamArtifactCreateRecipients(credentials, params.owner.teamId, { request: capturedRequest, signal: params.signal }),
+        homeId: params.homeId ?? resolvePortableServerIdentityForRoutingId(sourceServerId ?? getActiveServerSnapshot().serverId) ?? undefined,
+        contentPurpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind), randomBytes: getRandomBytes,
+    }) : undefined;
     const kind = tryDeriveArtifactStoredKindV1(rawHeader);
     const request: ArtifactCreateRequest = {
+        ...(params.owner ? { owner: params.owner } : {}),
+        ...(recipientKeyEnvelopes ? { recipientKeyEnvelopes } : {}),
         ...(params.reviewMetadata === undefined ? {} : { reviewMetadata: params.reviewMetadata }),
         ...(kind === undefined ? {} : { kind }),
         ...deriveApprovalArtifactQueryHintsV1(rawHeader),
@@ -1937,6 +1953,9 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     };
     const artifact = await createArtifactApi(credentials, request, { request: createRequest, readTransport: params.readTransport,
         signal: params.signal, serverId: sourceServerId });
+    // A Home that ignored the Team would have stored a personal item. Say so instead of showing it as the Team's.
+    if (params.owner?.kind === 'team' && readArtifactOwnerKey(artifact) !== `team:${params.owner.teamId}`)
+        throw new HappyError('Artifact owner does not match', false, { code: 'artifact_owner_mismatch' });
     if (artifact.dataEncryptionKey === request.dataEncryptionKey
         && artifact.provenanceDataEncryptionKey === request.provenanceDataEncryptionKey)
         await acknowledgeArtifactProvenanceWrite({ ...params, artifactId }, privateMetadata);

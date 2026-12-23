@@ -1948,6 +1948,22 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .resolves.toMatchObject({ ok: true, result: { items: [{ artifactId, header: { title: 'Note' } }] } });
   });
 
+  it('creates a Plain item for the Team the Action names, or passes on why the Home refused', async () => {
+    const owner = { kind: 'team', teamId: 'team-1' } as const;
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    const executor = createActionExecutor({
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'artifact.create': Object.keys(ActionSurfaceSchema.shape) } }), ...deps() });
+    const create = () => executor.execute('artifact.create', { artifactId, owner, header: { title: 'Note' }, body: 'note' },
+      { surface: 'cli', presentUserConfirmation: { actionId: 'artifact.create' } });
+    http.post.mockImplementationOnce(async (_url: string, value: { id: string }) => ({ status: 200, data: { id: value.id, headerVersion: 1, bodyVersion: 1,
+      owner, access: 'admin', canManageGrants: true, canDelete: true } }));
+    await expect(create()).resolves.toMatchObject({ ok: true, result: { artifactId } });
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({ id: artifactId, owner });
+    http.post.mockResolvedValueOnce({ status: 403, data: { error: 'artifact_access_forbidden' } });
+    await expect(create()).resolves.toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+  });
+
   it('preserves quota details through the public Action failure envelope', async () => {
     http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     http.post.mockResolvedValue({ status: 413, data: { error: 'quota_exceeded', budget: 'account', limitBytes: 10, usedBytes: 20 } });

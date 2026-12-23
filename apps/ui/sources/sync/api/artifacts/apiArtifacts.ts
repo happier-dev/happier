@@ -19,7 +19,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, iterateArtifactUploadFrameV1,
     type ArtifactUploadDestinationV1 } from '@happier-dev/transfers';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactOwedRecipientCensusPageV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsResponseV1Schema, ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactOwedRecipientCensusPageV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactQuotaExceededV1Schema,
@@ -921,6 +921,17 @@ export async function fetchArtifact(
 /**
  * Create a new artifact
  */
+/** The members who should hold the key of a new encrypted Team item from the start. */
+export async function fetchTeamArtifactCreateRecipients(credentials: AuthCredentials, teamId: string,
+    opts: Readonly<{ request: ServerFetch; signal?: AbortSignal }>) {
+    const response = await opts.request(`${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams({ teamId })}`,
+        { headers: { Authorization: `Bearer ${credentials.token}` }, signal: opts.signal }, { includeAuth: false, retry: 'none' });
+    if (!response.ok) throw await readWriteRefusal(response, 'Artifact recipients are unavailable');
+    const census = TeamArtifactCreateRecipientsResponseV1Schema.parse(await response.json());
+    if (census.teamId !== teamId) throw new HappyError('Artifact recipients are unavailable', false, { code: 'artifact_content_unavailable' });
+    return census.recipients;
+}
+
 export async function createArtifact(
     credentials: AuthCredentials, 
     request: ArtifactCreateRequest,
@@ -944,6 +955,7 @@ export async function createArtifact(
                 ...(request.kind ? { artifactKind: request.kind } : {}),
                 header: request.header, body: request.body, dataEncryptionKey: request.dataEncryptionKey,
                 provenance: request.provenance, provenanceDataEncryptionKey: request.provenanceDataEncryptionKey,
+                ...(request.owner ? { owner: request.owner } : {}), ...(request.recipientKeyEnvelopes ? { recipientKeyEnvelopes: request.recipientKeyEnvelopes } : {}),
                 expectedOwnerContentPublicKeyFingerprint: request.expectedOwnerContentPublicKeyFingerprint }, request.blob.content, scopedOptions)
             : await artifactRequest(path, {
             method: 'POST',

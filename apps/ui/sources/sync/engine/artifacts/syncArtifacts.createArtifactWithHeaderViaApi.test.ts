@@ -244,6 +244,33 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(calls.filter(call => call === 'POST /v1/artifacts/read')).toHaveLength(mode === 'e2ee' ? 2 : 0);
     expect(calls.filter(call => call.endsWith('/access/recipients'))).toHaveLength(0);
   });
+  it.each(['plain', 'e2ee'] as const)('creates a %s item for the Team it names and never settles for a personal one', async mode => {
+    const { currentness, ...keyholder } = await createArtifactOwnerFixture(`team-create-${mode}`);
+    const creator = mode === 'e2ee' ? keyholder : { credentials: { token: 't' }, encryption: null };
+    const owner = { kind: 'team', teamId: 'team-1' } as const;
+    const writes: ArtifactCreateRequest[] = [], reads: string[] = [];
+    let stored: object = { owner, access: 'admin', canManageGrants: true, canDelete: true };
+    const request = async (path: string, init?: RequestInit) => {
+      if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(currentness);
+      if (init?.method !== 'POST') { reads.push(path); return Response.json({ teamId: 'team-1', recipients: [] }); }
+      const { expectedOwnerContentPublicKeyFingerprint: _fingerprint, recipientKeyEnvelopes, owner: _owner, ...row } = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+      writes.push({ ...row, recipientKeyEnvelopes, owner: _owner });
+      return Response.json({ ...row, ...stored, encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 });
+    };
+    const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const added: DecryptedArtifact[] = [];
+    const create = () => createArtifactWithHeaderViaApi({ ...creator, owner, header: { title: 'Team page' }, body: 'Team text', savedBy: null,
+      artifactDataKeys: new Map(), request, addArtifact: artifact => added.push(artifact) });
+    const id = await create();
+    expect(writes[0]).toMatchObject({ id, owner });
+    expect(added).toMatchObject([{ id, owner, body: 'Team text', canDelete: true }]);
+    expect(reads).toEqual(mode === 'e2ee' ? ['/v1/artifacts/access/create-recipients?teamId=team-1'] : []);
+    // Managers need the private metadata key from the start, also when no author is stated.
+    expect(typeof writes[0]?.provenanceDataEncryptionKey === 'string').toBe(mode === 'e2ee');
+    stored = { ownerAccountId: 'owner', access: 'owner' };
+    await expect(create()).rejects.toMatchObject({ code: 'artifact_owner_mismatch' });
+  });
   it('publishes content without actor disclosure to a recipient holding the public-share content key', async () => {
     const { currentness, ...owner } = await createArtifactOwnerFixture('public-artifact');
     const artifactDataKeys: ArtifactDataKeyCache = new Map();

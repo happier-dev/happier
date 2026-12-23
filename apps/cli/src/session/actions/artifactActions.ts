@@ -131,7 +131,7 @@ export function createCliArtifactActions(params: Readonly<{
           } else {
             content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
-          return await params.store.create({ artifactId: input.artifactId, header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
+          return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
             ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
         case 'artifact.get': {
