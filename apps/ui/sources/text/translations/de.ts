@@ -1339,6 +1339,7 @@ export const de: TranslationStructure = {
         subagents: 'Subagent-Transkripte',
         subagentsHint: 'Unter dem Tool-Aufruf, der sie gestartet hat',
         privacyLine: 'Auf diesem Gerät entschlüsselt und geschrieben. Der Server sendet nur verschlüsselte Nachrichten, wie beim Scrollen.',
+        privacyLinePlain: 'Als Datei auf diesem Gerät geschrieben.',
         export: 'Exportieren',
         readingSession: 'Transkript wird gelesen…',
         formattingSession: 'Transkript wird formatiert…',

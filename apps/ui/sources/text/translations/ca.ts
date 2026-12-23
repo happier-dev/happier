@@ -1527,6 +1527,7 @@ export const ca: TranslationStructure = {
         subagents: 'Transcripcions de subagents',
         subagentsHint: 'Dins la crida d’eina que les va iniciar',
         privacyLine: 'Desxifrat i escrit en aquest dispositiu. El servidor només envia missatges xifrats, com quan desplaces.',
+        privacyLinePlain: 'Escrit com a fitxer en aquest dispositiu.',
         export: 'Exporta',
         readingSession: 'Llegint la transcripció…',
         formattingSession: 'Donant format a la transcripció…',

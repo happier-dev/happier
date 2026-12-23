@@ -1543,6 +1543,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         subagents: '子代理紀錄',
         subagentsHint: '放在啟動它們的工具呼叫之下',
         privacyLine: '在此裝置上解密並寫入。伺服器只傳送加密的訊息，和捲動時一樣。',
+        privacyLinePlain: '以檔案形式寫入此裝置。',
         export: '匯出',
         readingSession: '正在讀取紀錄…',
         formattingSession: '正在格式化紀錄…',

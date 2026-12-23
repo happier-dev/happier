@@ -1560,6 +1560,7 @@ export const zhHans: TranslationStructure = {
         subagents: '子代理记录',
         subagentsHint: '放在启动它们的工具调用之下',
         privacyLine: '在此设备上解密并写入。服务器只发送加密的消息，和滚动时一样。',
+        privacyLinePlain: '以文件形式写入此设备。',
         export: '导出',
         readingSession: '正在读取记录…',
         formattingSession: '正在格式化记录…',

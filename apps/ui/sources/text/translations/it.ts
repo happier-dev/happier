@@ -1559,6 +1559,7 @@ export const it: TranslationStructure = {
         subagents: 'Trascrizioni dei subagenti',
         subagentsHint: 'Sotto la chiamata a strumento che le ha avviate',
         privacyLine: 'Decifrato e scritto su questo dispositivo. Il server invia solo messaggi cifrati, come quando scorri.',
+        privacyLinePlain: 'Scritto come file su questo dispositivo.',
         export: 'Esporta',
         readingSession: 'Lettura della trascrizione…',
         formattingSession: 'Formattazione della trascrizione…',

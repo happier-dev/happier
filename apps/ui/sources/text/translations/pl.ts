@@ -1573,6 +1573,7 @@ export const pl: TranslationStructure = {
         subagents: 'Transkrypcje subagentów',
         subagentsHint: 'Pod wywołaniem narzędzia, które je uruchomiło',
         privacyLine: 'Odszyfrowane i zapisane na tym urządzeniu. Serwer wysyła tylko zaszyfrowane wiadomości, jak przy przewijaniu.',
+        privacyLinePlain: 'Zapisane jako plik na tym urządzeniu.',
         export: 'Eksportuj',
         readingSession: 'Odczytywanie transkrypcji…',
         formattingSession: 'Formatowanie transkrypcji…',

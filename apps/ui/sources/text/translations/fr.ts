@@ -1509,6 +1509,7 @@ export const fr: TranslationStructure = {
         subagents: 'Transcriptions des sous-agents',
         subagentsHint: 'Rangées sous l’appel d’outil qui les a lancées',
         privacyLine: 'Déchiffré et écrit sur cet appareil. Le serveur n’envoie que des messages chiffrés, comme lorsque tu fais défiler.',
+        privacyLinePlain: 'Écrit dans un fichier sur cet appareil.',
         export: 'Exporter',
         readingSession: 'Lecture de la transcription…',
         formattingSession: 'Mise en forme de la transcription…',

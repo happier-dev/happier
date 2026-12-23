@@ -1544,6 +1544,7 @@ export const ja: TranslationStructure = {
         subagents: 'サブエージェントのトランスクリプト',
         subagentsHint: '起動したツール呼び出しの下に含めます',
         privacyLine: 'このデバイスで復号して書き出します。サーバーはスクロール時と同じく暗号化されたメッセージだけを送ります。',
+        privacyLinePlain: 'このデバイスにファイルとして書き出します。',
         export: '書き出す',
         readingSession: 'トランスクリプトを読み込み中…',
         formattingSession: 'トランスクリプトを整形中…',

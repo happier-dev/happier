@@ -26732,6 +26732,7 @@ const enTranscriptExport = {
         subagents: 'Subagent transcripts',
         subagentsHint: 'Kept under the tool call that started them',
         privacyLine: 'Decrypted and written on this device. The server only sends encrypted messages, as it does when you scroll.',
+        privacyLinePlain: 'Written as a file on this device.',
         export: 'Export',
         readingSession: 'Reading the transcript…',
         formattingSession: 'Formatting the transcript…',

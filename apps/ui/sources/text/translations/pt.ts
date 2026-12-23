@@ -1595,6 +1595,7 @@ export const pt: TranslationStructure = {
         subagents: 'Transcrições de subagentes',
         subagentsHint: 'Dentro da chamada de ferramenta que as iniciou',
         privacyLine: 'Descriptografado e gravado neste dispositivo. O servidor só envia mensagens criptografadas, como quando você rola.',
+        privacyLinePlain: 'Gravado como arquivo neste dispositivo.',
         export: 'Exportar',
         readingSession: 'Lendo a transcrição…',
         formattingSession: 'Formatando a transcrição…',
