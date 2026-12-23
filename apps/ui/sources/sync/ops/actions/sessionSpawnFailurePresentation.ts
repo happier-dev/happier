@@ -163,6 +163,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
             reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
     }
 
+    const unavailable = presentStartSelectionUnavailable(result);
+    if (unavailable) return unavailable;
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);
     return key === 'newSession.failedToStart'
@@ -219,6 +221,21 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
     }
     const diagnostic = resolveConnectedServiceUxDiagnosticPresentation('uxDiagnostic' in detail ? detail.uxDiagnostic : undefined);
     return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
+}
+
+/** The start decision names which choice is gone, so the person knows which one to change. */
+function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
+    if (result.errorCode !== 'target_unavailable') return null;
+    switch (WorkflowTargetUnavailableDetailsV1Schema.safeParse(result.details).data?.reason) {
+        case 'selection_unavailable':
+        case 'engine_unavailable':
+            return t('newSession.startAgentUnavailable');
+        case 'profile_unavailable':
+            return t('newSession.startPresetUnavailable');
+        default:
+            return null;
+    }
 }
 
 function presentSessionCreationRefusal(code: string): string | null {

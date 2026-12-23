@@ -9478,6 +9478,9 @@ localTailscale: {
     sessionStarted: "セッションが開始されました",
     sessionStartedMessage: "セッションが正常に開始されました。",
     startTargetChanged: "起動先が変更されました。確認して、もう一度「開始」を押してください。",
+    startAgentUnavailable: '選択したエージェントはこのマシンでは利用できません。別のエージェントを選ぶか、プリセットのエージェントを変更してください。',
+    startPresetUnavailable: 'このプリセットは利用できなくなりました。別のプリセットを選んでください。',
+    startRoleUnavailable: 'このロールは利用できなくなりました。別のロールを選んでください。',
     startingSession: "セッションを開始中...",
     startNewSessionInFolder: "このフォルダで新しいセッション",
     failedToStart:

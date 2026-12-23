@@ -9735,6 +9735,9 @@ const enNewSession = {
   sessionStartedMessage: 'The session has been started successfully.',
   startingSession: 'Starting session...',
   startTargetChanged: 'The launch target changed. Review it and press Start again.',
+  startAgentUnavailable: 'The selected Agent isn’t available on this machine. Choose another Agent, or change the one in your Preset.',
+  startPresetUnavailable: 'This Preset is no longer available. Choose another one in Start as.',
+  startRoleUnavailable: 'This Role is no longer available. Choose another one in Start as.',
   startNewSessionInFolder: 'New session here',
   failedToStart:
     'Couldn’t start the session. Try again or review the selected machine and session settings.',
