@@ -5,6 +5,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
 // Imported from their owning testkit modules, never the `@/dev/testkit` barrel:
@@ -20,6 +21,7 @@ import {
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
@@ -610,9 +612,18 @@ describe('useActionApprovalContinuation', () => {
 
     it('restores Coach digest retry after native review cancellation and consumes its approved Automation receipt', async () => {
         const serverId = await addApprovalHome();
-        harness.answer(serverId, 'GET /v1/machines/machine-a', {
-            body: { machine: createPlainMachineRowFixture({ id: 'machine-a', accountId: ACCOUNT_ID }) },
-        });
+        const machine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: ACCOUNT_ID }), accessClass: 'full' as const };
+        harness.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine } });
+        // Adding a trigger reads who may use the Machine before it asks.
+        harness.answer(serverId, '/v1/machines/machine-a/access', { body: MachineAccessGrantsListResponseV1Schema.parse({
+            machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        }) });
+        // A scheduled step starts with its Role's own Agent. Without one, the trigger asks the Machine what is installed.
+        const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'role-overrides', value: { v: 1,
+            overrides: { scout: { roleId: 'scout', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } } } } }] });
+        harness.answer(serverId, '/v1/account/entity-rows/prompt-library', {
+            body: await (await catalog.handle('/v1/account/entity-rows/prompt-library'))!.json() });
         await harness.requireUiApproval(serverId, 'workflow.trigger.add');
         const rows = new Map<string, ReturnType<typeof AutomationDefinitionDetailSchema.parse>>();
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'plain', version: 1,
