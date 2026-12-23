@@ -48,7 +48,6 @@ function loaded(): LoadedPlugin {
           placementBindings: ['primary'],
           dangerLevel: 'safe',
         }],
-        commands: [{ id: 'run-command', title: 'Run', path: ['run'], action: 'run' }],
       },
     }),
   };
@@ -75,7 +74,6 @@ function loadedWithEveryIdentityKind(): LoadedPlugin {
           placementBindings: ['primary'],
           dangerLevel: 'safe',
         }],
-        commands: [{ id: 'run-command', title: 'Run', path: ['run'], action: 'run' }],
         resources: [{ id: 'copy-en', kind: 'asset', path: 'assets/i18n/en-US.json', contentType: 'application/json' }],
         ui: { translations: [{ locale: 'en-US', resourceId: 'copy-en' }] },
         providers: [{
@@ -176,15 +174,10 @@ describe('normalized contribution introspection adapter', () => {
 
     expect(projection.contributions.map((entry) => entry.contribution.qualifiedId)).toEqual([
       'acme.introspection/actions/run',
-      'acme.introspection/commands/run-command',
     ]);
     expect(projection.contributions[0]).toMatchObject({
       registration: { requirement: 'required', state: 'unbound' },
       consumer: 'action-dispatch',
-    });
-    expect(projection.contributions[1]).toMatchObject({
-      registration: { requirement: 'notRequired', state: 'notRequired' },
-      consumer: 'cli-commands',
     });
     expect(projection.contributions.every((entry) => entry.progression.merged === true)).toBe(true);
   });

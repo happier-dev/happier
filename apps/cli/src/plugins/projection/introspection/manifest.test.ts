@@ -123,7 +123,6 @@ describe('manifest contribution introspection', () => {
           execution: { target: 'daemon' },
           placementBindings: ['primary'], dangerLevel: 'safe',
         }],
-        commands: [{ id: 'command', title: 'Command', path: ['run'], action: 'run' }],
         composerReferences: [{
           id: 'issues',
           title: 'Issues',
@@ -147,7 +146,6 @@ describe('manifest contribution introspection', () => {
 
     expect(projection.contributions.map((entry) => entry.contribution.family)).toEqual([
       'actions',
-      'commands',
       'composerReferences',
     ]);
     expect(projection.contributions.find((entry) => entry.contribution.family === 'composerReferences'))
