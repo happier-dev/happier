@@ -19,6 +19,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 
 const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
@@ -26,6 +27,19 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router'))
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
+const nativeCertificate = vi.hoisted(() => ({ protectedOrigin: '' }));
+const certificateListener = 'http://127.0.0.1:49174';
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(address: string): Promise<HomeCertificateBindingResolution> {
+            return address === nativeCertificate.protectedOrigin
+                ? { status: 'ready', bindingId: 'sign-up-certificate' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'sign-up-listener', port: 49174, capability: 'sign-up-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 installTokenStorageWebPlatformMocks();
 const browserStorage = installLocalStorageMock();
 const browserStorageBackend = globalThis.localStorage;
@@ -38,11 +52,15 @@ it.each([
     ['generated-key', 'same-Home descriptor reapply'],
     ['email-password', 'switch'],
     ['oauth', 'return'],
+    ['generated-key', 'certificate'],
+    ['email-password', 'certificate'],
+    ['oauth', 'certificate return'],
 ] as const)('enrolls the %s Account once on its exact Home (%s)', async (method, entry) => {
     const oauth = method === 'oauth';
     const hasPreviousAccount = entry === 'switch' || oauth;
     const reapplyDescriptor = entry === 'same-Home descriptor reapply';
-    const journey = `${method}-${reapplyDescriptor ? 'descriptor-reapply' : entry}`;
+    const requiresCertificate = entry.startsWith('certificate');
+    const journey = `${method}-${reapplyDescriptor ? 'descriptor-reapply' : entry.replaceAll(' ', '-')}`;
     const homeId = `srv_first_create_${journey.replaceAll('-', '_')}`;
     const serverUrl = `https://first-create-${journey}.example.test`;
     const accountId = `created-${journey}`;
@@ -70,7 +88,13 @@ it.each([
     const replyToAuthenticatedFeatures = createDeferred<void>();
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch(async (input, init) => {
-        const { origin, pathname } = new URL(String(input));
+        const requested = new URL(String(input));
+        const { pathname } = requested;
+        const admitted = requested.origin === certificateListener
+            && new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'sign-up-admission';
+        // A certificate-only Home answers nothing that arrives without the certificate.
+        if (requiresCertificate && requested.origin === serverUrl) return new Response(null, { status: 400 });
+        const origin = admitted ? serverUrl : requested.origin;
         if (origin !== serverUrl && origin !== previousHomeUrl) return new Response('{}', { status: 404 });
         const previousSignIn = new Headers(init?.headers).get('authorization') === `Bearer ${previous.token}`;
         if (pathname === '/health' || pathname === '/v1/auth/ping') return Response.json({ ok: true });
@@ -150,6 +174,7 @@ it.each([
         return createEmptyAccountBootstrapHttpResponse(pathname, init) ?? new Response('{}', { status: 404 });
     });
 
+    nativeCertificate.protectedOrigin = requiresCertificate ? serverUrl : '';
     vi.stubGlobal('localStorage', browserStorageBackend);
     const hasLaunchCurtain = method === 'generated-key' && entry === 'switch';
     if (hasLaunchCurtain) {
@@ -286,6 +311,7 @@ it.each([
         await screen.unmount();
         await connection.disconnectActiveServerConnection();
         navigation.params = {};
+        nativeCertificate.protectedOrigin = '';
         vi.unstubAllGlobals();
     }
 });

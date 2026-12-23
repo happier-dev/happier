@@ -1,5 +1,5 @@
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
-import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { prepareHomeClientCertificateEndpoint, supportsHomeClientCertificateTransport, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { FeaturesResponseSchema, type FeaturesResponse as ServerFeatures } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
@@ -677,6 +677,25 @@ async function getServerFeaturesSnapshotWithRetry(
                     serverId: activeSnapshot.serverId,
                     credentials,
                 });
+                // Until the connection owner publishes a transport, a direct HTTPS Home needs its certificate here.
+                const admitPublicDiscovery = async (): Promise<ServerFetch | undefined> => {
+                    const { serverId, serverUrl, generation, carrier } = activeSnapshot;
+                    if (!supportsHomeClientCertificateTransport || carrier === 'iroh'
+                        || getActiveServerHomeCarrier() || getActiveServerCertificateEndpoint()
+                        || getServerProfileById(serverId)?.homeConnectionDescriptor?.endpoints
+                            .some((endpoint) => endpoint.kind === 'iroh')) return undefined;
+                    const runtimeOrigin = serverHttp.resolvePublicDiscoveryRuntimeOrigin(activeSnapshot);
+                    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, signal);
+                    if (!certificateEndpoint) return undefined;
+                    releaseExplicitTransport = certificateEndpoint.endpoint.release;
+                    return serverHttp.createServerFetchAtEndpoint({
+                        endpointUrl: serverUrl, runtimeOrigin, certificateEndpoint, serverId, credentials: null,
+                        isCurrent: () => {
+                            const current = getActiveServerSnapshot();
+                            return current.serverId === serverId && current.generation === generation;
+                        },
+                    });
+                };
                 try {
                     if (isExplicitServerRequest) {
                         const transport = params?.scopedTransport ?? (explicitServerProfile
@@ -795,7 +814,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 },
                                 { includeAuth: true, retry: 'none' },
                             )
-                            : await serverHttp.createServerFetchForPublicDiscovery(activeSnapshot)(
+                            : await serverHttp.createServerFetchForPublicDiscovery(activeSnapshot, await admitPublicDiscovery())(
                                 '/v1/features',
                                 {
                                     method: 'GET',
@@ -859,7 +878,10 @@ async function getServerFeaturesSnapshotWithRetry(
                         return { status: 'error', reason: 'network' };
                     }
 
-                    const value: ServerFeaturesSnapshot = { status: 'error', reason: 'network' };
+                    const certificateFailure = readHomeClientCertificateFailure(error);
+                    const value: ServerFeaturesSnapshot = {
+                        status: 'error', reason: 'network', ...(certificateFailure ? { certificateFailure } : {}),
+                    };
                     return publishSnapshot(value);
                 }
 

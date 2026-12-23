@@ -233,14 +233,16 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             if (!completed || !isCurrent()) return { kind: 'cancelled' };
             if (mode === 'e2ee' && input.createAccount && originalHomeId) {
+                const createdHomeId = originalHomeId;
+                const address = target.runtimeOrigin ?? target.endpointUrl;
                 scheduleCreatedAccountPqEnrollment({
                     endpointUrl: target.endpointUrl,
                     canonicalServerUrl: home,
-                    serverId: persistenceTarget.serverId ?? originalHomeId,
-                    serverIdentityId: originalHomeId,
-                    runtimeOrigin: target.runtimeOrigin,
-                    homeCarrier: target.homeCarrier,
-                }, credentials.token);
+                    serverId: persistenceTarget.serverId ?? createdHomeId,
+                    serverIdentityId: createdHomeId,
+                }, credentials.token, () => acquireHomeAuthenticationTransport({
+                    serverIdentityId: createdHomeId, canonicalServerUrl: selectedTarget.canonicalServerUrl, certificateScope: 'home',
+                }, { runtimeOrigin: address, homeCarrier: target.homeCarrier }));
             }
             // The key was just entered here, which is evidence the person holds it: its reminder is done. It
             // never holds the sign-in's own return.

@@ -26,7 +26,8 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { requestNativeEmailVerification, requestNativePasswordReset } from '@/sync/api/auth/nativeAuthEmail';
-import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { t } from '@/text';
 
 export type AccountServicePasswordFormView = 'sign_in' | 'create';
@@ -86,13 +87,23 @@ export const AccountServicePasswordForm = React.memo(function AccountServicePass
         else if (next.field === 'password') passwordRef.current?.focus();
     }, []);
 
-    const publicRequest = React.useCallback(() => createServerFetchAtEndpoint({
-        endpointUrl: props.service.endpointUrl,
-        serverId: props.service.serverIdentityId,
-        credentials: null,
-        ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
-        ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
-    }), [props.service.endpointUrl, props.service.serverIdentityId, props.transport]);
+    const withPublicRequest = React.useCallback(async (use: (request: ServerFetch) => Promise<void>, signal: AbortSignal) => {
+        const acquired = await acquireHomeAuthenticationTransport({
+            serverIdentityId: props.service.serverIdentityId, canonicalServerUrl: props.service.canonicalServerUrl,
+            certificateScope: 'accountService', signal,
+        }, { ...props.transport, runtimeOrigin: props.transport?.runtimeOrigin ?? props.service.endpointUrl });
+        try {
+            await use(createServerFetchAtEndpoint({
+                endpointUrl: props.service.endpointUrl,
+                serverId: props.service.serverIdentityId,
+                credentials: null,
+                ...acquired.transport,
+                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+            }));
+        } finally {
+            await acquired.close();
+        }
+    }, [props.service.canonicalServerUrl, props.service.endpointUrl, props.service.serverIdentityId, props.transport]);
 
     const run = React.useCallback(async (operation: (signal: AbortSignal) => Promise<void>) => {
         if (busy) return;
@@ -134,32 +145,32 @@ export const AccountServicePasswordForm = React.memo(function AccountServicePass
         await props.onSignedIn(outcome);
     }), [draft, focusProblem, props, run]);
 
-    const submitCreate = React.useCallback(() => run(async () => {
+    const submitCreate = React.useCallback(() => run(async (signal) => {
         const validated = validateEmailPasswordDraft({ purpose: 'verify_email', draft });
         if (!validated.ok) {
             focusProblem(validated.problem);
             return;
         }
-        await requestNativeEmailVerification(publicRequest(), {
+        await withPublicRequest((request) => requestNativeEmailVerification(request, {
             email: validated.normalizedEmail,
             purpose: 'account_service',
-        });
+        }), signal);
         if (!mountedRef.current) return;
         setResent(view.kind === 'create_sent');
         setView({ kind: 'create_sent', email: validated.email });
-    }), [draft, focusProblem, publicRequest, run, view.kind]);
+    }), [draft, focusProblem, run, view.kind, withPublicRequest]);
 
-    const submitReset = React.useCallback(() => run(async () => {
+    const submitReset = React.useCallback(() => run(async (signal) => {
         const validated = validateEmailPasswordDraft({ purpose: 'verify_email', draft });
         if (!validated.ok) {
             focusProblem(validated.problem);
             return;
         }
-        await requestNativePasswordReset(publicRequest(), validated.email);
+        await withPublicRequest((request) => requestNativePasswordReset(request, validated.email), signal);
         if (!mountedRef.current) return;
         setResent(view.kind === 'reset_sent');
         setView({ kind: 'reset_sent', email: validated.email });
-    }), [draft, focusProblem, publicRequest, run, view.kind]);
+    }), [draft, focusProblem, run, view.kind, withPublicRequest]);
 
     const emailInvalid = problem?.field === 'email' && problemMessage !== null;
     const emailErrorId = 'account-service-password-email-error';

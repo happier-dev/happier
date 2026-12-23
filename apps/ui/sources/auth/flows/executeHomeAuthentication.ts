@@ -260,10 +260,34 @@ export async function executeHomeAuthentication(
         await options.onExternalAuthStarted?.();
         return { kind: 'handled' };
     }
-    return await runExecutableHomeAuthentication(options) ?? { kind: 'handled' };
+    let acquired: Awaited<ReturnType<typeof acquireAccountServiceAuthTransport>> | undefined;
+    // Each attempt admits the Home's certificate again, so a retry never reuses a retired endpoint.
+    const acquireHomeTransport: AcquireHomeTransport = async (home) => {
+        await acquired?.close();
+        acquired = undefined;
+        acquired = await acquireAccountServiceAuthTransport({
+            serverIdentityId: home.serverIdentityId,
+            canonicalServerUrl: home.canonicalServerUrl,
+            certificateScope: 'home',
+            signal: options.signal,
+        }, { ...options.transport, runtimeOrigin: options.transport?.runtimeOrigin ?? home.endpointUrl });
+        return acquired.transport;
+    };
+    try {
+        return await runExecutableHomeAuthentication(options, acquireHomeTransport) ?? { kind: 'handled' };
+    } finally {
+        await acquired?.close();
+    }
 }
 
-async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticationOptions): Promise<
+type AcquireHomeTransport = (
+    home: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>,
+) => Promise<AccountDirectoryAuthTransport>;
+
+async function runExecutableHomeAuthentication(
+    options: ExecuteHomeAuthenticationOptions,
+    acquireHomeTransport: AcquireHomeTransport,
+): Promise<
     CertificateAuthenticationFailure | Extract<HomeAuthenticationExecutionOutcome, { kind: 'certificate_source_choice' }> | void
 > {
     const request = options.request;
@@ -305,16 +329,17 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     });
                     if (!mayStart) return;
                     secret ??= await getRandomBytesAsync(32);
+                    const transport = await acquireHomeTransport(resolvedTarget);
                     const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
                         verified: options.verifiedServerFeatures,
                         endpointUrl: resolvedTarget.endpointUrl,
-                        ...transportFields(options.transport),
+                        ...transportFields(transport),
                         serverId: resolvedTarget.serverId,
                         serverIdentityId: resolvedTarget.serverIdentityId,
                     });
                     credentials ??= await authGetTokenAtEndpoint({
                         ...resolvedTarget,
-                        ...transportFields(options.transport),
+                        ...transportFields(transport),
                         signal: options.signal,
                         secret,
                         ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
@@ -328,7 +353,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     const requestAtTarget = createServerFetchAtEndpoint({
                         endpointUrl: resolvedTarget.endpointUrl,
                         serverId: resolvedTarget.serverId,
-                        ...transportFields(options.transport),
+                        ...transportFields(transport),
                         credentials: created,
                         signal: options.signal,
                     });
@@ -451,11 +476,12 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                 : { mode: 'keyless' as const, proofHash };
             let url: string;
             let pending: PendingExternalAuth;
+            const transport = await acquireHomeTransport(resolvedTarget);
             if (options.teamAdmission) {
                 const requestContext = createTeamOAuthRequestContext(
                     callbackTarget,
                     options.teamAdmission.teamId,
-                    options.transport,
+                    transport,
                     options.signal,
                     options.teamAdmission.invitationToken,
                     options.teamAdmission.origin,
@@ -486,7 +512,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             } else {
                 const requestContext = createHomeOAuthRequestContext(
                     callbackTarget,
-                    options.transport,
+                    transport,
                     options.signal,
                 );
                 if (!requestContext) throw new Error('Home OAuth target is unavailable');
@@ -587,7 +613,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             const requestOrdinaryHome = createServerFetchAtEndpoint({
                 endpointUrl: callbackTarget.serverUrl,
                 serverId: callbackTarget.serverId,
-                ...transportFields(options.transport),
+                ...transportFields(await acquireHomeTransport(resolvedTarget)),
                 isCurrent: isCurrentCertificateHome,
             });
             const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {

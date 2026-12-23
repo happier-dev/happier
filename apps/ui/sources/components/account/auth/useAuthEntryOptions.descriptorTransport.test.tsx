@@ -6,6 +6,7 @@ import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCle
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { WelcomeDecisionPanel } from '@/components/onboarding/preAuth/WelcomeDecisionPanel';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -14,6 +15,7 @@ import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/r
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import type { HomeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/types';
@@ -154,13 +156,15 @@ it.each(['direct address', 'saved descriptor'] as const)('uses the managed grant
         return <WelcomeDecisionPanel authEntryOptions={useAuthEntryOptions()}
             onOpenRestore={() => {}} onChangeRelay={() => {}} onConnectHomeDirectly={() => {}} />;
     }
+    // Shorter than the case, so a missing request names itself instead of timing the case out.
+    const wait = { timeout: 10_000 };
     const screen = await renderScreen(<Welcome />, { wrapper: signedOut });
     const expectDiscovery = () => vi.waitFor(() => {
         expect(authenticatedPaths).toContain('/v1/auth/entry');
         expect(authenticatedPaths).toContain('/v1/features');
-    });
+    }, wait);
     try {
-        await vi.waitFor(() => expect(screen.findHostByTestId('welcome-auth-blocked-retry')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('welcome-auth-blocked-retry')).not.toBeNull(), wait);
         expect(authenticatedPaths.size).toBe(0);
         device.granted = true;
         await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
@@ -168,15 +172,20 @@ it.each(['direct address', 'saved descriptor'] as const)('uses the managed grant
         await vi.waitFor(() => {
             expect(screen.findHostByTestId('welcome-auth-blocked')).toBeNull();
             expect(authenticatedPaths).toContain('/v2/retention-policy');
-        });
+        }, wait);
+        // Sign-up needs the Home's identity, and a managed Home first learns it here.
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: getActiveServerSnapshot().serverId }))
+            .toMatchObject({ serverIdentityId: homeServerIdentityId, endpointUrl: origin });
     } finally {
         await screen.unmount();
     }
     authenticatedPaths.clear();
+    // A launch starts without this process's features answer.
+    resetServerFeaturesClientForTests();
     const freshMount = await renderScreen(<Welcome />, { wrapper: signedOut });
     try {
         await expectDiscovery();
-        await vi.waitFor(() => expect(freshMount.findHostByTestId('welcome-auth-blocked')).toBeNull());
+        await vi.waitFor(() => expect(freshMount.findHostByTestId('welcome-auth-blocked')).toBeNull(), wait);
     } finally {
         await freshMount.unmount();
     }

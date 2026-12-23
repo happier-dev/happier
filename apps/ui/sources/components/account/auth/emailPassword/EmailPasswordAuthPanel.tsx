@@ -46,6 +46,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     rememberNativeEmailVerificationContinuation,
@@ -280,11 +281,29 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         },
     }), [pendingActionId]);
 
-    const publicRequest = React.useCallback(() => createServerFetchAtEndpoint({
-        ...props.target,
+    /** Holds the Home's certificate, when it needs one, for exactly one submission. */
+    const withHomeTransport = React.useCallback(async <T,>(use: (target: EmailPasswordLoginTarget) => Promise<T>): Promise<T> => {
+        const acquired = await acquireHomeAuthenticationTransport({
+            serverIdentityId: props.target.serverIdentityId,
+            canonicalServerUrl: props.target.canonicalServerUrl,
+            certificateScope: props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
+            ...(props.signal ? { signal: props.signal } : {}),
+        }, { ...props.target, runtimeOrigin: props.target.runtimeOrigin ?? props.target.endpointUrl });
+        try {
+            return await use({ ...props.target, ...(acquired.transport.certificateEndpoint ? {
+                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                certificateEndpoint: acquired.transport.certificateEndpoint,
+            } : {}) });
+        } finally {
+            await acquired.close();
+        }
+    }, [props.credentialTarget, props.signal, props.target]);
+
+    const createPublicRequest = React.useCallback((target: EmailPasswordLoginTarget) => createServerFetchAtEndpoint({
+        ...target,
         credentials: null,
         ...(props.signal ? { signal: props.signal } : {}),
-    }), [props.signal, props.target]);
+    }), [props.signal]);
 
     const submitLogin = React.useCallback(() => run(async () => {
         const isCurrent = captureCurrentTarget();
@@ -293,18 +312,18 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             focusProblem(validated.problem);
             return;
         }
-        const credentials = await loginEmailPassword({
-            target: props.target,
+        const credentials = await withHomeTransport((target) => loginEmailPassword({
+            target,
             email: validated.email,
             password: validated.password,
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
-        });
+        }));
         if (!isCurrent()) return;
         // Only the password is cleared: a recoverable failure keeps the address.
         setDraft((current) => ({ ...current, password: '' }));
         await props.onAuthenticated({ credentials });
-    }), [captureCurrentTarget, draft, focusProblem, props, run]);
+    }), [captureCurrentTarget, draft, focusProblem, props, run, withHomeTransport]);
 
     const submitProvision = React.useCallback(() => run(async () => {
         const isCurrent = captureCurrentTarget();
@@ -321,10 +340,10 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             // link and say so plainly instead of hiding the journey. Nothing
             // secret is collected on this step: the password would be discarded
             // here and asked for again on the verification landing.
-            await requestNativeEmailVerification(publicRequest(), {
+            await withHomeTransport((target) => requestNativeEmailVerification(createPublicRequest(target), {
                 email: validated.normalizedEmail,
                 ...(transferableInvitation ? { admission: transferableInvitation } : {}),
-            });
+            }));
             if (!isCurrent()) return;
             setResent(view.kind === 'verification_sent');
             // Self-service creation proves the same mailbox as an invitation does, so the
@@ -341,17 +360,19 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             setTermsProblem(true);
             return;
         }
-        const created = await provisionEmailPasswordAccount({
-            target: props.target,
+        const { admission } = props;
+        if (!admission) return;
+        const created = await withHomeTransport((target) => provisionEmailPasswordAccount({
+            target,
             email: validated.email,
             password: validated.password,
             accountMode,
-            admission: props.admission,
+            admission,
             ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
             ...(props.credentialTarget ? { credentialTarget: props.credentialTarget } : {}),
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
-        });
+        }));
         if (!isCurrent()) {
             // The Account exists, but this controller no longer owns the journey that
             // would disclose its recovery key. Nothing may hold those bytes after the
@@ -372,10 +393,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         hostedTermsRequired,
         mailboxProofFirst,
         props,
-        publicRequest,
+        createPublicRequest,
         run,
         transferableInvitation,
         view.kind,
+        withHomeTransport,
     ]);
 
     const submitResetRequest = React.useCallback(() => run(async () => {
@@ -387,11 +409,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             focusProblem(validated.problem);
             return;
         }
-        await requestNativePasswordReset(publicRequest(), validated.email);
+        await withHomeTransport((target) => requestNativePasswordReset(createPublicRequest(target), validated.email));
         if (!isCurrent()) return;
         setResent(view.kind === 'reset_requested');
         setView({ kind: 'reset_requested', email: validated.email });
-    }), [captureCurrentTarget, draft, focusProblem, publicRequest, run, view.kind]);
+    }), [captureCurrentTarget, createPublicRequest, draft, focusProblem, run, view.kind, withHomeTransport]);
 
     const emailErrorId = 'email-password-email-error';
     const emailInvalid = problem?.field === 'email' && problemMessage !== null;

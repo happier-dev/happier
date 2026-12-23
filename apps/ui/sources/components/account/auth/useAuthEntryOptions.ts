@@ -468,7 +468,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
 
                 // Independent observations share the mount/target cancellation lifetime.
                 const [featuresSnapshot, authEntry] = await Promise.all([
-                        verifiedFeatures ?? (enrollmentTransport || directCertificate ? probeServerFeaturesAtUrl({
+                        verifiedFeatures ?? (enrollmentTransport ? probeServerFeaturesAtUrl({
                             ...homeEndpoint,
                             force: forceServerCheck,
                             signal: controller.signal,
@@ -582,7 +582,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                                 ? enrollmentTransport.homeServerIdentityId
                                 : activeServerSnapshot.serverId,
                             ...(observedIdentity ? { serverIdentityId: observedIdentity } : {}),
-                            source: enrollmentTransport || directCertificate ? 'endpoint_probe' : 'active_snapshot',
+                            source: enrollmentTransport ? 'endpoint_probe' : 'active_snapshot',
                         },
                     });
                 } else {

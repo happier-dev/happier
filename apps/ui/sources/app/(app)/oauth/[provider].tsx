@@ -477,12 +477,13 @@ function OAuthProviderReturnBody() {
                 }
 
                 const base = typeof ctx.serverUrl === 'string' ? ctx.serverUrl.trim().replace(/\/+$/, '') : '';
-                const acquired = ctx.accountContinuation
+                // An ordinary sign-in keeps the address it started on, which can need this device's certificate.
+                const acquired = base
                     ? await acquireAccountServiceAuthTransport({
-                        serverIdentityId: ctx.accountContinuation.homeServerIdentityId,
+                        serverIdentityId: ctx.accountContinuation?.homeServerIdentityId ?? ctx.serverId ?? '',
                         canonicalServerUrl: base,
                         certificateScope: 'home',
-                    })
+                    }, ctx.accountContinuation ? undefined : { runtimeOrigin: base })
                     : null;
                 if (acquired) closeTransport = acquired.close;
                 if (!await ownsContinuation()) return;

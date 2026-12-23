@@ -2472,6 +2472,7 @@ class Sync {
             ...(target?.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
             ...(target?.carrier ? { carrier: target.carrier } : {}),
             ...(target?.homeCarrier !== undefined ? { homeCarrier: target.homeCarrier } : {}),
+            ...(target?.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
         };
     }
 
@@ -2528,6 +2529,7 @@ class Sync {
             runtimeOrigin: target.runtimeOrigin ?? target.serverUrl,
             carrier: target.carrier ?? 'https',
             ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
             release: async () => {},
         };
     }
@@ -3323,7 +3325,7 @@ class Sync {
     ): void {
         if (!isLegacyAuthCredentials(credentials)
             || credentials.custody === 'historical' || credentials.recoveryLocator) return;
-        const { serverId, serverUrl, runtimeOrigin, homeCarrier } = appliedServerTarget;
+        const { serverId, serverUrl, runtimeOrigin, homeCarrier, certificateEndpoint } = appliedServerTarget;
         const identity = readScopedAccountEncryptionIdentity(serverId, credentials);
         if (identity?.mode !== 'e2ee' || identity.signedXWingRecipient || identity.rotatedContentKeyFingerprint) return;
         // A key-free socket observation can carry the verifier hint without the proof.
@@ -3339,6 +3341,7 @@ class Sync {
                 canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
                 ...(runtimeOrigin ? { runtimeOrigin } : {}),
                 ...(homeCarrier ? { homeCarrier } : {}),
+                ...(certificateEndpoint ? { certificateEndpoint } : {}),
                 ...(verifyExistingRecipient ? { verifyExistingRecipient: true as const } : {}),
                 isCurrent: () => isScopeCurrent() && isCredentialCurrent()
                     && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
