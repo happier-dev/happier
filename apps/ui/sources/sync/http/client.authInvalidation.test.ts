@@ -362,6 +362,26 @@ describe('serverFetch auth invalidation', () => {
         expect(events).toEqual([]);
     });
 
+    it.each([
+        { title: 'refuses it', reject: () => new Response(null, { status: 401 }), status: 401 },
+        { title: 'fails', reject: () => new Response(null, { status: 503 }), status: 503 },
+        { title: 'cannot be reached', reject: () => { throw new TypeError('Failed to fetch'); }, status: null },
+    ])('keeps the recovery key of a released sign-in when its Home $title, without trading the sign-in', async ({ reject, status }) => {
+        const released = { token: rejectedToken, secret: Buffer.alloc(32, 7).toString('base64url') };
+        await TokenStorage.setCredentials(released);
+        const requests = installRejectedBearerBoundary(async () => reject());
+        const { serverFetch } = await import('./client');
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        for (let read = 0; read < 2; read++) {
+            const answer = await serverFetch('/v1/machines', undefined, { retry: 'none' }).then(response => response.status, () => null);
+            expect(answer).toBe(status);
+        }
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(released);
+        // A sign-in the Home revoked is never exchanged for a new one.
+        expect(requests.every(request => request.path === '/v1/machines')).toBe(true);
+        expect(events).toEqual([]);
+    });
+
     it('invalidates stored credentials when the server returns 401 for an authenticated request', async () => {
         await TokenStorage.setCredentials({ token: rejectedToken });
         const requests = installRejectedBearerBoundary();

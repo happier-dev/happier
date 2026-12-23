@@ -974,6 +974,7 @@ async function requestAtEndpoint<T>(
                 break;
             }
 
+            let holdsRecoveryKey = false;
             if (context.serverId) {
                 // The separate refresh credential survives an expired bearer. Use
                 // the one storage owner before the 401 path retires that bearer.
@@ -1004,12 +1005,17 @@ async function requestAtEndpoint<T>(
                     if (attempt === 0 && idempotentRead) continue;
                     break;
                 }
+                holdsRecoveryKey = renewed?.token === usedToken && 'secret' in renewed;
             }
 
             if (context.onAuthenticationRefusal) {
                 await context.onAuthenticationRefusal(response);
                 assertRequestContextCurrent(context);
             }
+
+            // A released sign-in can't be renewed: the exchange proves the very bearer the Home just refused. Its
+            // record also holds the Account's recovery key, possibly the only copy, so a refusal never removes it.
+            if (holdsRecoveryKey) break;
 
             // Classify the rejected active token before deleting it. Marked
             // first-key recovery custody must remain exact; otherwise removal
