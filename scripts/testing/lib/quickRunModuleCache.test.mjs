@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -121,23 +121,24 @@ test('only a fixed slot path uses the cache, within its size, and the host can s
   assert.deepEqual(quickRunModuleCacheEnv({ scratch, source, installIdentity: 'b' }), {});
 });
 
-test('trimming a shared cache moves new runs to a smaller copy and keeps the files of running tests', linux, async t => {
+test('trimming a shared cache bounds all its folders and drops what no test read for longest', linux, async t => {
   const root = await mkdtemp(join(tmpdir(), 'shared-module-cache-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const entry = async (generation, name, writtenAt, readAt) => {
-    await writeFile(join(root, generation, name), 'x'.repeat(25));
-    await utimes(join(root, generation, name), readAt, writtenAt);
+  const entry = async (folder, name, writtenAt, readAt) => {
+    await mkdir(join(root, folder, '_metadata.json'), { recursive: true });
+    await writeFile(join(root, folder, name), 'x'.repeat(25));
+    await utimes(join(root, folder, name), readAt, writtenAt);
   };
-  await mkdir(join(root, '9'));
-  await entry('9', 'old', 100, 200);
-  await entry('9', 'recent', 400, 500);
-  await entry('9', 'unread', 600, 600);
+  const left = async () => (await Promise.all(['older', 'newer'].map(folder => readdir(join(root, folder)))))
+    .flat().filter(name => name !== '_metadata.json').sort();
+  await writeFile(join(root, 'trimmed'), '');
+  await entry('older', 'read-long-ago', 100, 200);
+  await entry('older', 'old-but-read', 50, 500);
+  await entry('newer', 'unread', 300, 300);
+  await entry('newer', 'new', 600, 600);
+  trimSharedModuleCache(root, 100);
+  assert.equal((await left()).length, 4, 'a cache within its size stays');
+  await readFile(join(root, 'older', 'read-long-ago'));
   trimSharedModuleCache(root, 80);
-  assert.deepEqual(await readdir(root), ['9'], 'a cache within its size stays');
-  trimSharedModuleCache(root, 60);
-  assert.deepEqual((await readdir(root)).sort(), ['10', '9']);
-  assert.deepEqual(await readdir(join(root, '10')), ['recent']);
-  assert.deepEqual((await readdir(join(root, '9'))).sort(), ['old', 'recent', 'unread'], 'running tests keep their files');
-  trimSharedModuleCache(root, 60);
-  assert.deepEqual(await readdir(root), ['10'], 'the next pass removes the previous copy');
+  assert.deepEqual(await left(), ['new', 'read-long-ago'], 'the latest read counts, in both folders');
 });

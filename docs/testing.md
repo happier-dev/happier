@@ -2689,7 +2689,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 
 A run prepares generated files only when one of the files it read or produced last time has changed. The recorded lists are in `.git/direct-tests/prepared-*`.
 
-All runs share the modules that Vitest transformed, in `.git/direct-tests/modules`. Once an hour a run starts a trim that keeps this folder at about 8 GB. If you doubt a verdict, repeat the run with `--fsModuleCache=false` after `vitest run`.
+All runs share the modules that Vitest transformed, in `.git/direct-tests/modules`. When it has grown past 8 GB, a trim drops the entries that no test read for longest; a run starts it every ten minutes. An entry belongs to one package, test config and environment (Node or DOM), because the stored code names its imports relative to that package. So one source file has several entries, and a private Vitest config stores a full set of its own. If you doubt a verdict, repeat the run with `--fsModuleCache=false` after `vitest run`.
 
 **Send slow files and whole groups to a worker.** Put `--worker` before `--`. The command is otherwise the same, and it sends all open edits in the folder with it, also those of others:
 

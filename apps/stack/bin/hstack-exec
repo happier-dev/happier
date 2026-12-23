@@ -740,14 +740,16 @@ run_direct_test() {
   run_local "$@"
 }
 
-# All runs share the modules that Vitest transformed, in the numbered folder with the highest number.
-# Once an hour one run starts the trim that keeps this within its size; no test waits for it.
+# All runs share the modules that Vitest transformed, in one folder per set of installed dependencies.
+# Every ten minutes one run starts the trim that keeps this within its size; no test waits for it.
 use_direct_test_module_cache() {
   direct_test_modules=$repo_root/.git/direct-tests/modules
-  direct_test_generation=$(ls "$direct_test_modules" 2>/dev/null | grep -x '[0-9]*' | sort -n | tail -n 1)
-  export VITEST_FS_MODULE_CACHE_PATH="$direct_test_modules/${direct_test_generation:-1}"
-  mkdir -p "$VITEST_FS_MODULE_CACHE_PATH"
-  if [ -z "$(find "$direct_test_modules/trimmed" -mmin -60 2>/dev/null)" ]; then
+  direct_test_install=$(cksum < "$repo_root/node_modules/.pnpm/lock.yaml" 2>/dev/null | tr ' ' -)
+  export VITEST_FS_MODULE_CACHE_PATH="$direct_test_modules/${direct_test_install:-unknown}"
+  # Vitest records the lockfile in this file, and deletes the whole folder when a run finds another one. A test
+  # that starts its own Vitest in a temporary folder finds none. A folder in its place turns that off.
+  mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
+  if [ -z "$(find "$direct_test_modules/trimmed" -mmin -10 2>/dev/null)" ]; then
     touch "$direct_test_modules/trimmed"
     ( exec 9>&-; exec nice -n 19 node -e 'import(process.argv[1]).then(owner => owner.trimSharedModuleCache(process.argv[2]))' \
       "$repo_root/scripts/testing/lib/quickRunModuleCache.mjs" "$direct_test_modules" ) </dev/null >/dev/null 2>&1 &

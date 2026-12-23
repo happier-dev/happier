@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, utimesSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 const modulePath = /\.(?:[cm]?[jt]sx?|json)$/u;
@@ -58,10 +58,12 @@ export function quickRunModuleCacheKey({ source, installIdentity, environment = 
 
 /** Every entry in these cache folders. Linux moves a file's access time past its write time on the first read. */
 function cacheEntries(slot, keys = readdirSync(slot)) {
-  return keys.flatMap(key => readdirSync(join(slot, key)).map(name => {
+  return keys.flatMap(key => readdirSync(join(slot, key)).flatMap(name => {
     const path = join(slot, key, name);
-    const { size = 0, mtimeMs, atimeMs } = statSync(path, { throwIfNoEntry: false }) ?? {};
-    return { path, key, size, writtenAt: mtimeMs, reused: atimeMs > mtimeMs };
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (!stat?.isFile()) return [];
+    const { size, mtimeMs, atimeMs } = stat;
+    return [{ path, key, size, writtenAt: mtimeMs, usedAt: Math.max(atimeMs, mtimeMs), reused: atimeMs > mtimeMs }];
   }));
 }
 
@@ -104,24 +106,23 @@ export function quickRunModuleCacheEnv({ scratch, source, installIdentity, envir
 }
 
 /**
- * Bounds the cache that all direct tests of a checkout share. Vitest never removes an entry, and every edit of a
- * module adds one. A running test may already hold the path of an entry, so nothing is deleted under it: new runs
- * use the numbered folder with the highest number, and a trim links what stays into the next one. The call after
- * that removes the older folder, so the caller leaves more than one test run's time between two calls.
+ * Bounds the cache that all direct tests of a checkout share, over all its folders. Entries that no test read for
+ * the longest time go first. Vitest transforms a module again when its entry is gone, so running tests continue.
+ * Linux records only the first read after a write (relatime), so a trim moves the write time of an entry that was
+ * read up to that read. Its next read then shows again.
  */
 export function trimSharedModuleCache(root, maxBytes = 8_000_000_000) {
-  const [current, ...older] = readdirSync(root).filter(name => /^\d+$/u.test(name)).sort((a, b) => b - a);
-  // An interrupted trim leaves `next`.
-  for (const name of [...older, 'next']) rmSync(join(root, name), { recursive: true, force: true });
-  if (!current) return;
-  const entries = cacheEntries(root, [current]);
-  const dropped = new Set(entriesPastBound(entries, maxBytes));
-  if (dropped.size === 0) return;
-  mkdirSync(join(root, 'next'));
-  for (const entry of entries) {
-    if (dropped.has(entry)) continue;
-    // Vitest replaces its manifests while tests run.
-    try { linkSync(entry.path, join(root, 'next', basename(entry.path))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const folders = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
+  const entries = cacheEntries(root, folders);
+  let total = entries.reduce((bytes, { size }) => bytes + size, 0);
+  const trimming = total > maxBytes;
+  for (const { path, size, usedAt, reused } of entries.sort((a, b) => a.usedAt - b.usedAt)) {
+    if (trimming && total > maxBytes * 0.75) {
+      rmSync(path, { force: true });
+      total -= size;
+    } else if (reused) {
+      // Vitest may replace a manifest meanwhile.
+      try { utimesSync(path, usedAt / 1000, usedAt / 1000); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
   }
-  renameSync(join(root, 'next'), join(root, String(Number(current) + 1)));
 }

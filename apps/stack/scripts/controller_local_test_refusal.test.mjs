@@ -174,6 +174,32 @@ test('a direct-test checkout runs its named test here and ignores an inherited S
   assert.equal(other.stdout, 'plain', other.stderr);
 });
 
+test('a test that starts its own Vitest elsewhere keeps the modules of the other direct tests', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  await writeFile(join(checkout, 'scripts/direct.test.mjs'), `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+test('nested', () => {
+  const cache = process.env.VITEST_FS_MODULE_CACHE_PATH;
+  const entry = join(cache, 'module-of-another-test');
+  writeFileSync(entry, 'x');
+  // What a Vitest run of the checkout records about its lockfile.
+  try { writeFileSync(join(cache, '_metadata.json'), JSON.stringify({ lockfileHash: '12345678' })); } catch {}
+  const project = ${JSON.stringify(join(root, 'project'))};
+  mkdirSync(join(project, 'node_modules'), { recursive: true });
+  symlinkSync(${JSON.stringify(join(repoRoot, 'node_modules/vitest'))}, join(project, 'node_modules/vitest'));
+  writeFileSync(join(project, 'a.test.mjs'), "import { it } from 'vitest'; it('runs', () => {});");
+  const nested = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run'], { cwd: project, encoding: 'utf8',
+    env: { ...process.env, VITEST_FS_MODULE_CACHE: '1' } });
+  assert.equal(nested.status, 0, nested.stdout + nested.stderr);
+  assert.ok(existsSync(entry), 'the entry of another test is still there');
+});\n`);
+  const result = direct(['--', 'node', '--test', 'scripts/direct.test.mjs']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test('a direct-test checkout refuses whole suites and type checks', { skip: process.platform !== 'linux' }, async t => {
   const { direct, root } = await directFixture(t);
   for (const args of [['--cwd=apps/cli', '--', 'vitest', 'run'], ['--cwd=apps/cli', '--', 'pnpm', 'typecheck']]) {
