@@ -120,7 +120,7 @@ export type DiscoveryActionResultById = {
         };
         schemaSections?: undefined | {
             path: string;
-            description: string;
+            description?: string | undefined;
         }[];
         schemaSection?: undefined | {
             path: string;
