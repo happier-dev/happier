@@ -8,6 +8,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
+import { publishAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
 type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>;
@@ -24,17 +25,26 @@ export function scheduleCreatedAccountPqEnrollment(
     token: string,
     acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
 ): void {
+    // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
+    publishAccountPqSelfEnrollment(home.serverId, { status: 'enrolling' });
     fireAndForget(whenLaunchUsable().then(async () => {
-        if (home.isCurrent?.() === false) return;
+        if (home.isCurrent?.() === false) {
+            publishAccountPqSelfEnrollment(home.serverId, null);
+            return;
+        }
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();
         const isActiveHome = () => areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
         try {
-            if (await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token) && isActiveHome()) {
+            const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
+            publishAccountPqSelfEnrollment(home.serverId, enrolled ? { status: 'enrolled' } : null);
+            if (enrolled && isActiveHome()) {
                 retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
             }
         } catch (error) {
             const code = readEnrollmentFailureCode(error);
+            // A sign-in that changed meanwhile owns its own enrollment; this run no longer speaks for the device.
+            publishAccountPqSelfEnrollment(home.serverId, home.isCurrent?.() === false ? null : { status: 'failed' });
             if (code && isActiveHome()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,

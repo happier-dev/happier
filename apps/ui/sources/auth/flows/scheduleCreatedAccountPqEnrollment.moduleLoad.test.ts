@@ -14,6 +14,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { en } from '@/text/translations/en';
 
+import { readAccountPqSelfEnrollment } from './accountPqSelfEnrollment';
 import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
 
 const moduleLoad = vi.hoisted(() => ({ reached: false }));
@@ -97,6 +98,8 @@ it.each([
             original.token,
             async () => ({ transport: { runtimeOrigin: homeUrl }, close }),
         );
+        // A Session waiting on this Account's setup reads that this device is finishing it.
+        expect(readAccountPqSelfEnrollment(serverId)).toEqual({ status: 'enrolling' });
 
         await closed.promise;
         if (refusePrepare) {
@@ -107,6 +110,7 @@ it.each([
             expect(moduleLoad.reached).toBe(true);
         }
         expect(operations).toEqual(['prepare_pq_enrollment']);
+        await vi.waitFor(() => expect(readAccountPqSelfEnrollment(serverId)).toEqual(replaceSignIn ? null : { status: 'failed' }));
         expect(replacementStored).toBe(replaceSignIn);
         expect(readPresentationNotices()).toEqual(replaceSignIn ? [] : [
             expect.objectContaining({

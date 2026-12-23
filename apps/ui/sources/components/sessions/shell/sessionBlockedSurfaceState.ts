@@ -9,6 +9,8 @@ import {
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { t } from '@/text';
 
+import type { AccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
+
 import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 
 /**
@@ -96,7 +98,11 @@ function resolveOpenAccessAction(collaborationAvailable: boolean): SessionBlocke
  */
 export function projectSessionBlockedSurfacePresentation(
     state: Exclude<SessionBlockedSurfaceState, { kind: 'account_recovery' }>,
-    options: Readonly<{ collaborationAvailable: boolean }>,
+    options: Readonly<{
+        collaborationAvailable: boolean;
+        /** This device's own Account setup run, from the enrollment scheduler. */
+        selfEnrollment?: AccountPqSelfEnrollment | null;
+    }>,
 ): SessionBlockedSurfacePresentation {
     if (state.kind === 'access_denied') {
         return {
@@ -131,7 +137,10 @@ export function projectSessionBlockedSurfacePresentation(
         diagnosticCode: state.availability,
     } as const;
 
-    switch (state.availability) {
+    // Setup this device already finished leaves only key delivery, which is the pending state.
+    const availability = state.availability === 'recipient_encryption_setup_required'
+        && options.selfEnrollment?.status === 'enrolled' ? 'encrypted_access_pending' : state.availability;
+    switch (availability) {
         case 'encrypted_access_pending':
             return {
                 ...base,
@@ -143,12 +152,25 @@ export function projectSessionBlockedSurfacePresentation(
                 secondaryAction: null,
             };
         case 'recipient_encryption_setup_required':
+            if (options.selfEnrollment?.status === 'enrolling') {
+                return {
+                    ...base,
+                    kind: 'unavailable',
+                    iconName: 'key',
+                    title: t('session.access.pending'),
+                    reason: t('session.access.setupFinishingBody'),
+                    action: null,
+                    secondaryAction: null,
+                };
+            }
             return {
                 ...base,
                 kind: 'warning',
                 iconName: 'key',
                 title: t('session.access.setup'),
-                reason: t('session.access.setupBody'),
+                reason: options.selfEnrollment?.status === 'failed'
+                    ? t('settingsAccount.accountEncryptionSetupModuleLoadFailed')
+                    : t('session.access.setupBody'),
                 action: {
                     intent: 'account_encryption_setup',
                     label: t('session.access.setupAction'),
