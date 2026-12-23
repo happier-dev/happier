@@ -26,7 +26,7 @@ const credentialsFor = (accountId: string, kind: 'account' | 'terminal' = 'accou
 /** Alice's open plugin approval on a Home whose HTTP persistence is the only substituted boundary. */
 async function withApprovalHome(prefix: string, run: (approvalHome: ApprovalHome) => Promise<void>) {
   await withConfiguredDaemonTestHome({ prefix }, async () => {
-    const home = 'http://rpc-approval.test';
+    const home = 'https://rpc-approval.test';
     const serverIdentityId = 'srv_rpc-approval';
     const serverId = configuration.activeServerId;
     const alice = credentialsFor('alice');
@@ -140,7 +140,7 @@ it('reads Browser bridge status on the explicit remote Machine through the frien
     const target = { kind: 'machine', machineId } as const;
     const { default: nacl } = await import('tweetnacl');
     const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'), storageMode: 'plain',
+      installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'), storageMode: 'plain', dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
