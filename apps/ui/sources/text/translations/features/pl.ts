@@ -20197,25 +20197,28 @@ const polish: TeamsTranslationRoot = {
                 accountsTitle: "Konta w tej puli",
                 accountsDescription: "Udostępniasz wszystkie swoje konta z tej listy, także wyłączone. Konto dodane później zostanie objęte dopiero po ponownym udostępnieniu.",
                 accountOff: "Wyłączone",
-                accountNew: "Dodane później",
+                accountNew: "Jeszcze nieudostępnione",
                 accountBorrowed: "Udostępnione Tobie. Inni potrzebują własnego dostępu.",
                 accountsUnavailable: "Nie udało się odczytać kont w tej puli.",
                 accountsChanged: "Konta w tej puli się zmieniły. Sprawdź listę i udostępnij ponownie.",
                 copiesTitle: "Czytelne kopie",
-                copiesAllow: "Daj czytelną kopię",
+                copiesAllow: "Zezwalaj na kopie czytelne dla serwera",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} nie używa szyfrowania, więc tę kopię można by odczytać na serwerze. Gdy ta opcja jest wyłączona, kopia nie powstaje.`
-                    : `${names} nie używają szyfrowania, więc ich kopie można by odczytać na serwerze. Gdy ta opcja jest wyłączona, kopie nie powstają.`,
+                    ? `${names} nie używa szyfrowania. Gdy ta opcja jest wyłączona, nie otrzymuje bezpośredniej kopii.`
+                    : `${names} nie używają szyfrowania. Gdy ta opcja jest wyłączona, nie otrzymują bezpośrednich kopii.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} nie używa szyfrowania, więc bezpośrednia kopia nie powstaje. Możesz na nią zezwolić w opcji Edytuj.`
                     : `${names} nie używają szyfrowania, więc bezpośrednie kopie nie powstają. Możesz na nie zezwolić w opcji Edytuj.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 osoba" : `Liczba osób: ${count}`,
                 again: "Udostępnij ponownie",
                 againCause: "Twój zespół nie może z tego korzystać, dopóki nie udostępnisz tego ponownie.",
-                againNewAccounts: ({ names }: { names: string }) => `Dodane później: ${names}`,
-                againWaiting: "Trzeba to udostępnić ponownie.",
-                askAgain: "Poproś osobę, która to udostępniła, o ponowne udostępnienie",
-                askAgainNamed: ({ name }: { name: string }) => `Poproś ${name} o ponowne udostępnienie`,
+                againCauseMany: "Twój zespół nie może z nich korzystać, dopóki nie udostępnisz ich ponownie.",
+                againAdded: "Twój zespół nie może korzystać z dodanych przez Ciebie kont, dopóki nie udostępnisz tego ponownie.",
+                againGroup: "Czeka na Ciebie",
+                againNewAccounts: ({ names }: { names: string }) => `Jeszcze nieudostępnione: ${names}`,
+                againWaiting: "Twój zespół nie może teraz z tego korzystać.",
+                askAgain: "Poproś osobę, która to udostępniła, o ponowne udostępnienie.",
+                askAgainNamed: ({ name }: { name: string }) => `Poproś ${name} o ponowne udostępnienie.`,
                 againSettling: "Udostępniono ponownie. Będzie gotowe, gdy Twoja maszyna to sprawdzi.",
                 againTitle: ({ name }: { name: string }) => `Udostępnić ponownie ${name}?`,
                 againShort: "Wymaga ponownego udostępnienia",
@@ -20454,7 +20457,7 @@ const polish: TeamsTranslationRoot = {
             delete: {
                 action: 'Usu\u0144 wsp\u00f3\u0142dzielone po\u015bwiadczenia',
                 title: ({ name }: { name: string }) => `Usun\u0105\u0107 ${name}?`,
-                body: 'Cz\u0142onkowie natychmiast trac\u0105 dost\u0119p, a nast\u0119pne \u017c\u0105danie zawiedzie. Materia\u0142u dostarczonego ju\u017c bezpo\u015brednio nie da si\u0119 usun\u0105\u0107.',
+                body: 'Członkowie od razu tracą dostęp. Samo konto pozostaje połączone. Materiału dostarczonego już bezpośrednio nie można usunąć.',
             },
             errors: {
                 featureDisabled: 'Ten Home nie udost\u0119pnia wsp\u00f3\u0142dzielonych po\u015bwiadcze\u0144.',

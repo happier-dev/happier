@@ -20105,25 +20105,28 @@ const japanese: TeamsTranslationRoot = {
                 accountsTitle: "このプールのアカウント",
                 accountsDescription: "この一覧にある自分のアカウントを、オフのものも含めてすべて共有します。後から追加したアカウントは、もう一度共有するまで含まれません。",
                 accountOff: "オフ",
-                accountNew: "その後に追加",
+                accountNew: "まだ共有されていません",
                 accountBorrowed: "あなたに共有されています。ほかの人には自分のアクセス権が必要です。",
                 accountsUnavailable: "このプールのアカウントを読み込めませんでした。",
                 accountsChanged: "このプールのアカウントが変わりました。一覧を確認してから、もう一度共有してください。",
                 copiesTitle: "読み取り可能なコピー",
-                copiesAllow: "読み取り可能なコピーを渡す",
+                copiesAllow: "サーバーが読み取れるコピーを許可",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names}は暗号化を使っていないため、このコピーはサーバーで読み取られる可能性があります。オフの間、コピーは作成されません。`
-                    : `${names}は暗号化を使っていないため、コピーはサーバーで読み取られる可能性があります。オフの間、コピーは作成されません。`,
+                    ? `${names}は暗号化を使っていません。オフの間、直接渡すコピーは届きません。`
+                    : `${names}は暗号化を使っていません。オフの間、直接渡すコピーは届きません。`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names}は暗号化を使っていないため、直接渡すコピーは作成されません。「編集」で許可できます。`
                     : `${names}は暗号化を使っていないため、直接渡すコピーは作成されません。「編集」で許可できます。`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 人" : `${count} 人`,
                 again: "もう一度共有",
                 againCause: "もう一度共有するまで、チームはこれを使えません。",
-                againNewAccounts: ({ names }: { names: string }) => `その後に追加：${names}`,
-                againWaiting: "もう一度共有する必要があります。",
-                askAgain: "共有した人に、もう一度共有するよう依頼してください",
-                askAgainNamed: ({ name }: { name: string }) => `${name} さんに、もう一度共有するよう依頼してください`,
+                againCauseMany: "もう一度共有するまで、チームはこれらを使えません。",
+                againAdded: "もう一度共有するまで、チームは追加したアカウントを使えません。",
+                againGroup: "あなたの対応待ち",
+                againNewAccounts: ({ names }: { names: string }) => `まだ共有されていません：${names}`,
+                againWaiting: "現在、チームはこれを使えません。",
+                askAgain: "共有した人に、もう一度共有するよう依頼してください。",
+                askAgainNamed: ({ name }: { name: string }) => `${name} さんに、もう一度共有するよう依頼してください。`,
                 againSettling: "もう一度共有しました。あなたのマシンが確認すると使えるようになります。",
                 againTitle: ({ name }: { name: string }) => `${name} をもう一度共有しますか？`,
                 againShort: "再共有が必要",
@@ -20362,7 +20365,7 @@ const japanese: TeamsTranslationRoot = {
             delete: {
                 action: '\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u3092\u524a\u9664',
                 title: ({ name }: { name: string }) => `${name} \u3092\u524a\u9664\u3057\u307e\u3059\u304b\uff1f`,
-                body: '\u30e1\u30f3\u30d0\u30fc\u306f\u3059\u3050\u306b\u30a2\u30af\u30bb\u30b9\u3092\u5931\u3044\u3001\u6b21\u306e\u30ea\u30af\u30a8\u30b9\u30c8\u306f\u5931\u6557\u3057\u307e\u3059\u3002\u3059\u3067\u306b\u76f4\u63a5\u914d\u4fe1\u3055\u308c\u305f\u8cc7\u6599\u306f\u6d88\u305b\u307e\u305b\u3093\u3002',
+                body: 'メンバーはすぐにアクセスできなくなります。アカウント自体の接続は維持されます。すでに直接渡されたものは消去できません。',
             },
             errors: {
                 featureDisabled: '\u3053\u306e Home \u306f\u5171\u6709\u8a8d\u8a3c\u60c5\u5831\u306b\u5bfe\u5fdc\u3057\u3066\u3044\u307e\u305b\u3093\u3002',

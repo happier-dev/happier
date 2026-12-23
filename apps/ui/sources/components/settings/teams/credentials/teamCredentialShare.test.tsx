@@ -334,8 +334,9 @@ describe('sharing an existing share again', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.credentials.share.againNewAccounts'));
         // As many accounts as the list names and the press shares, switched off ones too.
         expect(screen.getTextContent()).toMatch(/teams\.credentials\.share\.againWhatPool\([^)]*count=2/);
-        // The accounts already shared still work, so the page doesn't say the Team is waiting.
-        expect(screen.getTextContent()).toContain('teams.credentials.share.accountsChanged');
+        // An account in the record can still be used, so the page names only what the Team can't use yet.
+        expect(screen.getTextContent()).toContain('teams.credentials.share.againAdded');
+        expect(screen.getTextContent()).not.toContain('teams.credentials.share.accountsChanged');
         expect(screen.getTextContent()).not.toContain('teams.credentials.share.againCause');
         await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-share-again')[0]?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-share-again');
@@ -354,6 +355,8 @@ describe('sharing an existing share again', () => {
         await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-share-again')[0]?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-share-again');
         await appears(screen, 'team-credential-share-again:readable-copies');
+        // The sheet asks one thing; the switch names it.
+        expect(screen.getTextContent()).not.toContain('teams.credentials.share.copiesTitle');
         expect(screen.findAllByTestId('team-credential-share-again:readable-copies')[0]?.props.accessibilityChecked).toBe(true);
         await screen.pressByTestIdAsync('team-credential-share-again-confirm');
         await vi.waitFor(() => expect(agreed()).toEqual([{ unencryptedRecipients: true }]));
@@ -363,7 +366,10 @@ describe('sharing an existing share again', () => {
         record.states['resource-1'] = { kind: 'shared', recorded: { routes: [...BOTH], unencryptedRecipients: false } };
         const shared = own({ source: ACCOUNT_SOURCE, deliveryPolicy: { preferredAllowedModes: [...BOTH] }, allMembersAllowedRoutes: [...BOTH] });
         const { screen } = await openDetail(shared, { unencryptedMembers: [BOB] });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.credentials.share.copiesNone'));
+        await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-preparation').map(row => String(row.props.subtitle ?? '')).join())
+            .toContain('teams.credentials.share.copiesNone'));
+        expect(screen.findAllByTestId('team-credential-state').map(row => String(row.props.subtitle ?? '')).join())
+            .not.toContain('teams.credentials.share.copiesNone');
         expect(screen.getTextContent()).not.toContain('teams.credentials.share.copiesBody');
         expect(screen.getTextContent()).toContain('Bob Stone');
         expect(screen.findByTestId('team-credential-share-again')).toBeNull();
@@ -377,11 +383,13 @@ describe('sharing an existing share again', () => {
         const screen = await renderScreen(<TeamCredentialsScreen serverId={serverId} teamId="team-1" />);
         await appears(screen, 'team-credentials-share-again');
         const text = screen.getTextContent();
-        const at = ['teams.credentials.share.againShort', 'teams.credentials.share.againCause', 'Atlas', 'Comet', 'Beacon'].map(part => text.indexOf(part));
+        const at = ['teams.credentials.share.againGroup', 'teams.credentials.share.againCauseMany', 'Atlas', 'Comet', 'Beacon'].map(part => text.indexOf(part));
         expect(at).not.toContain(-1);
         expect(at).toEqual([...at].sort((left, right) => left - right));
         // The group says the cause once; its rows don't repeat it.
         expect(text.split('teams.credentials.share.againCause')).toHaveLength(2);
+        // Every row here is the person's own share.
+        expect(text.split('teams.credentials.sharedByYou')).toHaveLength(4);
     });
 
     it('keeps a Pool that gained an account out of what the Team is waiting for', async () => {
@@ -390,7 +398,7 @@ describe('sharing an existing share again', () => {
         const serverId = await addHome();
         answerList(serverId, [own({ displayName: 'Atlas' })], true);
         const screen = await renderScreen(<TeamCredentialsScreen serverId={serverId} teamId="team-1" />);
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.credentials.share.accountsChanged'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.credentials.share.againAdded'));
         expect(screen.findByTestId('team-credentials-share-again')).toBeNull();
     });
 
@@ -441,7 +449,10 @@ describe('sharing an existing share again', () => {
             capabilities: { updateBrokerPlacement: false, narrowDisclosure: false, refreshDirectMaterial: false } }));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.credentials.share.askAgainNamed'));
         expect(screen.getTextContent()).toContain('teams.credentials.share.againWaiting');
+        expect(screen.getTextContent()).toContain('session.sharing.sharedBy(name=Grace Hopper)');
         expect(screen.findByTestId('team-credential-share-again')).toBeNull();
+        // Nothing here can help until she has acted.
+        expect(screen.findByTestId('team-credential-test')).toBeNull();
     });
 });
 

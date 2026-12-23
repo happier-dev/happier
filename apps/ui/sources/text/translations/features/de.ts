@@ -19979,25 +19979,28 @@ const german: TeamsTranslationRoot = {
                 accountsTitle: "Konten in diesem Pool",
                 accountsDescription: "Du teilst alle deine Konten in dieser Liste, auch ausgeschaltete. Ein später hinzugefügtes Konto gehört erst dazu, wenn du erneut teilst.",
                 accountOff: "Ausgeschaltet",
-                accountNew: "Seitdem hinzugefügt",
+                accountNew: "Noch nicht geteilt",
                 accountBorrowed: "Mit dir geteilt. Andere brauchen dafür eigenen Zugriff.",
                 accountsUnavailable: "Die Konten in diesem Pool konnten nicht gelesen werden.",
                 accountsChanged: "Die Konten in diesem Pool haben sich geändert. Prüfe die Liste und teile dann erneut.",
                 copiesTitle: "Lesbare Kopien",
-                copiesAllow: "Lesbare Kopie geben",
+                copiesAllow: "Kopien erlauben, die der Server lesen kann",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} nutzt keine Verschlüsselung, daher könnte diese Kopie auf dem Server gelesen werden. Solange dies aus ist, wird keine Kopie erstellt.`
-                    : `${names} nutzen keine Verschlüsselung, daher könnten ihre Kopien auf dem Server gelesen werden. Solange dies aus ist, werden keine Kopien erstellt.`,
+                    ? `${names} nutzt keine Verschlüsselung. Solange dies aus ist, gibt es dafür keine direkte Kopie.`
+                    : `${names} nutzen keine Verschlüsselung. Solange dies aus ist, bekommen sie keine direkten Kopien.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} nutzt keine Verschlüsselung, daher wird keine direkte Kopie erstellt. Du kannst sie unter „Bearbeiten“ erlauben.`
                     : `${names} nutzen keine Verschlüsselung, daher werden keine direkten Kopien erstellt. Du kannst sie unter „Bearbeiten“ erlauben.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 Person" : `${count} Personen`,
                 again: "Erneut teilen",
                 againCause: "Dein Team kann dies erst nutzen, wenn du es erneut teilst.",
-                againNewAccounts: ({ names }: { names: string }) => `Seitdem hinzugefügt: ${names}`,
-                againWaiting: "Dies muss erneut geteilt werden.",
-                askAgain: "Bitte die Person, die dies geteilt hat, es erneut zu teilen",
-                askAgainNamed: ({ name }: { name: string }) => `Bitte ${name}, dies erneut zu teilen`,
+                againCauseMany: "Dein Team kann diese erst nutzen, wenn du sie erneut teilst.",
+                againAdded: "Dein Team kann die hinzugefügten Konten erst nutzen, wenn du dies erneut teilst.",
+                againGroup: "Wartet auf dich",
+                againNewAccounts: ({ names }: { names: string }) => `Noch nicht geteilt: ${names}`,
+                againWaiting: "Dein Team kann dies gerade nicht nutzen.",
+                askAgain: "Bitte die Person, die dies geteilt hat, es erneut zu teilen.",
+                askAgainNamed: ({ name }: { name: string }) => `Bitte ${name}, es erneut zu teilen.`,
                 againSettling: "Erneut geteilt. Es ist bereit, sobald dein Rechner es geprüft hat.",
                 againTitle: ({ name }: { name: string }) => `${name} erneut teilen?`,
                 againShort: "Muss erneut geteilt werden",
@@ -20236,7 +20239,7 @@ const german: TeamsTranslationRoot = {
             delete: {
                 action: 'Geteilte Zugangsdaten l\u00f6schen',
                 title: ({ name }: { name: string }) => `${name} l\u00f6schen?`,
-                body: 'Mitglieder verlieren den Zugriff sofort und die n\u00e4chste Anfrage schl\u00e4gt fehl. Bereits direkt zugestelltes Material l\u00e4sst sich nicht l\u00f6schen.',
+                body: 'Mitglieder verlieren den Zugriff sofort. Das Konto selbst bleibt verbunden. Bereits direkt zugestelltes Material lässt sich nicht löschen.',
             },
             errors: {
                 featureDisabled: 'Dieses Home bietet keine geteilten Zugangsdaten an.',

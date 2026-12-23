@@ -270,8 +270,8 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
                 </ItemGroup>
             ) : null}
             {againRows.length > 0 ? (
-                <ItemGroup testID="team-credentials-share-again" title={t('teams.credentials.share.againShort')}
-                    description={t('teams.credentials.share.againCause')}>
+                <ItemGroup testID="team-credentials-share-again" title={t('teams.credentials.share.againGroup')}
+                    description={t(againRows.length === 1 ? 'teams.credentials.share.againCause' : 'teams.credentials.share.againCauseMany')}>
                     {againRows.map(resource => credentialRow(resource, t('teams.credentials.share.againCause')))}
                 </ItemGroup>
             ) : null}

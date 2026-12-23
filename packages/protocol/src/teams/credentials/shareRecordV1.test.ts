@@ -126,10 +126,11 @@ describe('what the sharer sees', () => {
     expect(state(null)).toEqual({ kind: 'shared', recorded: null });
   });
 
-  it('names the accounts added to a pool since it was shared, while the shared ones stay usable', () => {
+  it('names the accounts added to a pool since it was shared, usable while a shared one is left', () => {
     const share = entry({ source: projectTeamCredentialShareSourceV1(pool, ['one']) });
     expect(state([share], { source: pool, poolAccountIds: ['one'] }).kind).toBe('shared');
     expect(state([share], { source: pool, poolAccountIds: ['one', 'two'] })).toMatchObject({ kind: 'share_again', usable: true, newPoolAccountIds: ['two'] });
     expect(state([share], { source: pool, routes: ['direct'], poolAccountIds: ['one', 'two'] })).toMatchObject({ usable: false, newPoolAccountIds: ['two'] });
+    expect(state([share], { source: pool, poolAccountIds: ['two'] })).toMatchObject({ usable: false, newPoolAccountIds: ['two'] });
   });
 });

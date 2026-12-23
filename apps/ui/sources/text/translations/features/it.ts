@@ -20169,25 +20169,28 @@ const italian: TeamsTranslationRoot = {
                 accountsTitle: "Account in questo pool",
                 accountsDescription: "Condividi tutti i tuoi account di questo elenco, anche quelli disattivati. Un account aggiunto dopo è incluso solo quando condividi di nuovo.",
                 accountOff: "Disattivato",
-                accountNew: "Aggiunto dopo",
+                accountNew: "Non ancora condiviso",
                 accountBorrowed: "Condiviso con te. Gli altri devono avere un proprio accesso.",
                 accountsUnavailable: "Impossibile leggere gli account di questo pool.",
                 accountsChanged: "Gli account di questo pool sono cambiati. Controlla l’elenco, poi condividi di nuovo.",
                 copiesTitle: "Copie leggibili",
-                copiesAllow: "Dai una copia leggibile",
+                copiesAllow: "Consenti copie leggibili dal server",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} non usa la crittografia, quindi questa copia potrebbe essere letta sul server. Finché è disattivato, non viene creata alcuna copia.`
-                    : `${names} non usano la crittografia, quindi le loro copie potrebbero essere lette sul server. Finché è disattivato, non viene creata alcuna copia.`,
+                    ? `${names} non usa la crittografia. Finché è disattivato, non riceve alcuna copia diretta.`
+                    : `${names} non usano la crittografia. Finché è disattivato, non ricevono alcuna copia diretta.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} non usa la crittografia, quindi non viene creata alcuna copia diretta. Puoi consentirla in Modifica.`
                     : `${names} non usano la crittografia, quindi non viene creata alcuna copia diretta. Puoi consentirle in Modifica.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 persona" : `${count} persone`,
                 again: "Condividi di nuovo",
                 againCause: "Il tuo team non può usarla finché non la condividi di nuovo.",
-                againNewAccounts: ({ names }: { names: string }) => `Aggiunti dopo: ${names}`,
-                againWaiting: "Va condivisa di nuovo.",
-                askAgain: "Chiedi a chi l’ha condivisa di condividerla di nuovo",
-                askAgainNamed: ({ name }: { name: string }) => `Chiedi a ${name} di condividerla di nuovo`,
+                againCauseMany: "Il tuo team non può usarle finché non le condividi di nuovo.",
+                againAdded: "Il tuo team non può usare gli account che hai aggiunto finché non la condividi di nuovo.",
+                againGroup: "In attesa di te",
+                againNewAccounts: ({ names }: { names: string }) => `Non ancora condivisi: ${names}`,
+                againWaiting: "Il tuo team non può usarla in questo momento.",
+                askAgain: "Chiedi a chi l’ha condivisa di condividerla di nuovo.",
+                askAgainNamed: ({ name }: { name: string }) => `Chiedi a ${name} di condividerla di nuovo.`,
                 againSettling: "Condivisa di nuovo. Sarà pronta quando la tua macchina l’avrà controllata.",
                 againTitle: ({ name }: { name: string }) => `Condividere di nuovo ${name}?`,
                 againShort: "Da condividere di nuovo",
@@ -20426,7 +20429,7 @@ const italian: TeamsTranslationRoot = {
             delete: {
                 action: 'Elimina credenziale condivisa',
                 title: ({ name }: { name: string }) => `Eliminare ${name}?`,
-                body: 'I membri perdono subito l\u2019accesso e la richiesta successiva fallisce. Il materiale gi\u00e0 consegnato direttamente non pu\u00f2 essere cancellato.',
+                body: 'I membri perdono subito l’accesso. L’account resta connesso. Il materiale già consegnato direttamente non può essere cancellato.',
             },
             errors: {
                 featureDisabled: 'Questo Home non offre credenziali condivise.',

@@ -20183,25 +20183,28 @@ const catalan: TeamsTranslationRoot = {
                 accountsTitle: "Comptes d’aquest pool",
                 accountsDescription: "Comparteixes tots els teus comptes d’aquesta llista, també els desactivats. Un compte que afegeixis després no s’inclou fins que tornis a compartir.",
                 accountOff: "Desactivat",
-                accountNew: "Afegit després",
+                accountNew: "Encara no compartit",
                 accountBorrowed: "Compartit amb tu. Els altres hi necessiten el seu propi accés.",
                 accountsUnavailable: "No s’han pogut llegir els comptes d’aquest pool.",
                 accountsChanged: "Els comptes d’aquest pool han canviat. Revisa la llista i torna a compartir.",
                 copiesTitle: "Còpies llegibles",
-                copiesAllow: "Dona una còpia llegible",
+                copiesAllow: "Permet còpies que el servidor pot llegir",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} no fa servir xifratge, així que aquesta còpia es podria llegir al servidor. Mentre estigui desactivat, no es crea cap còpia.`
-                    : `${names} no fan servir xifratge, així que les seves còpies es podrien llegir al servidor. Mentre estigui desactivat, no es crea cap còpia.`,
+                    ? `${names} no fa servir xifratge. Mentre això estigui desactivat, no rep cap còpia directa.`
+                    : `${names} no fan servir xifratge. Mentre això estigui desactivat, no reben cap còpia directa.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} no fa servir xifratge, així que no se li crea cap còpia directa. Pots permetre-la a Edita.`
                     : `${names} no fan servir xifratge, així que no se’ls crea cap còpia directa. Les pots permetre a Edita.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 persona" : `${count} persones`,
                 again: "Torna a compartir",
                 againCause: "El teu equip no la pot fer servir fins que la tornis a compartir.",
-                againNewAccounts: ({ names }: { names: string }) => `Afegits després: ${names}`,
-                againWaiting: "Cal tornar-la a compartir.",
-                askAgain: "Demana a qui la va compartir que la torni a compartir",
-                askAgainNamed: ({ name }: { name: string }) => `Demana a ${name} que la torni a compartir`,
+                againCauseMany: "El teu equip no les pot fer servir fins que les tornis a compartir.",
+                againAdded: "El teu equip no pot fer servir els comptes que has afegit fins que la tornis a compartir.",
+                againGroup: "Pendents de tu",
+                againNewAccounts: ({ names }: { names: string }) => `Encara no compartits: ${names}`,
+                againWaiting: "El teu equip no la pot fer servir ara mateix.",
+                askAgain: "Demana a qui la va compartir que la torni a compartir.",
+                askAgainNamed: ({ name }: { name: string }) => `Demana a ${name} que la torni a compartir.`,
                 againSettling: "S’ha tornat a compartir. Estarà a punt quan la teva màquina l’hagi comprovat.",
                 againTitle: ({ name }: { name: string }) => `Vols tornar a compartir ${name}?`,
                 againShort: "Cal tornar-la a compartir",
@@ -20440,7 +20443,7 @@ const catalan: TeamsTranslationRoot = {
             delete: {
                 action: 'Elimina la credencial compartida',
                 title: ({ name }: { name: string }) => `Vols eliminar ${name}?`,
-                body: 'Els membres perden l\u2019acc\u00e9s immediatament i la petici\u00f3 seg\u00fcent falla. El material ja lliurat directament no es pot esborrar.',
+                body: 'Els membres perden l’accés immediatament. El compte continua connectat. El material ja lliurat directament no es pot esborrar.',
             },
             errors: {
                 featureDisabled: 'Aquest Home no ofereix credencials compartides.',

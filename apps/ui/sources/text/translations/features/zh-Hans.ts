@@ -20045,25 +20045,28 @@ const simplifiedChinese: TeamsTranslationRoot = {
                 accountsTitle: "此账号池中的账号",
                 accountsDescription: "你会共享此列表中你自己的所有账号，包括已关闭的账号。之后添加的账号要等你再次共享后才会包含在内。",
                 accountOff: "已关闭",
-                accountNew: "之后添加",
+                accountNew: "尚未共享",
                 accountBorrowed: "已与你共享。其他人需要有自己的访问权限。",
                 accountsUnavailable: "无法读取此账号池中的账号。",
                 accountsChanged: "此账号池中的账号已更改。请检查列表，然后再次共享。",
                 copiesTitle: "可读副本",
-                copiesAllow: "提供可读副本",
+                copiesAllow: "允许服务器可读取的副本",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names}未使用加密，因此这份副本可能会在服务器上被读取。关闭时不会创建副本。`
-                    : `${names}未使用加密，因此他们的副本可能会在服务器上被读取。关闭时不会创建副本。`,
+                    ? `${names}未使用加密。关闭时不会获得直接副本。`
+                    : `${names}未使用加密。关闭时他们不会获得直接副本。`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names}未使用加密，因此不会创建直接副本。你可以在“编辑”中允许。`
                     : `${names}未使用加密，因此不会为他们创建直接副本。你可以在“编辑”中允许。`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 人" : `${count} 人`,
                 again: "再次共享",
                 againCause: "在你再次共享之前，你的团队无法使用它。",
-                againNewAccounts: ({ names }: { names: string }) => `之后添加：${names}`,
-                againWaiting: "需要再次共享。",
-                askAgain: "请让共享者再次共享",
-                askAgainNamed: ({ name }: { name: string }) => `请让 ${name} 再次共享`,
+                againCauseMany: "在你再次共享之前，你的团队无法使用这些凭据。",
+                againAdded: "在你再次共享之前，你的团队无法使用你添加的账号。",
+                againGroup: "等待你处理",
+                againNewAccounts: ({ names }: { names: string }) => `尚未共享：${names}`,
+                againWaiting: "你的团队目前无法使用它。",
+                askAgain: "请让共享者再次共享。",
+                askAgainNamed: ({ name }: { name: string }) => `请让 ${name} 再次共享。`,
                 againSettling: "已再次共享。你的机器检查后即可使用。",
                 againTitle: ({ name }: { name: string }) => `再次共享 ${name}？`,
                 againShort: "需要再次共享",
@@ -20302,7 +20305,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             delete: {
                 action: '\u5220\u9664\u5171\u4eab\u51ed\u636e',
                 title: ({ name }: { name: string }) => `\u5220\u9664 ${name}\uff1f`,
-                body: '\u6210\u5458\u4f1a\u7acb\u5373\u5931\u53bb\u8bbf\u95ee\uff0c\u4e0b\u4e00\u6b21\u8bf7\u6c42\u5c06\u5931\u8d25\u3002\u5df2\u76f4\u63a5\u4ea4\u4ed8\u7684\u6750\u6599\u65e0\u6cd5\u62b9\u9664\u3002',
+                body: '成员会立即失去访问权限。账号本身仍保持连接。已直接交付的内容无法清除。',
             },
             errors: {
                 featureDisabled: '\u6b64 Home \u4e0d\u63d0\u4f9b\u5171\u4eab\u51ed\u636e\u3002',

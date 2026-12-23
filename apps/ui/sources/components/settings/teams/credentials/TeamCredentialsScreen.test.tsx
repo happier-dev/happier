@@ -609,10 +609,10 @@ describe('TeamCredentialsScreen', () => {
         // Source family and disclosed delivery on one line, the Home's state on the other.
         expect(managed?.props.subtitle).toBe(
             // A healthy resource says nothing about its state (craft: healthy is quiet).
-            'teams.credentials.source.pool · teams.credentials.delivery.brokered',
+            'teams.credentials.source.pool · teams.credentials.delivery.brokered · teams.credentials.sharedByYou',
         );
         // A masked audience is not "direct" and masked policy defaults are not facts.
-        expect(offered?.props.subtitle).toBe('teams.credentials.source.pool');
+        expect(offered?.props.subtitle).toBe('teams.credentials.source.pool · teams.credentials.sharedByYou');
         const text = screen.getTextContent();
         for (const privateFact of [
             'teams.credentials.usePolicy.teamContextRequired',

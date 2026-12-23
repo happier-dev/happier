@@ -20245,25 +20245,28 @@ const french: TeamsTranslationRoot = {
                 accountsTitle: "Comptes de ce pool",
                 accountsDescription: "Tu partages tous tes comptes de cette liste, même ceux qui sont désactivés. Un compte ajouté plus tard n’est inclus qu’après un nouveau partage.",
                 accountOff: "Désactivé",
-                accountNew: "Ajouté depuis",
+                accountNew: "Pas encore partagé",
                 accountBorrowed: "Partagé avec toi. Les autres ont besoin de leur propre accès.",
                 accountsUnavailable: "Impossible de lire les comptes de ce pool.",
                 accountsChanged: "Les comptes de ce pool ont changé. Vérifie la liste, puis partage à nouveau.",
                 copiesTitle: "Copies lisibles",
-                copiesAllow: "Donner une copie lisible",
+                copiesAllow: "Autoriser les copies lisibles par le serveur",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} n’utilise pas le chiffrement : cette copie pourrait être lue sur le serveur. Tant que cette option est désactivée, aucune copie n’est créée.`
-                    : `${names} n’utilisent pas le chiffrement : leurs copies pourraient être lues sur le serveur. Tant que cette option est désactivée, aucune copie n’est créée.`,
+                    ? `${names} n’utilise pas le chiffrement. Tant que cette option est désactivée, aucune copie directe ne lui est remise.`
+                    : `${names} n’utilisent pas le chiffrement. Tant que cette option est désactivée, aucune copie directe ne leur est remise.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} n’utilise pas le chiffrement : aucune copie directe n’est créée. Tu peux l’autoriser dans Modifier.`
                     : `${names} n’utilisent pas le chiffrement : aucune copie directe n’est créée. Tu peux les autoriser dans Modifier.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 personne" : `${count} personnes`,
                 again: "Partager à nouveau",
                 againCause: "Ton équipe ne peut pas utiliser cet identifiant tant que tu ne l’as pas partagé à nouveau.",
-                againNewAccounts: ({ names }: { names: string }) => `Ajoutés depuis : ${names}`,
-                againWaiting: "Cet identifiant doit être partagé à nouveau.",
-                askAgain: "Demande à la personne qui l’a partagé de le partager à nouveau",
-                askAgainNamed: ({ name }: { name: string }) => `Demande à ${name} de le partager à nouveau`,
+                againCauseMany: "Ton équipe ne peut pas utiliser ces identifiants tant que tu ne les as pas partagés à nouveau.",
+                againAdded: "Ton équipe ne peut pas utiliser les comptes que tu as ajoutés tant que tu n’as pas partagé à nouveau.",
+                againGroup: "En attente de ta part",
+                againNewAccounts: ({ names }: { names: string }) => `Pas encore partagés : ${names}`,
+                againWaiting: "Ton équipe ne peut pas utiliser cet identifiant pour le moment.",
+                askAgain: "Demande à la personne qui l’a partagé de le partager à nouveau.",
+                askAgainNamed: ({ name }: { name: string }) => `Demande à ${name} de le partager à nouveau.`,
                 againSettling: "Partagé à nouveau. Il sera prêt dès que ta machine l’aura vérifié.",
                 againTitle: ({ name }: { name: string }) => `Partager ${name} à nouveau ?`,
                 againShort: "À partager à nouveau",
@@ -20502,7 +20505,7 @@ const french: TeamsTranslationRoot = {
             delete: {
                 action: 'Supprimer l\u2019identifiant partag\u00e9',
                 title: ({ name }: { name: string }) => `Supprimer ${name}\u00a0?`,
-                body: 'Les membres perdent l\u2019acc\u00e8s imm\u00e9diatement et la prochaine requ\u00eate \u00e9choue. Le mat\u00e9riel d\u00e9j\u00e0 livr\u00e9 directement ne peut pas \u00eatre effac\u00e9.',
+                body: 'Les membres perdent l’accès immédiatement. Le compte lui-même reste connecté. Les éléments déjà remis directement ne peuvent pas être effacés.',
             },
             errors: {
                 featureDisabled: 'Ce Home ne propose pas d\u2019identifiants partag\u00e9s.',

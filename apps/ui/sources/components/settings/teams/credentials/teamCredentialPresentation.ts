@@ -226,6 +226,8 @@ function resourceRowFacts(
         administration
             ? administration.capabilities.manageAudience ? resourceDeliverySummary(administration) : null
             : recipientDelivery ? deliveryModeLabel(recipientDelivery) : null,
+        // Only the person's own share has a state on this device.
+        share === null ? null : t('teams.credentials.sharedByYou'),
     ].filter((part): part is string => part !== null && part !== '');
     // The same status owner as the detail page: the cause, then whom to ask for a viewer who cannot repair it.
     const status = teamCredentialStatusPresentation(resource, share);

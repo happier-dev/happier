@@ -433,6 +433,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
         : spec.id === ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 ? t('settingsAccount.rotateRecoveryKeyConsequence')
+        : spec.id === 'teams.credentials.delete' ? t('teams.credentials.delete.body')
         : spec.id === 'account.delete' ? [
             t('settingsAccount.deleteAccountConsequence'),
             t('homeGovernance.erasureTeamOwnershipConsequence'),

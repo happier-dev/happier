@@ -130,12 +130,14 @@ export function TeamCredentialReadableCopiesSection(props: Readonly<{
     value: boolean;
     disabled: boolean;
     onChange: (value: boolean) => void;
+    /** A form's section title; the sheet's one question needs none. */
+    title?: string;
     testIDPrefix: string;
 }>) {
     const { recipients, value, disabled, onChange } = props;
     if (recipients.length === 0) return null;
     return (
-        <ItemGroup title={t('teams.credentials.share.copiesTitle')}>
+        <ItemGroup title={props.title}>
             <Item
                 testID={`${props.testIDPrefix}:readable-copies`}
                 title={t('teams.credentials.share.copiesAllow')}

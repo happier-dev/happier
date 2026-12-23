@@ -68,6 +68,15 @@ it('discloses the lost paid period before confirming Team archive', () => {
     expect(presentation.summary).toContain('Le reste de la période payée est perdu');
 });
 
+it('says what a Team loses and what stays when a shared credential is deleted', () => {
+    const spec = getActionSpec('teams.credentials.delete');
+    const actionArgs = spec.inputSchema.parse({ resourceId: 'resource-1', expectedRevision: 3 });
+    for (const asked of [{}, { kind: 'confirmation' as const }]) {
+        expect(presentActionApproval({ ...asked, actionId: 'teams.credentials.delete', actionArgs,
+            preview: { summary: buildApprovalPreviewSummary(spec, actionArgs) } }).summary).toBe(t('teams.credentials.delete.body'));
+    }
+});
+
 it('keeps delete-account consequence alongside named shared environments on account.delete confirmation', () => {
     const spec = getActionSpec('account.delete');
     const actionArgs = spec.inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });

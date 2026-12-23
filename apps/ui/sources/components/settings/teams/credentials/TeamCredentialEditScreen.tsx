@@ -582,6 +582,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
             ) : null}
 
             {props.section === undefined ? <TeamCredentialReadableCopiesSection
+                title={t('teams.credentials.share.copiesTitle')}
                 recipients={readableCopyRecipients}
                 value={resourceDraft.draft.unencryptedRecipients}
                 disabled={busy || needsShareKey}

@@ -20105,25 +20105,28 @@ const spanish: TeamsTranslationRoot = {
                 accountsTitle: "Cuentas de este pool",
                 accountsDescription: "Compartes todas tus cuentas de esta lista, también las desactivadas. Una cuenta que añadas después no se incluye hasta que vuelvas a compartir.",
                 accountOff: "Desactivada",
-                accountNew: "Añadida después",
+                accountNew: "Aún sin compartir",
                 accountBorrowed: "Compartida contigo. Los demás necesitan su propio acceso.",
                 accountsUnavailable: "No se pudieron leer las cuentas de este pool.",
                 accountsChanged: "Las cuentas de este pool han cambiado. Revisa la lista y vuelve a compartir.",
                 copiesTitle: "Copias legibles",
-                copiesAllow: "Dar una copia legible",
+                copiesAllow: "Permitir copias que el servidor puede leer",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} no usa cifrado, así que esta copia podría leerse en el servidor. Mientras esté desactivado, no se crea ninguna copia.`
-                    : `${names} no usan cifrado, así que sus copias podrían leerse en el servidor. Mientras esté desactivado, no se crea ninguna copia.`,
+                    ? `${names} no usa cifrado. Mientras esto esté desactivado, no recibe ninguna copia directa.`
+                    : `${names} no usan cifrado. Mientras esto esté desactivado, no reciben ninguna copia directa.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} no usa cifrado, así que no se le crea ninguna copia directa. Puedes permitirla en Editar.`
                     : `${names} no usan cifrado, así que no se les crea ninguna copia directa. Puedes permitirlas en Editar.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 persona" : `${count} personas`,
                 again: "Volver a compartir",
                 againCause: "Tu equipo no puede usarla hasta que vuelvas a compartirla.",
-                againNewAccounts: ({ names }: { names: string }) => `Añadidas después: ${names}`,
-                againWaiting: "Hay que volver a compartirla.",
-                askAgain: "Pide a quien la compartió que vuelva a compartirla",
-                askAgainNamed: ({ name }: { name: string }) => `Pide a ${name} que vuelva a compartirla`,
+                againCauseMany: "Tu equipo no puede usarlas hasta que vuelvas a compartirlas.",
+                againAdded: "Tu equipo no puede usar las cuentas que añadiste hasta que vuelvas a compartirla.",
+                againGroup: "Pendientes de ti",
+                againNewAccounts: ({ names }: { names: string }) => `Aún sin compartir: ${names}`,
+                againWaiting: "Tu equipo no puede usarla ahora mismo.",
+                askAgain: "Pide a quien la compartió que vuelva a compartirla.",
+                askAgainNamed: ({ name }: { name: string }) => `Pide a ${name} que vuelva a compartirla.`,
                 againSettling: "Compartida de nuevo. Estará lista cuando tu máquina la haya comprobado.",
                 againTitle: ({ name }: { name: string }) => `¿Volver a compartir ${name}?`,
                 againShort: "Hay que volver a compartirla",
@@ -20362,7 +20365,7 @@ const spanish: TeamsTranslationRoot = {
             delete: {
                 action: 'Eliminar credencial compartida',
                 title: ({ name }: { name: string }) => `\u00bfEliminar ${name}?`,
-                body: 'Los miembros pierden el acceso de inmediato y la siguiente solicitud falla. El material ya entregado directamente no se puede borrar.',
+                body: 'Los miembros pierden el acceso de inmediato. La cuenta sigue conectada. El material ya entregado directamente no se puede borrar.',
             },
             errors: {
                 featureDisabled: 'Este Home no ofrece credenciales compartidas.',

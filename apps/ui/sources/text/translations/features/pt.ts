@@ -20155,25 +20155,28 @@ const portuguese: TeamsTranslationRoot = {
                 accountsTitle: "Contas deste pool",
                 accountsDescription: "Partilha todas as suas contas desta lista, incluindo as desativadas. Uma conta adicionada depois só é incluída quando partilhar novamente.",
                 accountOff: "Desativada",
-                accountNew: "Adicionada depois",
+                accountNew: "Ainda não partilhada",
                 accountBorrowed: "Partilhada consigo. As outras pessoas precisam do seu próprio acesso.",
                 accountsUnavailable: "Não foi possível ler as contas deste pool.",
                 accountsChanged: "As contas deste pool mudaram. Verifique a lista e partilhe novamente.",
                 copiesTitle: "Cópias legíveis",
-                copiesAllow: "Dar uma cópia legível",
+                copiesAllow: "Permitir cópias que o servidor pode ler",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} não usa encriptação, por isso esta cópia pode ser lida no servidor. Enquanto estiver desligado, não é criada nenhuma cópia.`
-                    : `${names} não usam encriptação, por isso as suas cópias podem ser lidas no servidor. Enquanto estiver desligado, não é criada nenhuma cópia.`,
+                    ? `${names} não usa encriptação. Enquanto isto estiver desligado, não recebe nenhuma cópia direta.`
+                    : `${names} não usam encriptação. Enquanto isto estiver desligado, não recebem cópias diretas.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} não usa encriptação, por isso não é criada nenhuma cópia direta. Pode permiti-la em Editar.`
                     : `${names} não usam encriptação, por isso não são criadas cópias diretas. Pode permiti-las em Editar.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 pessoa" : `${count} pessoas`,
                 again: "Partilhar novamente",
                 againCause: "A sua equipa só pode usar esta credencial depois de a partilhar novamente.",
-                againNewAccounts: ({ names }: { names: string }) => `Adicionadas depois: ${names}`,
-                againWaiting: "É preciso partilhar esta credencial novamente.",
-                askAgain: "Peça a quem a partilhou para a partilhar novamente",
-                askAgainNamed: ({ name }: { name: string }) => `Peça a ${name} para a partilhar novamente`,
+                againCauseMany: "A sua equipa só pode usar estas credenciais depois de as partilhar novamente.",
+                againAdded: "A sua equipa só pode usar as contas que adicionou depois de partilhar novamente.",
+                againGroup: "À sua espera",
+                againNewAccounts: ({ names }: { names: string }) => `Ainda não partilhadas: ${names}`,
+                againWaiting: "A sua equipa não pode usar esta credencial neste momento.",
+                askAgain: "Peça a quem a partilhou para a partilhar novamente.",
+                askAgainNamed: ({ name }: { name: string }) => `Peça a ${name} para a partilhar novamente.`,
                 againSettling: "Partilhada novamente. Fica pronta quando a sua máquina a verificar.",
                 againTitle: ({ name }: { name: string }) => `Partilhar ${name} novamente?`,
                 againShort: "Precisa de nova partilha",
@@ -20412,7 +20415,7 @@ const portuguese: TeamsTranslationRoot = {
             delete: {
                 action: 'Eliminar credencial partilhada',
                 title: ({ name }: { name: string }) => `Eliminar ${name}?`,
-                body: 'Os membros perdem o acesso de imediato e o pedido seguinte falha. O material j\u00e1 entregue diretamente n\u00e3o pode ser apagado.',
+                body: 'Os membros perdem o acesso de imediato. A conta em si continua ligada. O material já entregue diretamente não pode ser apagado.',
             },
             errors: {
                 featureDisabled: 'Este Home n\u00e3o oferece credenciais partilhadas.',

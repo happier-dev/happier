@@ -21,7 +21,7 @@ export function teamCredentialShareRefusalForMember(code: unknown, sourceOwnerDi
     return `${t('teams.credentials.share.againWaiting')} ${teamCredentialShareAgainHandoff(sourceOwnerDisplayName)}`;
 }
 
-/** "Ask <sharer> to share this again", or the person who shared it when the name isn't known. */
+/** "Ask <sharer> to share it again.", or the person who shared it when the name isn't known. */
 export function teamCredentialShareAgainHandoff(sourceOwnerDisplayName?: string | null): string {
     const name = sourceOwnerDisplayName?.trim();
     return name ? t('teams.credentials.share.askAgainNamed', { name }) : t('teams.credentials.share.askAgain');

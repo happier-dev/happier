@@ -125,7 +125,7 @@ export function teamCredentialStatusPresentation(
     share: TeamCredentialShareState | null = null,
 ): TeamCredentialStatusPresentation {
     if (share?.kind === 'share_again') return {
-        cause: t(share.usable ? 'teams.credentials.share.accountsChanged' : 'teams.credentials.share.againCause'),
+        cause: t(share.usable ? 'teams.credentials.share.againAdded' : 'teams.credentials.share.againCause'),
         handoff: null,
         recovery: { destination: 'share_again', labelKey: 'teams.credentials.share.again' },
     };

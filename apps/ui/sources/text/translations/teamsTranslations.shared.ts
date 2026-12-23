@@ -1108,25 +1108,28 @@ export const english = {
                 accountsTitle: "Accounts in this pool",
                 accountsDescription: "You share every account of your own listed here, including any that are switched off. An account you add later isn’t included until you share again.",
                 accountOff: "Switched off",
-                accountNew: "Added since",
+                accountNew: "Not shared yet",
                 accountBorrowed: "Shared with you. People need their own access to it.",
                 accountsUnavailable: "Couldn’t read the accounts in this pool.",
                 accountsChanged: "The accounts in this pool changed. Check the list, then share again.",
                 copiesTitle: "Readable copies",
-                copiesAllow: "Give them a readable copy",
+                copiesAllow: "Allow copies the server can read",
                 copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} doesn’t use encryption, so this copy could be read on the server. While this is off, no copy is made.`
-                    : `${names} don’t use encryption, so their copies could be read on the server. While this is off, no copies are made.`,
+                    ? `${names} doesn’t use encryption. While this is off, they get no direct copy.`
+                    : `${names} don’t use encryption. While this is off, they get no direct copies.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} doesn’t use encryption, so no direct copy is made for them. You can allow one in Edit.`
                     : `${names} don’t use encryption, so no direct copies are made for them. You can allow them in Edit.`,
                 peopleCount: ({ count }: { count: number }) => count === 1 ? "1 person" : `${count} people`,
                 again: "Share this again",
                 againCause: "Your Team can’t use this until you share it again.",
-                againNewAccounts: ({ names }: { names: string }) => `Added since: ${names}`,
-                againWaiting: "This needs to be shared again.",
-                askAgain: "Ask the person who shared this to share it again",
-                askAgainNamed: ({ name }: { name: string }) => `Ask ${name} to share this again`,
+                againCauseMany: "Your Team can’t use these until you share them again.",
+                againAdded: "Your Team can’t use the accounts you added until you share this again.",
+                againGroup: "Waiting for you",
+                againNewAccounts: ({ names }: { names: string }) => `Not shared yet: ${names}`,
+                againWaiting: "Your Team can’t use this right now.",
+                askAgain: "Ask the person who shared this to share it again.",
+                askAgainNamed: ({ name }: { name: string }) => `Ask ${name} to share it again.`,
                 againSettling: "Shared again. It’s ready once your machine has checked it.",
                 againTitle: ({ name }: { name: string }) => `Share ${name} again?`,
                 againShort: "Needs sharing again",
@@ -1365,7 +1368,7 @@ export const english = {
             delete: {
                 action: 'Delete shared credential',
                 title: ({ name }: { name: string }) => `Delete ${name}?`,
-                body: 'Members lose access immediately and the next request fails. Material already delivered directly cannot be erased.',
+                body: 'Members lose access immediately. The account itself stays connected. Material already delivered directly can’t be erased.',
             },
             errors: {
                 featureDisabled: 'This Home does not offer shared credentials.',

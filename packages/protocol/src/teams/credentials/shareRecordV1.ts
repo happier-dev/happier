@@ -86,7 +86,7 @@ export type TeamCredentialRecordedShareV1 = Readonly<{
   routes: readonly TeamCredentialRouteV1[]; unencryptedRecipients: boolean; poolAccountIds?: readonly string[] }>;
 export type TeamCredentialShareStateV1 =
   | Readonly<{ kind: 'shared'; recorded: TeamCredentialRecordedShareV1 | null }>
-  /** `usable` while the Team can still use what was shared and only added accounts wait. */
+  /** `usable` while the use of an account in the record would be admitted; an account added since is refused even then. */
   | Readonly<{ kind: 'share_again'; usable: boolean; recorded: TeamCredentialRecordedShareV1 | null; newPoolAccountIds: readonly string[] }>;
 
 /** Compares a share the Home lists with the person's record, using the same decision its use would meet. */
@@ -105,7 +105,7 @@ export function readTeamCredentialShareStateV1(input: Readonly<{
   const { document, source } = input;
   const admitted = source !== null && input.routes.every(route => admitTeamCredentialShareV1(document,
     { teamId: input.teamId, resourceId: input.resourceId, source, route }).ok);
-  return admitted && !newPoolAccountIds.length ? { kind: 'shared', recorded } : { kind: 'share_again', usable: admitted, recorded, newPoolAccountIds };
+  return admitted && !newPoolAccountIds.length ? { kind: 'shared', recorded } : { kind: 'share_again', usable: admitted && (!poolAccountIds || input.poolAccountIds.some(id => poolAccountIds.includes(id))), recorded, newPoolAccountIds };
 }
 
 export class TeamCredentialSharesUnreadableError extends Error {

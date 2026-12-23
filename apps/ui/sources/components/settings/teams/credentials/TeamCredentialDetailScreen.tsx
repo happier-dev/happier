@@ -51,6 +51,7 @@ import {
     teamCredentialStatusPresentation,
     type TeamCredentialRecoveryPresentation,
 } from './credentialStatusPresentation';
+import { isTeamCredentialShareAgainReason } from './sourceHealthPresentation';
 import { useTeamCredentialShareStates } from '@/hooks/teams/useTeamCredentialShares';
 import { ACCOUNT_ENCRYPTION_SETTINGS_PATH } from './TeamCredentialShareReview';
 import { useTeamCredentialShareAgain } from './useTeamCredentialShareAgain';
@@ -221,7 +222,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     const sharedBy = view.resource
         ? view.resource.custodianAccountId === context.scope.accountId
             ? t('teams.credentials.sharedByYou')
-            : view.resource.sourceOwnerDisplayName
+            : view.resource.sourceOwnerDisplayName ? t('session.sharing.sharedBy', { name: view.resource.sourceOwnerDisplayName }) : null
         : null;
     const frame = (body: React.ReactNode) => (
         <>
@@ -370,7 +371,8 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     // therefore mean "not shown" and must not be read as state, and the two
     // destinations that would be refused are not offered.
     const { capabilities } = resource;
-    const delivery = capabilities.manageAudience && resource.readiness.kind === 'available' ? resourceDeliverySummary(resource) : null;
+    // While a share waits for its owner, what to do comes first; Access and delivery holds the routes.
+    const delivery = share?.kind !== 'share_again' && capabilities.manageAudience && resource.readiness.kind === 'available' ? resourceDeliverySummary(resource) : null;
     // One status voice: the state row says the cause and, for someone who cannot repair it, whom to ask.
     // Test is the retry, and the broker's owner changes it on its own row, so neither repeats as a banner.
     const status = teamCredentialStatusPresentation(resource, share);
@@ -379,6 +381,9 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     const rowRecovery = status.recovery !== null && status.recovery.destination !== 'retry'
         && status.recovery.destination !== 'broker_selection'
         ? status.recovery : null;
+    // Only its sharer can make this usable again, so a test by anybody else has nothing to find.
+    const waitsForSharer = share === null && resource.readiness.kind === 'source_unavailable'
+        && isTeamCredentialShareAgainReason(resource.readiness.reason);
 
     return frame(
         <>
@@ -406,7 +411,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     // A short label, the state as its description: the cause, then the last test's answer while
                     // there is one, else whom to ask or how it is delivered.
                     title={t('teams.authentication.detail.status')}
-                    subtitle={[status.cause, shareAgain.what, shareAgain.newAccounts, shareAgain.withoutCopy, testResult?.code ? ownerHandoff ?? delivery : testResult?.message ?? ownerHandoff ?? delivery]
+                    subtitle={[status.cause, shareAgain.what, shareAgain.newAccounts, testResult?.code ? ownerHandoff ?? delivery : testResult?.message ?? ownerHandoff ?? delivery]
                         .filter(Boolean).join('\n')}
                     subtitleLines={0}
                     showChevron={false}
@@ -433,7 +438,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                                 router, address: context.address, resourceId, reload: view.reload,
                             })}
                         />
-                    ) : (
+                    ) : waitsForSharer ? undefined : (
                         <RoundButton
                             testID="team-credential-test"
                             size="small"
@@ -537,11 +542,12 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     <Item
                         testID="team-credential-preparation"
                         title={t('teams.credentials.directReadiness.title')}
-                        subtitle={(preparationPending === null
+                        subtitle={[(preparationPending === null
                             ? undefined
                             : preparationPending === 0
                                 ? t('teams.credentials.directReadiness.allReady')
-                                : t('session.access.preparationPending', { count: preparationPending })) ?? t('teams.credentials.directReadiness.automatic')}
+                                : t('session.access.preparationPending', { count: preparationPending })) ?? t('teams.credentials.directReadiness.automatic'),
+                        shareAgain.withoutCopy].filter(Boolean).join('\n')}
                         subtitleLines={0}
                         showChevron={false}
                         rightElement={(

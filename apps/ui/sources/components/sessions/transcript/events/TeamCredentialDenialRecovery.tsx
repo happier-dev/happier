@@ -6,7 +6,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { TurnFailureRecovery } from './TurnFailureRecovery';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
-import { isTeamCredentialShareAgainReason, teamCredentialShareAgainHandoff } from '@/components/settings/teams/credentials/sourceHealthPresentation';
+import { isTeamCredentialShareAgainReason } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentSessionTeamCredentialDenial } from '@/components/sessions/presentation/sessionTeamCredentialDenialPresentation';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -52,7 +52,7 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     const denial = presentSessionTeamCredentialDenial({ issue: props.issue, resolveResourceDisplayName: () => credentialName });
     // The row above says what happened; only this viewer's catalog knows whom to ask.
     const sharer = isTeamCredentialShareAgainReason(props.issue.teamCredential?.reasonCode) && resource?.sourceOwnerDisplayName
-        ? teamCredentialShareAgainHandoff(resource.sourceOwnerDisplayName) : null;
+        ? t('session.sharing.sharedBy', { name: resource.sourceOwnerDisplayName }) : null;
     if (!denial) return null;
     // Only a viewer who can change the model is offered the choice; a read-only viewer reads the refusal alone,
     // never a disabled step they cannot take.
