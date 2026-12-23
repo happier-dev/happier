@@ -40,6 +40,14 @@ export const openCodeTranscriptIdentityCodec = Object.freeze({
       if (row.role === 'user') unmappedUsers += 1;
       else unmappedAgents += 1;
     }
+    // A saved prompt carries no native id; the Agent's own record names the native messages Happier sent.
+    for (const fact of facts) {
+      if (unmappedUsers === 0) break;
+      if (!fact.hostAuthored || committed.has(fact.sourceMessageId)) continue;
+      committed.add(fact.sourceMessageId);
+      authored.add(fact.sourceMessageId);
+      unmappedUsers -= 1;
+    }
     return { committedSourceMessageIds: [...committed], hostAuthoredUserMessageIds: [...authored],
       coverage: { complete: baseline.complete && unmappedUsers === 0 && unmappedAgents === 0, unmappedUsers, unmappedAgents } };
   },

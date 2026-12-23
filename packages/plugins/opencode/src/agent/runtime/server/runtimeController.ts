@@ -1123,13 +1123,20 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           try {
             const transcripts = params.ctx.sessions.current.transcripts;
             if (!transcripts) throw new Error('Bound transcript identity reconciliation is unavailable');
-            const facts = messages.flatMap((message) => {
+            const facts: Parameters<typeof transcripts.reconcileSourceIdentities>[0]['facts'][number][] = [];
+            for (const message of messages) {
               const projection = classifyOpenCodeMessageForProjection(message);
-              if (!projection.messageId || (projection.kind !== 'user_transcript' && projection.kind !== 'assistant_transcript')) return [];
-              if (projection.kind === 'assistant_transcript' && classifyOpenCodeAssistantCompletion(message).kind !== 'terminal_success') return [];
-              return [{ sourceMessageId: projection.messageId, role: projection.kind === 'user_transcript' ? 'user' as const : 'assistant' as const,
-                localId: buildOpenCodeRuntimeTranscriptLocalId(projectionSessionId, projection.messageId) }];
-            });
+              if (!projection.messageId || (projection.kind !== 'user_transcript' && projection.kind !== 'assistant_transcript')) continue;
+              if (projection.kind === 'assistant_transcript' && classifyOpenCodeAssistantCompletion(message).kind !== 'terminal_success') continue;
+              const hostAuthored = projection.kind === 'user_transcript'
+                && await happierAuthoredProviderUserMessageIds.markIfHappierAuthoredProviderUserMessage({
+                  messageId: projection.messageId, text: readProjectedTranscriptText(message), createdAtMs: projection.createdAtMs,
+                });
+              facts.push({ sourceMessageId: projection.messageId, role: projection.kind === 'user_transcript' ? 'user' : 'assistant',
+                localId: buildOpenCodeRuntimeTranscriptLocalId(projectionSessionId, projection.messageId),
+                ...(hostAuthored ? { hostAuthored } : {}) });
+            }
+            if (!scopeCurrent()) return;
             const reconciliation = await transcripts.reconcileSourceIdentities({ providerSessionId: projectionSessionId, facts });
             if (!scopeCurrent()) return;
             happierAuthoredProviderUserMessageIds.hydrateCommittedIdentities(reconciliation.hostAuthoredUserMessageIds);

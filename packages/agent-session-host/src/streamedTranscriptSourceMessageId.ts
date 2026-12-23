@@ -3,6 +3,13 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 
 const StoredStreamSegmentV1Schema = createStoredReadSchema(SessionMessageStreamSegmentV1Schema);
 
+/** This answer was cut off: its host died or stopped it, so it never got a native message id and never will. */
+export function isCutOffStreamedTranscriptRow(meta: unknown): boolean {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  const parsed = StoredStreamSegmentV1Schema.safeParse(Reflect.get(meta, 'happierStreamSegmentV1'));
+  return parsed.success && (parsed.data.segmentState === 'streaming' || parsed.data.segmentState === 'interrupted');
+}
+
 /** The native fact can arrive after this host-owned row has checkpointed. */
 export function readStreamedTranscriptSourceMessageId(localId: unknown, meta: unknown): string | null {
   if (typeof localId !== 'string' || localId.trim().length === 0) return null;

@@ -174,7 +174,13 @@ export type AgentTranscriptSessionEventPublicationResult = Readonly<{
 /** Exact source identities only; no transcript text or general metadata authority. */
 export type AgentTranscriptSourceIdentityRequest = Readonly<{
   providerSessionId: string;
-  facts: readonly Readonly<{ sourceMessageId: string; role: 'user' | 'assistant'; localId: string }>[];
+  facts: readonly Readonly<{
+    sourceMessageId: string;
+    role: 'user' | 'assistant';
+    localId: string;
+    /** The Agent's own record says Happier sent this native user message. */
+    hostAuthored?: true;
+  }>[];
 }>;
 
 export type AgentTranscriptSourceIdentityResult = Readonly<{

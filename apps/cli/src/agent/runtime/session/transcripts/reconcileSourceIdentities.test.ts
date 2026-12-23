@@ -14,13 +14,16 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { publishRuntimeSessionEvent } from './publishRuntimeSessionEvent';
+import { createOpenCodeHappierAuthoredProviderUserMessageIds } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/happierAuthoredProviderUserMessages';
 import { buildOpenCodeRuntimeTranscriptLocalId } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/transcript/identity';
 import { fetchCommittedTranscriptLocalIdBaseline } from '@/api/session/transcriptQueries';
 
 describe('native cold history reconciliation at the admitted Session scope', () => {
-  it.each(['plain', 'e2ee', 'streamed-plain', 'streamed-e2ee', 'opaque-spaces', 'legacy-incomplete', 'failed-read', 'malformed-native'] as const)('reconciles exact predecessor identities on cold resume (%s)', async (kind) => {
+  it.each(['plain', 'e2ee', 'streamed-plain', 'streamed-e2ee', 'opaque-spaces', 'stopped-host', 'stopped-turn', 'legacy-incomplete', 'failed-read', 'malformed-native'] as const)('reconciles exact predecessor identities on cold resume (%s)', async (kind) => {
     const streamed = kind.startsWith('streamed-');
     const e2ee = kind.endsWith('e2ee');
+    // The answer's last write before its host died, or was stopped, never got its native message id.
+    const cutOffState = kind === 'stopped-host' ? 'streaming' : kind === 'stopped-turn' ? 'interrupted' : null;
     const nativeSessionId = kind === 'opaque-spaces' ? ' ses:old ' : 'ses:old';
     const encryptionKey = new Uint8Array(32).fill(7);
     let unavailable = kind === 'failed-read';
@@ -33,7 +36,7 @@ describe('native cold history reconciliation at the admitted Session scope', () 
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'ui prompt' } } } },
       { id: 'h_assistant', seq: 3, localId: 'agent-local', createdAt: 2, updatedAt: 2, messageRole: 'agent', sidechainId: null,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', provider: 'opencode', data: { type: 'message', message: 'ui answer' } },
-          meta: streamed ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: 'complete', segmentLocalId: 'agent-local',
+          meta: cutOffState ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: cutOffState, segmentLocalId: 'agent-local' } } : streamed ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: 'complete', segmentLocalId: 'agent-local',
             sourceMessageId: buildOpenCodeRuntimeTranscriptLocalId(nativeSessionId, 'msg:ui:assistant') } }
             : { opencodeMessageId: 'msg:ui:assistant', opencodeRemoteSessionId: nativeSessionId } } } },
       ...['user', 'assistant'].map((role, index) => ({ id: `h_imported_${role}`, seq: 2 - index,
@@ -77,14 +80,18 @@ describe('native cold history reconciliation at the admitted Session scope', () 
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ data: path.endsWith('/message') ? malformedNative ? {} : messages : path.endsWith('/active') ? {} : [] }));
+      response.end(JSON.stringify({ data: path.endsWith('/message') ? malformedNative ? {} : messages : path.endsWith('/active') ? {}
+        : path === '/api/plugin' ? [{ id: 'models-dev' }] : [] }));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const fixture = createContextFixture({ managedServerBaseUrl: baseUrl });
     const metadata = { ...createTestMetadata({ flavor: 'opencode' }),
-      ...(kind === 'legacy-incomplete' ? {} : { opencodeUserMessageIdMapV1: { v: 1, byLocalId: { 'ui-local': 'msg:ui:user' } } }),
+      ...(kind === 'legacy-incomplete' || cutOffState ? {} : { opencodeUserMessageIdMapV1: { v: 1, byLocalId: { 'ui-local': 'msg:ui:user' } } }),
     };
+    // The previous host saves its own prompt before it sends it; the new host reads that record.
+    if (cutOffState) createOpenCodeHappierAuthoredProviderUserMessageIds({ ctx: fixture, readProviderSessionId: () => nativeSessionId })
+      .recordPendingPromptAnchor({ text: 'ui prompt', submittedAtMs: 1 });
     const notifications: unknown[] = [];
     // Starts after scope admission. The actual bound owner, ordinary paged reader,
     // encryption/semantic decoder, provider codec and public event projection are real.
@@ -175,6 +182,7 @@ describe('native cold history reconciliation at the admitted Session scope', () 
       ]);
       stream.current?.write(`data: ${JSON.stringify({ type: 'session.execution.succeeded', location: { directory: '/repo' }, data: { sessionID: nativeSessionId } })}\n\n`);
       expect(events.filter((event) => event.kind === 'transcript-message-committed')).toHaveLength(2);
+      expect(notifications).toEqual([]);
       expect(baselineReads).toBeGreaterThan(1);
     } finally {
       await runtime.dispose();

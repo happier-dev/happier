@@ -1,11 +1,12 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { AgentTranscriptIdentityCodec, AgentTranscriptSessionEventPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { isCutOffStreamedTranscriptRow } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import { z } from 'zod/mini';
 
 const opaqueId = z.string().check(z.refine((value) => value.trim().length > 0));
 const requestSchema = z.strictObject({ providerSessionId: opaqueId, facts: z.array(z.strictObject({
-    sourceMessageId: opaqueId, role: z.enum(['user', 'assistant']), localId: opaqueId,
+    sourceMessageId: opaqueId, role: z.enum(['user', 'assistant']), localId: opaqueId, hostAuthored: z.optional(z.literal(true)),
 })) });
 const resultSchema = z.strictObject({
     committedSourceMessageIds: z.array(opaqueId), hostAuthoredUserMessageIds: z.array(opaqueId),
@@ -46,7 +47,8 @@ export function createBoundTranscriptIdentityReconciler(params: Readonly<{
         const result = resultSchema.safeParse(codec.reconcile({ ...request,
             metadata: projectFields(params.session.getMetadataSnapshot(), codec.metadataFields),
             baseline: { complete: snapshot.complete, rows: snapshot.rows
-                .filter((row) => !row.provider || row.provider === params.agentId)
+                .filter((row) => (!row.provider || row.provider === params.agentId)
+                    && !(row.role === 'agent' && isCutOffStreamedTranscriptRow(row.meta)))
                 .map((row) => ({ localId: row.localId, role: row.role, meta: projectFields(row.meta, codec.messageMetadataFields) })) },
         }));
         const sourceIds = new Set(request.facts.map((fact) => fact.sourceMessageId));
