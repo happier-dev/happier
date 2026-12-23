@@ -2641,6 +2641,42 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(listContributedActionDefinitions).toHaveBeenCalledTimes(4);
   });
 
+  it('resolves a contributed plugin action in action.spec.get without throwing through getActionSpec', async () => {
+    const actionSpecs = await import('./actionSpecs.js');
+    const getActionSpecSpy = vi.spyOn(actionSpecs, 'getActionSpec');
+    try {
+      const contributedSummary = {
+        id: 'acme.design/actions/panel/run',
+        title: 'Run panel',
+        description: 'Run design panel.',
+        safety: 'safe' as const,
+        approval: { result: 'none' as const },
+        placements: [],
+        slash: null,
+        bindings: null,
+        examples: null,
+        surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: true, plugin: false },
+        inputHints: null,
+      };
+      const executor = createActionExecutor({
+        ...createDeps(),
+        listContributedActionDefinitions: vi.fn(() => [contributedSummary]),
+        readContributedActionSchemas: vi.fn(async (id: string) => id === contributedSummary.id
+          ? {
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+            outputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          }
+          : null),
+      });
+      const result = await executor.execute('action.spec.get', { id: contributedSummary.id }, { surface: 'api' });
+      expect(result).toMatchObject({ ok: true, result: { actionSpec: { id: contributedSummary.id } } });
+      const unknownCalls = getActionSpecSpy.mock.calls.filter(([id]) => id === (contributedSummary.id as never));
+      expect(unknownCalls).toHaveLength(0);
+    } finally {
+      getActionSpecSpy.mockRestore();
+    }
+  });
+
   it('applies built-in settings consistently to search, detail and execution', async () => {
     const executor = createActionExecutor(createDeps());
     const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'machines.list': { enabled: false } } });
