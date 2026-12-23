@@ -1,4 +1,10 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema, sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
@@ -287,10 +293,15 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       homeBoundary.approvedToken = makeJwtWithSub('profile-account');
       homeBoundary.descriptor = { v: 1, homeServerIdentityId: 'srv_profile_home', canonicalServerUrl: homeBoundary.origin,
         revision: 1, endpoints: [{ kind: 'https', url: homeBoundary.origin }] };
-      const profile = { v: 2, id: 'work', name: 'Work', preferredAgentTargetKey,
-        extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'selected' }], createdAt: 1, updatedAt: 1 };
-      const control = { status: 'present', revision: 1, content: { t: 'plain', v: {
-        v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
+      const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'work', name: 'Work',
+        preferredAgentTargetKey, extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'selected' }],
+        createdAt: 1, updatedAt: 1 });
+      const plain = { mode: 'plain' as const, material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }) };
+      const control = ProfileTransferRowReadResponseV1Schema.parse({
+        status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...plain,
+          record: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] },
+        }),
+      });
       app.get('/v1/artifacts', async (request) => artifactListResponse(request.url, []));
       app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async (request, reply) => {
         const response = absentAccountPluginAvailabilityHttpResponse(new URL(request.url, homeBoundary.origin).href, request.body);
@@ -298,14 +309,16 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         return reply.code(response.status).send(response.data);
       });
       app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
-      app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
-      app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', complete: true, nextCursor: null,
-        diagnostics: [], referenceGuardRevision: 1, transferControl: control, rows: [{ id: profile.id, revision: 1,
-          content: { t: 'plain', v: { v: 1, id: profile.id, enabled: true, promptStack: [], secretBindings: {},
-            definition: { kind: 'inline', profile } } } }] }));
-      app.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
-      app.get('/v1/account/entity-rows/profiles/transfer', async () => control);
+      app.get(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async () => createAccountEncryptionCurrentnessFixture({ version: 1 }));
+      app.get(PROFILE_ROWS_ROUTE_V1, async () => ProfileRowsListResponseV1Schema.parse({
+        status: 'listed', complete: true, nextCursor: null, diagnostics: [], referenceGuardRevision: 1,
+        transferControl: control, rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({
+          ...plain, record: { v: 1, id: profile.id, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+            definition: { kind: 'inline', profile } },
+        }) }],
+      }));
+      app.get(PROFILE_REFERENCE_GUARD_ROUTE_V1, async () => ({ status: 'ready', revision: 1 }));
+      app.get(PROFILE_TRANSFER_ROUTE_V1, async () => control);
       app.get('/v1/account/authoring-memory/lastUsedProfile', async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: null } }));
       let disposePluginFixture: (() => Promise<void>) | undefined;
       if (preferredAgentTargetKey === 'agent:com.acme.review/reviewer') {
@@ -352,7 +365,8 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         const { normalizeSessionCreateSpawnRequest } = await import('@/cli/commands/session/create/normalizeSessionCreateSpawnRequest');
         const normalized = await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: null,
           machineId: 'profile-machine', profileId: profile.id });
-        expect(normalized.input).toMatchObject({ profileId: profile.id, agentTarget: prepared.backendTarget });
+        expect(normalized.input).toMatchObject({ profileId: profile.id });
+        expect(normalized.input).not.toHaveProperty('agentTarget');
         const explicit = await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: 'agent:claude',
           machineId: 'profile-machine', profileId: profile.id });
         expect(explicit.input.agentTarget).toEqual({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
