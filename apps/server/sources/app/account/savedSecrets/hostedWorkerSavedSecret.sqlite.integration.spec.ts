@@ -1104,7 +1104,8 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         expect(wakeMinted.ok).toBe(true);
         if (!wakeMinted.ok) throw new Error("expected wake mint ok");
         const crossPurposeRead = await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, wakeMinted.value, { now }));
-        expect(crossPurposeRead).toEqual({ ok: false, error: "hosted_worker_use_not_allowed" });
+        // A wake on an encrypted Account names the consent its owner still has to give.
+        expect(crossPurposeRead).toEqual({ ok: false, error: "automation_resource_consent_required" });
 
         // 5. Legacy broad boolean without scoped hostedWorkerConsents is refused
         const legacyEndpoint = await db.pluginWebhookEndpoint.create({
