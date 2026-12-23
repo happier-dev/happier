@@ -99,12 +99,14 @@ import {
   type ClaudeUnifiedPromptDeliveryBlockedReason,
   type ClaudeUnifiedPromptInjectionFailure,
   type ClaudeUnifiedPromptTerminalRejection,
+  type ClaudeUnifiedProviderAcceptanceEvidence,
 } from './inputArbiter.js';
 import {
   mapClaudeUnifiedHookLifecyclePayload,
   mapClaudeUnifiedTranscriptLifecyclePayload,
 } from './lifecycleEvents.js';
 import { createPersistedClaudeUnifiedOwnInjectedTextLog } from './ownInjectedTextLog.js';
+import { normalizeClaudeUnifiedPromptIdentityText } from './promptIdentity.js';
 import { classifyClaudeOwnComposerDraft } from './ownComposerDraftClassification.js';
 import {
   hasClaudeUnifiedVisibleDialog,
@@ -121,6 +123,7 @@ import { isClaudeComposerCaptureStyleUnavailablePlaceholderCandidate } from './c
 import {
   isClaudeUsageLimitWaitBlockingComposerClear,
   isClaudeScreenReadyForInput,
+  isClaudeScreenShowingRewoundPrompt,
   parseClaudeScreenState,
   resolveClaudeScreenInFlightSteerVeto,
 } from './screenState.js';
@@ -514,14 +517,7 @@ export type ClaudeUnifiedTerminalNativeRuntime = ClaudeRuntimeTurnOperations & R
   subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
   subscribeUsageObservation: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
   subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
-  confirmProviderAcceptance(evidence?: Readonly<{
-    source?: 'prompt_submit' | 'transcript';
-    promptText?: string;
-    exactPromptText?: boolean;
-    includeTimedOutAmbiguous?: boolean;
-    agentTurnId?: string | null;
-    acceptanceEvidenceId?: string;
-  }>): Promise<boolean>;
+  confirmProviderAcceptance(evidence?: ClaudeUnifiedProviderAcceptanceEvidence): Promise<boolean>;
   observeTerminalLifecycle(observation: ClaudeTerminalLifecycleObservation): Promise<void>;
   /**
    * HF-1 (A3-HIGH-1) provider-acceptance watermark seam: the host opts the session's
@@ -607,14 +603,6 @@ export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIden
   type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
   reason?: string;
   error?: unknown;
-}>;
-
-type RecentProviderPromptSubmissionEvidence = Readonly<{
-  promptText: string;
-  acceptanceEvidenceId?: string;
-  agentTurnId: string | null;
-  queuedCommandEvidence: boolean;
-  source: 'hook' | 'transcript';
 }>;
 
 type ClaudeUnifiedUndeliverablePrompt = Readonly<{
@@ -1348,7 +1336,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       params.ctx.logger.warn('[ClaudeUnifiedTerminal] own-injected-text log storage degraded', { operation, error });
     },
   });
-  const recentProviderPromptSubmissions: RecentProviderPromptSubmissionEvidence[] = [];
+  const recentProviderPromptSubmissions: ClaudeUnifiedProviderAcceptanceEvidence[] = [];
   let pendingRuntimeConfigDeliveryBlocker: ClaudeUnifiedPromptDeliveryBlockedReason | null = null;
   let pendingProviderUnavailableDeliveryBlocker = false;
   let pendingTerminalHostStartupFailurePromptMeta: ClaudeUnifiedPromptDeliveryMeta | null = null;
@@ -1499,7 +1487,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function rememberRecentProviderPromptSubmission(
-    evidence: RecentProviderPromptSubmissionEvidence,
+    evidence: ClaudeUnifiedProviderAcceptanceEvidence,
   ): void {
     recentProviderPromptSubmissions.push(evidence);
     while (recentProviderPromptSubmissions.length > MAX_RECENT_PROVIDER_PROMPT_SUBMISSIONS) {
@@ -1511,17 +1499,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (recentProviderPromptSubmissions.length === 0) return;
     const submissions = recentProviderPromptSubmissions.splice(0);
     for (const submission of submissions) {
-      const evidence = {
-        source: submission.source === 'hook' ? 'prompt_submit' as const : 'transcript' as const,
-        promptText: submission.promptText,
-        ...(submission.acceptanceEvidenceId ? { acceptanceEvidenceId: submission.acceptanceEvidenceId } : {}),
-        ...(submission.agentTurnId ? { agentTurnId: submission.agentTurnId } : {}),
-        ...(submission.queuedCommandEvidence ? {
-          exactPromptText: true,
-          includeTimedOutAmbiguous: true,
-        } : {}),
-      };
-      await arbiter.confirmProviderAcceptance(evidence);
+      await arbiter.confirmProviderAcceptance(submission);
     }
   }
 
@@ -2793,6 +2771,29 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return true;
   }
 
+  function settleObservedTurnAbort(
+    reason: Extract<ClaudeTerminalLifecycleObservation, { type: 'turn_aborted' }>['reason'],
+    detail: string,
+  ): void {
+    nativeResumeTurnBarrier?.observeTerminal();
+    if (consumeTerminalOriginTurnCompletion()) return;
+    state.dispatchAttemptInFlight = false;
+    publishActiveTurnCancelled(Date.now(), reason);
+    turnTasks = null;
+    acceptedPromptEvidence = null;
+    staleTurnDemandActive = false;
+    stopStaleTurnWake();
+    state.turnInFlight = false;
+    state.activeTurnId = null;
+    state.activePromptText = null;
+    state.providerAccepted = false;
+    state.turnCompleted = false;
+    state.terminalOriginTurnInFlight = false;
+    state.lastTurnFailure = null;
+    lastTurnProgressPublishedAtMs = null;
+    rejectTurnCompletionWaiters(new Error(detail));
+  }
+
   function readActiveTurnTasks() {
     return turnTasks?.turnId === state.activeTurnId ? turnTasks : null;
   }
@@ -3462,9 +3463,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   // Bounded, demand-driven stale-turn recovery: only runs while a prompt is queued behind the
-  // running turn. A turn is reconciled as ended ONLY when the provider has been silent for the
-  // whole window AND the screen proves an idle interactive composer (turn likely ended). A
-  // generating screen, fresh lifecycle activity, or a failed capture keeps the wait (fail-closed).
+  // running turn. After a provider silence window, an idle interactive composer can prove
+  // completion, and the exact submitted prompt back in the focused composer can prove rewind.
+  // Generating screens, unrelated drafts, fresh lifecycle activity and capture failures keep the wait.
   async function runStaleTurnWakeTick(): Promise<void> {
     if (!staleTurnRecoveryNeeded()) {
       stopStaleTurnWake();
@@ -3483,6 +3484,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
       ensureStaleTurnWake();
       return;
     }
+    const capturedTurnId = state.activeTurnId;
+    const capturedPrompt = state.activePromptText;
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
     if (!staleTurnRecoveryNeeded()) return;
     if (!inputState || !inputState.stable) {
@@ -3496,11 +3499,22 @@ export function createClaudeUnifiedTerminalTurnOperations(
       ensureStaleTurnWake();
       return;
     }
+    if (!staleTurnRecoveryNeeded()) return;
+    if (state.activeTurnId !== capturedTurnId || lastProviderActivityAtMs !== lastActivityAtMs) {
+      ensureStaleTurnWake();
+      return;
+    }
+    if (capturedPrompt && state.providerAccepted && !state.terminalOriginTurnInFlight && !state.turnCompleted
+      && state.activePromptText === capturedPrompt
+      && isClaudeScreenShowingRewoundPrompt(screen, normalizeClaudeUnifiedPromptIdentityText(capturedPrompt))) {
+      ownInjectedTextLog.relinquish(capturedPrompt);
+      settleObservedTurnAbort('user_interrupt', 'Claude restored the submitted prompt to the composer');
+      return;
+    }
     if (!isClaudeScreenReadyForInput(screen)) {
       ensureStaleTurnWake();
       return;
     }
-    if (!staleTurnRecoveryNeeded()) return;
     if (state.activeTurnId) logTurnCompletionProvenance(state.activeTurnId, Date.now(), { source: 'stale-screen' });
     params.ctx.logger.warn('[ClaudeUnifiedTerminal] stale turn reconciled as ended', {
       sessionId: params.happierSessionId,
@@ -4421,15 +4435,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
           return;
         }
         const queuedCommandEvidence = observation.providerEvidence === 'queued_command';
-        const providerAcceptanceEvidence = {
-          source: observation.source === 'hook' ? 'prompt_submit' as const : 'transcript' as const,
+        const providerAcceptanceEvidence: ClaudeUnifiedProviderAcceptanceEvidence = {
+          source: observation.source === 'hook' ? 'prompt_submit' : 'transcript',
           ...(observation.acceptanceEvidenceId ? { acceptanceEvidenceId: observation.acceptanceEvidenceId } : {}),
           ...(observation.promptText ? { promptText: observation.promptText } : {}),
           ...(observation.turnId ? { agentTurnId: observation.turnId } : {}),
-          ...(queuedCommandEvidence ? {
-            exactPromptText: true,
-            includeTimedOutAmbiguous: true,
-          } : {}),
         };
         const acceptedQueuedPrompt = await nativeRuntime.confirmProviderAcceptance(providerAcceptanceEvidence);
         if (acceptedQueuedPrompt) {
@@ -4455,16 +4465,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
           if (observation.source === 'transcript' && observation.turnId) {
             await markHostPromptEchoConsumed(observation.turnId);
           }
-          rememberRecentProviderPromptSubmission({
-            promptText: observation.promptText,
-            ...(observation.acceptanceEvidenceId ? { acceptanceEvidenceId: observation.acceptanceEvidenceId } : {}),
-            agentTurnId: observation.turnId ?? null,
-            queuedCommandEvidence,
-            source: observation.source,
-          });
+          rememberRecentProviderPromptSubmission(providerAcceptanceEvidence);
           return;
         }
         if (queuedCommandEvidence) return;
+        if (state.turnCompleted) resetCompletedTurnState();
         if (!state.turnInFlight && !state.terminalOriginTurnInFlight) await runtimeAuthIdentity.captureRequest();
         recordTerminalOriginTurnStarted(observation.promptText);
         await materializeTerminalOriginPrompt({
@@ -4483,11 +4488,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       if (observation.type === 'compaction_completed') {
         if (!rememberCompactionCompletedEventId(observation.agentEventId)) return;
-        const compactAcceptanceEvidence = {
-          promptText: '/compact',
-          includeTimedOutAmbiguous: true,
-        } as const;
-        const acceptedCompactPrompt = await nativeRuntime.confirmProviderAcceptance(compactAcceptanceEvidence);
+        const acceptedCompactPrompt = await nativeRuntime.confirmProviderAcceptance({ promptText: '/compact' });
         const completesActiveCompactPrompt = acceptedCompactPrompt || isCompactPromptText(state.activePromptText);
         arbiter.observeCompaction({ phase: 'completed' });
         if (completesActiveCompactPrompt) {
@@ -4595,21 +4596,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         return;
       }
       if (observation.type === 'turn_aborted') {
-        nativeResumeTurnBarrier?.observeTerminal();
-        if (consumeTerminalOriginTurnCompletion()) return;
-        state.dispatchAttemptInFlight = false;
-        publishActiveTurnCancelled(Date.now(), observation.reason);
-        turnTasks = null;
-        acceptedPromptEvidence = null;
-        state.turnInFlight = false;
-        state.activeTurnId = null;
-        state.activePromptText = null;
-        state.providerAccepted = false;
-        state.turnCompleted = false;
-        state.terminalOriginTurnInFlight = false;
-        state.lastTurnFailure = null;
-        lastTurnProgressPublishedAtMs = null;
-        rejectTurnCompletionWaiters(new Error(observation.detail));
+        settleObservedTurnAbort(observation.reason, observation.detail);
         return;
       }
       let settledWake = false;

@@ -502,6 +502,34 @@ describe('createClaudeUnifiedProviderTranscriptPublisher', () => {
     }));
   });
 
+  it('retries publishing one native removal without consuming another identical episode', async () => {
+    const { ctx, publisher } = await createBoundPublisher();
+    const sessionId = 'claude-session-1';
+    const prompt = 'the same queued prompt';
+    const timestamp = new Date().toISOString();
+    const enqueue = { type: 'queue-operation', operation: 'enqueue', sessionId, content: prompt, timestamp };
+    const remove = { ...enqueue, operation: 'remove' };
+    const attachment = (uuid: string) => ({
+      type: 'attachment', uuid, parentUuid: 'parent', isSidechain: false, sessionId, timestamp,
+      attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin: { kind: 'human' } },
+    });
+    const observe = (sourceId: string, row: JsonValue) => publisher.observeSourceTranscript({ providerSessionId: sessionId, sourceId, row });
+    const publish = ctx.agentRuntime.sessionHooks.publishProviderTranscript;
+    publish.mockRejectedValueOnce(new Error('test transport unavailable'));
+
+    await observe('enqueue:first', enqueue);
+    await observe('attachment:first', attachment('first'));
+    await observe('enqueue:second', enqueue);
+    await expect(observe('remove:first', remove)).rejects.toThrow('test transport unavailable');
+    await observe('remove:first', { ...remove });
+    await observe('attachment:second', attachment('second'));
+    expect(publish.mock.calls.map(([payload]) => payload.turnId)).toEqual(['first', 'first']);
+
+    // Two distinct native removals can have exactly the same JSON content.
+    await observe('remove:second', { ...remove });
+    expect(publish.mock.calls.map(([payload]) => payload.turnId)).toEqual(['first', 'first', 'second']);
+  });
+
   it('fails closed for incomplete, mismatched, sidechain, rotated-binding, and duplicate queue evidence', async () => {
     const { ctx, publisher } = await createBoundPublisher();
     let episodeIndex = 0;

@@ -36,6 +36,7 @@ export type ClaudeUnifiedOwnInjectedTextLog = Readonly<{
    * rejecting short windows so genuine user drafts remain protected.
    */
   recordPossiblePartialResidue(text: string, opts?: Readonly<{ minPrefixChars?: number | undefined }>): void;
+  relinquish(text: string): void;
   matches(candidate: string | null | undefined): boolean;
   /**
    * Recorded texts (oldest first, bounded) for durable persistence across runner respawns
@@ -174,6 +175,12 @@ export function createClaudeUnifiedOwnInjectedTextLog(
       entries.push(createEntry(trimmed, text, now, shortPrefixResidueUntilMs, minShortPrefixResidueChars));
       trimToLimit();
     },
+    relinquish(text) {
+      const trimmed = normalizeClaudeUnifiedPromptIdentityText(text);
+      for (let index = entries.length - 1; index >= 0; index--) {
+        if (entries[index]?.text === trimmed) entries.splice(index, 1);
+      }
+    },
     matches(candidate) {
       const trimmed = typeof candidate === 'string'
         ? normalizeClaudeUnifiedPromptIdentityText(candidate)
@@ -268,6 +275,10 @@ export function createPersistedClaudeUnifiedOwnInjectedTextLog(params: Readonly<
     },
     recordPossiblePartialResidue(text, recordOpts) {
       inner.recordPossiblePartialResidue(text, recordOpts);
+      schedulePersist();
+    },
+    relinquish(text) {
+      inner.relinquish(text);
       schedulePersist();
     },
     matches(candidate) {

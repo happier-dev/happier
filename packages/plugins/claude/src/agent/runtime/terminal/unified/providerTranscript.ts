@@ -102,8 +102,6 @@ type NativeQueuedCommandOperation = Readonly<{
   deliveryId: string | null;
   reason: string | null;
   sessionId: string;
-  timestamp: string;
-  timestampMs: number;
 }>;
 
 type NativeQueuedCommandConsumption = Readonly<{
@@ -117,10 +115,8 @@ type NativeQueuedCommandConsumption = Readonly<{
 
 type NativeQueuedCommandCustody = {
   content: string;
-  enqueuedAtMs: number;
   episodeOrder: number;
-  removedAtMs: number | null;
-  removalReason: string | null;
+  removal: Readonly<{ sourceId: string; reason: string | null }> | null;
   commandUuid: string | null;
   deliveryId: string | null;
   consumption: NativeQueuedCommandConsumption | null;
@@ -253,9 +249,8 @@ function readNativeQueuedCommandOperation(
   const deliveryId = readClaudeProviderIdentityValue(row.deliveryId);
   const reason = readClaudeProviderIdentityValue(row.reason);
   if (!sessionId || !timestamp || (!content && (operation === 'enqueue' || (!commandUuid && !deliveryId)))) return null;
-  const timestampMs = Date.parse(timestamp);
-  if (!Number.isFinite(timestampMs)) return null;
-  return { operation, content, commandUuid, deliveryId, reason, sessionId, timestamp, timestampMs };
+  if (!Number.isFinite(Date.parse(timestamp))) return null;
+  return { operation, content, commandUuid, deliveryId, reason, sessionId };
 }
 
 function readNativeQueuedCommandConsumption(
@@ -305,65 +300,67 @@ function nativeQueueIdentityRank(left: NativeQueueIdentity, right: NativeQueueId
 function observeNativeQueuedCommandOperation(params: Readonly<{
   binding: TranscriptBinding;
   operation: NativeQueuedCommandOperation;
-}>): void {
-  const { binding, operation } = params;
-  if (operation.sessionId !== binding.providerSessionId) return;
+  sourceId: string;
+}>): NativeQueuedCommandCustody | null {
+  const { binding, operation, sourceId } = params;
+  if (operation.sessionId !== binding.providerSessionId) return null;
   const evidence = binding.queuedCommandEvidence;
   if (operation.operation === 'enqueue') {
-    if (!operation.content) return;
+    if (!operation.content) return null;
     evidence.custodyEpisodes.push({
       content: operation.content,
-      enqueuedAtMs: operation.timestampMs,
       episodeOrder: evidence.nextEpisodeOrder++,
-      removedAtMs: null,
-      removalReason: null,
+      removal: null,
       commandUuid: operation.commandUuid,
       deliveryId: operation.deliveryId,
       consumption: null,
       sessionId: operation.sessionId,
     });
-    return;
+    return null;
   }
 
+  // The host can replay this source row if acceptance publication failed. Retry the original
+  // episode; different native queue rows can have byte-identical content and timestamps.
+  const assigned = evidence.custodyEpisodes.find((custody) => custody.removal?.sourceId === sourceId);
+  if (assigned) return assigned;
   const candidate = evidence.custodyEpisodes
     .filter((custody) => (
-      (custody.removedAtMs === null || nativeQueueIdentityRank(custody, operation) > 0)
+      (custody.removal === null || nativeQueueIdentityRank(custody, operation) > 0)
       && custody.sessionId === operation.sessionId
       && (operation.content === null || custody.content === operation.content)
       && nativeQueueIdentityCompatible(custody, operation)
     ))
     .sort((left, right) => nativeQueueIdentityRank(right, operation) - nativeQueueIdentityRank(left, operation)
       || left.episodeOrder - right.episodeOrder)[0];
-  if (!candidate || candidate.removedAtMs !== null) return;
-  candidate.removedAtMs = operation.timestampMs;
-  candidate.removalReason = operation.reason;
+  if (!candidate || candidate.removal !== null) return null;
+  candidate.removal = { sourceId, reason: operation.reason };
   candidate.commandUuid ??= operation.commandUuid;
   candidate.deliveryId ??= operation.deliveryId;
+  return candidate;
 }
 
 function prepareNativeQueuedCommandAcceptance(params: Readonly<{
   binding: TranscriptBinding;
   row: Readonly<Record<string, unknown>>;
+  operationCustody: NativeQueuedCommandCustody | null;
 }>): Readonly<{
   payload: ClaudeProviderTranscriptPayload;
   markPublished(): void;
 }> | null {
   const evidence = params.binding.queuedCommandEvidence;
   const incomingConsumption = readNativeQueuedCommandConsumption(params.row);
-  const operation = readNativeQueuedCommandOperation(params.row);
-  if (incomingConsumption && evidence.consumedTranscriptKeys.has(incomingConsumption.transcriptKey)) return null;
-  const identity = incomingConsumption ?? operation;
-  if (!identity || identity.sessionId !== params.binding.providerSessionId) return null;
-  const content = incomingConsumption?.prompt ?? operation?.content;
-  const custody = evidence.custodyEpisodes
-    .filter((candidate) => (
-      (content === null || candidate.content === content)
-      && candidate.sessionId === identity.sessionId
-      && nativeQueueIdentityCompatible(candidate, identity)
-      && (incomingConsumption !== null || candidate.consumption !== null)
-    ))
-    .sort((left, right) => nativeQueueIdentityRank(right, identity) - nativeQueueIdentityRank(left, identity)
-      || left.episodeOrder - right.episodeOrder)[0];
+  if (incomingConsumption && (incomingConsumption.sessionId !== params.binding.providerSessionId
+    || evidence.consumedTranscriptKeys.has(incomingConsumption.transcriptKey))) return null;
+  const custody = incomingConsumption
+    ? evidence.custodyEpisodes
+      .filter((candidate) => (
+        candidate.content === incomingConsumption.prompt
+        && candidate.sessionId === incomingConsumption.sessionId
+        && nativeQueueIdentityCompatible(candidate, incomingConsumption)
+      ))
+      .sort((left, right) => nativeQueueIdentityRank(right, incomingConsumption) - nativeQueueIdentityRank(left, incomingConsumption)
+        || left.episodeOrder - right.episodeOrder)[0]
+    : params.operationCustody;
   if (!custody) return null;
   if (incomingConsumption) {
     custody.consumption = incomingConsumption;
@@ -371,10 +368,11 @@ function prepareNativeQueuedCommandAcceptance(params: Readonly<{
     custody.deliveryId ??= incomingConsumption.deliveryId;
   }
   const consumption = custody.consumption;
-  if (!consumption || custody.removedAtMs === null) return null;
+  const removal = custody.removal;
+  if (!consumption || !removal) return null;
   // Claude can yield the attachment before deciding whether to consume the queue
   // entry. Cancellation and hook discard never establish accepted input custody.
-  if (custody.removalReason === 'cleared_on_cancel' || custody.removalReason === 'dropped_by_hook') {
+  if (removal.reason === 'cleared_on_cancel' || removal.reason === 'dropped_by_hook') {
     evidence.consumedTranscriptKeys.add(consumption.transcriptKey);
     return null;
   }
@@ -607,10 +605,10 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       return;
     }
     const operation = readNativeQueuedCommandOperation(input.row);
-    if (operation) {
-      observeNativeQueuedCommandOperation({ binding: activeBinding, operation });
-    }
-    const acceptance = prepareNativeQueuedCommandAcceptance({ binding: activeBinding, row: input.row });
+    const operationCustody = operation
+      ? observeNativeQueuedCommandOperation({ binding: activeBinding, operation, sourceId: input.sourceId })
+      : null;
+    const acceptance = prepareNativeQueuedCommandAcceptance({ binding: activeBinding, row: input.row, operationCustody });
     if (acceptance) {
       await emitPayload(acceptance.payload);
       acceptance.markPublished();

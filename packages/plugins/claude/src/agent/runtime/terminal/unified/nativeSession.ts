@@ -5,7 +5,6 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import type { TerminalHostPreference } from '@happier-dev/plugin-sdk/agents/runtime';
-import { join } from 'node:path';
 import {
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICY,
   CLAUDE_CODE_MODE_SETTING_KEY,
@@ -16,7 +15,6 @@ import {
 } from '../../../../protocol/remoteSettings.js';
 
 import { isolateClaudeRuntimeAuthEnv } from '../../../auth/services/runtime/env.js';
-import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import {
   createClaudeNativeAgentSdkContext,
   createClaudeNativeGoalWorkStatePublisher,
@@ -111,44 +109,6 @@ function resolvePermissionMode(input: ClaudeNativeUnifiedTerminalSessionInput) {
   });
 }
 
-export function resolveClaudeNativeUnifiedResume(input: Readonly<{
-  request: AgentSessionOpenRequest;
-  launchEnv: Readonly<Record<string, string>>;
-}>): Readonly<{
-  knownProviderSession: Readonly<{
-    providerSessionId: string;
-    transcriptPath: string;
-  }> | null;
-  launchIntent:
-    | Readonly<{ kind: 'new_session' }>
-    | Readonly<{ kind: 'resume_native'; providerSessionId: string }>;
-}> {
-  if (input.request.kind !== 'resume') {
-    return {
-      knownProviderSession: null,
-      launchIntent: { kind: 'new_session' },
-    };
-  }
-  const providerSessionId = input.request.providerSessionId;
-  return {
-    knownProviderSession: {
-      providerSessionId,
-      transcriptPath: join(
-        getClaudeProjectPath(
-          input.request.cwd,
-          undefined,
-          input.launchEnv,
-        ),
-        `${providerSessionId}.jsonl`,
-      ),
-    },
-    launchIntent: {
-      kind: 'resume_native',
-      providerSessionId,
-    },
-  };
-}
-
 export async function openClaudeNativeUnifiedTerminalSession(
   input: ClaudeNativeUnifiedTerminalSessionInput,
 ) {
@@ -199,10 +159,6 @@ export async function openClaudeNativeUnifiedTerminalSession(
   const initialUltracode = input.supportsEffort === true
     && (requestedUltracode === true || requestedUltracode === 'true')
     && isClaudeUltracodeSupportedModelId(initialModelId, providerModel);
-  const resume = resolveClaudeNativeUnifiedResume({
-    request: input.request,
-    launchEnv,
-  });
   const operations = createClaudeUnifiedTerminalTurnOperations({
     ctx: createClaudeNativeUnifiedTerminalContext(
       input.context,
@@ -239,8 +195,10 @@ export async function openClaudeNativeUnifiedTerminalSession(
     unlistedTools: input.request.configuration?.unlistedTools,
     workspaceWrites: input.request.configuration?.workspaceWrites,
     nativeSandbox: input.request.configuration?.nativeSandbox,
-    knownProviderSession: resume.knownProviderSession,
-    launchIntent: resume.launchIntent,
+    // The authenticated provider hook or statusline supplies the native transcript path.
+    launchIntent: input.request.kind === 'resume'
+      ? { kind: 'resume_native', providerSessionId: input.request.providerSessionId }
+      : { kind: 'new_session' },
     resumeChoice: normalizeClaudeUnifiedResumeChoice(resumeChoiceSetting)
       ?? DEFAULT_CLAUDE_UNIFIED_RESUME_CHOICE,
     workspaceTrustPolicy: normalizeClaudeUnifiedTerminalWorkspaceTrustPolicy(workspaceTrustSetting)

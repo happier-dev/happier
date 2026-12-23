@@ -23,6 +23,13 @@ export type ClaudeUnifiedPromptAcceptance = Readonly<{
   agentTurnId?: string;
 }>;
 
+export type ClaudeUnifiedProviderAcceptanceEvidence = Readonly<{
+  source?: 'prompt_submit' | 'transcript';
+  promptText?: string;
+  agentTurnId?: string | null;
+  acceptanceEvidenceId?: string;
+}>;
+
 export type ClaudeUnifiedPromptInjectionFailure = Readonly<{
   input: TerminalPromptInput;
   result: Extract<TerminalInputInjectionResult, { status: 'failed' }>;
@@ -79,14 +86,7 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
   observeCompaction(event: Readonly<{ phase: 'started' | 'completed' }>): void;
   drain(): Promise<void>;
   retirePendingInputs(localIds: readonly string[]): readonly TerminalPromptInput[];
-  confirmProviderAcceptance(evidence?: Readonly<{
-    source?: 'prompt_submit' | 'transcript';
-    promptText?: string;
-    exactPromptText?: boolean;
-    includeTimedOutAmbiguous?: boolean;
-    agentTurnId?: string | null;
-    acceptanceEvidenceId?: string;
-  }>): Promise<boolean>;
+  confirmProviderAcceptance(evidence?: ClaudeUnifiedProviderAcceptanceEvidence): Promise<boolean>;
   hasPendingProviderPrompt(promptText: string): boolean;
   observeTerminalPromptCustody(input: TerminalPromptInput): Promise<boolean>;
   readPendingInputInterruptAndRunLocalId(): string | null;
@@ -173,13 +173,10 @@ function buildProviderAcceptanceTimeoutResult(
 
 function promptTextMatchesQueuedInput(
   input: TerminalPromptInput,
-  promptText: string | undefined,
-  exactPromptText: boolean,
+  normalizedEvidence: string | undefined,
 ): boolean {
-  if (exactPromptText) return typeof promptText === 'string' && input.text === promptText;
-  if (typeof promptText !== 'string') return true;
-  const normalizedEvidence = normalizeClaudeUnifiedPromptIdentityText(promptText);
-  if (!normalizedEvidence) return true;
+  if (normalizedEvidence === undefined) return true;
+  if (normalizedEvidence.length === 0) return false;
   return normalizeClaudeUnifiedPromptIdentityText(input.text) === normalizedEvidence;
 }
 
@@ -458,41 +455,28 @@ export function createClaudeUnifiedInputArbiter(
     return { ...acceptance, agentTurnId: agentTurnId.trim() };
   }
 
-  async function acceptHeadPrompt(evidence?: Readonly<{
-    source?: 'prompt_submit' | 'transcript';
-    promptText?: string;
-    exactPromptText?: boolean;
-    includeTimedOutAmbiguous?: boolean;
-    agentTurnId?: string | null;
-    acceptanceEvidenceId?: string;
-  }>): Promise<boolean> {
+  function readProviderAcceptanceHolders(): readonly PendingProviderAcceptance[] {
+    const activeWrite = pendingProviderAcceptance ?? injectingProviderAcceptance;
+    return [
+      ...terminalCustodyAcceptances,
+      ...submittedSteerAcceptances,
+      ...(activeWrite && !turnNeutralControlInputs.has(activeWrite.input) ? [activeWrite] : []),
+    ];
+  }
+
+  async function acceptHeadPrompt(evidence?: ClaudeUnifiedProviderAcceptanceEvidence): Promise<boolean> {
     const evidenceId = evidence?.acceptanceEvidenceId;
     if (evidenceId && closedAcceptanceEvidenceIds.has(evidenceId)) return false;
     const closeEvidence = () => {
       if (evidenceId) closedAcceptanceEvidenceIds.add(evidenceId);
     };
-    if (typeof evidence?.promptText === 'string') {
+    const normalizedEvidence = typeof evidence?.promptText === 'string'
+      ? normalizeClaudeUnifiedPromptIdentityText(evidence.promptText)
+      : undefined;
+    if (normalizedEvidence !== undefined) {
       const matchingInputs = new Set<TerminalPromptInput>();
-      for (const pending of terminalCustodyAcceptances) {
-        if (promptTextMatchesQueuedInput(
-          pending.input,
-          evidence.promptText,
-          evidence.exactPromptText === true,
-        )) matchingInputs.add(pending.input);
-      }
-      for (const pending of submittedSteerAcceptances) {
-        if (promptTextMatchesQueuedInput(
-          pending.input,
-          evidence.promptText,
-          evidence.exactPromptText === true,
-        )) matchingInputs.add(pending.input);
-      }
-      for (const input of queue) {
-        if (promptTextMatchesQueuedInput(
-          input,
-          evidence.promptText,
-          evidence.exactPromptText === true,
-        )) matchingInputs.add(input);
+      for (const { input } of readProviderAcceptanceHolders()) {
+        if (promptTextMatchesQueuedInput(input, normalizedEvidence)) matchingInputs.add(input);
       }
       // Native prompt_submitted evidence has text/turn identity but no Pending localId. More than
       // one text match is therefore ambiguous: FIFO selection could settle a neighbor on duplicate
@@ -506,11 +490,7 @@ export function createClaudeUnifiedInputArbiter(
     const terminalCustodyAcceptance = terminalCustodyAcceptances[0];
     if (terminalCustodyAcceptance) {
       if (evidence?.source === 'prompt_submit' && terminalCustodyAcceptance.acceptance.acceptedAs === 'in_flight_steer') return false;
-      if (!promptTextMatchesQueuedInput(
-        terminalCustodyAcceptance.input,
-        evidence?.promptText,
-        evidence?.exactPromptText === true,
-      )) return false;
+      if (!promptTextMatchesQueuedInput(terminalCustodyAcceptance.input, normalizedEvidence)) return false;
       closeEvidence();
       terminalCustodyAcceptances.shift();
       await acceptPrompt({
@@ -523,11 +503,7 @@ export function createClaudeUnifiedInputArbiter(
     const submittedSteerAcceptance = submittedSteerAcceptances[0];
     if (submittedSteerAcceptance) {
       if (evidence?.source === 'prompt_submit' && submittedSteerAcceptance.acceptance.acceptedAs === 'in_flight_steer') return false;
-      if (!promptTextMatchesQueuedInput(
-        submittedSteerAcceptance.input,
-        evidence?.promptText,
-        evidence?.exactPromptText === true,
-      )) return false;
+      if (!promptTextMatchesQueuedInput(submittedSteerAcceptance.input, normalizedEvidence)) return false;
       closeEvidence();
       submittedSteerAcceptances.shift();
       await acceptPrompt({
@@ -540,13 +516,9 @@ export function createClaudeUnifiedInputArbiter(
     const pending = pendingProviderAcceptance;
     if (!pending) {
       const injecting = injectingProviderAcceptance;
-      if (!injecting || queue[0] !== injecting.input) return false;
+      if (!injecting || turnNeutralControlInputs.has(injecting.input) || queue[0] !== injecting.input) return false;
       if (evidence?.source === 'prompt_submit' && injecting.acceptance.acceptedAs === 'in_flight_steer') return false;
-      if (!promptTextMatchesQueuedInput(
-        injecting.input,
-        evidence?.promptText,
-        evidence?.exactPromptText === true,
-      )) return false;
+      if (!promptTextMatchesQueuedInput(injecting.input, normalizedEvidence)) return false;
       closeEvidence();
       providerAcceptanceObservedDuringInjection = {
         ...injecting,
@@ -561,11 +533,7 @@ export function createClaudeUnifiedInputArbiter(
     }
     if (queue[0] !== pending.input) return false;
     if (evidence?.source === 'prompt_submit' && pending.acceptance.acceptedAs === 'in_flight_steer') return false;
-    if (!promptTextMatchesQueuedInput(
-      pending.input,
-      evidence?.promptText,
-      evidence?.exactPromptText === true,
-    )) return false;
+    if (!promptTextMatchesQueuedInput(pending.input, normalizedEvidence)) return false;
 
     closeEvidence();
     queue.shift();
@@ -577,6 +545,7 @@ export function createClaudeUnifiedInputArbiter(
   }
 
   async function acceptPrompt(pending: PendingProviderAcceptance): Promise<void> {
+    const redriveMatchingPrompt = lastDeferredReason === 'matching_prompt_awaiting_provider_acceptance';
     if (pendingProviderAcceptance?.input === pending.input) {
       pendingProviderAcceptance = null;
     }
@@ -593,6 +562,7 @@ export function createClaudeUnifiedInputArbiter(
     } else if (queue.length > 0) {
       headInputState = 'queued';
     }
+    if (redriveMatchingPrompt && !disposed && queue.length > 0) scheduleRetry(0);
   }
 
   async function observeTerminalPromptCustody(input: TerminalPromptInput): Promise<boolean> {
@@ -847,6 +817,20 @@ export function createClaudeUnifiedInputArbiter(
       }
 
       const input = queue[0];
+      if (!turnNeutralControlInputs.has(input)
+        && (terminalCustodyAcceptances.length > 0 || submittedSteerAcceptances.length > 0)) {
+        // Plain native user rows provide text and a provider identity, but no Pending localId.
+        // Keep equal prompts distinguishable by leaving the next one unwritten until acceptance.
+        const promptText = normalizeClaudeUnifiedPromptIdentityText(input.text);
+        if (promptText && readProviderAcceptanceHolders().some(({ input: holder }) => (
+          normalizeClaudeUnifiedPromptIdentityText(holder.text) === promptText
+        ))) {
+          lastDeferredReason = 'matching_prompt_awaiting_provider_acceptance';
+          lastFailureReason = null;
+          headInputState = 'waiting_for_readiness';
+          return;
+        }
+      }
       const acceptance = createPromptAcceptance();
       const injectionAcceptance = { input, acceptance };
       headInputState = 'injecting';
@@ -889,6 +873,9 @@ export function createClaudeUnifiedInputArbiter(
         headInputState = 'awaiting_provider_acceptance';
         await options.onPromptInjected?.(input, acceptance, result);
         if (acceptance.acceptedAs === 'in_flight_steer') {
+          // The callback can replay provider evidence that already removed this prompt, or move
+          // it into terminal custody. In either case the current queue head belongs to someone else.
+          if (pendingProviderAcceptance !== injectionAcceptance) continue;
           queue.shift();
           pendingProviderAcceptance = null;
           submittedSteerAcceptances.push(injectionAcceptance);
@@ -1053,8 +1040,8 @@ export function createClaudeUnifiedInputArbiter(
       }
     },
     hasPendingProviderPrompt(promptText) {
-      return [...terminalCustodyAcceptances, ...submittedSteerAcceptances, pendingProviderAcceptance, injectingProviderAcceptance]
-        .some((pending) => pending && promptTextMatchesQueuedInput(pending.input, promptText, false));
+      const normalizedEvidence = normalizeClaudeUnifiedPromptIdentityText(promptText);
+      return readProviderAcceptanceHolders().some(({ input }) => promptTextMatchesQueuedInput(input, normalizedEvidence));
     },
     async observeTerminalPromptCustody(input) {
       try {

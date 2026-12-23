@@ -74,7 +74,7 @@ describe('createClaudeUnifiedInputArbiter', () => {
       expect(failures).toEqual([]);
       expect(acceptedInputs).toEqual([]);
       expect(arbiter.snapshot()).toMatchObject({ headInputState: 'awaiting_provider_acceptance' });
-      await expect(arbiter.confirmProviderAcceptance({ promptText: input.text, exactPromptText: true })).resolves.toBe(true);
+      await expect(arbiter.confirmProviderAcceptance({ promptText: input.text })).resolves.toBe(true);
       expect(acceptedInputs).toEqual([input.text]);
       expect(arbiter.snapshot().queuedCount).toBe(0);
       expect(vi.getTimerCount()).toBe(0);
@@ -346,7 +346,6 @@ describe('createClaudeUnifiedInputArbiter', () => {
     expect(injectPrompt).toHaveBeenCalledTimes(1);
     await expect(arbiter.confirmProviderAcceptance({
       promptText: input.text,
-      exactPromptText: true,
     })).resolves.toBe(true);
     expect(onPromptAccepted).toHaveBeenCalledWith(input, expect.any(Object));
 
@@ -374,7 +373,6 @@ describe('createClaudeUnifiedInputArbiter', () => {
 
     await expect(arbiter.confirmProviderAcceptance({
       promptText: input.text,
-      exactPromptText: true,
     })).resolves.toBe(true);
     expect(arbiter.snapshot().terminalCustodyCount).toBe(0);
   });
@@ -408,7 +406,6 @@ describe('createClaudeUnifiedInputArbiter', () => {
     });
     await expect(arbiter.confirmProviderAcceptance({
       promptText: input.text,
-      exactPromptText: true,
     })).resolves.toBe(true);
     expect(onPromptAccepted).toHaveBeenCalledWith(input, expect.any(Object));
     expect(arbiter.snapshot()).toMatchObject({
@@ -575,37 +572,44 @@ describe('createClaudeUnifiedInputArbiter', () => {
     expect(onUndeliverableInputs).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('accepts provider confirmation when observed prompt text matches the queued prompt (tabbed replay: %s)', async (tabbedReplay) => {
-    const onPromptAccepted = vi.fn();
-    const arbiter = createClaudeUnifiedInputArbiter({
-      injectPrompt: vi.fn(async () => injected()),
-      onPromptAccepted,
+  it.each([['plain', ''], ['tabbed', ''], ['tabbed with images', '[Image #1] [Image #2]\n\n']])(
+    'accepts provider confirmation when the observed %s prompt matches the queued prompt', async (kind, imagePrefix) => {
+      const tabbedReplay = kind !== 'plain';
+      const onPromptAccepted = vi.fn();
+      const arbiter = createClaudeUnifiedInputArbiter({
+        injectPrompt: vi.fn(async () => injected()),
+        onPromptAccepted,
+      });
+
+      const input = promptInput('same', { localIds: ['pasted-pending'] });
+      const nativeTail = 'Compare AB AB AB AB AB with 👩\u200d💻 and ک\u200cت';
+      if (tabbedReplay) {
+        input.text = `${'user:\n\tconst value = 1;\nassistant:\n\tOK\n'.repeat(2_100)}\nCompare A\u200bB A\u200cB A\u200dB A\u2060B A\ufeffB with 👩\u200d💻 and ک\u200cت`;
+        input.multiline = true;
+      }
+      arbiter.enqueue(input);
+      arbiter.observeReadiness(readiness());
+      await arbiter.drain();
+
+      const promptText = tabbedReplay
+        ? `${imagePrefix}<pasted_content id="839a">\n${'user:\n    const value = 1;\nassistant:\n    OK\n'.repeat(2_100)}\n${nativeTail}\n</pasted_content id="839a">`
+        : input.text;
+      const source = kind === 'tabbed with images' ? 'transcript' : 'prompt_submit';
+      if (tabbedReplay) {
+        await expect(arbiter.confirmProviderAcceptance({
+          source, promptText: promptText.replace('👩\u200d💻', '👩💻'),
+        })).resolves.toBe(false);
+      }
+      await expect(arbiter.confirmProviderAcceptance({ source, promptText })).resolves.toBe(true);
+
+      expect(arbiter.snapshot()).toMatchObject({
+        queuedCount: 0,
+        headInputState: 'submitted',
+      });
+      expect(onPromptAccepted.mock.calls.map(([accepted]) => accepted.origin.localIds)).toEqual([['pasted-pending']]);
     });
 
-    const input = promptInput('same');
-    if (tabbedReplay) {
-      input.text = `${'user:\n\tconst value = 1;\nassistant:\n\tOK\n'.repeat(2_100)}\nReply only ok`;
-      input.multiline = true;
-    }
-    arbiter.enqueue(input);
-    arbiter.observeReadiness(readiness());
-    await arbiter.drain();
-
-    await expect(arbiter.confirmProviderAcceptance({
-      // Native Claude expands pasted tabs before emitting provider confirmation.
-      promptText: tabbedReplay
-        ? `<pasted_content id="839a">\n${input.text.replaceAll('\t', '    ')}\n</pasted_content id="839a">`
-        : input.text,
-    })).resolves.toBe(true);
-
-    expect(arbiter.snapshot()).toMatchObject({
-      queuedCount: 0,
-      headInputState: 'submitted',
-    });
-    expect(onPromptAccepted).toHaveBeenCalledTimes(1);
-  });
-
-  it('requires byte-exact prompt text for native queued-command acceptance evidence', async () => {
+  it('requires nonempty matching text when provider confirmation supplies a prompt', async () => {
     const onPromptAccepted = vi.fn();
     const arbiter = createClaudeUnifiedInputArbiter({
       injectPrompt: vi.fn(async () => injected()),
@@ -616,16 +620,11 @@ describe('createClaudeUnifiedInputArbiter', () => {
     arbiter.observeReadiness(readiness());
     await arbiter.drain();
 
-    await expect(arbiter.confirmProviderAcceptance({
-      promptText: ' prompt exact ',
-      exactPromptText: true,
-    })).resolves.toBe(false);
+    await expect(arbiter.confirmProviderAcceptance({ source: 'transcript', promptText: '\u200b' })).resolves.toBe(false);
+    await expect(arbiter.confirmProviderAcceptance({ source: 'transcript', promptText: 'prompt extra' })).resolves.toBe(false);
     expect(onPromptAccepted).not.toHaveBeenCalled();
 
-    await expect(arbiter.confirmProviderAcceptance({
-      promptText: 'prompt exact',
-      exactPromptText: true,
-    })).resolves.toBe(true);
+    await expect(arbiter.confirmProviderAcceptance({ source: 'transcript', promptText: 'prompt exact' })).resolves.toBe(true);
     expect(onPromptAccepted).toHaveBeenCalledTimes(1);
   });
 
@@ -728,7 +727,6 @@ describe('createClaudeUnifiedInputArbiter', () => {
 
     await expect(arbiter.confirmProviderAcceptance({
       promptText: input.text,
-      exactPromptText: true,
     })).resolves.toBe(true);
     expect(onPromptAccepted).toHaveBeenCalledWith(input, expect.any(Object));
     expect(arbiter.snapshot()).toMatchObject({
@@ -930,52 +928,80 @@ describe('createClaudeUnifiedInputArbiter', () => {
     } finally { arbiter.dispose(); }
   });
 
-  it('fails closed when prompt-only acceptance matches multiple terminal-custody inputs', async () => {
+  it.each(['submitted', 'terminal custody'])('waits for the matching %s steer before writing another', async (holder) => {
     const first = promptInput('identical-terminal-custody', {
       localIds: ['first-local'],
     });
+    first.text = 'same first line\r\n\tsame sec\u200bond line';
+    first.multiline = true;
     const second: TerminalPromptInput = {
       ...first,
+      text: 'same first line\n    same second line',
       origin: {
         ...first.origin,
         nonce: 'identical-terminal-custody-second',
         localIds: ['second-local'],
       },
     };
+    const writtenLocalIds: string[] = [];
     const acceptedLocalIds: string[] = [];
     const arbiter = createClaudeUnifiedInputArbiter({
-      injectPrompt: vi.fn(async () => injected()),
+      injectPrompt: async (input) => {
+        writtenLocalIds.push(...(input.origin.localIds ?? []));
+        return injected();
+      },
       onPromptAccepted: (input) => {
         acceptedLocalIds.push(...(input.origin.localIds ?? []));
       },
     });
 
-    arbiter.observeReadiness(readiness({ activeTurnId: 'turn-1' }));
-    arbiter.enqueue(first);
-    await arbiter.drain();
-    await expect(arbiter.observeTerminalPromptCustody(first)).resolves.toBe(true);
-    arbiter.enqueue(second);
-    await arbiter.drain();
-    await expect(arbiter.observeTerminalPromptCustody(second)).resolves.toBe(true);
+    try {
+      arbiter.observeReadiness(readiness({ activeTurnId: 'turn-1' }));
+      arbiter.enqueue(first);
+      await arbiter.drain();
+      if (holder === 'terminal custody') {
+        await expect(arbiter.observeTerminalPromptCustody(first)).resolves.toBe(true);
+      }
+      arbiter.enqueue(second);
+      await arbiter.drain();
+      expect(writtenLocalIds).toEqual(['first-local']);
 
-    await expect(arbiter.confirmProviderAcceptance({
-      promptText: first.text,
-      exactPromptText: true,
-      acceptanceEvidenceId: 'prompt:ambiguous-id',
-    })).resolves.toBe(false);
-    expect(acceptedLocalIds).toEqual([]);
-    expect(arbiter.snapshot()).toMatchObject({ terminalCustodyCount: 2 });
-    arbiter.retirePendingInputs(['first-local']);
-    await expect(arbiter.confirmProviderAcceptance({
-      promptText: second.text, acceptanceEvidenceId: 'prompt:ambiguous-id',
-    })).resolves.toBe(false);
-    expect(acceptedLocalIds).toEqual([]);
-    await expect(arbiter.confirmProviderAcceptance({
-      promptText: second.text, acceptanceEvidenceId: 'prompt:fresh-id',
-    })).resolves.toBe(true);
-    expect(acceptedLocalIds).toEqual(['second-local']);
+      const evidence = { source: 'transcript', promptText: second.text, acceptanceEvidenceId: 'prompt:first-id' } as const;
+      await expect(arbiter.confirmProviderAcceptance(evidence)).resolves.toBe(true);
+      expect(acceptedLocalIds).toEqual(['first-local']);
+      await vi.waitFor(() => expect(writtenLocalIds).toEqual(['first-local', 'second-local']));
+      await expect(arbiter.confirmProviderAcceptance(evidence)).resolves.toBe(false);
+      await expect(arbiter.confirmProviderAcceptance({
+        ...evidence, promptText: second.text, acceptanceEvidenceId: 'prompt:second-id',
+      })).resolves.toBe(true);
+      expect(acceptedLocalIds).toEqual(['first-local', 'second-local']);
+    } finally { arbiter.dispose(); }
+  });
 
-    arbiter.dispose();
+  it('preserves the next queued steer when the injection callback confirms the first write', async () => {
+    const first = promptInput('first', { localIds: ['first-local'] });
+    const second = promptInput('second', { localIds: ['second-local'] });
+    const writtenLocalIds: string[] = [];
+    const acceptedLocalIds: string[] = [];
+    const arbiter = createClaudeUnifiedInputArbiter({
+      injectPrompt: async (input) => {
+        writtenLocalIds.push(...(input.origin.localIds ?? []));
+        return injected();
+      },
+      onPromptInjected: async (input) => {
+        await arbiter.confirmProviderAcceptance({ source: 'transcript', promptText: input.text });
+      },
+      onPromptAccepted: (input) => { acceptedLocalIds.push(...(input.origin.localIds ?? [])); },
+    });
+
+    try {
+      arbiter.observeReadiness(readiness({ activeTurnId: 'turn-1' }));
+      arbiter.enqueue(first);
+      arbiter.enqueue(second);
+      await arbiter.drain();
+      expect(writtenLocalIds).toEqual(['first-local', 'second-local']);
+      expect(acceptedLocalIds).toEqual(['first-local', 'second-local']);
+    } finally { arbiter.dispose(); }
   });
 
   it('keeps a later injected prompt awaiting acceptance when an earlier terminal-custody prompt is confirmed first', async () => {

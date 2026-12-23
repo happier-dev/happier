@@ -8,9 +8,7 @@ import { tmpdir } from 'node:os';
 
 import {
   openClaudeNativeUnifiedTerminalSession,
-  resolveClaudeNativeUnifiedResume,
 } from './nativeSession.js';
-import { getClaudeProjectPath, resolveClaudeProjectId } from '../../../surfaces/sessions/handoff/path.js';
 import { createClaudeNativeAgentSdkContext } from '../../nativeServices.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 import { createSessionHooksFixture, createTerminalHostFixture, withPermissionDecisionApplication } from '../../engine.testkit.js';
@@ -208,20 +206,6 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
       await resumed.disposeProviderSession('test_complete');
     }
   });
-  it('keeps resumed transcript paths in each admitted Session home', () => {
-    const cwd = '/tmp/claude-native-resume';
-    const projectId = resolveClaudeProjectId(cwd);
-    const homes = ['/tmp/claude-session-home-a', '/tmp/claude-session-home-b'];
-    const resumes = homes.map((home, index) => resolveClaudeNativeUnifiedResume({
-      request: { kind: 'resume', sessionId: `hosted-${index}`, cwd, providerSessionId: `native-${index}` },
-      launchEnv: { HOME: home, USERPROFILE: home },
-    }));
-
-    expect(resumes.map(resume => resume.knownProviderSession?.transcriptPath)).toEqual(
-      homes.map((home, index) => join(home, '.claude', 'projects', projectId, `native-${index}.jsonl`)),
-    );
-  });
-
   it('acknowledges an accepted native permission decision before resolving it', async () => {
     const hostDecision = withPermissionDecisionApplication(async () => ({ decision: 'approved' }));
     const requestDecision = createClaudeNativeAgentSdkContext(createContext(hostDecision))
@@ -256,38 +240,51 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
     expect(acknowledgeDecisionApplication).toHaveBeenCalledWith(result);
   });
 
-  it('preserves the requested provider identity and canonical transcript path for native resume', async () => {
-    const cwd = '/tmp/claude-native-resume';
-    const providerSessionId = 'provider-session-resume';
-
-    expect(resolveClaudeNativeUnifiedResume({
-      request: {
-        kind: 'resume',
-        sessionId: 'happier-session-resume',
-        cwd,
-        providerSessionId,
+  it('follows the authenticated resume transcript in the original project after choosing another workspace', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const providerSessionId = 'imported-native-session';
+    const transcriptPath = join(configDir, 'projects', 'C--Users-me', `${providerSessionId}.jsonl`);
+    const baseContext = createContext();
+    const hooks = createSessionHooksFixture();
+    const follow = vi.fn(async () => ({
+      id: 'transcript', drainNow: async () => undefined, close: async () => undefined,
+    }));
+    const context: AgentSessionRuntimeContext = {
+      ...baseContext,
+      session: {
+        ...baseContext.session,
+        services: {
+          ...baseContext.session.services,
+          terminalHost: createTerminalHostFixture().service,
+          sessionHooks: hooks.service,
+          transcripts: {
+            ...baseContext.session.services.transcripts,
+            fileFollow: { follow },
+            followSource: async () => ({ dispose: async () => undefined }),
+          },
+        },
       },
-      launchEnv: {},
-    })).toEqual({
-      knownProviderSession: {
-        providerSessionId,
-        transcriptPath: join(getClaudeProjectPath(cwd, undefined), `${providerSessionId}.jsonl`),
-      },
-      launchIntent: {
-        kind: 'resume_native',
-        providerSessionId,
-      },
-    });
-
+    };
     const operations = await openClaudeNativeUnifiedTerminalSession({
+      context,
       request: {
-        kind: 'resume',
-        sessionId: 'happier-session-resume',
-        cwd,
-        providerSessionId,
+        kind: 'resume', sessionId: 'hosted', providerSessionId, cwd: configDir,
+        launchEnvironment: { values: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } },
       },
-      context: createContext(),
     });
-    await operations.disposeProviderSession('test_complete');
+    try {
+      await operations.startProviderSession();
+      const hook = hooks.service.startServer.mock.calls[0]?.[0].onSessionHook;
+      if (!hook) throw new Error('Claude SessionStart hook was not installed');
+      await hook(providerSessionId, {
+        hook_event_name: 'SessionStart', session_id: providerSessionId, source: 'resume',
+        transcript_path: transcriptPath,
+      });
+      expect(follow.mock.calls).toEqual([[expect.objectContaining({ path: transcriptPath })]]);
+      expect(operations.readProviderIdentity()).toEqual({ sessionId: providerSessionId });
+    } finally {
+      await operations.disposeProviderSession('test_complete');
+    }
   });
 });

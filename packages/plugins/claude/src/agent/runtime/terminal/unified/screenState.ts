@@ -1030,6 +1030,7 @@ function hasClaudeInteractiveComposer(state: ClaudeScreenState): boolean {
 }
 
 function hasBlockingOverlay(state: ClaudeScreenState, options: Readonly<{
+  allowDraft?: boolean;
   allowGenerating?: boolean;
   allowSlashDraft?: boolean;
 }> = {}): boolean {
@@ -1048,7 +1049,7 @@ function hasBlockingOverlay(state: ClaudeScreenState, options: Readonly<{
     || state.unrecognizedConfirmationDialogVisible
     || state.nativeQuestionPresentation !== null
     || state.queuedMessageBannerVisible
-    || state.userDraftPresent
+    || (!options.allowDraft && state.userDraftPresent)
     || state.selectionListVisible
   );
 }
@@ -1062,6 +1063,16 @@ function hasBlockingOverlay(state: ClaudeScreenState, options: Readonly<{
  */
 export function isClaudeScreenReadyForInput(state: ClaudeScreenState): boolean {
   return hasClaudeInteractiveComposer(state) && !hasBlockingOverlay(state);
+}
+
+/** Claude can rewind before first output without writing an interruption record. */
+export function isClaudeScreenShowingRewoundPrompt(state: ClaudeScreenState, submittedPrompt: string): boolean {
+  return state.userDraftPresent
+    && state.composerCursorRelation !== null
+    && state.composerContent === submittedPrompt
+    && hasClaudeInteractiveComposer(state)
+    && !hasBlockingOverlay(state, { allowDraft: true })
+    && !state.usageLimitWaitVisible;
 }
 
 /** Safe to type `/model` / `/effort` and submit only on a clean, interactive composer. */

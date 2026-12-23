@@ -6779,6 +6779,37 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }
     });
 
+    it('cancels a silent turn whose submitted prompt was restored to the composer', async () => {
+      let composerText = 'a different draft';
+      const { runtime, nativeRuntime, terminalHost } = createStaleTurnFixture({
+        captureInputState: vi.fn(async () => ({
+          stable: true,
+          currentInput: '❯ ' + composerText + '\n  ⏵⏵ accept edits on (shift+tab to cycle)',
+          observedAt: Date.now(),
+          cursor: { x: 7, y: 0 },
+        })),
+      });
+      try {
+        await startAcceptedTurn(runtime, nativeRuntime);
+        const settlement = vi.fn();
+        void runtime.waitForTurnCompletion().then(
+          () => settlement('completed'),
+          () => settlement('cancelled'),
+        );
+        nativeRuntime.notifyPromptQueuedDuringTurn();
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(settlement).not.toHaveBeenCalled();
+
+        composerText = 'first prompt';
+        await vi.advanceTimersByTimeAsync(100);
+        expect(settlement).toHaveBeenCalledExactlyOnceWith('cancelled');
+        expect(nativeRuntime.isTurnInFlight()).toBe(false);
+        expect(terminalHost.service.interruptTurn).not.toHaveBeenCalled();
+      } finally {
+        await runtime.resetOrDisposeRuntime().catch(() => undefined);
+      }
+    });
+
     it('keeps waiting while the screen proves the turn is still generating (fail-closed)', async () => {
       const { runtime, nativeRuntime } = createStaleTurnFixture({
         captureInputState: vi.fn(async () => ({
