@@ -19,11 +19,39 @@ export function isWebLocalNotificationPermissionGranted(): boolean {
     return readBrowserNotificationApi()?.permission === 'granted';
 }
 
-/** Republishes after the in-app permission request settles; the browser offers no other push. */
+/** Publishes changes made through the browser or the in-app permission request. */
 export function subscribeWebLocalNotificationPermission(listener: () => void): () => void {
-    permissionListeners.add(listener);
+    let granted = isWebLocalNotificationPermissionGranted();
+    const publish = () => {
+        const next = isWebLocalNotificationPermissionGranted();
+        if (next === granted) return;
+        granted = next;
+        listener();
+    };
+    permissionListeners.add(publish);
+
+    let active = true;
+    let status: PermissionStatus | undefined;
+    const permissions = globalThis.navigator?.permissions;
+    if (permissions) {
+        try {
+            void permissions.query({ name: 'notifications' }).then(result => {
+                if (!active) return;
+                status = result;
+                status.addEventListener('change', publish);
+                publish();
+            }, () => {
+                // Some browsers expose Permissions but do not support the notifications descriptor.
+            });
+        } catch {
+            // The in-app permission request can still publish.
+        }
+    }
+
     return () => {
-        permissionListeners.delete(listener);
+        active = false;
+        status?.removeEventListener('change', publish);
+        permissionListeners.delete(publish);
     };
 }
 
