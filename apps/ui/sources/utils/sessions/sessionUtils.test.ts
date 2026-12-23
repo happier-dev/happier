@@ -745,10 +745,12 @@ describe('getSessionStatus', () => {
         expect(status.state).toBe('waiting');
     });
 
-    it('does not return action_required when a generated local-bridge request is covered by a recent canonical cancellation', async () => {
+    // Only an Agent that declares it lets a cancelled question cover its repeat (d86816c389f); for any other the person still answers.
+    it.each([['claude', 'thinking'], ['codex', 'action_required']] as const)('reads a %s question repeated right after its canonical cancellation as %s', async (flavor, state) => {
         const { getSessionStatus } = await import('./sessionUtils');
         const question = { questions: [{ question: 'How should I proceed?', options: [{ label: 'Continue' }] }] };
         const session = createBaseSession({
+            metadata: { path: '/workspace', host: 'dev', flavor },
             thinking: true,
             thinkingAt: 900,
             agentState: {
@@ -778,7 +780,7 @@ describe('getSessionStatus', () => {
         });
 
         const status = getSessionStatus(session, 1_000, 0);
-        expect(status.state).toBe('thinking');
+        expect(status.state).toBe(state);
     });
 
     it('returns thinking when session.thinking is fresh', async () => {
