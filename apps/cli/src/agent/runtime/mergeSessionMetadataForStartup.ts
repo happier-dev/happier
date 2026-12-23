@@ -350,8 +350,8 @@ function resolveModelOverrideForStartup(opts: {
         const baselineAt = updatedAt ?? 0;
         // Startup replays captured intent; it must not promote that capture over
         // a choice already accepted while the process was starting.
-        if (updatedAt !== null && override.updatedAt <= updatedAt
-            && JSON.stringify(selection) === JSON.stringify(override.selection)) {
+        if (updatedAt !== null && (override.updatedAt < updatedAt || (override.updatedAt === updatedAt
+            && JSON.stringify(selection) === JSON.stringify(override.selection)))) {
             return { v: 1, selection, updatedAt };
         }
         const nextAt = computeMonotonicUpdatedAt({
@@ -580,8 +580,9 @@ export function mergeSessionMetadataForStartup(opts: {
     // Attach replays process configuration. Only the model-selection owner
     // can replace a retained Team route; defaults or carried V1 timestamps
     // cannot express an explicit source change.
-    const preserveModelV2 = retainedModelV2 && ((mode === 'attach' && retainedModelV2.ref.source === 'team_resource') || !capturedModel || (
-        capturedModel.updatedAt <= retainedModelV2.updatedAt
+    const preserveModelV2 = retainedModelV2 && ((mode === 'attach' && retainedModelV2.ref.source === 'team_resource') || !capturedModel
+        || capturedModel.updatedAt < retainedModelV2.updatedAt || (
+        capturedModel.updatedAt === retainedModelV2.updatedAt
         && capturedModel.selection?.agentTargetKey === retainedModelV2.ref.agentTargetKey
         && capturedModel.selection.modelId === retainedModelV2.ref.modelId
         && capturedModel.selection.providerConnectionId === (retainedModelV2.ref.source === 'account_provider_connection'

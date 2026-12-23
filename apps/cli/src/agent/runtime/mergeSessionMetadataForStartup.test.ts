@@ -504,7 +504,7 @@ describe('mergeSessionMetadataForStartup', () => {
         expect((merged as any).modelSelectionIntentV1).toBeUndefined();
     });
 
-    it('applies an explicit provider-bound model selection with a monotonic updatedAt', () => {
+    it('applies an explicit provider-bound model selection made after the recorded one', () => {
         const nowMs = 50;
         const merged = mergeSessionMetadataForStartup({
             current: { flavor: 'codex', modelOverrideV1: { v: 1, updatedAt: 100, modelId: 'gpt-5-codex-low' } } as any,
@@ -512,7 +512,7 @@ describe('mergeSessionMetadataForStartup', () => {
             nowMs,
             modelOverride: {
                 v: 1,
-                updatedAt: 1,
+                updatedAt: 101,
                 selection: {
                     agentTargetKey: 'agent:happier.agent.codex/codex',
                     providerConnectionId: 'pc_work',
@@ -531,6 +531,28 @@ describe('mergeSessionMetadataForStartup', () => {
             },
         });
         expect((merged as any).modelOverrideV1).toBeUndefined();
+    });
+
+    it.each(['start', 'attach'] as const)('keeps a model picked while the Session starts over the older launch choice on %s', mode => {
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const picked = { v: 1 as const, updatedAt: 200, selection: { agentTargetKey, providerConnectionId: 'pc_local', modelId: 'picked' } };
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ modelSelectionIntentV1: picked }), next: createTestMetadata(), nowMs: 300, mode,
+            modelOverride: { v: 1, updatedAt: 100, selection: { agentTargetKey, providerConnectionId: null, modelId: 'launched' } },
+        });
+        expect(merged.modelSelectionIntentV1).toEqual(picked);
+    });
+
+    it('keeps a typed model source picked while the Session starts over the older launch choice', () => {
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+        const picked = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 200, ref: {
+            source: 'account_provider_connection', agentTargetKey, providerConnectionId: 'pc_local', modelId: 'picked' } });
+        const merged = mergeSessionMetadataForStartup({
+            current: createTestMetadata({ modelSelectionIntentV2: picked }), next: createTestMetadata(), nowMs: 300, mode: 'attach',
+            modelOverride: { v: 1, updatedAt: 100, selection: { agentTargetKey, providerConnectionId: null, modelId: 'launched' } },
+        });
+        expect(merged.modelSelectionIntentV2).toEqual(picked);
+        expect(merged.modelSelectionIntentV1).toBeUndefined();
     });
 
     it('preserves a newer model clear tombstone instead of resurrecting next metadata', () => {
