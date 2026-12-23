@@ -102,9 +102,16 @@ The wizard lets you:
 When creating `--server=happier-server` stacks, hstack will also reserve additional ports and persist
 the stack-scoped infra config in the stack env file (so restarts are stable):
 
+- `HAPPIER_STACK_SERVER_BACKEND_PORT`
 - `HAPPIER_STACK_PG_PORT`
 - `HAPPIER_STACK_REDIS_PORT`
 - `DATABASE_URL`, `REDIS_URL`
+
+In dev mode, the Home's public port is a small proxy and the server itself listens on an internal port.
+The search for that internal port starts at `HAPPIER_STACK_SERVER_BACKEND_PORT` when it is set, and at the
+server port + 1 otherwise, skipping every `*_PORT` the stack env names. If the server port lies inside the OS's
+ephemeral port range (Linux defaults to 32768–60999), other programs can take the next port before the server
+binds it; set `HAPPIER_STACK_SERVER_BACKEND_PORT` below that range to avoid this.
 
 Files use the stack’s local disk by default. See [server flavors](/hstack/server-flavors#full-server-infra-no-aws-required) for external storage and migration.
 

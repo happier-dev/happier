@@ -30,9 +30,9 @@ import {
   listListenPidsWithStatus,
   observeTcpPortAvailability,
   pickNextFreeTcpPort,
-  readStackConfiguredPorts,
   waitForTcpPortFree,
 } from '../net/ports.mjs';
+import { planDevServerBackendPortSearch } from './devProxy.mjs';
 import {
   isPidAlive,
   readStackRuntimeStateFile,
@@ -1603,10 +1603,8 @@ export function createDevServerReloadExecutor({
         scope: 'exited server backend port',
         reloadPlan,
       });
-      const fallbackPort = await pickNextFreeTcpPortImpl(activeBackendPort + 1, {
-        host: '127.0.0.1',
-        reservedPorts: readStackConfiguredPorts(serverEnv, [Number(serverPort), activeBackendPort]),
-      });
+      const fallbackSearch = planDevServerBackendPortSearch({ env: serverEnv, publicPort: serverPort, previousPort: activeBackendPort });
+      const fallbackPort = await pickNextFreeTcpPortImpl(fallbackSearch.startPort, { host: '127.0.0.1', reservedPorts: fallbackSearch.reservedPorts });
       const fallback = await spawnServerBackend({
         port: fallbackPort,
         recentLineBuffer: createRecentLineBuffer(restartFailureTracker.policy.recentLineLimit),
@@ -1867,11 +1865,9 @@ export function createDevServerReloadExecutor({
         scope: hasCurrentServer ? 'server backend port' : 'unavailable server backend port',
         reloadPlan,
       });
+      const replacementSearch = planDevServerBackendPortSearch({ env: serverEnv, publicPort: serverPort, previousPort: oldBackendPort });
       const nextBackendPort = hasCurrentServer
-        ? await pickNextFreeTcpPortImpl(oldBackendPort + 1, {
-            host: '127.0.0.1',
-            reservedPorts: readStackConfiguredPorts(serverEnv, [Number(serverPort), oldBackendPort]),
-          })
+        ? await pickNextFreeTcpPortImpl(replacementSearch.startPort, { host: '127.0.0.1', reservedPorts: replacementSearch.reservedPorts })
         : oldBackendPort;
       attemptedReplacementTarget = backendDrainTarget(nextBackendPort);
       replacement = await spawnServerBackend({

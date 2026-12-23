@@ -335,3 +335,19 @@ test('prepareDevProxyStartup skips ports the Stack configures for other services
 
   assert.equal(plan.backendPort, 4104);
 });
+
+test('prepareDevProxyStartup starts the backend search at the configured backend port', async () => {
+  // 2026-12-23: repo-dev's public port sits inside nl4's ephemeral range, so publicPort + 1 lost the bind race.
+  const plan = await prepareDevProxyStartup({
+    enabled: true,
+    stablePort: 4101,
+    env: { HAPPIER_STACK_SERVER_PORT: '4101', HAPPIER_STACK_SERVER_BACKEND_PORT: '3101', VOICE_BRIDGE_INTERNAL_PORT: '3102' },
+    pickNextFreeTcpPortImpl: (startPort, options) => pickNextFreeTcpPort(startPort, {
+      ...options,
+      observeTcpPortAvailabilityImpl: async (port) => ({ status: port === 3101 ? 'occupied' : 'free' }),
+    }),
+    startDevProxyImpl: async (options) => ({ pid: 123, port: options.stablePort }),
+  });
+
+  assert.equal(plan.backendPort, 3103);
+});

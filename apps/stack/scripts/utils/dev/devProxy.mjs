@@ -1,6 +1,7 @@
 import http from 'node:http';
 
 import { isTcpPortFree, pickNextFreeTcpPort, readStackConfiguredPorts } from '../net/ports.mjs';
+import { coercePort } from '../server/port.mjs';
 import { startTcpForwarder, stopTcpForwarder } from '../net/tcp_forward.mjs';
 
 const DISABLED_ENV_VALUES = new Set(['0', 'false', 'no', 'off']);
@@ -32,6 +33,19 @@ export function resolveDevProxyStableHost({ env = process.env } = {}) {
   return '0.0.0.0';
 }
 
+// Where the Home backend port search starts. HAPPIER_STACK_SERVER_BACKEND_PORT lets a Stack keep the backend
+// below the OS ephemeral range (2026-12-23: repo-dev's 53288 + 1 lost its bind race on nl4). Without it, the
+// search counts up from the public port or, on reload, from the port being replaced.
+export function planDevServerBackendPortSearch({ env = process.env, publicPort, previousPort = null } = {}) {
+  const { HAPPIER_STACK_SERVER_BACKEND_PORT: configured, ...otherEnv } = env ?? {};
+  const configuredPort = coercePort(configured);
+  const heldPorts = [Number(publicPort), ...(previousPort == null ? [] : [Number(previousPort)])];
+  return {
+    startPort: configuredPort ?? Number(previousPort ?? publicPort) + 1,
+    reservedPorts: readStackConfiguredPorts(otherEnv, heldPorts),
+  };
+}
+
 export async function prepareDevProxyStartup({
   enabled,
   stablePort,
@@ -50,10 +64,8 @@ export async function prepareDevProxyStartup({
     return { mode: 'direct', stablePort: publicPort, backendPort: publicPort, proxyController: null, fallbackReason: null };
   }
 
-  const backendPort = await pickNextFreeTcpPortImpl(publicPort + 1, {
-    host: targetHost,
-    reservedPorts: readStackConfiguredPorts(env, [publicPort]),
-  });
+  const { startPort, reservedPorts } = planDevServerBackendPortSearch({ env, publicPort });
+  const backendPort = await pickNextFreeTcpPortImpl(startPort, { host: targetHost, reservedPorts });
 
   try {
     const proxyController = await startDevProxyImpl({

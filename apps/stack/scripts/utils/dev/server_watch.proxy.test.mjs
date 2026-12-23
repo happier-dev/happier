@@ -2046,3 +2046,39 @@ test('a proxy replacement never lands on a port the Stack configures for another
     assert.deepEqual(flips, [5104]);
   });
 });
+
+test('a proxy replacement returns to the configured backend port instead of counting up', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const options = executorOptions(serverDir, {
+      serverBindPort: 5102,
+      internalServerUrl: 'http://127.0.0.1:5102',
+    });
+    options.serverEnv = { ...options.serverEnv, PORT: '5102', HAPPIER_STACK_SERVER_BACKEND_PORT: '5101' };
+    const flips = [];
+    options.proxyController = {
+      pid: process.pid,
+      async enterMaintenance() { return { targetHost: '127.0.0.1', targetPort: 6101 }; },
+      async flipUpstream({ targetPort }) { flips.push(targetPort); },
+      async drainConnections() {},
+    };
+    const executor = createDevServerReloadExecutor(options, {
+      ensureSourceServerWorkspacePackagesBuiltImpl: async () => {},
+      preflightDevServerRestartImpl: async () => {},
+      listListenPidsImpl: async (port) => Number(port) === 5102 ? [101] : [202],
+      getProcessGroupIdImpl: async (pid) => Number(pid),
+      killProcessGroupOwnedByStackImpl: async () => ({ killed: true }),
+      waitForTcpPortFreeImpl: async () => ({ status: 'free' }),
+      pickNextFreeTcpPortImpl: (startPort, pickOptions) => pickNextFreeTcpPort(startPort, {
+        ...pickOptions,
+        observeTcpPortAvailabilityImpl: async () => ({ status: 'free' }),
+      }),
+      pmSpawnScriptImpl: async () => ({ pid: 202, exitCode: null }),
+      waitForServerReadyImpl: async () => {},
+      recordStackRuntimeServerActivationImpl: async () => {},
+      logger: { log() {}, warn() {}, error() {} },
+    });
+
+    assert.deepEqual(await executor.restart({ generation: 1, changedDescriptors: ['server:app'] }), { restarted: true });
+    assert.deepEqual(flips, [5101]);
+  });
+});
