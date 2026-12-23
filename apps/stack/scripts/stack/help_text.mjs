@@ -12,6 +12,7 @@ const STACK_HELP_USAGE_LINES = [
   'hstack stack create-dev-auth-seed [name] [--server=happier-server|happier-server-light] [--login|--no-login] [--force] [--skip-default-seed] [--non-interactive] [--json]',
   'hstack stack qa-bed create|reset|check <name> [--profile=small|large]   # seeded, signed-in QA bed with fake Claude',
   'hstack stack daemon <name> start|stop|restart|status [--json]',
+  'hstack stack home <name> claim-owner --account=<accountId> | print-claim-code',
   'hstack stack happier <name> [-- ...]',
   'hstack stack bug-report <name> [-- ...]',
   'hstack stack env <name> shared-db <source-stack> | set KEY=VALUE [KEY2=VALUE2...] | unset KEY [KEY2...] | get KEY | list | path [--json]',

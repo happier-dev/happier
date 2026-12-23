@@ -184,6 +184,17 @@ declare `generated_react_native_artifact_missing` for Session surfaces even
 when the App seat's Metro bundle contains the corresponding artifacts. Stop
 the fixture through the same Stack command with `stop` when QA is done.
 
+A new Home seat has no owner, so only owners and admins can do governed work
+such as creating a Team. To make a signed-up Account the owner, run
+`hstack stack home app-seat-<label> claim-owner --account=<accountId>` on the
+selected worker with the seat's Stack storage
+(`HAPPIER_STACK_STORAGE_DIR=<target home>/stack-state`). It runs the server's
+own `--claim-home-owner` command on the seat's selected server runtime and
+database while the Home keeps serving. It prints the server's JSON result and
+exits nonzero unless `result.status` is `claimed`. It refuses if the Home
+already has an active owner. `print-claim-code` mints the one-time code for
+claiming from the app instead.
+
 Prefer stack env files and `hstack stack env ...` over hand-editing `env.local`.
 
 Keep the default `main` stack stable and do not commandeer a human-owned development stack or another agent's mutable QA stack.

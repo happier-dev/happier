@@ -13,6 +13,7 @@ const STACK_NAME_FIRST_SUPPORTED_COMMANDS = new Set([
   'pr',
   'create-dev-auth-seed',
   'daemon',
+  'home',
   'happier',
   'bug-report',
   'env',

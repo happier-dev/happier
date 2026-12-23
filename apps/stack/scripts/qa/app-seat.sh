@@ -15,7 +15,9 @@ usage() {
     "       $0 list --owner=LANE [--target=NAME]" \
     "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
     "       $0 reclaim-ports --target=NAME [--orphan-stack=LABEL] PORT..." \
-    "       $0 placement [--target=NAME] [--only=home|app]"
+    "       $0 placement [--target=NAME] [--only=home|app]" \
+    "       Home owner: on the seat's target, HAPPIER_STACK_STORAGE_DIR=<target home>/stack-state" \
+    "       hstack stack home app-seat-LABEL claim-owner --account=ACCOUNT_ID (or print-claim-code)"
 }
 valid_label() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]]; }
 

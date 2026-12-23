@@ -502,6 +502,15 @@ Doctor:
 node ./apps/stack/scripts/repo_local.mjs stack doctor agent-qa-17
 ```
 
+Home owner. A new light-server stack's Home has no owner. To make an Account that has signed up its owner, or to mint the one-time code for claiming it from the app:
+
+```bash
+node ./apps/stack/scripts/repo_local.mjs stack home agent-qa-17 claim-owner --account=<accountId>
+node ./apps/stack/scripts/repo_local.mjs stack home agent-qa-17 print-claim-code
+```
+
+Both run the server's own `--claim-home-owner` and `--print-home-claim-code` commands on the stack's selected server runtime and database, so the stack must have been started once. The running Home keeps serving. The command prints the server's JSON result and exits nonzero unless the claim succeeded. A Home that already has an active owner refuses the claim.
+
 ### QA beds: a seeded, signed-in stack with a fake Claude (0.3 development)
 
 `stack qa-bed` turns the controlled QA stack above into a ready bed in one command. It uses the same lifecycle (`stack new --qa`, `stack start --runtime=source`), so the server and daemon use the bed's selected source revision.

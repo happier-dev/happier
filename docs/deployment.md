@@ -6277,7 +6277,9 @@ Operators and owners reach the same transition through three adapters, all endin
 console plan §3.5):
 
 - `happier-server --claim-home-owner=<accountId>` (deployment command; audit actor
-  `deployment_command`);
+  `deployment_command`). A development Stack runs it, and `--print-home-claim-code`, on its
+  selected server runtime and data with `hstack stack home <stack> claim-owner --account=<id>`
+  or `print-claim-code` (`apps/stack/scripts/stack/stack_home_command.mjs`);
 - the hosting desktop's hsetup task `relay.runtime.personal_home.claim_owner.v1`, which runs that
   command against the local Personal Home runtime (installed server binary, `server.env`) while the
   runtime keeps running (SQLite WAL), under the Personal Home data-operation lease so it never

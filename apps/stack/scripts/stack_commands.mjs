@@ -2561,6 +2561,11 @@ async function main() {
     await cmdStackDaemon({ rootDir, stackName, argv: passthrough, json });
     return;
   }
+  if (cmd === 'home') {
+    const { runStackHomeCommand } = await import('./stack/stack_home_command.mjs');
+    await runStackHomeCommand({ stackName, argv: passthrough });
+    return;
+  }
   if (cmd === 'eas') {
     // Forward EAS commands under the stack env.
     // Example:
