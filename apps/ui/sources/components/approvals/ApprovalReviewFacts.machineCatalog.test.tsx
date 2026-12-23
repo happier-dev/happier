@@ -11,7 +11,7 @@ import { MACHINE_POOL_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/pools
 import { getActionSpec, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { TEAM_CREATE_ACTION_ID_V1, TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1, TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -175,6 +175,13 @@ function serializedPrivateLabels(input: unknown): string[] {
     return Object.values(input).flatMap(serializedPrivateLabels);
 }
 
+function teamGroupIds(input: unknown): string[] {
+    if (Array.isArray(input)) return input.flatMap(teamGroupIds);
+    if (input === null || typeof input !== 'object') return [];
+    return Object.entries(input).flatMap(([key, value]) => key === 'teamGroupId' ? [String(value)]
+        : key === 'groups' && value !== null && typeof value === 'object' ? Object.keys(value) : teamGroupIds(value));
+}
+
 function hostText(node: ReactTestInstance): string {
     return node.children.map(child => typeof child === 'string' ? child : hostText(child)).join(' ');
 }
@@ -269,6 +276,10 @@ it.each(zeroDefectCases)('keeps $actionId free of technical operands and untrans
                 }
                 // Deleting a person this reviewer can't read names them by the whole ID, once; every other ID stays checked.
                 if (actionId === 'home.accounts.delete' && typeof actionArgs === 'object' && actionArgs !== null && 'accountId' in actionArgs) text = text.replace(String(actionArgs.accountId), '');
+                // A Group this reviewer can't read heads its defaults as "Group <ID>"; the same ID anywhere else stays checked.
+                if (actionId === TEAM_POLICY_SET_ACTION_ID_V1) for (const groupId of teamGroupIds(actionArgs)) {
+                    text = text.replaceAll(`${t('approvals.teamFields.group')} ${groupId}`, '');
+                }
                 const visibleTokens = new Set(text.match(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/g));
                 const visible = [
                     ...exposedEnvelopes,
