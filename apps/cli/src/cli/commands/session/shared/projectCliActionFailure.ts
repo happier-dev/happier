@@ -37,6 +37,9 @@ export function resolveActionFailureMessage(
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
   if (errorCode === 'session_crew_unavailable') return 'Could not change this Session’s Crew.';
+  if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {
+    return 'The selected Role is no longer available. Choose another Role before starting.';
+  }
   if (errorCode === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
     && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
     return `The Preset “${details.presetName}” is unavailable. Choose another setup for this Crew member.`;
