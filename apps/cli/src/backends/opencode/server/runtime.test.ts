@@ -10652,7 +10652,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each(['settles', 'resumes'] as const)('handles a newer idle watchdog observation when the execution %s', async (outcome) => {
+  it.each(['settles', 'resumes', 'cancels'] as const)('handles a newer idle watchdog observation when the execution %s', async (outcome) => {
     const client = createFakeClient();
     const olderStatus = createDeferred<{ ses_1: { type: string } }>();
     client.sessionStatusList.mockReturnValueOnce(olderStatus.promise);
@@ -10684,14 +10684,21 @@ describe('createOpenCodeServerRuntime', () => {
         },
       ];
       client.sessionMessagesListRaw.mockResolvedValue(history);
-      if (outcome === 'resumes') {
+      if (outcome !== 'settles') {
         client.sessionMessagesListRaw.mockImplementationOnce(() => {
           historyReadStarted.resolve();
           return pausedHistory.promise;
         });
       }
       const probe = runtime.probeTurnLiveness();
-      if (outcome === 'resumes') {
+      if (outcome === 'cancels') {
+        const probeOutcome = observePromiseSettlement(probe);
+        await historyReadStarted.promise;
+        await runtime.cancel();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(probeOutcome.status).toBe('resolved');
+        pausedHistory.resolve(history);
+      } else if (outcome === 'resumes') {
         await historyReadStarted.promise;
         const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
         await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
@@ -10706,8 +10713,9 @@ describe('createOpenCodeServerRuntime', () => {
       }
       expect(client.sessionStatusList).toHaveBeenCalledTimes(2);
       olderStatus.resolve({ ses_1: { type: 'idle' } });
-      await expect(promptPromise).resolves.toBeUndefined();
-      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      if (outcome === 'cancels') await expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+      else await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(outcome === 'cancels' ? 0 : 1);
     } finally {
       pausedHistory.resolve([]);
       olderStatus.resolve({ ses_1: { type: 'idle' } });

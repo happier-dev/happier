@@ -1638,7 +1638,10 @@ export function createOpenCodeServerRuntime(params: {
           const settlingTurn = turnDeferred;
           const settledAgainstIdle = idleSignal;
           const observedEventSequence = nextProviderEventSequence;
-          await maybeResolveTurnOnIdleSignal();
+          await Promise.race([
+            maybeResolveTurnOnIdleSignal(),
+            settlingTurn.promise.catch(() => undefined),
+          ]);
           // A frame received during reconciliation can supersede this idle.
           active = turnDeferred !== settlingTurn || resolvingIdleForTurn === settlingTurn
             || idleSignal !== settledAgainstIdle || nextProviderEventSequence !== observedEventSequence;
