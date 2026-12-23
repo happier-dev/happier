@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {
-  normalizeExecutableParticipantSelectionV1,
+  normalizeAuthoredExecutableParticipantSelectionV1,
+  type AuthoredExecutableParticipantSelectionV1,
   type ExecutableParticipantSelectionV1,
 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -11,6 +12,8 @@ import { useMachineListForServer } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { resolveRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
 
@@ -34,14 +37,14 @@ export function resolveExecutableModelParticipantDisplay(
 
 function readSelections(
   value: unknown,
-): readonly ExecutableParticipantSelectionV1[] {
+): readonly AuthoredExecutableParticipantSelectionV1[] {
   const values = Array.isArray(value)
     ? value
     : value === undefined || value === null
       ? []
       : [value];
   return values.flatMap((entry) => {
-    const selection = normalizeExecutableParticipantSelectionV1(entry);
+    const selection = normalizeAuthoredExecutableParticipantSelectionV1(entry);
     return selection ? [selection] : [];
   });
 }
@@ -85,6 +88,8 @@ export function useExecutableParticipantLabels(
   );
   const titles = useSessionDisplayTitles(addresses);
   const machines = useMachineListForServer(serverId ?? '', enabled && selections.some(entries => entries.some(selection => selection.kind === 'model')));
+  const roles = useRoleCatalog(serverId, undefined, enabled && selections.some(entries => entries.some(selection =>
+    selection.kind === 'agent' && selection.choice.kind === 'role')));
   const labels = React.useMemo(() => {
     if (!enabled) return undefined;
     let sessionIndex = 0;
@@ -96,6 +101,11 @@ export function useExecutableParticipantLabels(
             t('session.collaboration.discussion.participants.session')
           );
         }
+        if (selection.kind === 'agent') {
+          const { choice } = selection;
+          return choice.kind === 'preset' ? choice.presetName : resolveRoleDisplayName(choice.roleId, undefined, {
+            entry: roles.entries.find(entry => entry.roleId === choice.roleId) ?? null, status: roles.status });
+        }
         if (selection.launch.title) return selection.launch.title;
         const machine = (machines ?? []).find(
           (entry) => entry.id === selection.launch.executionTarget.machineId,
@@ -106,7 +116,7 @@ export function useExecutableParticipantLabels(
         });
       })
       .join(', '));
-  }, [enabled, machines, selections, titles]);
+  }, [enabled, machines, roles, selections, titles]);
   // A retained field keeps its last labels while its detail subscriptions are withdrawn.
   const retainedLabels = React.useRef<readonly (string | undefined)[]>(labels ?? EMPTY_LABELS);
   React.useLayoutEffect(() => { if (labels) retainedLabels.current = labels; }, [labels]);

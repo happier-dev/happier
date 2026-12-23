@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 
 import { executableParticipantOptionId } from '@/components/discussions/useExecutableParticipantSections';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -15,7 +15,7 @@ import {
   type ContextualStartAdmissibleSet,
 } from './ContextualStartComposer';
 
-export type ExecutableParticipantChoice = ExecutableParticipantSelectionV1 | readonly ExecutableParticipantSelectionV1[];
+export type ExecutableParticipantChoice = AuthoredExecutableParticipantSelectionV1 | readonly AuthoredExecutableParticipantSelectionV1[];
 export type ExecutableParticipantPickerInput = Readonly<{
   accountLifetime: ServerAccountScopeLifetime;
   multiple: boolean;
@@ -25,11 +25,12 @@ export type ExecutableParticipantPickerInput = Readonly<{
 }>;
 
 const WORKFLOW_PARTICIPANTS = {
-  who: ['newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
+  who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
+const WORKFLOW_START_AS = { kinds: ['role', 'preset'] } as const;
 const noChange = () => undefined;
 
-function sameParticipant(left: ExecutableParticipantSelectionV1, right: ExecutableParticipantSelectionV1): boolean {
+function sameParticipant(left: AuthoredExecutableParticipantSelectionV1, right: AuthoredExecutableParticipantSelectionV1): boolean {
   const id = executableParticipantOptionId(left);
   return id === null ? left === right : id === executableParticipantOptionId(right);
 }
@@ -42,20 +43,20 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
 }>) {
   const { multiple, onResolve, accountLifetime } = props;
   const [query, setQuery] = React.useState('');
-  const [chosen, setChosen] = React.useState<readonly ExecutableParticipantSelectionV1[]>(() =>
+  const [chosen, setChosen] = React.useState<readonly AuthoredExecutableParticipantSelectionV1[]>(() =>
     props.selected === undefined ? [] : Array.isArray(props.selected)
-      ? props.selected : [props.selected as ExecutableParticipantSelectionV1]);
-  const onChoose = React.useCallback((selection: ExecutableParticipantSelectionV1) => {
+      ? props.selected : [props.selected as AuthoredExecutableParticipantSelectionV1]);
+  const onChoose = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1) => {
     if (!multiple) { onResolve(selection); return; }
     setChosen(current => current.some(entry => sameParticipant(entry, selection))
       ? current.filter(entry => !sameParticipant(entry, selection)) : [...current, selection]);
   }, [multiple, onResolve]);
-  const onReplace = React.useCallback((previous: ExecutableParticipantSelectionV1, next: ExecutableParticipantSelectionV1) => {
+  const onReplace = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
     setChosen(current => current.map(entry => sameParticipant(entry, previous) ? next : entry));
   }, []);
   const source = useContextualStartParticipantSource({ accountLifetime, enabled: true, query, onQueryChange: setQuery,
     preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
-    selected: chosen, onChoose, onReplace, question: '', onQuestionChange: noChange,
+    selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
     showWhere: false, onProject: noChange });
   const model = useContextualStartComposer({ ...source, question: undefined }, WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">

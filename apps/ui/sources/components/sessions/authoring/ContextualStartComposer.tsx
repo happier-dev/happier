@@ -2,10 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { useExecutableParticipantSections, useExecutableParticipantDiscovery, useExecutableParticipantSectionsFromDiscovery,
-    executableParticipantOptionId, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
+    executableParticipantOptionId, resolveNewParticipantPlace, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { SelectionList, type SelectionListFilter, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
@@ -19,7 +19,7 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { ContextualStartLabel } from './ContextualStartLabel';
-import { participantStartAsKey, useParticipantStartAsSections, type ParticipantStartAsInput } from './useParticipantStartAs';
+import { useParticipantStartAsSections, useParticipantStartAsSources, type ParticipantStartAsInput } from './useParticipantStartAs';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
@@ -36,13 +36,14 @@ import { CollectionViewSwitch } from '@/components/ui/lists/collection/Collectio
 import { useParticipantPickerPresentation } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 
 type WhoInput = Parameters<typeof useExecutableParticipantSections>[0];
-export type ContextualStartComposerInput = WhoInput & Readonly<{
+export type ContextualStartComposerInput = Omit<WhoInput, 'onChoose'> & Readonly<{
+    onChoose: (selection: AuthoredExecutableParticipantSelectionV1, facts?: Readonly<{ bot: boolean }>) => void;
     /** A host-owned search field and the Who list share this query. */
     onQueryChange?: (query: string) => void;
     excludeSessionId?: string;
-    selected: readonly ExecutableParticipantSelectionV1[];
-    /** Saved Roles and Presets, offered as their own kinds. */
-    startAs?: ParticipantStartAsInput;
+    selected: readonly AuthoredExecutableParticipantSelectionV1[];
+    /** Saved Roles and Presets the host takes, each its own kind. A host that owns one place for them supplies it. */
+    startAs?: Pick<ParticipantStartAsInput, 'kinds'> & Partial<ParticipantStartAsInput>;
     onReplace: (previous: ExecutableParticipantSelectionV1, next: ExecutableParticipantSelectionV1) => void;
     question: string;
     onQuestionChange: (question: string) => void;
@@ -56,20 +57,38 @@ export function useContextualStartParticipantSource(input: ContextualStartCompos
     const [readinessSessionId, setReadinessSessionId] = React.useState<string | null>(null);
     const discovery = useExecutableParticipantDiscovery({ ...input, readinessSessionId,
         onReadinessSessionChange: setReadinessSessionId });
-    return useContextualStartParticipantSourceFromDiscovery(input, discovery);
+    const { launchMachines } = discovery;
+    const { accountLifetime, consumerSessionId, preferredMachineId } = input;
+    const { serverId } = accountLifetime.scope;
+    const placement = React.useCallback(() => {
+        const place = resolveNewParticipantPlace({ serverId, launchMachines, consumerSessionId, preferredMachineId });
+        return place && { executionTarget: { serverId, machineId: place.machineId }, directory: place.directory
+            ? { kind: 'path' as const, path: place.directory } : { kind: 'managed' as const } };
+    }, [consumerSessionId, launchMachines, preferredMachineId, serverId]);
+    const sources = useParticipantStartAsSources(accountLifetime, preferredMachineId ?? launchMachines[0]?.id ?? null,
+        input.enabled && input.startAs !== undefined);
+    return useContextualStartParticipantSourceFromDiscovery({ ...input,
+        ...(input.startAs ? { startAs: { sources, placement: launchMachines.length > 0 ? placement : null, ...input.startAs } } : {}) }, discovery);
 }
 
 /** Bind one picker's authored choices to discovery shared by all steps of its start. */
 export function useContextualStartParticipantSourceFromDiscovery(input: ContextualStartComposerInput,
     discovery: ExecutableParticipantDiscovery) {
     const [query, setQuery] = React.useState('');
-    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, query: input.query ?? query }, discovery);
+    // A one-off agent starts where the host's saved Roles and Presets do.
+    const named = typeof input.startAs?.placement === 'object' ? input.startAs.placement : null;
+    const place = named && { machineId: named.executionTarget.machineId,
+        ...(named.directory.kind === 'path' ? { directory: named.directory.path } : {}) };
+    const who = useExecutableParticipantSectionsFromDiscovery({ ...input, place, query: input.query ?? query }, discovery);
     const where = useDiscussionWorkflowProject(input.accountLifetime, input.enabled && input.showWhere, input.initialTarget);
     const { onProject } = input;
     React.useEffect(() => {
         if (input.enabled && input.showWhere) onProject(where.project);
     }, [input.enabled, input.showWhere, onProject, where.project]);
-    const startAsSections = useParticipantStartAsSections(input.startAs, input.query ?? query);
+    const { startAs } = input;
+    const startAsSections = useParticipantStartAsSections(startAs?.sources && startAs.placement
+        ? { kinds: startAs.kinds, sources: startAs.sources, placement: startAs.placement } : undefined,
+    input.query ?? query, input.selected, input.onChoose);
     const sections = React.useMemo(() => [...startAsSections, ...[...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
             .sort((a, b) => Number(a.id !== 'agents-models') - Number(b.id !== 'agents-models')).map(section => ({ ...section,
             // Each kind is its own section under its heading (`ContextualStartComposerBody`); a Bot's pill goes.
@@ -87,8 +106,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
             return id ? [id] : [];
         }),
         ...(input.people?.chosen.map(principal => principal.key) ?? []),
-        ...(input.startAs?.selected.map(selection => participantStartAsKey(selection.choice)) ?? []),
-    ]), [input.people?.chosen, input.selected, input.startAs?.selected]);
+    ]), [input.people?.chosen, input.selected]);
     return {
         enabled: input.enabled, busy: input.busy,
         sections,
@@ -480,7 +498,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const whoKinds = React.useMemo(() => whoQuery.trim() === '' ? presentKinds
         : WHO_FILTER_KINDS.filter(kind => presentKinds.includes(kind) || offeredKinds.includes(kind)), [offeredKinds, presentKinds, whoQuery]);
     const choosingStep = React.useMemo<SelectionListStep>(() => source.search ? { ...display.step,
-        inputPlaceholder: t(!whoKinds.includes('person') ? 'common.search' : whoKinds.includes('engine') ? 'session.collaboration.discussion.controls.whoSearchWithEngines'
+        inputPlaceholder: t(!whoKinds.includes('person') ? 'common.search'
+            : whoKinds.includes('role') || whoKinds.includes('preset') ? 'session.collaboration.discussion.controls.whoSearchWithSaved' : whoKinds.includes('engine') ? 'session.collaboration.discussion.controls.whoSearchWithEngines'
             : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, source.search, whoKinds]);
     // While a search is typed, each agent kind's chip says how many it found (lab qa-1216 start-search).
     const whoMatchCounts = React.useMemo(() => {

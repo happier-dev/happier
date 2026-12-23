@@ -679,6 +679,23 @@ it('adds an agent in place on this Session\'s Machine and folder, keeps its row 
   await screen.unmount();
 });
 
+it('asks a saved Preset on this Session\'s Machine and folder, and takes it back with a second press', async () => {
+  const { screen, serverId, previewPath } = await mount({ sheet: true });
+  await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
+  await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
+  await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+  await vi.waitFor(() => expect(boundary.http.requestsFor(previewPath)).toHaveLength(1));
+  const selection = { kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: expect.any(String) },
+    placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'path', path: '/work' } } };
+  const { reviewers } = boundary.http.requestsFor(previewPath)[0]!.input as { reviewers: Array<{ selection: unknown; participantSlotId: string }> };
+  expect(reviewers).toEqual([{ selection, participantSlotId: expect.any(String) }]);
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
+  await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true));
+  await screen.unmount();
+});
+
 it('lists existing Sessions under their kind heading, with Add an agent as the last row', async () => {
   const { screen } = await mount();
   const { t } = await import('@/text');

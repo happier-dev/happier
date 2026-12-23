@@ -146,8 +146,8 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
     }), [selection, refresh, status]);
 }
 
-export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime): RoleCatalogState {
-    const { selection: entries, status, refresh } = useRoleCatalogSelection(selectEntries, true, serverId, true, addressed);
+export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime, active = true): RoleCatalogState {
+    const { selection: entries, status, refresh } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
     return React.useMemo(() => ({ entries, status, refresh }), [entries, status, refresh]);
 }
 

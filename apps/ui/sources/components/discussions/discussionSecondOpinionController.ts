@@ -7,7 +7,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import { randomUUID } from '@/platform/randomUUID';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
@@ -95,13 +95,13 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
             publish({ draft, preview, result: null });
             return true;
         },
-        toggleReviewer(selection: ExecutableParticipantSelectionV1, question: string): boolean {
+        toggleReviewer(selection: AuthoredExecutableParticipantSelectionV1, question: string): boolean {
             if (snapshot.working || snapshot.submitted) return false;
             const selected = snapshot.draft.reviewers.some(reviewer => sameStrictJsonValue(reviewer.selection, selection));
             const reviewers = selected
                 ? snapshot.draft.reviewers.filter(reviewer => !sameStrictJsonValue(reviewer.selection, selection))
                 : [...snapshot.draft.reviewers, { selection,
-                    ...(selection.kind === 'model' ? { participantSlotId: randomUUID() } : {}) }];
+                    ...(selection.kind !== 'session' ? { participantSlotId: randomUUID() } : {}) }];
             publish({ draft: { ...snapshot.draft, question, reviewers }, preview: null, result: null });
             return true;
         },

@@ -8,7 +8,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { normalizeExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type {
@@ -699,7 +699,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                     if (coordinate.kind !== 'item') return coordinate;
                     const loop = loopsById.get(resolveWorkflowFlowScopedNodeId(coordinate.blockId, workflowPath));
                     itemValue = readWorkflowLoopOccurrenceItem({ loop, index: coordinate.index, inputs: localInputs, outerItem: itemValue });
-                    const participant = normalizeExecutableParticipantSelectionV1(itemValue);
+                    const participant = normalizeAuthoredExecutableParticipantSelectionV1(itemValue);
                     const name = participant?.kind === 'session'
                         ? params.serverId && areServerProfileIdentifiersEquivalent(participant.session.serverId, params.serverId)
                             ? params.sessionDisplayLabelsById?.get(participant.session.sessionId) : undefined

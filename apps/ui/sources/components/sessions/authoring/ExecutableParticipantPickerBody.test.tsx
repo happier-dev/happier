@@ -18,7 +18,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 
 // Match app startup: install transport boundaries, initialize Sync, then load runtime consumers.
 await loadSyncSingletonForTests();
-const { ExecutableParticipantSelectionV1Schema } = await import('@happier-dev/protocol/discussions/executableParticipants');
+const { AuthoredExecutableParticipantSelectionV1Schema, ExecutableParticipantSelectionV1Schema } = await import('@happier-dev/protocol/discussions/executableParticipants');
 const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -480,6 +480,29 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('returns a saved Preset with the invoking run\'s Machine and reopens with it chosen', async () => {
+    const accountLifetime = await captureHome();
+    const serverId = accountLifetime.scope.serverId;
+    boundary.setRows(serverId, []);
+    storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'other-host', active: true, activeAt: Date.now() }),
+      createMachineFixture({ id: 'run-host', active: true, activeAt: Date.now() })] } });
+    const screen = await renderScreen(<InlinePickerHost />);
+    let result!: ReturnType<typeof openParticipantPicker>;
+    await act(async () => { result = openParticipantPicker({ accountLifetime, machineId: 'run-host', multiple: false, signal: new AbortController().signal }); });
+    await vi.waitFor(() => expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull());
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    const chosen = await result;
+    expect(AuthoredExecutableParticipantSelectionV1Schema.parse(chosen)).toEqual({ kind: 'agent',
+      choice: { kind: 'preset', presetId: 'builtin:work', presetName: expect.any(String) },
+      placement: { executionTarget: { serverId, machineId: 'run-host' }, directory: { kind: 'managed' } } });
+    await act(async () => { result = openParticipantPicker({ accountLifetime, machineId: 'run-host', multiple: true, selected: [chosen as never], signal: new AbortController().signal }); });
+    const saved = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'start-as-row:preset:builtin:work');
+    await vi.waitFor(() => expect(saved()?.props.accessibilityState?.checked).toBe(true));
+    await screen.pressByTestIdAsync('executable-participant-picker-back');
+    await expect(result).resolves.toBeNull();
+    await screen.unmount();
+  });
+
   it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
     const accountLifetime = await captureHome();
     boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
@@ -532,6 +555,10 @@ describe('inline executable participant selection', () => {
     await vi.waitFor(() => expect(peer()).toBeDefined());
     await act(async () => peer()!.props.onPress());
     expect(inviteExecutable.mock.calls[0]?.[0]).toEqual({ kind: 'session', session: { serverId: home, sessionId: 'tab-peer' } });
+    // A saved Preset joins as a new agent on the Machine an added agent would use.
+    await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+    expect(inviteExecutable.mock.calls[1]?.[0]).toMatchObject({ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work' },
+      placement: { executionTarget: { serverId: home, machineId: 'tab-host' } } });
     await screen.unmount();
   });
 

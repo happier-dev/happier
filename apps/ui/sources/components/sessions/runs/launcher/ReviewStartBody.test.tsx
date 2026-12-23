@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { vi, it, expect, beforeEach } from 'vitest';
-import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { SessionServerStartDraftRecipeEditor } from '@/components/sessions/new/SessionServerStartDraftRecipeEditor';
+import { storage } from '@/sync/domains/state/storageStore';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createSessionListQuerySourceHarness } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import * as candidateProjection from '@/components/discussions/discussionInviteCandidates';
@@ -66,6 +68,15 @@ it('authors the selected Preset with the Review project placement', async () => 
             placement: { executionTarget: { serverId: accountLifetime.scope.serverId, machineId: target.machineId },
                 directory: { kind: 'path', path: target.directory } },
         }]);
+        // A one-off agent is set up on the same Machine and folder, not in a guessed one.
+        await act(async () => storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'other-machine', active: true, activeAt: Date.now() }),
+            createMachineFixture({ id: target.machineId, active: true, activeAt: Date.now() })] } }));
+        await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+        await screen.pressByTestIdAsync('contextual-start-add-agent');
+        await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
+        expect(screen.findByType(SessionServerStartDraftRecipeEditor).props).toMatchObject({
+            target: { machineId: target.machineId }, seed: { directory: target.directory } });
+        await screen.pressByTestIdAsync('participant-recipe-cancel');
         const saved = ReviewStartInputSchema.parse(current);
         await screen.unmount();
         // The Preset is deleted before the draft reopens: the choice stays in sight and can be taken back.

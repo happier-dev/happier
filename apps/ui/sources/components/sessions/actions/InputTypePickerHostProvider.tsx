@@ -3,7 +3,7 @@ import { HappierInputPickerProvider, useHappierInputPickerPort, type HappierInpu
 import type { InputFieldHint } from '@happier-dev/protocol/inputs';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { normalizeExecutableParticipantSelectionV1, type ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { normalizeAuthoredExecutableParticipantSelectionV1, type AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { loadDaemonMergedProjectionCacheEntry, readReusableDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -46,19 +46,19 @@ type HostProps = InputTypePickerHostContext & Readonly<{
     isCurrent?: () => boolean;
     /** Supplied only by the demanded participant control; selection itself never starts a Session. */
     pickAgentParticipant?: (request: Readonly<{
-        selected?: ExecutableParticipantSelectionV1 | readonly ExecutableParticipantSelectionV1[];
+        selected?: AuthoredExecutableParticipantSelectionV1 | readonly AuthoredExecutableParticipantSelectionV1[];
         multiple: boolean;
         serverId: string;
         machineId: string | null;
         accountLifetime: ActiveServerAccountScopeLifetime;
         signal: AbortSignal;
-    }>) => Promise<ExecutableParticipantSelectionV1 | readonly ExecutableParticipantSelectionV1[] | null>;
+    }>) => Promise<AuthoredExecutableParticipantSelectionV1 | readonly AuthoredExecutableParticipantSelectionV1[] | null>;
 }>;
 
-function normalizeParticipantChoice(value: unknown): ExecutableParticipantSelectionV1 | readonly ExecutableParticipantSelectionV1[] | null {
-    if (!Array.isArray(value)) return normalizeExecutableParticipantSelectionV1(value);
-    const selections = value.map(normalizeExecutableParticipantSelectionV1);
-    return selections.every((selection): selection is ExecutableParticipantSelectionV1 => selection !== null) ? selections : null;
+function normalizeParticipantChoice(value: unknown): AuthoredExecutableParticipantSelectionV1 | readonly AuthoredExecutableParticipantSelectionV1[] | null {
+    if (!Array.isArray(value)) return normalizeAuthoredExecutableParticipantSelectionV1(value);
+    const selections = value.map(normalizeAuthoredExecutableParticipantSelectionV1);
+    return selections.every((selection): selection is AuthoredExecutableParticipantSelectionV1 => selection !== null) ? selections : null;
 }
 
 const INPUT_PICKER_SECTIONS = ['familiesById.inputTypes', 'familiesById.pluginUi', 'actionsById', 'resourcesById'] as const;

@@ -1,12 +1,12 @@
 import * as React from 'react';
 import type { DiscussionAnswerPolicyV1, DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import type { ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { randomUUID } from '@/platform/randomUUID';
-import { normalizeExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveExecutableModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
@@ -46,8 +46,10 @@ type Intent =
     | Readonly<{ kind: 'leave' | 'archive' }>;
 type Action = Intent['kind'];
 type ModelAttempt = Readonly<{ participantSlotId: string; sessionStart?: SessionSpawnNewResultV1 }>;
+/** An invitation that starts its participant: a one-off agent, or a saved Role or Preset. */
 function isModelInvitation(intent: Intent | undefined): boolean {
-    return intent?.kind === 'invite' && normalizeExecutableParticipantSelectionV1(intent.input.selection)?.kind === 'model';
+    const selection = intent?.kind === 'invite' ? normalizeAuthoredExecutableParticipantSelectionV1(intent.input.selection) : null;
+    return selection !== null && selection.kind !== 'session';
 }
 type Outcome = Awaited<ReturnType<DiscussionRepository['inviteExecutableParticipant']>>
     | Awaited<ReturnType<DiscussionRepository['removeParticipant']>>
@@ -204,8 +206,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         const retirement = accountLifetime.onRetire(() => attempt.abort.abort());
         busy.current = attempt;
         retained.current = { accountLifetime, discussionId, intent };
-        let modelAttempt: ModelAttempt | undefined = intent.kind === 'invite' && intent.input.participantSlotId
-            && normalizeExecutableParticipantSelectionV1(intent.input.selection)?.kind === 'model'
+        let modelAttempt: ModelAttempt | undefined = intent.kind === 'invite' && intent.input.participantSlotId && isModelInvitation(intent)
             ? { participantSlotId: intent.input.participantSlotId } : undefined;
         let action: Action = intent.kind === 'transfer' && intent.phase === 'leave' ? 'leave' : intent.kind;
         publish({ kind: 'working', action }, modelAttempt);
@@ -280,9 +281,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             canArchive: input.summary?.capabilities.archive === true,
             canCancel: !unresolvedOwnerEffect,
         } : { kind: 'closed' as const }, [accountLifetime, discussionId, input.summary?.capabilities.archive, leaveResolution, live, roster, unresolvedOwnerEffect]);
-    const inviteExecutable = React.useCallback((selection: ExecutableParticipantSelectionV1,
+    const inviteExecutable = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1,
         options?: Readonly<{ participantSlotId?: string; answerPolicy?: DiscussionAnswerPolicyV1 }>) => discussionId === null ? Promise.resolve(undefined) : run({ kind: 'invite', input: {
-            discussionId, selection, ...(selection.kind === 'model' ? { participantSlotId: options?.participantSlotId ?? randomUUID() } : {}),
+            discussionId, selection, ...(selection.kind !== 'session' ? { participantSlotId: options?.participantSlotId ?? randomUUID() } : {}),
             ...(options?.answerPolicy ? { answerPolicy: options.answerPolicy } : {}),
         } }), [discussionId, run]);
     const setPolicy = React.useCallback((participant: PolicyParticipant, answerPolicy: DiscussionAnswerPolicyV1) => run({ kind: 'policy', participant, answerPolicy }), [run]);

@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
 import {
   normalizeExecutableParticipantSelectionV1,
+  type AuthoredExecutableParticipantSelectionV1,
   type ExecutableParticipantSelectionV1,
 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { SessionServerStartSpawnDraftV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -38,6 +39,7 @@ import { describeMachineReadinessCause, presentSessionReadiness } from '@/compon
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { participantStartAsKey } from '@/components/sessions/authoring/useParticipantStartAs';
 import { SessionServerStartDraftRecipeEditor } from '@/components/sessions/new/SessionServerStartDraftRecipeEditor';
 import type { SessionServerStartDraftSeed, SessionServerStartDraftTarget } from '@/components/sessions/new/serverStartDraftComposer';
 
@@ -69,13 +71,35 @@ type ExecutableParticipantSection = Omit<Extract<SelectionListSectionDescriptor,
 const NO_CHOSEN_PEOPLE: readonly SharePrincipalPresentation[] = Object.freeze([]);
 const NO_MACHINE_IDS: readonly string[] = Object.freeze([]);
 
-/** The option id of a Session participant; the same id marks it chosen in a multi-choice list. */
+/** The option id of a Session, Role or Preset participant; the same id marks it chosen in a multi-choice list. */
 export function executableParticipantOptionId(
-  selection: ExecutableParticipantSelectionV1,
+  selection: AuthoredExecutableParticipantSelectionV1,
 ): string | null {
   return selection.kind === 'session'
     ? `session:${selection.session.sessionId}`
-    : null;
+    : selection.kind === 'agent' ? participantStartAsKey(selection.choice) : null;
+}
+
+export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string }>;
+
+/**
+ * Where a new participant starts: the consumer Session's Machine and folder, else the caller's Machine, else the
+ * first launchable one. Read once when asked; nothing here subscribes to the Session.
+ */
+export function resolveNewParticipantPlace(input: Readonly<{
+  serverId: string;
+  launchMachines: readonly Readonly<{ id: string }>[];
+  consumerSessionId?: string | null;
+  preferredMachineId?: string | null;
+}>): NewParticipantPlace | null {
+  const { serverId, launchMachines, consumerSessionId, preferredMachineId } = input;
+  const first = launchMachines[0];
+  if (!first) return null;
+  const session = consumerSessionId
+    ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
+  const metadata = session ? readSessionOwnerMetadataView(session) : null;
+  const machineId = [metadata?.machineId, preferredMachineId].find(id => id && launchMachines.some(machine => machine.id === id)) ?? first.id;
+  return { machineId, ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
 }
 
 /**
@@ -98,6 +122,8 @@ type ExecutableParticipantSectionsInput = Readonly<{
     modelOptions?: readonly ExecutableParticipantPickerOption[];
     requireWorkspaceWriteDenial?: boolean;
     preferredMachineId?: string | null;
+    /** Where the host already runs its new agents (a Review's Machine and folder); it wins over every guess. */
+    place?: NewParticipantPlace | null;
     /** The Session this choice is for: an added agent starts on its Machine and folder. */
     consumerSessionId?: string | null;
     /** The launch profile an added agent starts from (the New Session profile intent), still editable in its recipe. */
@@ -398,22 +424,21 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       }),
     };
   }, [browsePeople, busy, candidates.people.resolverKey, chosenPeople, input.enabled, people, rememberChosen, resolvePeople, viewerAccountId]);
-  // Add an agent (lab dpRev `add`): the consumer Session's Machine and folder, else the caller's Machine,
-  // else the first launchable one. Read once at the press; nothing here subscribes to the Session.
+  // Add an agent (lab dpRev `add`) opens its recipe where a new participant starts.
   const consumerSessionId = input.consumerSessionId ?? null;
   const preferredMachineId = input.preferredMachineId ?? null;
   const seedProfileId = input.seedProfileId ?? null;
+  const hostMachineId = input.place?.machineId ?? null;
+  const hostDirectory = input.place?.directory;
   const addAgent = React.useMemo(() => launchMachines.length === 0 ? null : () => {
-    const session = consumerSessionId
-      ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
-    const metadata = session ? readSessionOwnerMetadataView(session) : null;
-    const machineId = [metadata?.machineId, preferredMachineId].find(id => id && launchMachines.some(machine => machine.id === id))
-      ?? launchMachines[0]!.id;
-    const directory = metadata?.machineId === machineId && metadata.path ? metadata.path : undefined;
+    const place = hostMachineId ? { machineId: hostMachineId, directory: hostDirectory }
+      : resolveNewParticipantPlace({ serverId, launchMachines, consumerSessionId, preferredMachineId });
+    if (!place) return;
+    const { machineId, directory } = place;
     setRecipe({ seed: { permissionMode: 'read-only', ...(directory ? { directory } : {}),
       ...(seedProfileId ? { profileId: seedProfileId } : {}) },
       target: { serverId, machineId }, onChoose });
-  }, [consumerSessionId, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);
+  }, [consumerSessionId, hostDirectory, hostMachineId, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
     seed={recipe.seed} target={recipe.target}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}

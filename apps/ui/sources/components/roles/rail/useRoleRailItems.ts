@@ -36,12 +36,13 @@ export function useRoleRailCatalog(
     sessionRoles?: SessionRolesV1,
     forSession = false,
     addressed?: ServerAccountScopeLifetime,
+    active = true,
 ): Readonly<{
     items: ReadonlyArray<RoleRailItem>;
     status: RoleCatalogState['status'];
     refresh: RoleCatalogState['refresh'];
 }> {
-    const catalog = useRoleCatalog(serverId, addressed);
+    const catalog = useRoleCatalog(serverId, addressed, active);
     const presentEngine = useRoleEnginePresentation(serverId);
     const items = React.useMemo(() => [...new Set([
         ...catalog.entries.map(entry => entry.roleId),

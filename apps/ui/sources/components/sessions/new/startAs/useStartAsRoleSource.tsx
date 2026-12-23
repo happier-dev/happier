@@ -16,9 +16,10 @@ import type { StartAsRow, StartAsSource } from './startAsPickerTypes';
 export function useStartAsRoleSource(serverId?: string | null, options?: Readonly<{
   runsAs: 'session' | 'background_run';
   accountLifetime: ServerAccountScopeLifetime;
+  active?: boolean;
 }>): StartAsSource {
   const { theme } = useUnistyles();
-  const catalog = useRoleRailCatalog(undefined, serverId, undefined, false, options?.accountLifetime);
+  const catalog = useRoleRailCatalog(undefined, serverId, undefined, false, options?.accountLifetime, options?.active);
   const runsAs = options?.runsAs;
   return React.useMemo((): StartAsSource => {
     if (catalog.items.length === 0 && catalog.status === 'loading')

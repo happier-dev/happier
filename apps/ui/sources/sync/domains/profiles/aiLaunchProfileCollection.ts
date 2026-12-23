@@ -4,11 +4,13 @@ import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { listBuiltInSessionPresets, resolveVisibleBuiltInAiLaunchProfilesV1 } from '@happier-dev/protocol/profiles/visibilityV1';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings/secretBindings';
 
-export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIBackendProfile & AiLaunchProfileSourceV1 {
+export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIBackendProfile & AiLaunchProfileSourceV1
+    & Pick<LaunchProfileV2, 'preferredAgentTargetKey'> {
     if (!isLaunchProfileV2(profile)) return profile;
     const projected = AIBackendProfileSchema.parse({
         id: profile.id,
@@ -28,7 +30,8 @@ export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIB
         updatedAt: profile.updatedAt,
         version: '2.0.0',
     });
-    return { ...projected, ...(profile.artifactId ? { artifactId: profile.artifactId } : {}),
+    return { ...projected, ...(profile.preferredAgentTargetKey ? { preferredAgentTargetKey: profile.preferredAgentTargetKey } : {}),
+        ...(profile.artifactId ? { artifactId: profile.artifactId } : {}),
         ...(profile.secretBindings ? { secretBindings: profile.secretBindings } : {}),
         ...(profile.shared !== undefined ? { shared: profile.shared } : {}),
         ...(profile.viewOnly !== undefined ? { viewOnly: profile.viewOnly } : {}),

@@ -8,7 +8,7 @@ import {
   type DiscussionSecondOpinionSourceV1,
   type DiscussionSecondOpinionPreviewV1,
 } from '@happier-dev/protocol/discussions/secondOpinion';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -45,8 +45,10 @@ import { PhoneDetailsStartContext } from '@/components/appShell/panes/details/Ph
 
 export type DiscussionSecondOpinionIntent = 'second_opinion' | 'discuss';
 const OPINION_ADMISSIBLE: ContextualStartAdmissibleSet = {
-  who: ['newAgent', 'session', 'bot', 'person'], machine: 'select', folder: 'select',
+  who: ['role', 'preset', 'newAgent', 'session', 'bot', 'person'], machine: 'select', folder: 'select',
 };
+
+const OPINION_START_AS = { kinds: ['role', 'preset'] } as const;
 
 type SheetProps = Readonly<{
   active?: boolean;
@@ -182,7 +184,7 @@ function BoundForm(
   }, [controller]);
   // Asking several starts Fresh opinions, a Workflow that runs where the Discussion's Workflows run.
   const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
-  const toggleReviewer = React.useCallback((selection: ExecutableParticipantSelectionV1) => {
+  const toggleReviewer = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1) => {
     const question = controller.getSnapshot().draft.question || t('session.collaboration.discussion.secondOpinion.defaultQuestion');
     if (controller.toggleReviewer(selection, question) && controller.getSnapshot().draft.reviewers.length > 0) {
       void controller.preview();
@@ -200,7 +202,7 @@ function BoundForm(
     title: t('session.collaboration.discussion.participants.peopleGroup'), onChoose: togglePerson,
     chosen: (snapshot.draft.participants ?? []).map(ref => presentSharePrincipal({ ref, viewerAccountId: binding.scope.accountId })),
   }), [binding.scope.accountId, snapshot.draft.participants, togglePerson]);
-  const replaceReviewer = React.useCallback((previous: ExecutableParticipantSelectionV1, next: ExecutableParticipantSelectionV1) => {
+  const replaceReviewer = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
     const current = controller.getSnapshot();
     if (current.working || current.submitted) return;
     if (controller.updateDraft({ ...current.draft, reviewers: current.draft.reviewers.map(reviewer =>
@@ -209,7 +211,7 @@ function BoundForm(
   const selectedReviewers = React.useMemo(() => snapshot.draft.reviewers.map(reviewer => reviewer.selection), [snapshot.draft.reviewers]);
   const composerSource = useContextualStartParticipantSource({ accountLifetime: binding, enabled: detailEnabled,
     busy: snapshot.working || snapshot.submitted, sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),
-    excludeSessionId: sourceSession.sessionId, consumerSessionId: sourceSession.sessionId, onChoose: toggleReviewer, people,
+    excludeSessionId: sourceSession.sessionId, consumerSessionId: sourceSession.sessionId, onChoose: toggleReviewer, people, startAs: OPINION_START_AS,
     selected: selectedReviewers, onReplace: replaceReviewer,
     question, onQuestionChange: setQuestion, showWhere: snapshot.draft.reviewers.length > 1, onProject: setProject });
   const composer = useContextualStartComposer(composerSource, OPINION_ADMISSIBLE);
@@ -430,7 +432,7 @@ function SheetFrame(
 
 /** The chosen reviewers and the question as they were asked; nothing here changes while approval waits. */
 function LockedChoices(props: Readonly<{
-  reviewers: readonly ExecutableParticipantSelectionV1[];
+  reviewers: readonly AuthoredExecutableParticipantSelectionV1[];
   people: readonly string[];
   question: string;
   serverId: string;
@@ -454,7 +456,7 @@ function LockedChoices(props: Readonly<{
   );
 }
 
-function LockedChoice(props: Readonly<{ selection: ExecutableParticipantSelectionV1; serverId: string }>) {
+function LockedChoice(props: Readonly<{ selection: AuthoredExecutableParticipantSelectionV1; serverId: string }>) {
   const label = useExecutableParticipantLabel(props.selection, props.serverId);
   return <LockedChoiceRow title={label ?? t('session.collaboration.discussion.heldParticipant')} />;
 }
