@@ -141,7 +141,8 @@ describe('deployment receipt observation routing', () => {
             machineId: detail.environment.controllerMachineId, actionId: 'deployments.receipts.observe', tokenEpoch: 0,
             execute: (received, context) => {
                 expect(context.target).toEqual({ kind: 'machine', machineId: detail.environment.controllerMachineId });
-                expect(received).toEqual(input);
+                // The Machine knows the Home by its identity, not by this device's saved entry for it.
+                expect(received).toEqual({ ...input, serverId: 'srv_deployment_observation' });
                 return result;
             },
         });
@@ -168,7 +169,8 @@ describe('deployment receipt observation routing', () => {
             machineId: detail.environment.controllerMachineId, actionId: 'deployments.observation.get', tokenEpoch: 0,
             execute: (received, context) => {
                 expect(context.target).toEqual({ kind: 'machine', machineId: detail.environment.controllerMachineId });
-                expect(received).toEqual(input);
+                // The Machine knows the Home by its identity, not by this device's saved entry for it.
+                expect(received).toEqual({ ...input, serverId: 'srv_deployment_observation' });
                 return result;
             },
         });
