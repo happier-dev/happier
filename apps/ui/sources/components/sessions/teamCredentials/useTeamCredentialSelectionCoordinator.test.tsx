@@ -24,7 +24,7 @@ function resource(
     history: Readonly<{ directDeliveryRecorded?: true }> = {},
 ) {
     return TeamCredentialResourceCatalogEntryV1Schema.parse({
-        id: 'resource-1', teamId: 'team-1', displayName: 'Shared provider', resourceRevision: 4,
+        id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Shared provider' }, recipientEnvelope: null }, resourceRevision: 4,
         readiness: { kind: 'available' }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: true,
         directMaterialState, ...history, sessionUsePolicy: 'personal_allowed', providerModels: [],

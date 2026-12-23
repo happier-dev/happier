@@ -78,6 +78,7 @@ describe('useDesktopSidebarHistoryNavigationAvailability', () => {
             configurable: true,
             value: {
                 history: globalThis.history,
+                location: { pathname: '/', search: '', hash: '' },
                 addEventListener: eventTarget.addEventListener.bind(eventTarget),
                 removeEventListener: eventTarget.removeEventListener.bind(eventTarget),
                 dispatchEvent: eventTarget.dispatchEvent.bind(eventTarget),

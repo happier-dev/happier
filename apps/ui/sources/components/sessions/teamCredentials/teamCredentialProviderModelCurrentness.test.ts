@@ -47,7 +47,7 @@ describe('resourceHasAvailableTeamCredentialProviderModel', () => {
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
             id: 'resource-1',
             teamId: 'team-1',
-            displayName: 'Shared provider',
+            displayName: { content: { t: 'plain', v: 'Shared provider' }, recipientEnvelope: null },
             resourceRevision: 3,
             readiness: { kind: 'available' },
             recoveryAction: null,

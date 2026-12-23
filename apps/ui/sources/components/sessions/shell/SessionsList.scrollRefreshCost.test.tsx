@@ -157,6 +157,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 function makeFilterController(show: readonly SessionListKindV1[] = SESSION_LIST_KINDS_V1) {
     const baseFilter = {
+        searchQuery: '',
         show,
         source: 'persisted' as const,
         startedBy: ['you', 'other_account', 'triggers', 'agents'] as const,

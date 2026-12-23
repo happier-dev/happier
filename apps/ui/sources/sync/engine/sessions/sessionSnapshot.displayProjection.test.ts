@@ -4,7 +4,6 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { sha512 } from '@noble/hashes/sha2.js';
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionDisplayV1, SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -380,8 +379,6 @@ it.each([['display', 'legacy'], ['document', 'legacy'], ['display', 'dataKey'], 
         let documentReads = 0;
         const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
         const derivations = vi.spyOn(tweetnacl.box.keyPair, 'fromSecretKey');
-        // The data-key fixture isolates the owner-domain HMAC from legacy key-tree derivation.
-        const sha512Contexts = vi.spyOn(sha512, 'create');
         await fetchAndApplySessions({ serverId, credentials, encryption: null,
             accountCurrentness: { mode: 'e2ee', version: 2, signingKeyFingerprint: 'current-signing', contentKeyFingerprint: fingerprint,
                 updatedAt: 2, recipientEnvelopeReadiness: { status: 'available' } },
@@ -403,8 +400,6 @@ it.each([['display', 'legacy'], ['document', 'legacy'], ['display', 'dataKey'], 
         const opened = rows.map(({ id }) => readRow(id)?.metadata?.name);
         const proofs = derivations.mock.calls.length;
         derivations.mockRestore();
-        const hashContexts = sha512Contexts.mock.calls.length;
-        sha512Contexts.mockRestore();
         expect(opened).toEqual(['Private a', 'Private b', 'Private c', 'Private d']);
         expect(rows.map(({ id }) => readRow(id)?.imageInputAvailability)).toEqual(rows.map(() => ({
             available: false, reason: 'image_input_unsupported',

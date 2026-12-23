@@ -136,7 +136,8 @@ describe('W54-D Tauri Desktop Window Rerender & Layout Persistence Cost Contract
             selectedAddress: { kind: 'session' as const, sessionId: 'sess-1' },
         });
 
-        vi.doMock('@/utils/platform/desktopHost', () => ({
+        vi.doMock('@/utils/platform/desktopHost', async importOriginal => ({
+            ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
             isDesktopHost: () => true,
         }));
         vi.doMock('@/desktop/window/AppWindowRecordContext', () => ({
