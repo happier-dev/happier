@@ -132,8 +132,12 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
   },
   async read(ctx, req) {
     if (isCommunityIndexCatalogUrlV1(req.source.url)) {
-      const url = communityIndexVersionUrlV1(req.source.url, req.itemId, req.version, req.creatorProfile, req.listingDetails);
-      const read = await ctx.http.getJson(url, { source: req.source });
+      const readListing = (listingDetails?: true) => ctx.http.getJson(
+        communityIndexVersionUrlV1(req.source.url, req.itemId, req.version, req.creatorProfile, listingDetails), { source: req.source });
+      let read = await readListing(req.listingDetails);
+      // An Index from before the listing details selector validates its query strictly and refuses it.
+      // Reading the same listing without the selector shows the listing without a description or tags.
+      if (!read.ok && req.listingDetails && read.status.state === 'unreachable') read = await readListing();
       if (!read.ok) throw new RegistryFetchErrorV1(read.status);
       return bindHappierCatalogItemV1(read.value, { ...req, sourceId: req.source.id });
     }

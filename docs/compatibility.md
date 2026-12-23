@@ -20082,7 +20082,10 @@ accept `?listingDetails=1`. The detail adds `tags` alongside its existing
 `markdownDescription`. The version routes include both fields in the
 optional `listingDetails` object. The Registry exact item read takes
 `listingDetails: true` to request this projection. Reads without the selector
-keep their existing response shape.
+keep their existing response shape. An Index from before this selector refuses
+the unknown query option, so the shared reader repeats an unreachable read once
+without it and the Store shows that listing without a description or tags.
+Earlier Apps never send the selector and receive the existing response.
 
 The selected representation has its own validator. Editing the description
 or tags refreshes this representation while preserving the frozen version

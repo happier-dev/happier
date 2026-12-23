@@ -965,6 +965,32 @@ it('renders a published Workflow description as text and its tags from the exact
     for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
 });
 
+it('opens a Workflow listing from an Index that refuses the listing details selector, without a description or tags', async () => {
+    const { serve, sourceId, serverUrl } = await setup('workflow-listing-older-index', 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const version = '2';
+    const itemId = 'daily-summary';
+    const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    const reads: string[] = [];
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== `/v1/community-index/listings/${itemId}/versions/${version}`) return null;
+        reads.push(url.search);
+        // An Index from before listing details validates its query strictly.
+        if (url.searchParams.has('listingDetails')) return Response.json({ error: 'invalid-params' }, { status: 400 });
+        return Response.json({ fetchedAt: 1, payload,
+            summary: { sourceId, itemId, version, kind: 'workflow', title: 'Summarize', description: 'Short summary' } });
+    });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId, version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.descriptionLabel'));
+    expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.tagsLabel'));
+    expect(reads.some(search => search.includes('listingDetails=1'))).toBe(true);
+});
+
 const pinnedDesignCommit = 'f263c872e7ca1d41581cfee762df0017ce9018cc';
 it.each([
     { name: 'omits the Git commit a Design System is pinned to', version: pinnedDesignCommit, stated: false,
