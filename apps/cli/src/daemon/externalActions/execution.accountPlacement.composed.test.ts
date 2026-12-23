@@ -13,6 +13,9 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
@@ -301,4 +304,24 @@ it('runs an Account-placed plugin Action through the installed default ingress e
     const foreign = await run('someone-else', 'action.invoke', { action, input: { key: 'foreign-account' } });
     expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false });
     expect(JSON.stringify(foreign)).not.toContain('foreign-account');
+
+    // The same Machine as its Socket callers reach it: a raw call carries Home's Machine admission and no signed root.
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'machine',
+            resolveInstallationId: () => h.f.installation.installationId, resolveCustodianAccountId: async () => 'requester',
+            resolveHomeServerIdentityId: async () => homeId, verifyMachineAdmission: async () => true }) });
+    const registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc,
+        handlers: { spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'unused' }),
+            stopSession: async () => false, requestShutdown: () => {} },
+        deps: { currentMachineId: 'machine', currentServerId: 'session-home', externalAction: owner } });
+    onTestFinished(() => registration.dispose());
+    const raw = async (actorAccountId: string, method: string, params: unknown) => await rpc.handleRequest({ method: `machine:${method}`,
+        params, callerAuthority: 'present_user', machineAdmission: { actorAccountId, custodianAccountId: 'requester',
+            machineId: 'machine', installationId: h.f.installation.installationId, role: 'manage', encryptionMode: 'plain' } });
+    const own = await raw('requester', 'action.invoke', { action, input: { key: 'own-raw' } });
+    expect(own, JSON.stringify(own)).toMatchObject({ key: 'own-raw' });
+    // A guest's plugin Action must not run in the Machine owner's Account.
+    const guest = await raw('someone-else', 'action.invoke', { action, input: { key: 'guest-raw' } });
+    expect(guest, JSON.stringify(guest)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(JSON.stringify(guest)).not.toContain('guest-raw');
 });

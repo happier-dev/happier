@@ -13,7 +13,7 @@ import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails }
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
@@ -367,6 +367,8 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
             if (context?.machineAdmission
                 && (typedActionId === 'session.spawn_new' || typedActionId === 'execution.run.start'
                     || typedActionId === 'workflow.run.start'
+                    // An Account-placed plugin Action runs in the Account that executes it.
+                    || typedActionId === ACTION_INVOKE_ACTION_ID_V1
                     // These reach every managed Machine of the Account they run as, not only this one.
                     || MANAGED_MACHINE_ACTION_IDS_V1.some(id => id === typedActionId))
                 && !await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseCustodianAccountForMachineRequest(context)
