@@ -831,7 +831,7 @@ describe('SelectionTiles', () => {
     expect(onChange).toHaveBeenCalledWith('detailed');
   });
 
-  it('draws a visual tile\'s own operations beside the choice, revealed on the chosen tile and on hover', async () => {
+  it('draws a visual tile\'s own operations beside the choice, revealed on the chosen tile, on hover and on keyboard focus', async () => {
     const onChange = vi.fn();
     const screen = await renderScreen(
       <SelectionTiles
@@ -861,6 +861,11 @@ describe('SelectionTiles', () => {
     expect(screen.findByTestId('menu:paper')).not.toBeNull();
     expect(paper.findAll((node) => node.props?.testID === 'menu:paper')).toHaveLength(0);
     await act(async () => { invokeTestInstanceHandler(frame, 'onMouseLeave'); });
+    expect(screen.findByTestId('menu:paper')).toBeNull();
+    // A keyboard reaches them without choosing the tile first.
+    await act(async () => { invokeTestInstanceHandler(frame, 'onFocus'); });
+    expect(screen.findByTestId('menu:paper')).not.toBeNull();
+    await act(async () => { invokeTestInstanceHandler(frame, 'onBlur'); });
     expect(screen.findByTestId('menu:paper')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });

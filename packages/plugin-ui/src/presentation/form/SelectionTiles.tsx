@@ -299,8 +299,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
   footerPlacement?: 'below' | 'trailing';
   /**
    * Visual variant. A tile's own quiet operations (its "…" menu), drawn over the preview's top-right corner as a
-   * sibling of the choice, never inside it. `revealed` is true while the pointer is over the tile or the tile is
-   * chosen; touch devices, which have no hover, see it on the chosen tile.
+   * sibling of the choice, never inside it. `revealed` is true while the pointer is over the tile, focus is
+   * inside it, or the tile is chosen; touch devices, which have no hover, see it on the chosen tile.
    */
   renderOptionAccessory?: (params: Readonly<{ option: HappierSelectionTileOption<T, I>; selected: boolean; revealed: boolean }>) => ReactNode;
   /**
@@ -806,13 +806,15 @@ function VisualTileAccessoryFrame(props: Readonly<{
   children: ReactNode;
 }>) {
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   return (
     <View style={props.style}
+      {...{ onFocus: () => setFocused(true), onBlur: () => setFocused(false) }}
       {...(props.onHeight === undefined ? {} : { onLayout: (event: { nativeEvent: { layout: { height: number } } }) => props.onHeight!(event.nativeEvent.layout.height) })}
       {...{ onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false) }}>
       {props.children}
       <View style={visualAccessoryStyles.slot} pointerEvents="box-none">
-        {props.renderAccessory(hovered || props.selected)}
+        {props.renderAccessory(hovered || focused || props.selected)}
       </View>
     </View>
   );

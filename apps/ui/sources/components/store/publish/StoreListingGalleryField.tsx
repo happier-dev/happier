@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { File } from 'expo-file-system';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useHappierPrecisePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { CommunityIndexGalleryMediaV1Schema, resolveCommunityIndexGalleryCoverV1, type CommunityIndexGalleryMediaV1 } from '@happier-dev/protocol/registries';
 
@@ -26,6 +27,7 @@ export function StoreListingGalleryField(props: Readonly<{
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
+  const precisePointer = useHappierPrecisePrimaryPointer(Platform.OS);
   const [pickFailed, setPickFailed] = React.useState(false);
   const { disabled, gallery, onChange, storedImageUrl } = props;
   const cover = resolveCommunityIndexGalleryCoverV1(gallery.cover, gallery.items[0]?.key);
@@ -113,18 +115,19 @@ export function StoreListingGalleryField(props: Readonly<{
             if (next && !disabled) onChange(current => ({ ...current, cover: next }));
           }}
           options={options}
-          renderOptionAccessory={({ option }) => {
+          renderOptionAccessory={({ option, revealed }) => {
             const index = gallery.items.findIndex(item => item.key === option.id);
             if (disabled || index < 0) return null;
+            // Under a precise pointer the "…" comes with hover or focus and keeps its place; touch always shows it.
             return (
-              <PageHeaderMenu
+              <View style={revealed || !precisePointer ? null : styles.quietMenu}><PageHeaderMenu
                 testID={`store.gallery.menu.${option.id}`}
                 accessibilityLabel={t('common.moreActionsFor', { title: option.title })}
                 actions={[
                   ...(index === 0 ? [] : [{ id: 'move-earlier', testID: `store.gallery.move-earlier.${option.id}`, title: t('capabilities.store.community.publish.moveImageEarlier'), onSelect: () => moveEarlier(option.id) }]),
                   { id: 'remove', testID: `store.gallery.remove.${option.id}`, title: t('common.remove'), destructive: true, onSelect: () => remove(option.id) },
                 ]}
-              />
+              /></View>
             );
           }}
         />
@@ -149,6 +152,7 @@ const styles = StyleSheet.create(theme => ({
   image: { width: '100%', height: '100%' },
   addTile: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s8 },
   addHint: { textAlign: 'center' },
+  quietMenu: { opacity: 0 },
   addMark: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.elevated },
   secondary: { color: theme.colors.text.secondary },
 }));
