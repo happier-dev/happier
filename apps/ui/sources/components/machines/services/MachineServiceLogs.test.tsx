@@ -261,9 +261,11 @@ describe('Machine service shared log viewer', () => {
                     id: contributionId, pluginId, resourceKind: 'config', scope: 'surface',
                 } },
             };
-            const invoke = vi.fn<TelemetryCaptureInvoke>(async () =>
-                ({ ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled: true }));
-            const readCapture = vi.fn<TelemetryCaptureInvoke>(async () => ({ ok: true, source, items: [] }));
+            const invoke = vi.fn<TelemetryCaptureInvoke>();
+            const readCapture = vi.fn<TelemetryCaptureInvoke>(async call =>
+                call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1
+                    ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled: true }
+                    : { ok: true, source, items: [] });
             const transport = createTelemetryCaptureFixtureTransport(readCapture);
             const screen = await renderScreen(
                 <TelemetryCaptureFixtureProvider invoke={invoke} transport={transport}>
@@ -289,9 +291,12 @@ describe('Machine service shared log viewer', () => {
                         input: expect.objectContaining({ source }),
                     })));
                     await vi.waitFor(() => expect(transport.watchers).toBe(1));
-                    expect(invoke).toHaveBeenCalledTimes(1);
-                    expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ actionId: DATABASE_CAPTURE_STATUS_ACTION_ID_V1 }));
-                    expect(readCapture).toHaveBeenCalledTimes(1);
+                    expect(readCapture.mock.calls.map(([call]) => call.actionId)).toEqual(expect.arrayContaining([
+                        DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
+                        DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1,
+                    ]));
+                    expect(readCapture).toHaveBeenCalledTimes(2);
+                    expect(invoke).not.toHaveBeenCalled();
                 } else {
                     await flushHookEffects();
                     expect(invoke).not.toHaveBeenCalled();
@@ -321,11 +326,12 @@ describe('Machine service shared log viewer', () => {
         const { pluginId, contributionId } = DATABASE_CAPTURE_RESOURCE_REF_V1;
         const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION,
             resourcesById: { [`${pluginId}/${contributionId}`]: { id: contributionId, pluginId, resourceKind: 'config', scope: 'surface' } } };
-        const invoke = vi.fn<TelemetryCaptureInvoke>(async () =>
-            ({ ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled: true }));
-        const transport = createTelemetryCaptureFixtureTransport(vi.fn<TelemetryCaptureInvoke>(async () => ({ ok: true, source, items: [] })));
+        const invoke = vi.fn<TelemetryCaptureInvoke>(async call =>
+            call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1
+                ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled: true }
+                : { ok: true, source, items: [] });
         const screen = await renderScreen(
-            <TelemetryCaptureFixtureProvider invoke={invoke} transport={transport}>
+            <TelemetryCaptureFixtureProvider invoke={invoke}>
                 <LocalServicesSurfaceHost machineId={machineId} serverId={serverId} workspaceRoot={rootPath} workspaceRefId={workspaceId}
                     inventoryState={buildLocalServiceInventoryState({ rows: [] })}
                     launcherState={launcherState} pluginUiProjection={projection} testID="workspace-services" />
