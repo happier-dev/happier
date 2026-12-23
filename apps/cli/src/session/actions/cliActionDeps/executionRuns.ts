@@ -426,16 +426,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         details: withExecutionRunStartFailureDetails({ reason }, 'noRunCreated'),
       });
       if (localActionContext === null) return unavailable('local_account_admission_unavailable');
-      // Only the exact local daemon can carry an already-admitted start. Check its
-      // receiver capability before Resume; public Session RPC cannot retain these facts.
+      // Only the exact local daemon can carry an already-admitted start; public Session RPC cannot
+      // retain these facts. Refuse what no Resume can fix before it, and check the Session's own
+      // local route after it: a stopped Session has no host to route to until Resume spawns one.
       if (localActionContext) {
         if (!params.machineActionDirectTargetTransport) return unavailable('direct_machine_transport_unavailable');
         if (opts?.permissionRequestStore !== undefined) return unavailable('permission_request_store_unsupported');
         if (opts?.workflowObservationSink !== undefined) return unavailable('workflow_observation_sink_unsupported');
-        if (!resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
-          token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
-          return unavailable('local_session_rpc_unavailable');
-        }
       }
       const rpcAuthority = localActionContext ? executionRunAuthorityCeiling(opts) : sessionRpcAuthority('execution.run.start', opts);
       let transport: Awaited<ReturnType<typeof resolveTransportForSession>>;
@@ -481,6 +478,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           message: resumed.message,
           ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}),
         };
+      }
+      if (localActionContext && !resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+        token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
+        return unavailable('local_session_rpc_unavailable');
       }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
       const started = await startExecutionRun({

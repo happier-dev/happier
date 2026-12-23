@@ -35,6 +35,8 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
     custodianAccountId: string;
     allowNativeAccountCredentials: boolean;
     registerSessionTarget: boolean;
+    /** A stopped Session has no local host until its Resume spawns one. */
+    sessionActive?: boolean;
 }>) {
     const home = fastify();
     const homeUrl = 'http://workflow-replay-run-home.test';
@@ -45,7 +47,7 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
         v: 1, kind: 'terminal', authority: 'account_automation',
     } } })).toString('base64url')}.s`;
     const credentials = { token, encryption: null } as const;
-    const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+    const session = createSessionRecordFixture({ id: sessionId, machineId, active: scenario.sessionActive ?? true, encryptionMode: 'plain',
         metadata: JSON.stringify({ machineId, path: '/repo', permissionMode: 'default' }) });
     home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
     home.get(`/v2/sessions/${sessionId}`, async () => ({ session }));
@@ -238,6 +240,23 @@ it('fails closed with execution_run_target_unavailable for a cross-Account guest
         status: 'failed',
         code: 'execution_run_target_unavailable',
         data: { details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } },
+    });
+    expect(admittedContexts).toEqual([]);
+});
+
+it('resumes a stopped Session before it asks for that Session\'s local route', async () => {
+    const { result, admittedContexts } = await runWorkflowReplayExecutionRunStart({
+        actorAccountId: 'owner',
+        custodianAccountId: 'owner',
+        allowNativeAccountCredentials: true,
+        registerSessionTarget: false,
+        sessionActive: false,
+    });
+    // The route exists only once Resume has spawned the Session's host, so Resume decides first.
+    expect(result, JSON.stringify(result)).toMatchObject({
+        status: 'failed',
+        code: 'execution_run_target_unavailable',
+        data: { details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' } },
     });
     expect(admittedContexts).toEqual([]);
 });

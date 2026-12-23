@@ -87,7 +87,6 @@ it.each([
     { localAccount: true, direct: false, reason: 'direct_machine_transport_unavailable' },
     { localAccount: true, direct: true, reason: 'permission_request_store_unsupported' },
     { localAccount: true, direct: true, reason: 'workflow_observation_sink_unsupported' },
-    { localAccount: true, direct: true, reason: 'local_session_rpc_unavailable' },
 ] as const)('reports $reason before an attached Start can create a Run', async ({ localAccount, direct, reason }) => {
     const accountId = randomUUID();
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
