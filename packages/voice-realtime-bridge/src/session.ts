@@ -621,6 +621,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
                 return;
               }
               message.image = readInputImage(record(item.image));
+              // Only the newest picture shows what the tools act on. Keeping every step's picture would fill the call.
+              for (const [earlier, media] of turnMedia) {
+                if (earlier.role !== 'tool' || media.queued) continue;
+                delete earlier.image;
+                turnMedia.delete(earlier);
+              }
             }
             if (!admitContextMessage(message)) return;
             pendingTools.results.set(callId, message);

@@ -539,19 +539,26 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
   }
 });
 
-it('answers the next words with a picture after the person stopped Voice at a tool call', async () => {
+/** One Gemini conversation whose model answers each request with the next given parts. */
+async function withGeminiConversation(leaseId: string, answers: readonly object[], run: (conversation: Readonly<{
+  requests: string[];
+  send: (event: object) => void;
+  say: (...content: object[]) => void;
+  settleCall: (output: string, image?: string) => void;
+  done: (count: number) => Promise<void>;
+  errors: () => unknown[];
+}>) => Promise<void>) {
   const requests: string[] = [];
   const nativeFetch = globalThis.fetch;
-  const leaseId = 'stopped-tool-call';
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname.endsWith('/claim')) return Response.json({ ok: true, reservedSeconds: 30, supportsImageInput: true });
     if (url.pathname.endsWith('/close')) return Response.json({ ok: true });
     if (url.pathname.endsWith('/audio/speech')) return new Response(Buffer.from([1, 0]));
     if (url.hostname !== 'generativelanguage.googleapis.com') return nativeFetch(input, init);
+    const answer = answers[requests.length];
     requests.push(String(init?.body));
-    const parts = requests.length === 1 ? [{ functionCall: { id: 'click', name: 'action_execute', args: {} } }] : [{ text: 'Going on.' }];
-    return new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+    return new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [answer] }, finishReason: 'STOP' }],
       usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2, promptTokensDetails: [
         { modality: 'TEXT', tokenCount: 3 }, { modality: 'IMAGE', tokenCount: 2 }] } })}\n\n`,
     { headers: { 'content-type': 'text/event-stream' } });
@@ -568,28 +575,64 @@ it('answers the next words with a picture after the person stopped Voice at a to
     connection.on('message', data => events.push(JSON.parse(String(data))));
     await once(connection, 'open');
     const send = (event: object) => connection.send(JSON.stringify(event));
-    const say = (...content: object[]) => {
-      send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content } });
-      send({ type: 'response.create' });
-    };
-    const done = () => events.filter(event => event.type === 'response.done');
+    const replies = () => events.filter(event => event.type === 'response.done');
     send({ type: 'session.update', session: { tools: [{ type: 'function', name: 'action_execute', parameters: { type: 'object' } }] } });
-    say({ type: 'input_text', text: 'Place the order.' });
-    await vi.waitFor(() => expect(done()).toHaveLength(1));
-    // The person said "Stop": the call is settled as cancelled and no reply is asked for.
-    send({ type: 'response.cancel' });
-    send({ type: 'conversation.item.create', item: { type: 'function_call_output',
-      call_id: done()[0]!.response!.output[0]!.call_id, output: '{"errorCode":"tool_cancelled"}' } });
-    say({ type: 'input_text', text: 'Continue.' }, { type: 'input_image', image_url: `data:image/png;base64,${voiceImage}` });
-    await vi.waitFor(() => expect(done()).toHaveLength(2));
-    expect(events.filter(event => event.type === 'error')).toEqual([]);
-    expect(requests[1]).toContain('tool_cancelled');
-    expect(requests[1]).toContain(voiceImage);
+    await run({
+      requests, send,
+      say(...content) {
+        send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content } });
+        send({ type: 'response.create' });
+      },
+      settleCall(output, image) {
+        send({ type: 'conversation.item.create', item: { type: 'function_call_output',
+          call_id: replies().at(-1)!.response!.output[0]!.call_id, output,
+          ...(image ? { image: { type: 'input_image', image_url: `data:image/png;base64,${image}` } } : {}) } });
+      },
+      done: count => vi.waitFor(() => expect(replies()).toHaveLength(count)),
+      errors: () => events.filter(event => event.type === 'error'),
+    });
   } finally {
     socket?.terminate();
     bridge.close();
     vi.unstubAllGlobals();
   }
+}
+
+it('answers the next words with a picture after the person stopped Voice at a tool call', async () => {
+  await withGeminiConversation('stopped-tool-call', [
+    { functionCall: { id: 'click', name: 'action_execute', args: {} } }, { text: 'Going on.' },
+  ], async ({ requests, send, say, settleCall, done, errors }) => {
+    say({ type: 'input_text', text: 'Place the order.' });
+    await done(1);
+    // The person said "Stop": the call is settled as cancelled and no reply is asked for.
+    send({ type: 'response.cancel' });
+    settleCall('{"errorCode":"tool_cancelled"}');
+    say({ type: 'input_text', text: 'Continue.' }, { type: 'input_image', image_url: `data:image/png;base64,${voiceImage}` });
+    await done(2);
+    expect(errors()).toEqual([]);
+    expect(requests[1]).toContain('tool_cancelled');
+    expect(requests[1]).toContain(voiceImage);
+  });
+});
+
+it('keeps only the newest picture of a tool while Voice works step by step', async () => {
+  const call = (id: string) => ({ functionCall: { id, name: 'action_execute', args: {} } });
+  await withGeminiConversation('stepwise-pictures', [call('first'), call('second'), { text: 'Done.' }],
+    async ({ requests, send, say, settleCall, done, errors }) => {
+      say({ type: 'input_text', text: 'Place the order.' });
+      await done(1);
+      settleCall('{"captureId":"before"}', voiceImage);
+      send({ type: 'response.create' });
+      await done(2);
+      expect(requests[1]).toContain(voiceImage);
+      settleCall('{"captureId":"after"}', budgetTestImage);
+      send({ type: 'response.create' });
+      await done(3);
+      expect(errors()).toEqual([]);
+      expect(requests[2]).toContain(budgetTestImage);
+      expect(requests[2]).not.toContain(voiceImage);
+      expect(requests[2]).toContain('before');
+    });
 });
 
 it.each(['unsigned', 'signed', 'formatted'] as const)('preserves Gemini part boundaries after synthesis abort with %s speech first', async (first) => {
