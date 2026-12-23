@@ -3,9 +3,10 @@ import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOpt
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { openSession } from './host';
 import { withClaudeEngine } from './claude';
+import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
 
-describeEngine('Claude', withClaudeEngine);
+describeEngine('Claude', withClaudeEngine, recording);
 
 it('shows the applied effort from a running Session until a later choice takes effect', async () => {
   await withClaudeEngine(async engine => {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { canSteer, openSession, startRun, withFailingClose, type EngineConversation } from './host';
+import type { VendorRecording } from './recordings/fill';
 import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
@@ -30,15 +31,28 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Codex, background Run: asks only once': 'A5: the lasting answer reaches Codex as a refusal',
   'Claude, background Run: adds a message': 'A11: the message waits although Claude can take it now',
   'Codex, background Run: adds a message': 'A11: the message waits although Codex can take it now',
+  'Claude, Session: says so and goes on when the five-hour limit': 'B3: the person reads "The Provider endpoint is rate limited … Reload current Provider state"',
+  'Claude, background Run: says so and goes on when the five-hour limit': 'B3: the person reads "The Provider endpoint is rate limited … Reload current Provider state"',
+  'Claude, background Run: says so and goes on when the plan has ended': 'B3: the person reads "Provider reported an error"',
+  'Codex, Session: says so and goes on when the message was flagged': 'B3, N18: the person reads "Provider session failed"',
+  'Codex, background Run: says so and goes on when the message was flagged': 'B3, N18: the person reads "Provider session failed"',
   'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
   'Pi, background Run: adds a message': 'A11: the message waits although Pi can take it now',
-  'Pi, Session: shows the model and effort': 'B1c: the host withholds Pi\'s unverified model list and with it the effort Pi reports',
+  'OpenCode, background Run: asks only once': 'A5: the lasting answer reaches OpenCode as a refusal',
+  'OpenCode, background Run: adds a message': 'A11: the message waits although OpenCode can take it now',
+  'OpenCode, Session: shows the model and effort': 'B1c: the App names "Medium" for a turn that ran with the chosen "high"',
+  'OpenCode, Session: says why the vendor refused': 'A6: the person reads "Authentication failed"',
+  'OpenCode, background Run: says why the vendor refused': 'A6: the person reads "Authentication failed"',
+  'OpenCode, Session: runs a tool': 'refusing one tool ends as a failed turn ("Permission blocked"), not as a stopped one',
+  'OpenCode, background Run: runs a tool': 'refusing one tool ends as a failed turn ("Permission blocked"), not as a stopped one',
+  ...Object.fromEntries(['Copilot', 'Kiro', 'FX', 'Antigravity', 'Oh My Pi'].map(agent =>
+    [`${agent}, background Run: adds a message`, 'A11: a detached Run queues the message because its conversation adapter only opens a new turn'])),
   ...Object.fromEntries(['Gemini', 'Kilo', 'Qwen', 'Kiro', 'Auggie', 'CodeBuddy', 'FX', 'Antigravity', 'Cursor', 'Droid'].map(agent =>
     [`${agent}, background Run: shows the model and effort`, 'B1c: a Run names only an effort whose option is called "reasoning_effort"'])),
 };
 
 /** Every scenario against one engine, as a Session and as a background Run. */
-export const describeEngine = (agent: string, withEngine: WithSimulatedEngine) => describe(agent, () => {
+export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, recording?: VendorRecording) => describe(agent, () => {
   describe.each([['Session', openSession], ['background Run', startRun]] as const)('as a %s', (surface, start) => {
     /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
     const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>) => {
@@ -154,6 +168,17 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine) =
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
+
+    for (const [name, { personReads, frames }] of Object.entries(recording?.cases ?? {})) {
+      scenario(`says so and goes on when ${name} (recorded with ${agent} ${recording!.cli})`, async ({ vendor }, conversation) => {
+        await vendor.replay!(frames);
+        expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(new RegExp(personReads, 'i')) });
+        await conversation.send('Go on');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual(COMPLETED);
+      });
+    }
 
     scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation, notApplicable) => {
       if (start === openSession) return notApplicable('a Session keeps the message in its queue');

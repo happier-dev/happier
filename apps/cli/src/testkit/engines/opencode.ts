@@ -1,0 +1,239 @@
+import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { createContextFixture, managedServiceHandle } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+import type { ManagedServiceHandle, ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
+
+type Row = Record<string, unknown>;
+type Message = { info: Row & { id: string }; parts: Row[] };
+type PromptBody = Readonly<{ model?: { providerID: string; modelID: string }; variant?: string; parts: readonly (Row & { type: string; text?: string })[] }>;
+type Server = { emit(type: string, properties: Row): void; created: Set<string>; stop(): void; stopped: Promise<never> };
+type Turn = { server: Server; sessionID: string; user: Message; assistant: Message; model: Row; waiting: ((message: Message) => void)[]; steered: Message[] };
+
+const MODEL = { providerID: 'anthropic', modelID: 'claude-opus-5-5' };
+const CATALOG = { all: [{ id: MODEL.providerID, models: Object.fromEntries(['claude-sonnet-5-5', MODEL.modelID].map(id => [id, { id, name: id,
+  capabilities: { reasoning: true, input: { text: true, image: true } },
+  variants: Object.fromEntries(['low', 'medium', 'high'].map(effort => [effort, { reasoningEffort: effort }])) }])) }], connected: [MODEL.providerID] };
+const LIMIT = { type: 'retry', attempt: 1, message: '5 hour usage limit reached. It will reset in 2 hours.', action: { reason: 'account_rate_limit' } };
+
+const answer = (value: unknown, status = 200) => ({ ok: status < 400, status, statusText: '', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(value)).body });
+const apiError = (message: string, statusCode: number) => ({ name: 'APIError', data: { message, statusCode, isRetryable: false, responseBody: JSON.stringify({ error: { message } }) } });
+
+export type OpenCodeVendor = SimulatedVendor & {
+  /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
+  holdStopEvents(): void;
+  releaseStopEvents(): void;
+  /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
+  refuseFiles(by: 'server' | 'model'): void;
+  readonly refusedFiles: number;
+};
+
+/** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
+export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>) => withTempDir('happier-engine-opencode-', async cwd => {
+  const prompts: VendorPrompt[] = [];
+  const steers: string[] = [];
+  const conversations = new Map<string, Message[]>();
+  const answers = new Map<string, (reply: string, message?: string) => void>();
+  let turn: Turn | null = null;
+  let status: Row = { type: 'idle' };
+  let stops = 0;
+  let ids = 0;
+  let refusal: string | null = null;
+  let answerLost = false;
+  let filesRefusedBy: 'server' | 'model' | null = null;
+  let refusedFiles = 0;
+  let heldEvents: (() => void)[] | null = null;
+  const nextId = (kind: string) => `${kind}_${String(++ids).padStart(6, '0')}`;
+  const readTurn = () => { if (!turn) throw new Error('OpenCode has no running turn'); return turn; };
+
+  const setStatus = ({ server, sessionID }: Turn, next: Row) => {
+    status = next;
+    server.emit('session.status', { sessionID, status });
+    if (status.type === 'idle') server.emit('session.idle', { sessionID });
+  };
+  const store = (server: Server, sessionID: string, info: Row, parts: readonly Row[]): Message => {
+    const id = nextId('msg');
+    const message = { info: { id, sessionID, time: { created: Date.now() }, ...info }, parts: parts.map(part => ({ id: nextId('prt'), sessionID, messageID: id, ...part })) };
+    conversations.get(sessionID)!.push(message);
+    server.emit('message.updated', { info: message.info });
+    for (const part of message.parts) server.emit('message.part.updated', { part });
+    return message;
+  };
+  const beginAnswer = (server: Server, sessionID: string, user: Message, model: Row) => store(server, sessionID, { role: 'assistant', parentID: user.info.id, mode: 'build', ...model }, []);
+  const putPart = ({ server, sessionID, assistant }: Turn, part: Row) => {
+    const known = assistant.parts.find(({ id }) => id === part.id);
+    const next = known ? Object.assign(known, part) : { id: nextId('prt'), sessionID, messageID: assistant.info.id, ...part };
+    if (!known) assistant.parts.push(next);
+    server.emit('message.part.updated', { part: next });
+    return next;
+  };
+  const say = async (text: string) => {
+    const running = readTurn();
+    const part = running.assistant.parts.find(({ type }) => type === 'text') ?? putPart(running, { type: 'text', text: '' });
+    part.text = `${part.text}${text}`;
+    running.server.emit('message.part.delta', { sessionID: running.sessionID, messageID: running.assistant.info.id, partID: part.id, field: 'text', delta: text });
+  };
+  const closeAnswer = ({ server, assistant }: Turn, end: Row) => {
+    Object.assign(assistant.info, end, { time: { ...assistant.info.time as Row, completed: Date.now() } });
+    server.emit('message.updated', { info: assistant.info });
+  };
+  /** Every message that waits in this turn gets the turn's last answer. */
+  const endTurn = (end: Row) => {
+    const running = readTurn();
+    turn = null;
+    closeAnswer(running, end);
+    if (end.error) running.server.emit('session.error', { sessionID: running.sessionID, error: end.error });
+    setStatus(running, { type: 'idle' });
+    for (const settle of running.waiting) settle(running.assistant);
+  };
+
+  const prompt = async (server: Server, sessionID: string, body: PromptBody) => {
+    const text = body.parts.map(part => part.text ?? '').join('');
+    const fileRefusedBy = body.parts.some(({ type }) => type === 'file') ? filesRefusedBy : null;
+    if (fileRefusedBy) refusedFiles += 1;
+    if (fileRefusedBy === 'server') return answer({ name: 'BadRequest', data: { message: 'The attached file is not supported.' } }, 400);
+    const choice = body.model ?? MODEL;
+    const model = { ...choice, ...(body.variant ? { variant: body.variant } : {}) };
+    const user = store(server, sessionID, { role: 'user', agent: 'build', model }, body.parts);
+    const settled = new Promise<Message>(resolve => {
+      if (turn) {
+        turn.waiting.push(resolve);
+        turn.steered.push(user);
+        steers.push(text);
+        return;
+      }
+      if (!answerLost) {
+        turn = { server, sessionID, user, assistant: beginAnswer(server, sessionID, user, model), model, waiting: [resolve], steered: [] };
+        setStatus(turn, { type: 'busy' });
+      }
+      prompts.push({ text, model: `${choice.providerID}/${choice.modelID}`, effort: body.variant ?? null, conversation: sessionID, resumed: server.created.has(sessionID) ? null : sessionID });
+    });
+    if (answerLost) { answerLost = false; server.stop(); }
+    if (refusal !== null) endTurn({ error: apiError(refusal, 403) });
+    else if (fileRefusedBy) endTurn({ error: apiError('The attached file is not supported.', 400) });
+    return answer(await Promise.race([settled, server.stopped]));
+  };
+  const abort = () => {
+    stops += 1;
+    const stopped = turn;
+    if (!stopped) return answer(true);
+    turn = null;
+    status = { type: 'idle' };
+    const report = () => {
+      const error = { name: 'MessageAbortedError', data: { message: 'The operation was aborted.' } };
+      closeAnswer(stopped, { error });
+      stopped.server.emit('session.error', { sessionID: stopped.sessionID, error });
+      for (const type of ['session.status', 'session.idle']) stopped.server.emit(type, { sessionID: stopped.sessionID, status: { type: 'idle' } });
+      for (const settle of stopped.waiting) settle(stopped.assistant);
+    };
+    if (heldEvents) heldEvents.push(report);
+    else report();
+    return answer(true);
+  };
+
+  const supervise = async (): Promise<ManagedServiceHandle> => {
+    const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
+    let alive = true;
+    let reject: (reason: Error) => void;
+    const stopped = new Promise<never>((_, fail) => { reject = fail; });
+    void stopped.catch(() => undefined);
+    const write = (stream: ReadableStreamDefaultController<Uint8Array>, event: Row) => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    const server: Server = { created: new Set(), stopped,
+      emit(type, properties) { for (const stream of streams) write(stream, { type, properties }); },
+      stop() {
+        if (!alive) return;
+        alive = false;
+        if (turn?.server === server) { turn = null; status = { type: 'idle' }; }
+        reject(new Error('The connection was closed'));
+        for (const stream of streams) stream.close();
+        streams.clear();
+      } };
+    const request = async ({ pathAndQuery, method = 'GET', body, signal }: ManagedServiceRequest) => {
+      if (!alive) throw new Error('The connection was refused');
+      const path = pathAndQuery.split('?')[0]!;
+      const read = <T>() => JSON.parse(new TextDecoder().decode(body)) as T;
+      const [, area, id, action] = path.split('/');
+      if (path === '/event') {
+        return { ...answer(null), headers: { 'content-type': 'text/event-stream' }, body: new ReadableStream<Uint8Array>({ start(stream) {
+          streams.add(stream);
+          signal?.addEventListener('abort', () => { if (streams.delete(stream)) stream.close(); }, { once: true });
+          write(stream, { type: 'server.connected', properties: {} });
+        } }) };
+      }
+      if (path === '/session' && method === 'POST') {
+        const sessionID = nextId('ses');
+        conversations.set(sessionID, []);
+        server.created.add(sessionID);
+        return answer({ id: sessionID, directory: cwd });
+      }
+      if (path === '/session/status') return answer(turn && status.type !== 'idle' ? { [turn.sessionID]: status } : {});
+      if (area === 'session' && action === 'message') return method === 'POST' ? prompt(server, id!, read<PromptBody>()) : answer(conversations.get(id!));
+      if (area === 'session' && action === 'abort') return abort();
+      if (area === 'session' && !action) return answer({ id, directory: cwd });
+      if (area === 'permission' && action === 'reply') {
+        const { reply, message } = read<{ reply: string; message?: string }>();
+        answers.get(id!)?.(reply, message);
+        return answer(true);
+      }
+      if (path === '/provider') return answer(CATALOG);
+      if (path === '/agent') return answer([{ name: 'build', mode: 'primary' }]);
+      if (path === '/global/config') return answer({});
+      return answer([]);
+    };
+    return managedServiceHandle({ baseUrl: 'http://127.0.0.1:4096', state: () => alive ? 'healthy' : 'failed', onDispose: () => server.stop(), request });
+  };
+
+  const { exec, logger, storage } = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:4096' });
+  const connectedAccounts = { getBinding: async () => null, watch(_purpose: string, listener: (event: Row) => void) {
+    listener({ kind: 'resync', authorityChanged: false });
+    return { dispose: () => undefined };
+  } };
+  await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+    agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec, logger, storage, connectedAccounts, managedServices: { supervise } },
+    model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', refusalEndsTurn: true, vendor: {
+      prompts, steers, get stops() { return stops; },
+      say,
+      async finishTurn() {
+        const running = readTurn();
+        // A steered message is read after the current answer and gets one of its own.
+        for (const user of running.steered.splice(0)) {
+          if (!running.assistant.parts.length) await say('Done');
+          closeAnswer(running, { finish: 'stop' });
+          running.assistant = beginAnswer(running.server, running.sessionID, user, running.model);
+        }
+        if (!running.assistant.parts.length) await say('Done');
+        endTurn({ finish: 'stop' });
+      },
+      async askForTool({ name, input }) {
+        const running = readTurn();
+        const permission = name.toLowerCase();
+        const id = nextId('per');
+        const callID = nextId('call');
+        const part = putPart(running, { type: 'tool', callID, tool: permission, state: { status: 'running', input } });
+        const [reply, message] = await new Promise<[string, string?]>(resolve => {
+          answers.set(id, (...given) => resolve(given));
+          running.server.emit('permission.asked', { id, sessionID: running.sessionID, permission, patterns: Object.values(input), metadata: {}, always: ['*'],
+            tool: { messageID: running.assistant.info.id, callID } });
+        });
+        const allowed = reply !== 'reject';
+        putPart(running, { id: part.id, state: { input, ...(allowed ? { status: 'completed', output: 'ok' } : { status: 'error', error: message ?? 'The user rejected permission to use this specific tool call.' }) } });
+        // A plain refusal ends the turn; one with a reason lets the model go on.
+        if (!allowed && message === undefined) endTurn({ finish: 'tool-calls' });
+        else {
+          closeAnswer(running, { finish: 'tool-calls' });
+          running.assistant = beginAnswer(running.server, running.sessionID, running.user, running.model);
+        }
+        return reply === 'always' ? 'allowed from now on' : allowed ? 'allowed' : 'refused';
+      },
+      refuseStart(reason) { refusal = reason; },
+      loseNextAnswer() { answerLost = true; },
+      // OpenCode keeps such a turn open and tries again once the limit has passed.
+      async hitUsageLimit() { setStatus(readTurn(), { ...LIMIT, next: Date.now() + 7_200_000 }); },
+      holdStopEvents() { heldEvents = []; },
+      releaseStopEvents() {
+        for (const report of heldEvents?.splice(0) ?? []) report();
+        heldEvents = null;
+      },
+      refuseFiles(by) { filesRefusedBy = by; }, get refusedFiles() { return refusedFiles; },
+    } });
+});

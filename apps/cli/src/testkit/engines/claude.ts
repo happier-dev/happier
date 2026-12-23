@@ -7,6 +7,7 @@ import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixtu
 import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { fillRecording } from './recordings/fill';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
 type WireRecord = Readonly<{ type?: string; request_id?: string; message?: { content?: unknown };
@@ -102,6 +103,10 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
     },
     refuseStart(reason) { refusal = reason; },
     loseNextAnswer() { answerLost = true; },
+    async replay(frames) {
+      turnRunning = false;
+      for (const record of fillRecording<object>(frames, { conversation: sessionId })) await sdk.emit(record);
+    },
     hitUsageLimit: () => result({ is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm (UTC)" }),
   } });
 });

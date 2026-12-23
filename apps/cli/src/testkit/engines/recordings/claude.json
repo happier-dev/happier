@@ -1,0 +1,223 @@
+{
+  "cli": "2.1.353",
+  "madeWith": "The real CLI against a local stand-in for the vendor's service, with a made-up key. The errors are those seen in daily use.",
+  "cases": {
+    "the five-hour limit is used up": {
+      "personReads": "(5-hour|usage) limit",
+      "frames": [
+        {
+          "type": "rate_limit_event",
+          "rate_limit_info": {
+            "status": "rejected",
+            "resetsAt": "$inTwoHours",
+            "rateLimitType": "five_hour",
+            "isUsingOverage": false
+          },
+          "uuid": "$id",
+          "session_id": "$conversation"
+        },
+        {
+          "type": "assistant",
+          "message": {
+            "diagnostics": null,
+            "id": "$id",
+            "container": null,
+            "model": "<synthetic>",
+            "role": "assistant",
+            "stop_details": null,
+            "stop_reason": "stop_sequence",
+            "stop_sequence": "",
+            "type": "message",
+            "content": [
+              {
+                "type": "text",
+                "text": "You've hit your 5-hour limit · resets 4:59pm (UTC)"
+              }
+            ],
+            "context_management": null
+          },
+          "parent_tool_use_id": null,
+          "session_id": "$conversation",
+          "uuid": "$id",
+          "error": "rate_limit",
+          "is_api_error_message": true,
+          "api_error_status": 429,
+          "api_error": "usage_limit_reached",
+          "api_error_params": {
+            "rate_limit_info": {
+              "status": "rejected",
+              "resetsAt": "$inTwoHours",
+              "rateLimitType": "five_hour",
+              "isUsingOverage": false
+            },
+            "limit_kind": "session",
+            "plan_limit_line": "You've hit your 5-hour limit · resets 4:59pm (UTC)"
+          },
+          "api_error_type": "rate_limit_error"
+        },
+        {
+          "duration_api_ms": 0,
+          "stop_reason": "stop_sequence",
+          "session_id": "$conversation",
+          "total_cost_usd": 0,
+          "permission_denials": [],
+          "terminal_reason": "api_error",
+          "fast_mode_state": "off",
+          "fast_mode_disabled_reason": "sdk_opt_in_required",
+          "safety_stops": 0,
+          "is_error": true,
+          "num_turns": 1,
+          "subtype": "success",
+          "api_error_status": 429,
+          "api_error_type": "rate_limit_error",
+          "api_error": "usage_limit_reached",
+          "result": "You've hit your 5-hour limit · resets 4:59pm (UTC)",
+          "type": "result",
+          "duration_ms": 205,
+          "uuid": "$id",
+          "queued_turn_count": 0,
+          "result_index": 0,
+          "model_usage_since_last_result": {}
+        }
+      ]
+    },
+    "the plan has ended": {
+      "personReads": "plan has ended",
+      "frames": [
+        {
+          "type": "assistant",
+          "message": {
+            "diagnostics": null,
+            "id": "$id",
+            "container": null,
+            "model": "<synthetic>",
+            "role": "assistant",
+            "stop_details": null,
+            "stop_reason": "stop_sequence",
+            "stop_sequence": "",
+            "type": "message",
+            "content": [
+              {
+                "type": "text",
+                "text": "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)"
+              }
+            ],
+            "context_management": null
+          },
+          "parent_tool_use_id": null,
+          "session_id": "$conversation",
+          "uuid": "$id",
+          "error": "oauth_org_not_allowed",
+          "is_api_error_message": true,
+          "api_error_status": 403,
+          "api_error_type": "permission_error"
+        },
+        {
+          "duration_api_ms": 0,
+          "stop_reason": "stop_sequence",
+          "session_id": "$conversation",
+          "total_cost_usd": 0,
+          "permission_denials": [],
+          "terminal_reason": "api_error",
+          "fast_mode_state": "off",
+          "fast_mode_disabled_reason": "sdk_opt_in_required",
+          "safety_stops": 0,
+          "is_error": true,
+          "num_turns": 1,
+          "subtype": "success",
+          "api_error_status": 403,
+          "api_error_type": "permission_error",
+          "result": "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)",
+          "type": "result",
+          "duration_ms": 181,
+          "uuid": "$id",
+          "queued_turn_count": 0,
+          "result_index": 0,
+          "model_usage_since_last_result": {}
+        }
+      ]
+    },
+    "the sign-in was revoked": {
+      "personReads": "authenticat|sign in",
+      "frames": [
+        {
+          "type": "system",
+          "subtype": "api_retry",
+          "attempt": 0,
+          "max_retries": 0,
+          "retry_delay_ms": 307,
+          "error_status": 401,
+          "error": "authentication_failed",
+          "session_id": "$conversation",
+          "uuid": "$id"
+        },
+        {
+          "type": "system",
+          "subtype": "api_retry",
+          "attempt": 0,
+          "max_retries": 0,
+          "retry_delay_ms": 284,
+          "error_status": 401,
+          "error": "authentication_failed",
+          "session_id": "$conversation",
+          "uuid": "$id"
+        },
+        {
+          "type": "assistant",
+          "message": {
+            "diagnostics": null,
+            "id": "$id",
+            "container": null,
+            "model": "<synthetic>",
+            "role": "assistant",
+            "stop_details": null,
+            "stop_reason": "stop_sequence",
+            "stop_sequence": "",
+            "type": "message",
+            "content": [
+              {
+                "type": "text",
+                "text": "Failed to authenticate. API Error: 401 OAuth token has been revoked. Please obtain a new token."
+              }
+            ],
+            "context_management": null
+          },
+          "parent_tool_use_id": null,
+          "session_id": "$conversation",
+          "uuid": "$id",
+          "error": "authentication_failed",
+          "is_api_error_message": true,
+          "api_error_status": 401,
+          "api_error_params": {
+            "own_words": "Failed to authenticate.",
+            "server_message": "OAuth token has been revoked. Please obtain a new token."
+          },
+          "api_error_type": "authentication_error"
+        },
+        {
+          "duration_api_ms": 0,
+          "stop_reason": "stop_sequence",
+          "session_id": "$conversation",
+          "total_cost_usd": 0,
+          "permission_denials": [],
+          "terminal_reason": "api_error",
+          "fast_mode_state": "off",
+          "fast_mode_disabled_reason": "sdk_opt_in_required",
+          "safety_stops": 0,
+          "is_error": true,
+          "num_turns": 1,
+          "subtype": "success",
+          "api_error_status": 401,
+          "api_error_type": "authentication_error",
+          "result": "Failed to authenticate. API Error: 401 OAuth token has been revoked. Please obtain a new token.",
+          "type": "result",
+          "duration_ms": 827,
+          "uuid": "$id",
+          "queued_turn_count": 0,
+          "result_index": 0,
+          "model_usage_since_last_result": {}
+        }
+      ]
+    }
+  }
+}

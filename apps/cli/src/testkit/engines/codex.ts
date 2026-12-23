@@ -2,6 +2,7 @@ import type { WebSocket } from 'ws';
 
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import { fillRecording } from './recordings/fill';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
 const MODEL = 'gpt-6.2-sol';
@@ -62,6 +63,10 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
         },
         refuseStart(reason) { refusal = reason; },
         loseNextAnswer() { answerLost = true; },
+        async replay(frames) {
+          const { threadId, turnId } = readNative();
+          for (const { method, params } of fillRecording<{ method: string; params: Record<string, unknown> }>(frames, { conversation: threadId, turn: turnId })) emitNotification(method, params);
+        },
         async hitUsageLimit() {
           endTurn({ status: 'failed', error: { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' } });
         },

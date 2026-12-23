@@ -1,0 +1,270 @@
+{
+  "cli": "0.177.3",
+  "madeWith": "The real CLI against a local stand-in for the vendor's service, with a made-up key. The errors are those seen in daily use.",
+  "cases": {
+    "the usage limit is reached": {
+      "personReads": "usage limit",
+      "frames": [
+        {
+          "method": "thread/status/changed",
+          "params": {
+            "threadId": "$conversation",
+            "status": {
+              "type": "systemError"
+            }
+          }
+        },
+        {
+          "method": "error",
+          "params": {
+            "error": {
+              "message": "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 4:58 PM.",
+              "codexErrorInfo": "usageLimitExceeded",
+              "additionalDetails": null,
+              "misalignment": null
+            },
+            "willRetry": false,
+            "threadId": "$conversation",
+            "turnId": "$turn"
+          }
+        },
+        {
+          "method": "thread/readState/changed",
+          "params": {
+            "threadId": "$conversation",
+            "readState": {
+              "firstUnread": {
+                "type": "turn",
+                "turnId": "$turn"
+              },
+              "revision": "$id"
+            }
+          }
+        },
+        {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "$conversation",
+            "turn": {
+              "id": "$turn",
+              "clientTurnId": null,
+              "rootTurnId": "$turn",
+              "items": [],
+              "itemsView": "notLoaded",
+              "status": "failed",
+              "error": {
+                "message": "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 4:58 PM.",
+                "codexErrorInfo": "usageLimitExceeded",
+                "additionalDetails": null,
+                "misalignment": null
+              },
+              "startedAt": 1798037939,
+              "completedAt": 1798037939,
+              "durationMs": 168
+            }
+          }
+        }
+      ]
+    },
+    "the service keeps answering with too many requests": {
+      "personReads": "too many requests|rate limited",
+      "frames": [
+        {
+          "method": "thread/status/changed",
+          "params": {
+            "threadId": "$conversation",
+            "status": {
+              "type": "systemError"
+            }
+          }
+        },
+        {
+          "method": "error",
+          "params": {
+            "error": {
+              "message": "exceeded retry limit, last status: 429 Too Many Requests",
+              "codexErrorInfo": {
+                "responseTooManyFailedAttempts": {
+                  "httpStatusCode": 429
+                }
+              },
+              "additionalDetails": null,
+              "misalignment": null
+            },
+            "willRetry": false,
+            "threadId": "$conversation",
+            "turnId": "$turn"
+          }
+        },
+        {
+          "method": "thread/readState/changed",
+          "params": {
+            "threadId": "$conversation",
+            "readState": {
+              "firstUnread": {
+                "type": "turn",
+                "turnId": "$turn"
+              },
+              "revision": "$id"
+            }
+          }
+        },
+        {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "$conversation",
+            "turn": {
+              "id": "$turn",
+              "clientTurnId": null,
+              "rootTurnId": "$turn",
+              "items": [],
+              "itemsView": "notLoaded",
+              "status": "failed",
+              "error": {
+                "message": "exceeded retry limit, last status: 429 Too Many Requests",
+                "codexErrorInfo": {
+                  "responseTooManyFailedAttempts": {
+                    "httpStatusCode": 429
+                  }
+                },
+                "additionalDetails": null,
+                "misalignment": null
+              },
+              "startedAt": 1798037940,
+              "completedAt": 1798037940,
+              "durationMs": 123
+            }
+          }
+        }
+      ]
+    },
+    "the message was flagged": {
+      "personReads": "flagged",
+      "frames": [
+        {
+          "method": "thread/status/changed",
+          "params": {
+            "threadId": "$conversation",
+            "status": {
+              "type": "systemError"
+            }
+          }
+        },
+        {
+          "method": "error",
+          "params": {
+            "error": {
+              "message": "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.",
+              "codexErrorInfo": "cyberPolicy",
+              "additionalDetails": null,
+              "misalignment": null
+            },
+            "willRetry": false,
+            "threadId": "$conversation",
+            "turnId": "$turn"
+          }
+        },
+        {
+          "method": "thread/readState/changed",
+          "params": {
+            "threadId": "$conversation",
+            "readState": {
+              "firstUnread": {
+                "type": "turn",
+                "turnId": "$turn"
+              },
+              "revision": "$id"
+            }
+          }
+        },
+        {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "$conversation",
+            "turn": {
+              "id": "$turn",
+              "clientTurnId": null,
+              "rootTurnId": "$turn",
+              "items": [],
+              "itemsView": "notLoaded",
+              "status": "failed",
+              "error": {
+                "message": "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.",
+                "codexErrorInfo": "cyberPolicy",
+                "additionalDetails": null,
+                "misalignment": null
+              },
+              "startedAt": 1798037942,
+              "completedAt": 1798037942,
+              "durationMs": 109
+            }
+          }
+        }
+      ]
+    },
+    "the sign-in was used elsewhere": {
+      "personReads": "sign in",
+      "frames": [
+        {
+          "method": "thread/status/changed",
+          "params": {
+            "threadId": "$conversation",
+            "status": {
+              "type": "systemError"
+            }
+          }
+        },
+        {
+          "method": "error",
+          "params": {
+            "error": {
+              "message": "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+              "codexErrorInfo": "unauthorized",
+              "additionalDetails": null,
+              "misalignment": null
+            },
+            "willRetry": false,
+            "threadId": "$conversation",
+            "turnId": "$turn"
+          }
+        },
+        {
+          "method": "thread/readState/changed",
+          "params": {
+            "threadId": "$conversation",
+            "readState": {
+              "firstUnread": {
+                "type": "turn",
+                "turnId": "$turn"
+              },
+              "revision": "$id"
+            }
+          }
+        },
+        {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "$conversation",
+            "turn": {
+              "id": "$turn",
+              "clientTurnId": null,
+              "rootTurnId": "$turn",
+              "items": [],
+              "itemsView": "notLoaded",
+              "status": "failed",
+              "error": {
+                "message": "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+                "codexErrorInfo": "unauthorized",
+                "additionalDetails": null,
+                "misalignment": null
+              },
+              "startedAt": 1798037943,
+              "completedAt": 1798037943,
+              "durationMs": 101
+            }
+          }
+        }
+      ]
+    }
+  }
+}
