@@ -301,7 +301,9 @@ async function retainedEntryObservation(path: string, admittedKeyIdentity?: stri
 function reportUnavailableRetainedEntry(path: string, observation: string | null,
   diagnostic: Readonly<{ code: string; entry: string; reason?: string }>, message: string): void {
   const reported = unavailableRetainedEntries.has(path);
-  unavailableRetainedEntries.set(path, { observation });
+  // On Windows a repaired ACL or a program that let go of the file leaves its stat identity unchanged.
+  const readAgain = process.platform === 'win32' && diagnostic.reason === 'read_failed';
+  unavailableRetainedEntries.set(path, { observation: readAgain ? null : observation });
   if (!reported) logger.warn(message, diagnostic);
 }
 
@@ -602,8 +604,7 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
       // Terminal GC can retire ephemeral state after the directory scan.
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') { unavailableRetainedEntries.delete(path); continue; }
       onUnavailable?.();
-      // On Windows a repaired ACL or a program that let go of the file leaves its stat identity unchanged.
-      reportUnavailableRetainedEntry(path, process.platform === 'win32' ? null : observation, {
+      reportUnavailableRetainedEntry(path, observation, {
         code: 'execution_run_state_unavailable', entry, reason: 'read_failed',
       }, '[executionRunRegistry] Retained execution state could not be opened');
     }
@@ -931,7 +932,7 @@ async function readPendingExecutionRunWorkerUpdatesInternal(
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') { unavailableRetainedEntries.delete(path); continue; }
       onUnavailable?.();
       reportUnavailableRetainedEntry(path, observation, {
-        code: 'execution_run_worker_update_custody_unavailable', entry,
+        code: 'execution_run_worker_update_custody_unavailable', entry, reason: 'read_failed',
       }, '[executionRunRegistry] Retained worker update could not be opened');
     }
   }

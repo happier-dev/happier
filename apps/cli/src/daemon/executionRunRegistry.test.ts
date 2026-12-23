@@ -1049,6 +1049,34 @@ describe('executionRunRegistry', () => {
     }
   });
 
+  it('delivers a worker update after Windows let another program hold its file during one read', async () => {
+    const registry = executionRunRegistry;
+    const pending: import('./executionRunRegistry').RetainedExecutionRunWorkerUpdate = {
+      sessionId: 'parent', localId: 'execution-run-worker-update:held-file', update: {
+        v: 1, workerKind: 'execution_run', workerId: 'held-worker-run', ownerState: 'failed',
+        wake: 'finished', headline: 'Failed run', result: 'Retained output', canInspect: true,
+      },
+    };
+    await registry.retainExecutionRunWorkerUpdate(pending);
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.stubEnv('SystemRoot', 'C:\\WINDOWS');
+    try {
+      filesystemBoundary.beforeOpen = path => {
+        if (!basename(String(path)).startsWith('worker-update-')) return;
+        filesystemBoundary.beforeOpen = null;
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      };
+      const unavailable = vi.fn();
+      expect(await registry.readPendingExecutionRunWorkerUpdates(unavailable)).toEqual([]);
+      expect(unavailable).toHaveBeenCalledTimes(1);
+      expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([pending]);
+    } finally {
+      filesystemBoundary.beforeOpen = null;
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('deletes history after queued checkpoints, including the released marker filename', async () => {
     const registry = executionRunRegistry;
     const state = { runId: 'deleted-history', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
