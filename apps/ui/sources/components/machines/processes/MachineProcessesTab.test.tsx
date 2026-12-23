@@ -65,6 +65,13 @@ vi.mock(
     return createServerScopedMachineRpcBoundaryMock(transport.rpc);
   },
 );
+// The live vitals stream is a second machine transport. Without one the store falls back as it does for an older CLI.
+const vitalsStream = vi.hoisted(() => ({ current: null as null | ((input: { onDispatched(): void; onUpdate(update: unknown): void; signal?: AbortSignal }) => Promise<unknown>) }));
+vi.mock('@/sync/domains/machines/resources/openMachineVitalsStream', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/sync/domains/machines/resources/openMachineVitalsStream')>();
+  return { ...actual, openMachineVitalsStream: (input: Parameters<typeof actual.openMachineVitalsStream>[0]) =>
+    vitalsStream.current ? vitalsStream.current(input as never) : actual.openMachineVitalsStream(input) };
+});
 // The device class is a platform boundary; a test that asks for the phone composition sets it.
 const device = vi.hoisted(() => ({ type: null as 'phone' | null }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => {
@@ -538,14 +545,22 @@ describe('MachineProcessesTab', () => {
         clock.mockRestore();
       }
     };
+    const vitals = () => ({
+      state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+        cpu: { reported: true, busyPct: cpu },
+        memory: { reported: true, totalBytes: 128 * GB, availableBytes, usedBytes: 128 * GB - availableBytes, pressure: { level: 'calm', source: 'psi' } },
+        disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
+    });
+    let push: ((update: unknown) => void) | undefined;
+    vitalsStream.current = input => new Promise(resolve => {
+      push = update => input.onUpdate(update);
+      input.onDispatched();
+      push({ v: 1, kind: 'snapshot', snapshot: vitals() });
+      input.signal?.addEventListener('abort', () => resolve({ kind: 'closed', reasonCode: 'viewer_closed' }));
+    });
     try {
-      const { screen, serverId } = await mount({ reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
-        state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
-          cpu: { reported: true, busyPct: cpu },
-          memory: { reported: true, totalBytes: 128 * GB, availableBytes, usedBytes: 128 * GB - availableBytes, pressure: { level: 'calm', source: 'psi' } },
-          disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
-        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
-      } : undefined });
+      const { screen, serverId } = await mount();
       const key = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), expectedAccountId: 'owner', machineId: 'machine', view: 'summary' as const };
       await vi.waitFor(() => expect(machineResourceStore.getState(key).status).toBe('ready'));
       await vi.waitFor(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
@@ -558,7 +573,7 @@ describe('MachineProcessesTab', () => {
       cpu = 51;
       availableBytes = 69 * GB;
       await act(async () => {
-        await machineResourceStore.retry(key);
+        push!({ v: 1, kind: 'sample', sample: vitals().sample });
       });
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('51');
       expect(textOf(screen.findByTestId('machine-processes-tile-memory'))).toContain('69');
@@ -566,13 +581,14 @@ describe('MachineProcessesTab', () => {
       sampledAt += 15_000;
       cpu = null;
       await act(async () => {
-        await machineResourceStore.retry(key);
+        push!({ v: 1, kind: 'sample', sample: vitals().sample });
       });
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('51');
       expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).not.toContain('—');
       expectStableSnapshots();
       expect(errors.mock.calls.filter(args => args.some(value => String(value).includes('getSnapshot should be cached')))).toEqual([]);
     } finally {
+      vitalsStream.current = null;
       observe.mockRestore();
       errors.mockRestore();
     }
