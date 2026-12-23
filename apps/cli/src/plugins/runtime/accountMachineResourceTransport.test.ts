@@ -44,6 +44,7 @@ it.each(['executed', 'notStarted'] as const)('lets the selected Machine decide a
                 contribution: { id: 'personal-context', qualifiedId: `${callerManifest.id}/resources/personal-context` } },
             signal: new AbortController().signal } });
     expect(result).toEqual(outcome === 'notStarted'
-        ? { status: 'failed', code: 'action_forbidden', message: 'action_forbidden', actionHandlerInvocation: 'notStarted' }
+        ? { status: 'failed', code: 'action_forbidden', message: 'action_forbidden', actionHandlerInvocation: 'notStarted',
+            data: expect.objectContaining({ code: 'action_forbidden' }) }
         : { status: 'executed', value: { value: 'machine source' } });
 });

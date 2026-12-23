@@ -226,7 +226,8 @@ it.each([
                         sourceCustody: { kind: 'account_release', pluginId } } } });
                 expect(input.invocation?.kind === 'clientPluginAction' && input.invocation.clientActionBinding.materializationRef).toBeUndefined();
                 expect(input.executionSurface).toBe(presentUi ? 'ui' : 'cli');
-                expect(input.presentUserIntent).toBe(presentUi ? 'confirmed' : undefined);
+                // A press admits only the pressed Action; the receiving Machine decides this child by its own policy.
+                expect(input.presentUserIntent).toBeUndefined();
                 expect(input.requestId).toBe(context.actionRequestId);
                 expect(request.authorityCeiling).toBe(presentUi ? undefined : 'account_automation');
             }
