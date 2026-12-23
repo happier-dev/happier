@@ -66,9 +66,13 @@ function GuardRules(props: Readonly<{ serverId: string; machineId: string; machi
     const editable = policyState.editable && !guard.offline;
     // The controls show the saved rules; the machine's last answer says what it runs (FX5 item 23).
     const running = view?.policy ?? null;
-    const awaiting = React.useCallback((row: GuardRowId): string | null => policyState.policy !== null && !policyState.failed.has(row)
-        && guardRowAwaitsMachine(row, policyState.policy, running) ? t('machineGuard.awaitingMachine', { machine: props.machineName }) : null,
-    [policyState.policy, policyState.failed, running, props.machineName]);
+    const saved = guard.settingsPolicy;
+    const awaiting = React.useCallback((row: GuardRowId): string | null => {
+        if (policyState.policy === null || policyState.failed.has(row)) return null;
+        // A change the machine hasn't answered yet isn't saved.
+        if (guardRowAwaitsMachine(row, policyState.policy, saved)) return t('files.editing.statusSaving');
+        return guardRowAwaitsMachine(row, policyState.policy, running) ? t('machineGuard.awaitingMachine', { machine: props.machineName }) : null;
+    }, [policyState.policy, policyState.failed, saved, running, props.machineName]);
 
     if (guard.status === 'not_reported') {
         return (

@@ -527,6 +527,29 @@ describe('GuardTab', () => {
         expect(screen.getTextContent()).toContain('Saved. leeroy-mbp hasn’t applied it yet.');
     });
 
+    it('doesn’t call a change saved while the machine hasn’t answered, and shows the old value and why once it drops away', async () => {
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { idleSessions: { enabled: true, afterMs: 900_000 } } });
+        const answer = createDeferred<unknown>();
+        const { screen } = await mount({ overrides: { metadata: { ...machine().metadata!, resourcesPolicyV1: policy } }, rpc: method => {
+            if (method === RPC_METHODS.MACHINES_GUARD_GET) return createMachineGuardViewFixture({ ...VIEW, policy: policy.guard });
+            return method === RPC_METHODS.MACHINES_RESOURCES_POLICY_SET ? answer.promise : undefined;
+        } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-candidate-browser-1')).not.toBeNull()); });
+        await act(async () => { policyControl(screen, 'machine-guard-idle-after-select').props.onSelect('1800000'); });
+        expect(policyControl(screen, 'machine-guard-idle-after-select').props.selectedId).toBe('1800000');
+        expect(screen.getTextContent()).not.toContain('Saved.');
+        expect(screen.getTextContent()).toContain(t('files.editing.statusSaving'));
+        await act(async () => {
+            answer.reject(createRpcCallError({ error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN }));
+        });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.getTextContent()).toContain(t('machineGuard.saveFailed', { machine: 'leeroy-mbp' }));
+        });
+        expect(policyControl(screen, 'machine-guard-idle-after-select').props.selectedId).toBe('900000');
+        expect(screen.getTextContent()).not.toContain(t('files.editing.statusSaving'));
+    });
+
     it.each([0, Date.UTC(2026, 9, 24, 12)])('reads offline rules with the last-known timestamp (%s)', async activeAt => {
         const { screen } = await mount({ overrides: { active: false, activeAt }, barAccessoryShown: true });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-offline')).not.toBeNull()); });
