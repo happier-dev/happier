@@ -559,6 +559,22 @@ function isIntrinsicDraftFieldDefault(path: DraftFieldPathV1, value: StrictJsonV
     return false;
 }
 
+/**
+ * The text and the references of one message, from either of the two. A reference is a range in that
+ * text, so a version of the one is only right beside the same version of the other.
+ */
+function messagePaths(path: DraftFieldPathV1): Readonly<{ text: DraftFieldPathV1; mentions: DraftFieldPathV1 }> | null {
+    if (path.kind === 'composer') {
+        return path.field === 'attachments' ? null
+            : { text: { kind: 'composer', field: 'text' }, mentions: { kind: 'composer', field: 'mentions' } };
+    }
+    const launcher = path.kind === 'extension' && path.pluginId === 'happier'
+        ? /^(executionRunLauncherV1:[^:]+:)(?:text|mentions)$/.exec(path.fieldId)?.[1] : undefined;
+    return launcher === undefined ? null
+        : { text: { kind: 'extension', pluginId: 'happier', fieldId: `${launcher}text` },
+            mentions: { kind: 'extension', pluginId: 'happier', fieldId: `${launcher}mentions` } };
+}
+
 function areDraftFieldsSemanticallyEqual(
     path: DraftFieldPathV1,
     left: Readonly<{ value: StrictJsonValue }> | null,
@@ -2576,6 +2592,9 @@ export class SessionDraftRepository {
                 synced: remoteField?.value ?? null,
             });
         }
+        for (const { text, mentions } of this.askOncePerMessage(replica.localRawDocument, remoteDocument, conflicts, remaining)) {
+            for (const path of [text, mentions]) localDocument = setField(localDocument, path, getField(replica.localRawDocument, path));
+        }
         const meaningfulContent = hasMeaningfulContent(localDocument, address, { localSupplement: replica.localSupplement });
         if (remoteDocument === null && remaining.length === 0 && conflicts.length === 0 && !meaningfulContent) {
             this.deleteReplica(scope, address, { authoritativeRemoval: true });
@@ -2600,6 +2619,43 @@ export class SessionDraftRepository {
         return conflicts.length > 0 ? 'conflict' : 'rebased';
     }
 
+    /**
+     * Where a message's text differs, one question on the text settles its references too: `conflicts` keeps
+     * only that question and `pending` carries both of this device's fields. Returns the joined messages.
+     */
+    private askOncePerMessage(
+        local: SessionDraftDocumentV2 | null,
+        remote: SessionDraftDocumentV2 | null,
+        conflicts: SessionDraftConflictField[],
+        pending: DraftFieldMutationV1[],
+    ): NonNullable<ReturnType<typeof messagePaths>>[] {
+        const joined = new Map<string, NonNullable<ReturnType<typeof messagePaths>>>();
+        for (const conflict of [...conflicts]) {
+            const message = messagePaths(conflict.path);
+            if (!message) continue;
+            const textId = pathKey(message.text);
+            const mine = getField(local, message.text);
+            const synced = getField(remote, message.text);
+            if (joined.has(textId) || areDraftFieldsSemanticallyEqual(message.text, mine, synced)) continue;
+            joined.set(textId, message);
+            const ids = [textId, pathKey(message.mentions)];
+            const at = conflicts.indexOf(conflict);
+            for (let index = conflicts.length - 1; index >= 0; index -= 1) {
+                if (ids.includes(conflicts[index]!.fieldId)) conflicts.splice(index, 1);
+            }
+            conflicts.splice(at, 0, { fieldId: textId, path: message.text, mine: mine?.value ?? null, synced: synced?.value ?? null });
+            for (const path of [message.text, message.mentions]) {
+                const field = getField(local, path);
+                const remoteField = getField(remote, path);
+                if (pending.some((mutation) => pathKey(mutation.path) === pathKey(path))
+                    || areDraftFieldsSemanticallyEqual(path, field, remoteField)) continue;
+                pending.push({ path, field, intent: 'edit', mutationId: field?.mutationId ?? this.randomUUID(),
+                    baseMutationId: remoteField?.mutationId ?? null });
+            }
+        }
+        return [...joined.values()];
+    }
+
     async resolveSessionDraftConflict(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
@@ -2612,26 +2668,33 @@ export class SessionDraftRepository {
         const conflictField = conflict?.fields.find((field) => field.fieldId === params.fieldId);
         if (!replica?.localRawDocument || !conflict || !conflictField) return;
         let document = replica.localRawDocument;
-        const conflictedMutation = replica.pendingFieldMutations.find((mutation) => pathKey(mutation.path) === params.fieldId);
-        let pending = replica.pendingFieldMutations.filter((mutation) => pathKey(mutation.path) !== params.fieldId);
-        const remoteField = getField(replica.baseRawDocument, conflictField.path);
-        if (params.action === 'useSynced') {
-            document = setField(document, conflictField.path, remoteField);
-        } else {
-            const mine = getField(document, conflictField.path);
-            if (mine || conflictedMutation?.field === null) {
-                const nextField = mine ? { mutationId: this.randomUUID(), value: mine.value } : null;
-                document = setField(document, conflictField.path, nextField);
-                pending.push({
-                    path: conflictField.path,
-                    mutationId: nextField?.mutationId ?? this.randomUUID(),
-                    intent: 'edit',
-                    baseMutationId: remoteField?.mutationId ?? null,
-                    field: nextField,
-                });
+        const message = messagePaths(conflictField.path);
+        // A card stored before both were asked at once may still list the references on their own.
+        const settled = message && (params.fieldId === pathKey(message.text)
+            || conflict.fields.some((field) => field.fieldId === pathKey(message.text)))
+            ? [message.text, message.mentions] : [conflictField.path];
+        const settledIds = settled.map(pathKey);
+        const pending = replica.pendingFieldMutations.filter((mutation) => !settledIds.includes(pathKey(mutation.path)));
+        for (const path of settled) {
+            const remoteField = getField(replica.baseRawDocument, path);
+            if (params.action === 'useSynced') {
+                document = setField(document, path, remoteField);
+                continue;
             }
+            const waiting = replica.pendingFieldMutations.find((mutation) => pathKey(mutation.path) === pathKey(path));
+            const mine = getField(document, path);
+            if (!waiting || (!mine && waiting.field !== null)) continue;
+            const nextField = mine ? { mutationId: this.randomUUID(), value: mine.value } : null;
+            document = setField(document, path, nextField);
+            pending.push({
+                path,
+                mutationId: nextField?.mutationId ?? this.randomUUID(),
+                intent: 'edit',
+                baseMutationId: remoteField?.mutationId ?? null,
+                field: nextField,
+            });
         }
-        const remainingConflicts = conflict.fields.filter((field) => field.fieldId !== params.fieldId);
+        const remainingConflicts = conflict.fields.filter((field) => !settledIds.includes(field.fieldId));
         if (
             params.action === 'useSynced'
             && remainingConflicts.length === 0
@@ -2915,8 +2978,11 @@ export class SessionDraftRepository {
                 mine: mutation.field?.value ?? null,
                 synced: null,
             }));
+            const pendingFieldMutations = [...local.pendingFieldMutations];
+            this.askOncePerMessage(local.localRawDocument, null, conflicts, pendingFieldMutations);
             this.writeReplica(scope, {
                 ...local,
+                pendingFieldMutations,
                 baseRevision: 'absent',
                 baseRawDocument: null,
                 status: 'conflict',
