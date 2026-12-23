@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { createDeferred } from '@/dev/testkit';
 
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
 import {
@@ -199,6 +199,27 @@ describe('accountPlanResource', () => {
         await oldRead;
         expect(getAccountPlanEntry().data?.supporterRing).toBe(false);
         release();
+    });
+
+    it('reads again when a reader attaches to a Home whose plan was retired under a reader that stays mounted', async () => {
+        // The sync reset drops a Home's plan while another reader (unnamed) still holds demand, so the named reader that
+        // re-attaches after the retirement is no longer the first one: it must still start the replacement read.
+        const home = getActiveServerSnapshot().serverId;
+        const unnamed = retainAccountPlan();
+        const named = retainAccountPlan({ serverId: home });
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        expect(planReads).toBe(1);
+
+        retireAccountPlan(home);
+        expect(getAccountPlanEntry().data).toBeNull();
+        named();
+        const reattached = retainAccountPlan({ serverId: home });
+        expect(getAccountPlanEntry().status).toBe('loading');
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        await flush();
+        expect(planReads).toBe(2);
+        unnamed();
+        reattached();
     });
 
     describe('the admission read (a store purchase checks availability)', () => {

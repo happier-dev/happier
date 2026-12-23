@@ -684,6 +684,113 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sessionsLine));
     } finally { await screen.unmount(); }
   });
+  // Two Homes answer different plans. The offer, price and provider-token information describe the Home that owns the form,
+  // never to the Home in focus (SECURITY-REVIEW-B 10:07: the token block named one Home while the token went to another).
+  const homePlanFixture = async (home: string, monthlyPriceCents: number) => {
+    const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
+    const plan = alwaysOnAccountPlanFixture('free');
+    const offers = plan.offers;
+    if (!offers?.alwaysOn) throw new Error('the Always-On plan fixture publishes a Home offer');
+    return { ...plan, offers: { ...offers,
+      alwaysOn: { ...offers.alwaysOn, homeName: home, alwaysOn: { ...offers.alwaysOn.alwaysOn, monthlyPriceCents } },
+      plans: offers.plans.map(entry => ({ ...entry, prices: entry.prices.map(price => ({ ...price, amountMinor: monthlyPriceCents })) })) } };
+  };
+  const openHostedFormOfTwoHomes = async (focused: 'form' | 'other', formPlan: HomeDomainAnswer) => {
+    const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
+    const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+    onTestFinished(resetAccountPlanResourceForTests);
+    const addHome = async (name: string, accountId: string) => addPresetHome({ name, serverUrl: `https://home-plan-${accountId}-${focused}.example`,
+      serverIdentityId: `srv_home_plan_${accountId}_${focused}`, accountId, currentAccount: true });
+    const formHome = await addHome('Fathom Cloud', 'owner');
+    const otherHome = await addHome('Harbor Cloud', 'someone-else');
+    harness.answer(formHome, '/v1/account/plan', formPlan);
+    harness.answer(otherHome, '/v1/account/plan', { body: await homePlanFixture('Harbor Cloud', 2400) });
+    await setActiveServer({ serverId: focused === 'form' ? formHome : otherHome, scope: 'device' });
+    await publishMachineInventoryForTest({ serverId: formHome, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerExternalActionAccountForHome(harness, formHome, {
+      ...defaultController, actionId, tokenEpoch: 0, execute: () => result,
+    });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={formHome}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    await waitForHomeGovernance(() => expect(screen.tree.findByType(LookedAfterByField)).toBeDefined());
+    const chooseHome = async () => {
+      await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
+      await flushHookEffects();
+    };
+    return { screen, sheetFooter, formHome, otherHome, offer: () => screen.tree.findByType(LookedAfterByField).props.offer, chooseHome };
+  };
+  it.each(['other', 'form'] as const)('names, prices and asks the plan of the Home the form belongs to, with the %s Home in focus', async focused => {
+    const opened = await openHostedFormOfTwoHomes(focused, { body: await homePlanFixture('Fathom Cloud', 1900) });
+    try {
+      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
+      await opened.chooseHome();
+      await waitForHomeGovernance(() => expect(opened.screen.findByTestId('managed-config.flow.token')).not.toBeNull());
+      const text = opened.screen.getTextContent();
+      // The token block names the Home the creation is bound to, and the price is that Home's.
+      expect(text).toContain('Fathom Cloud');
+      expect(text).toContain('$19');
+      expect(text).not.toContain('Harbor Cloud');
+      expect(text).not.toContain('$24');
+      expect(harness.requestsFor('/v1/account/plan').some(request => request.serverId === opened.formHome)).toBe(true);
+    } finally { await opened.screen.unmount(); }
+  });
+  it.each([
+    { name: 'is loading', plan: () => ({ body: {}, respondAfter: new Promise<void>(() => {}) }) },
+    { name: 'cannot be read', plan: () => ({ status: 500, body: { error: 'unavailable' } }) },
+  ] as const)('shows no Home name, price or token block while the form\'s own Home plan $name, with another Home in focus', async ({ plan }) => {
+    const opened = await openHostedFormOfTwoHomes('other', plan());
+    try {
+      await flushHookEffects();
+      expect(opened.offer().kind).toBe('unavailable');
+      await opened.chooseHome();
+      const text = opened.screen.getTextContent();
+      expect(text).not.toContain('Harbor Cloud');
+      expect(text).not.toContain('$24');
+      expect(opened.screen.findHostByTestId('managed-config.flow.token')).toBeNull();
+      expect(opened.screen.findHostByTestId('managed-config.flow.billing')).toBeNull();
+    } finally { await opened.screen.unmount(); }
+  });
+  it.each(['other', 'form'] as const)('sends no provider token to any Home once the Home is chosen: Start waits for the hosted acquire, with the %s Home in focus', async focused => {
+    const opened = await openHostedFormOfTwoHomes(focused, { body: await homePlanFixture('Fathom Cloud', 1900) });
+    try {
+      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
+      await opened.chooseHome();
+      await waitForHomeGovernance(() => expect(opened.screen.findByTestId('managed-config.flow.token')).not.toBeNull());
+      const footer = await renderScreen(<>{opened.sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try {
+        // Happier Cloud's hosted acquire is not callable yet, so Start is off and nothing is sent to any Home.
+        expect(footer.findByTestId('managed-config.use')?.props.disabled).toBe(true);
+      } finally { await footer.unmount(); }
+      await flushHookEffects();
+      expect(harness.requests.filter(request => request.path.includes('machines.managed.acquire'))).toEqual([]);
+    } finally { await opened.screen.unmount(); }
+  });
+  it('keeps naming and pricing its own Home after focus leaves it and the sync reset drops that Home\'s plan', async () => {
+    const opened = await openHostedFormOfTwoHomes('form', { body: await homePlanFixture('Fathom Cloud', 1900) });
+    try {
+      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
+      const { retireAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+      const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+      // Leaving a Home, the sync reset (resetServerScopedRuntimeState) retires the plan of the Home it leaves.
+      await act(async () => { await setActiveServer({ serverId: opened.otherHome, scope: 'device' }); retireAccountPlan(opened.formHome); });
+      await waitForHomeGovernance(() => expect(opened.offer()).toMatchObject({ kind: 'hosted', homeName: 'Fathom Cloud' }));
+      await opened.chooseHome();
+      await waitForHomeGovernance(() => expect(opened.screen.findByTestId('managed-config.flow.token')).not.toBeNull());
+      const text = opened.screen.getTextContent();
+      expect(text).toContain('Fathom Cloud');
+      expect(text).toContain('$19');
+      expect(text).not.toContain('Harbor Cloud');
+    } finally { await opened.screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, edits a form-echoing provider\'s fields in their choices\' place and repeats none under More settings (lab o-2more)', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();

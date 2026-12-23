@@ -53,10 +53,14 @@ import { getPreferredLanguage, t } from '@/text';
 
 const selectAccountPlan = (entry: AccountPlanEntry) => entry.data;
 
-/** The Home's Always-On offer, read once from its plan (the one owner every Always-On surface reads). */
-export function useAlwaysOnOffer(homeName: string, options?: Readonly<{ enabled?: boolean }>): AlwaysOnOffer {
+/**
+ * A Home's Always-On offer, read once from that Home's own plan (the one owner every Always-On surface reads). While
+ * the plan is loading or unreadable the offer is unavailable, so no Home name, price or token block is shown for it.
+ */
+export function useAlwaysOnOffer(serverId: string, options?: Readonly<{ enabled?: boolean; homeName?: string }>): AlwaysOnOffer {
     const enabled = options?.enabled !== false;
-    const plan = useAccountPlan(selectAccountPlan, { enabled });
+    const plan = useAccountPlan(selectAccountPlan, { enabled, serverId });
+    const homeName = options?.homeName ?? readHomeName(serverId);
     return React.useMemo(
         () => (enabled ? resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() }) : ALWAYS_ON_OFFER_UNAVAILABLE),
         [enabled, plan, homeName],
@@ -77,7 +81,7 @@ export function readHomeSentenceName(serverId: string): string {
 export function useActiveHomeAlwaysOnOffer(serverId: string | null, options?: Readonly<{ enabled?: boolean; homeName?: string }>): AlwaysOnOffer {
     const isActiveHome = serverId !== null && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, serverId);
     const enabled = isActiveHome && options?.enabled !== false;
-    const activeOffer = useAlwaysOnOffer(options?.homeName ?? (serverId ? readHomeName(serverId) : ''), { enabled });
+    const activeOffer = useAlwaysOnOffer(serverId ?? '', { enabled, homeName: options?.homeName });
     return enabled ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
 }
 

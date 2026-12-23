@@ -6,8 +6,10 @@ import type { AccountPlanQuotaV1, AccountPlanResponseV1, DeploymentCredentialCus
 import { log } from '@/log';
 import { fetchAccountPlan } from '@/sync/api/account/apiAccountPlan';
 import { captureActiveServerAccountScopeCurrentness, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { serverFetch } from '@/sync/http/client';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { createServerRequestWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 /**
  * The one loader of `GET /v1/account/plan` (plan 01, consumed by plan 04).
@@ -18,6 +20,10 @@ import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/s
  * read keeps it with an error status: a surface must never fall back to "Free" after a failure.
  * While a quota reader is mounted (the Plans page), every read also asks for this month's quota; launch
  * reads never do.
+ *
+ * A consumer reads the focused Home's plan unless it names a Home: a surface for another Home reads that Home's own
+ * plan through its server-scoped request (one entry per Home), never the focused Home's. Plan change hints and Check
+ * again follow the focused Home; another Home's plan is read when a consumer mounts.
  */
 
 export type AccountPlanStatus = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
@@ -40,9 +46,18 @@ const inFlight = new Map<string, { controller: AbortController; promise: Promise
 /** A hint that arrived while a read was in flight: the in-flight body may predate the change. */
 const rereadAfterFlight = new Set<string>();
 const listeners = new Set<() => void>();
+/** How often a Home's plan was retired: a surface for a Home it does not focus reads that Home again after one. */
+const retirements = new Map<string, number>();
 
 function activeServerId(): string {
     return getActiveServerSnapshot().serverId;
+}
+
+/** The Home an entry belongs to: the focused Home unless a Home is named (an alias of the focused Home is the focused Home). */
+function planHome(serverId?: string): string {
+    const focused = activeServerId();
+    if (serverId === undefined || areServerProfileIdentifiersEquivalent(serverId, focused)) return focused;
+    return resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
 }
 
 function publish(serverId: string, next: AccountPlanEntry): void {
@@ -68,12 +83,19 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
     const current = entries.get(serverId) ?? IDLE_ENTRY;
     if (current.data === null && current.status !== 'loading') publish(serverId, { ...current, status: 'loading' });
     const controller = new AbortController();
-    const account = captureActiveServerAccountScopeCurrentness();
-    const retirement = account.onRetire(() => controller.abort());
-    const isCurrent = () => !controller.signal.aborted && activeServerId() === serverId && account.isCurrent();
+    // The focused Home reads under the Account in focus, which retires it. Any other Home is read through its own
+    // server-scoped request, and `retireAccountPlan` ends it when that Home's credentials go.
+    const focused = serverId === activeServerId();
+    const account = focused ? captureActiveServerAccountScopeCurrentness() : null;
+    const retirement = account?.onRetire(() => controller.abort());
+    const isCurrent = () => !controller.signal.aborted && (account === null || activeServerId() === serverId && account.isCurrent());
+    // `preferScoped`: right after a switch starts, the selected Home is not yet the connected one, so the focused transport can be another Home's.
+    const request = focused ? undefined : createServerRequestWithServerScope({
+        serverId, preferScoped: true, activeRequest: (path, init, options) => serverFetch(path, init, options),
+    });
     const promise = (async () => {
         try {
-            const result = await fetchAccountPlan(controller.signal, undefined, { includeQuota: quota });
+            const result = await fetchAccountPlan(controller.signal, request, { includeQuota: quota });
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? IDLE_ENTRY;
             if (result.kind === 'unavailable') {
@@ -94,7 +116,7 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             publish(serverId, { ...previous, status: 'error', readAtMs: lastSuccessfulReadAt.get(serverId) ?? null });
             log.log(`[plans] account plan read failed: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
-            retirement.dispose();
+            retirement?.dispose();
             if (inFlight.get(serverId)?.controller === controller) {
                 inFlight.delete(serverId);
                 const invalidated = rereadAfterFlight.delete(serverId);
@@ -116,14 +138,15 @@ function adjust(counts: Map<string, number>, serverId: string, by: 1 | -1): numb
 }
 
 /**
- * Registers one consumer; the first one reads. `quota` marks a reader of this month's quota: the
- * first one reads again when the last answer carries none. Returns the release function.
+ * Registers one consumer; the first one reads, and so does one that finds the Home's plan retired (the sync
+ * reset drops it under a reader that stays mounted, so a later reader is no longer the first). `quota` marks a reader of
+ * this month's quota: the first one reads again when the last answer carries none. Returns the release function.
  */
-export function retainAccountPlan(options: Readonly<{ quota?: boolean }> = {}): () => void {
-    const serverId = activeServerId();
+export function retainAccountPlan(options: Readonly<{ quota?: boolean; serverId?: string }> = {}): () => void {
+    const serverId = planHome(options.serverId);
     const first = adjust(demand, serverId, 1) === 1;
     const firstQuota = options.quota === true && adjust(quotaDemand, serverId, 1) === 1;
-    if (first || (firstQuota && !entries.get(serverId)?.data?.quota)) void load(serverId);
+    if (first || !entries.has(serverId) || (firstQuota && !entries.get(serverId)?.data?.quota)) void load(serverId);
     let released = false;
     return () => {
         if (released) return;
@@ -235,7 +258,10 @@ export function retireAccountPlan(homeId?: string): void {
         rereadAfterFlight.delete(serverId);
         lastSuccessfulReadAt.delete(serverId);
         running?.controller.abort();
-        changed = entries.delete(serverId) || changed;
+        if (entries.delete(serverId)) {
+            retirements.set(serverId, (retirements.get(serverId) ?? 0) + 1);
+            changed = true;
+        }
     }
     if (changed) for (const listener of listeners) listener();
 }
@@ -251,14 +277,20 @@ function subscribe(listener: () => void): () => void {
 
 /**
  * Mounts demand for the plan read and selects one fact of it. A selector keeps a consumer of one
- * fact from re-rendering on another; it must return a stable value for equal input.
+ * fact from re-rendering on another; it must return a stable value for equal input. `serverId` names the Home whose
+ * plan is read; without it, the focused Home's.
  */
-export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, options: Readonly<{ quota?: boolean; enabled?: boolean }> = {}): T {
-    const serverId = React.useSyncExternalStore(subscribeActiveServer, activeServerId, activeServerId);
+export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, options: Readonly<{ quota?: boolean; enabled?: boolean; serverId?: string }> = {}): T {
+    const focusedServerId = React.useSyncExternalStore(subscribeActiveServer, activeServerId, activeServerId);
     const quota = options.quota === true;
     const enabled = options.enabled !== false;
-    React.useEffect(() => (enabled ? retainAccountPlan({ quota }) : undefined), [serverId, quota, enabled]);
-    const getSnapshot = React.useCallback(() => select(getAccountPlanEntry()), [select]);
+    // Which Home is named depends on which is focused (an alias of it is it), so the focus is a dependency.
+    const home = React.useMemo(() => planHome(options.serverId), [options.serverId, focusedServerId]);
+    // Leaving a Home retires its plan (the sync reset), though a surface for that Home still wants it: read it again.
+    const named = options.serverId !== undefined;
+    const retired = React.useSyncExternalStore(subscribe, () => (named ? retirements.get(home) ?? 0 : 0), () => 0);
+    React.useEffect(() => (enabled ? retainAccountPlan({ quota, serverId: home }) : undefined), [home, quota, enabled, retired]);
+    const getSnapshot = React.useCallback(() => select(entries.get(home) ?? IDLE_ENTRY), [select, home]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -270,6 +302,7 @@ export function useAccountPlanValue<T>(select: (entry: AccountPlanEntry) => T): 
 
 export function resetAccountPlanResourceForTests(): void {
     retireAccountPlan();
+    retirements.clear();
     demand.clear();
     quotaDemand.clear();
     listeners.clear();

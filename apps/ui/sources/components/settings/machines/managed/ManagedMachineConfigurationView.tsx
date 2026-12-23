@@ -539,7 +539,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     });
     const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
     const hostedLaunchRefusal = hasHostedLaunchOption ? readHostedPresetLaunchRefusalV1(hostedMode) : null;
-    const flowHomeOffer = useAlwaysOnOffer(homeName, { enabled: hasHostedLaunchOption });
+    const flowHomeOffer = useAlwaysOnOffer(props.serverId, { enabled: hasHostedLaunchOption });
     // The Home is chosen once the person picks it. An encrypted preset is refused there: Start waits and the note says why.
     const flowHostedChosen = flowHostedRequested && hasHostedLaunchOption;
     const flowHosted = flowHostedChosen && hostedLaunchRefusal === null && hostedMode === 'plain';
@@ -1720,7 +1720,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
             {flowHostedChosen && hostedLaunchRefusal ? <ManagedFlowFactLine glyph="lock" testID={`managed-config.flow.${hostedLaunchRefusal}`}
                 text={describeManagedPresetAvailabilityFailure(hostedLaunchRefusal)} /> : null}
-            {homeCaretaker ? <ManagedFlowHostedToken homeName={homeName} providerName={title} machineName={draft.name}
+            {homeCaretaker ? <ManagedFlowHostedToken serverId={props.serverId} providerName={title} machineName={draft.name}
                 sessionsEndToEndEncrypted={hostedAccountMode.status === 'ready' && hostedAccountMode.mode === 'e2ee'} /> : null}
             {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
@@ -1752,7 +1752,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />
             </>}
-            {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling homeName={homeName} /> : null}
+            {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling serverId={props.serverId} /> : null}
             {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}
             {errorContent}
         </>;
@@ -2203,8 +2203,8 @@ function ManagedFlowManagedFrom(props: Readonly<{
 }
 
 /** The Home chosen: how it keeps the provider's token, for what a one-off machine needs (lab o-2cloud). */
-function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName: string; machineName: string; sessionsEndToEndEncrypted: boolean }>) {
-    const offer = useAlwaysOnOffer(props.homeName);
+function ManagedFlowHostedToken(props: Readonly<{ serverId: string; providerName: string; machineName: string; sessionsEndToEndEncrypted: boolean }>) {
+    const offer = useAlwaysOnOffer(props.serverId);
     return <CorePluginUiPresentationScope>
         <HomeTokenInformation offer={offer} providerName={props.providerName} purpose="oneOffMachine" machineName={props.machineName}
             sessionsEndToEndEncrypted={props.sessionsEndToEndEncrypted} testID="managed-config.flow.token" />
@@ -2215,8 +2215,8 @@ function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName
  * Happier Cloud without Pro: Deploy's Pro · Always-On block, unchanged (lab o-2cloud-pro). With Pro there is no count
  * and no block (15:42 ruling); at its limit the hosted acquire's typed refusal says so where Start is refused.
  */
-function ManagedFlowHostedBilling(props: Readonly<{ homeName: string }>) {
-    const offer = useAlwaysOnOffer(props.homeName);
+function ManagedFlowHostedBilling(props: Readonly<{ serverId: string }>) {
+    const offer = useAlwaysOnOffer(props.serverId);
     if (offer.kind !== 'hosted' || offer.status !== 'available') return null;
     return <CorePluginUiPresentationScope>
         <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID="managed-config.flow.billing" />
