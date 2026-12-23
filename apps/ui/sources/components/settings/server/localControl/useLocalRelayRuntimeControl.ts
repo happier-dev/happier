@@ -6,6 +6,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { getDefaultSystemTaskRunner, useSystemTaskSnapshot, waitForSystemTaskResult } from '@/components/systemTasks';
 import type { SystemTaskPromptContinuation, SystemTaskRunState, SystemTaskRunner } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
+import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { t } from '@/text';
 import {
     buildLocalRelayRuntimeSystemTaskSpec,
@@ -28,6 +29,20 @@ type RelayRuntimeActionKind =
     | 'relay.runtime.start.v1'
     | 'relay.runtime.restart.v1'
     | 'relay.runtime.stop.v1';
+
+const RELAY_RUNTIME_ACTION_KINDS: ReadonlySet<string> = new Set<RelayRuntimeActionKind>([
+    'relay.runtime.installOrUpdate.v1',
+    'relay.runtime.start.v1',
+    'relay.runtime.restart.v1',
+    'relay.runtime.stop.v1',
+]);
+
+function isRelayRuntimeActionKind(kind: string): kind is RelayRuntimeActionKind {
+    return RELAY_RUNTIME_ACTION_KINDS.has(kind);
+}
+
+/** The last install, start, restart or stop that did not finish, kept until the next action. */
+type RelayRuntimeActionFailure = Readonly<{ kind: RelayRuntimeActionKind; message: string }>;
 
 type PersonalHomeTaskKind =
     | 'relay.runtime.personal_home.inspect.v1'
@@ -204,8 +219,7 @@ function readErrorMessage(result: SystemTaskResult | null): string | null {
     if (!result || result.ok) {
         return null;
     }
-    const message = typeof result.error?.message === 'string' ? result.error.message.trim() : '';
-    return message || null;
+    return resolveSystemTaskFailureMessage(result.error) ?? null;
 }
 
 export function useLocalRelayRuntimeControl(options: Readonly<{
@@ -220,10 +234,15 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
     const [bridgeUnavailable, setBridgeUnavailable] = React.useState(false);
     const isUnavailable = runner.mode === 'unavailable' || bridgeUnavailable;
     const [statusTaskId, setStatusTaskId] = React.useState<string | null>(null);
-    const [actionTask, setActionTask] = React.useState<Readonly<{ taskId: string; refreshStatusOnSuccess: boolean }> | null>(null);
+    const [actionTask, setActionTask] = React.useState<Readonly<{
+        taskId: string;
+        kind?: RelayRuntimeActionKind;
+        refreshStatusOnSuccess: boolean;
+    }> | null>(null);
     const [lastStatus, setLastStatus] = React.useState<RelayRuntimeStatusData | null>(null);
     const lastStatusRef = React.useRef<RelayRuntimeStatusData | null>(null);
     const [lastErrorMessage, setLastErrorMessage] = React.useState<string | null>(null);
+    const [actionFailure, setActionFailure] = React.useState<RelayRuntimeActionFailure | null>(null);
     const [inspection, setInspection] = React.useState<PersonalHomeInspection | null>(null);
     const inspectionRef = React.useRef<PersonalHomeInspection | null>(null);
     const [lastVerification, setLastVerification] = React.useState<PersonalHomeVerification | null>(null);
@@ -346,7 +365,13 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             return started;
         }
         handledActionTaskIdRef.current = null;
-        setActionTask({ taskId: started.taskId, refreshStatusOnSuccess });
+        // Reading the Home does not settle a failed action; the next action replaces it.
+        if (kind !== 'relay.runtime.personal_home.inspect.v1') setActionFailure(null);
+        setActionTask({
+            taskId: started.taskId,
+            ...(isRelayRuntimeActionKind(kind) ? { kind } : {}),
+            refreshStatusOnSuccess,
+        });
         return started;
     }, [isUnavailable, startTask]);
 
@@ -436,7 +461,14 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
 
         handledActionTaskIdRef.current = actionSnapshot.taskId;
         if (!actionSnapshot.result.ok) {
-            setLastErrorMessage(readErrorMessage(actionSnapshot.result));
+            const message = readErrorMessage(actionSnapshot.result) ?? t('errors.operationFailed');
+            if (!actionTask?.kind) {
+                setLastErrorMessage(message);
+                return;
+            }
+            // A failed install or restart can leave the Home stopped: keep the cause and re-read the state.
+            setActionFailure({ kind: actionTask.kind, message });
+            void refreshStatus().catch(() => {});
             return;
         }
 
@@ -448,7 +480,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         }
 
         if (actionTask?.refreshStatusOnSuccess) void refreshStatus().catch(() => {});
-    }, [actionSnapshot, actionTask?.refreshStatusOnSuccess, refreshStatus]);
+    }, [actionSnapshot, actionTask?.kind, actionTask?.refreshStatusOnSuccess, refreshStatus]);
 
     const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
         const snapshot = actionSnapshot?.result ? null : actionSnapshot ?? (statusSnapshot?.result ? null : statusSnapshot);
@@ -730,6 +762,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             setOperationTaskId(null);
             setActiveOperationSpec(null);
             setLastOperation(null);
+            setLastErrorMessage(null);
         }, []),
         actionServerId: mountedAction.binding?.serverId ?? '',
         cancelTask: React.useCallback(async (taskId: string) => {
@@ -752,7 +785,10 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         }, [runAction]),
         isBusy,
         isUnavailable,
-        lastErrorMessage,
+        /** The install, start, restart or stop that is running now. */
+        runningAction: actionTask?.kind && !actionSnapshot?.result ? actionTask.kind : null,
+        actionFailure,
+        lastErrorMessage: actionFailure?.message ?? lastErrorMessage,
         refreshStatus,
         readStatus,
         startRelay: React.useCallback(async () => {

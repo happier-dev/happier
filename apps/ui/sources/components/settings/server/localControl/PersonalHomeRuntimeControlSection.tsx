@@ -251,6 +251,17 @@ function resolveRuntimeStatusSubtitle(control: ReturnType<typeof useLocalRelayRu
         : t('settings.localRelayRuntime.statusRunningNeedsAttention');
 }
 
+function resolveActionLabel(
+    kind: NonNullable<ReturnType<typeof useLocalRelayRuntimeControl>['actionFailure']>['kind'],
+): string {
+    switch (kind) {
+        case 'relay.runtime.installOrUpdate.v1': return t('personalHome.settings.installOrUpdateAction');
+        case 'relay.runtime.start.v1': return t('personalHome.settings.startAction');
+        case 'relay.runtime.restart.v1': return t('personalHome.settings.restartAction');
+        case 'relay.runtime.stop.v1': return t('personalHome.settings.stopAction');
+    }
+}
+
 async function runExternalOperation(run: () => Promise<void>): Promise<void> {
     try {
         await run();
@@ -561,6 +572,14 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         setOperationDetailsOpen(false);
     }, [control.operationSnapshot?.taskId]);
 
+    // The operation panel already shows its own failure; everything else is told here.
+    const controlErrorMessage = control.operationSnapshot?.status === 'failed' && !control.actionFailure
+        ? null
+        : control.lastErrorMessage;
+    const controlErrorTitle = control.actionFailure
+        ? t('settings.systemTaskStepDidNotFinish', { step: resolveActionLabel(control.actionFailure.kind) })
+        : tLoose('common.error');
+
     const canStart = !control.isUnavailable && control.status?.installed === true && control.status.service.active !== true && !isBusy;
     const canStop = !control.isUnavailable && control.status?.service.active === true && !isBusy;
     const homeLabel = props.homeLabel?.trim() || t('personalHome.settings.defaultHomeLabel');
@@ -735,10 +754,18 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         </ItemGroup>
         <ItemGroup title={t('personalHome.settings.advancedTitle')} description={t('personalHome.settings.advancedFooter')}>
             {control.status?.version ? <Item title={t('settings.localRelayRuntime.versionTitle')} subtitle={control.status.version} showChevron={false} mode="info" /> : null}
-            <Item testID="settings.localRelayRuntime.installOrUpdate" title={t('personalHome.settings.installOrUpdateAction')} onPress={() => void control.installOrUpdate()} disabled={isBusy || control.isUnavailable} />
-            <Item testID="settings.localRelayRuntime.start" title={t('personalHome.settings.startAction')} onPress={() => void control.startRelay()} disabled={!canStart} />
-            <Item testID="settings.localRelayRuntime.stop" title={t('personalHome.settings.stopAction')} onPress={() => void control.stopRelay()} disabled={!canStop} />
-            <Item testID="settings.personalHomeRuntime.restart" title={t('personalHome.settings.restartAction')} onPress={props.restartAction?.onPress ?? (() => { void control.restartRelay(); })} disabled={disabled || props.restartAction?.disabled === true} />
+            {controlErrorMessage ? <Item
+                testID="settings.personalHomeRuntime.controlError"
+                title={controlErrorTitle}
+                subtitle={controlErrorMessage}
+                subtitleLines={0}
+                showChevron={false}
+                mode="info"
+            /> : null}
+            <Item testID="settings.localRelayRuntime.installOrUpdate" title={t('personalHome.settings.installOrUpdateAction')} onPress={() => void control.installOrUpdate()} disabled={isBusy || control.isUnavailable} loading={control.runningAction === 'relay.runtime.installOrUpdate.v1'} />
+            <Item testID="settings.localRelayRuntime.start" title={t('personalHome.settings.startAction')} onPress={() => void control.startRelay()} disabled={!canStart} loading={control.runningAction === 'relay.runtime.start.v1'} />
+            <Item testID="settings.localRelayRuntime.stop" title={t('personalHome.settings.stopAction')} onPress={() => void control.stopRelay()} disabled={!canStop} loading={control.runningAction === 'relay.runtime.stop.v1'} />
+            <Item testID="settings.personalHomeRuntime.restart" title={t('personalHome.settings.restartAction')} onPress={props.restartAction?.onPress ?? (() => { void control.restartRelay(); })} loading={props.restartAction?.loading === true || control.runningAction === 'relay.runtime.restart.v1'} disabled={disabled || props.restartAction?.disabled === true} />
             {operations?.repairSearch ? <Item
                 testID="settings.personalHomeRuntime.repairSearch"
                 title={t('personalHome.settings.repairSearchAction')}
@@ -751,6 +778,11 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
             {operations?.removeProfile ? <Item testID="settings.personalHomeRuntime.removeProfile" title={t('personalHome.settings.removeProfileAction')} subtitle={t('personalHome.settings.removeProfileSubtitle')} onPress={() => void operations.removeProfile?.()} destructive /> : null}
             {operations?.uninstallRuntime ? <Item testID="settings.personalHomeRuntime.uninstallRuntime" title={t('personalHome.settings.uninstallRuntimeAction')} subtitle={t('personalHome.settings.uninstallRuntimeSubtitle')} onPress={() => void runExternalOperation(operations.uninstallRuntime!)} /> : null}
         </ItemGroup>
+        <PoliteAccessibilityStatus
+            announcement={controlErrorMessage ? `${controlErrorTitle}. ${controlErrorMessage}` : ''}
+            statusTestID="settings.personalHomeRuntime.controlErrorStatus"
+            transitionKey={controlErrorMessage ?? ''}
+        />
         <PoliteAccessibilityStatus
             announcement={operationAnnouncement.text}
             statusTestID="settings.personalHomeRuntime.eraseAccessibilityStatus"

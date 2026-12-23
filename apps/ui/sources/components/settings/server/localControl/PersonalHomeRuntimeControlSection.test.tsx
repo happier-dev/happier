@@ -111,6 +111,7 @@ vi.mock('@/components/ui/text/Text', () => ({
 // Import the section once at module scope: collection carries no test or hook
 // timeout, so a cold module graph under host load cannot time out a test body.
 const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const account = createProviderSettingsAccountHarness();
 const { useLocalRelayRuntimeControl } = await import('./useLocalRelayRuntimeControl');
 const { PersonalHomeRuntimeControlSection } = await import('./PersonalHomeRuntimeControlSection');
@@ -135,57 +136,48 @@ describe('Personal Home Action approval composition', () => {
             .toEqual({ kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' });
     });
 
-    it('uses one canonical backup confirmation at default before starting the task', async () => {
-        await account.restore();
-        confirmRef().mockReset();
-        confirmRef().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-        const harness = createScriptedRunnerHarness();
-        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
-
-        await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
-
-        expect(confirmRef()).toHaveBeenCalledTimes(1);
-        expect(confirmRef().mock.calls[0]?.[1]).toContain('operate a clone');
-        expect(harness.specByKind('relay.runtime.personal_home.backup.v1')).toBeDefined();
-    });
-
-    it('defers backup to the durable Account approval at explicit Ask without a caller dialog', async () => {
+    it('confirms a backup once in place when the Account asks, without an Inbox approval', async () => {
         await account.restore();
         await account.home.requireUiApproval(account.serverId, 'relay.runtime.personal_home.backup');
-        confirmRef().mockReset();
-        confirmRef().mockResolvedValue(false);
+        const confirmation = holdNativeConfirmation();
         const harness = createScriptedRunnerHarness();
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
 
-        await vi.waitFor(() => expect(account.home.artifacts(account.serverId).list()).toHaveLength(1));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secrets.catalog.approvalPending'));
-        expect(confirmRef()).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
         expect(harness.specByKind('relay.runtime.personal_home.backup.v1')).toBeUndefined();
+        await renderer.act(async () => { confirmation.settle(true); });
+        await waitForStartedKindCount(harness, 'relay.runtime.personal_home.backup.v1', 1);
+        expect(confirmation.presented).toHaveLength(1);
+        expect(account.home.artifacts(account.serverId).list()).toHaveLength(0);
     });
 
     it('keeps canonical backup refusal silent and leaves the runtime idle', async () => {
         await account.restore();
-        confirmRef().mockReset();
-        confirmRef().mockResolvedValue(false);
+        await account.home.requireUiApproval(account.serverId, 'relay.runtime.personal_home.backup');
+        const confirmation = holdNativeConfirmation();
         const harness = createScriptedRunnerHarness();
-        const hook = await renderHook(() => useLocalRelayRuntimeControl({ runner: harness.runner }));
-        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { controller: hook.getCurrent() }));
-        // Mount inspection is a separate real task; finish it before measuring backup refusal.
-        await waitForStartedKindCount(harness, 'relay.runtime.personal_home.inspect.v1', 1);
-        const inspectionTaskId = harness.taskIdByKind('relay.runtime.personal_home.inspect.v1')!;
-        await waitForTaskSubscription(harness, inspectionTaskId);
-        await renderer.act(async () => harness.resolveResult(inspectionTaskId, true, INSPECT_RESULT_DATA));
-        await vi.waitFor(() => expect(hook.getCurrent().isBusy).toBe(false));
+        const controller: { current: ReturnType<typeof useLocalRelayRuntimeControl> | null } = { current: null };
+        const ControlledSection = () => {
+            const control = useLocalRelayRuntimeControl({ runner: harness.runner });
+            controller.current = control;
+            return React.createElement(PersonalHomeRuntimeControlSection, { controller: control });
+        };
+        const screen = await renderScreen(React.createElement(ControlledSection));
+        await settleInitialInspection(harness);
+        await vi.waitFor(() => expect(controller.current?.isBusy).toBe(false));
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
 
-        expect(confirmRef()).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        await renderer.act(async () => { confirmation.settle(false); });
+        await vi.waitFor(() => expect(controller.current?.isBusy).toBe(false));
         expect(harness.specByKind('relay.runtime.personal_home.backup.v1')).toBeUndefined();
-        expect(hook.getCurrent().lastErrorMessage).toBeNull();
-        expect(hook.getCurrent().operationSnapshot).toBeNull();
-        expect(hook.getCurrent().isBusy).toBe(false);
+        expect(controller.current!.lastErrorMessage).toBeNull();
+        expect(controller.current!.operationSnapshot).toBeNull();
+        expect(controller.current!.isBusy).toBe(false);
     });
 });
 
@@ -429,6 +421,13 @@ async function resolveInitialInspection(harness: ReturnType<typeof createScripte
     });
 }
 
+/** Completes the inspection the section starts on mount, so its operation rows are enabled. */
+async function settleInitialInspection(harness: ReturnType<typeof createScriptedRunnerHarness>): Promise<void> {
+    await waitForStartedKindCount(harness, 'relay.runtime.personal_home.inspect.v1', 1);
+    await waitForTaskSubscription(harness, harness.taskIdByKind('relay.runtime.personal_home.inspect.v1')!);
+    await resolveInitialInspection(harness);
+}
+
 async function waitForStartedKindCount(
     harness: ReturnType<typeof createScriptedRunnerHarness>,
     kind: string,
@@ -622,6 +621,57 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
             queueMicrotask(() => (config.props as { onCancel?: () => void } | undefined)?.onCancel?.());
             return 'personal-home-modal';
         });
+    });
+
+    it('shows and announces why Install or update stopped, refreshes the Home state, and clears it on the next attempt', async () => {
+        const harness = createScriptedRunnerHarness();
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
+        const errorRow = 'settings.personalHomeRuntime.controlError';
+        const kind = 'relay.runtime.installOrUpdate.v1';
+        const cause = 'The Home update did not finish: no space left on device. Your data is kept.';
+
+        harness.setStatusResultData({
+            channel: 'stable', mode: 'user', installed: true, dataPresent: true, version: '1',
+            relayUrl: 'http://127.0.0.1:43123', healthy: false,
+            purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+            anonymousSignupEnabled: false, service: { active: false, enabled: false },
+        });
+        await screen.pressByTestIdAsync('settings.localRelayRuntime.installOrUpdate');
+        await waitForStartedKindCount(harness, kind, 1);
+        const taskId = harness.taskIdByKind(kind)!;
+        await waitForTaskSubscription(harness, taskId);
+        // An update takes minutes: the row the person pressed shows it is working.
+        expect(screen.findByTestId('settings.localRelayRuntime.installOrUpdate')?.props.loading).toBe(true);
+        expect(screen.findByTestId('settings.localRelayRuntime.start')?.props.loading).toBe(false);
+        await renderer.act(async () => harness.resolveResult(taskId, false, undefined, cause));
+
+        // The failed update leaves the Home stopped: the refreshed state and the cause show together.
+        await vi.waitFor(() => expect(screen.findByTestId('settings.localRelayRuntime.status')?.props.subtitle)
+            .toContain('statusStopped'));
+        expect(screen.findByTestId(errorRow)?.props).toMatchObject({ subtitle: cause, subtitleLines: 0 });
+        expect(String(screen.findByTestId(`${errorRow}Status`)?.props.children?.props.children ?? '')).toContain(cause);
+
+        await screen.pressByTestIdAsync('settings.localRelayRuntime.installOrUpdate');
+        await waitForStartedKindCount(harness, kind, 2);
+        expect(screen.findByTestId(errorRow)).toBeNull();
+    });
+
+    it('does not repeat a failure the running operation already shows, also after it is dismissed', async () => {
+        const harness = createScriptedRunnerHarness();
+        confirmRef().mockResolvedValueOnce(true);
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
+
+        await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
+        await waitForStartedKindCount(harness, 'relay.runtime.personal_home.backup.v1', 1);
+        const taskId = harness.taskIdByKind('relay.runtime.personal_home.backup.v1')!;
+        await waitForTaskSubscription(harness, taskId);
+        await renderer.act(async () => harness.resolveResult(taskId, false, undefined, 'The backup disk is full.'));
+        expect(screen.findByTestId('system-task-a11y-failure')).not.toBeNull();
+        expect(screen.findByTestId('settings.personalHomeRuntime.controlError')).toBeNull();
+        await screen.pressByTestIdAsync('settings.personalHomeRuntime.dismissResult');
+        expect(screen.findByTestId('settings.personalHomeRuntime.controlError')).toBeNull();
     });
 
     it.each([true, false])('offers Home search repair under Advanced and announces completion only for a committed result (%s)', async (committed) => {
@@ -1992,6 +2042,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         const harness = createScriptedRunnerHarness();
         confirmRef().mockResolvedValueOnce(true);
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
         const backupTaskId = harness.taskIdByKind('relay.runtime.personal_home.backup.v1')!;
@@ -2015,7 +2066,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.operationDetails');
         expect(screen.findByTestId('system-task-progress-card')).toBeTruthy();
         expect(screen.findByTestId('system-task-progress-status-failed')).toBeTruthy();
-        expect(screen.findByTestId('system-task-progress-checklist-step-failed-personal-home-backup')).toBeTruthy();
+        expect(screen.findByTestId('system-task-progress-checklist-step-row-personal_home.backup')).toBeTruthy();
 
         // The failure is announced assertively; the polite progress announcer is gone.
         const failureAnnouncer = screen.findByTestId('system-task-a11y-failure');
