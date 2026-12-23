@@ -47,8 +47,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   ...Object.fromEntries(['Kimi', 'Qwen', 'Gemini', 'Kilo', 'Devin', 'CodeBuddy', 'Cursor', 'Grok', 'Auggie', 'Droid'].map(agent =>
     [`${agent}, Session: takes "Steer now"`, 'N12: a Session lets the message wait and says nothing'])),
   '*, background Run: shows the answer to a message sent': 'A0: the turn of a message sent to a working Run is not recorded, so nobody can read its answer',
-  ...Object.fromEntries(['Session', 'background Run'].map(surface => [`Claude, ${surface}: removes the marker`,
-    'each start of Claude leaves a small file behind: the private settings folder is removed without the owner of such folders'])),
   'Kimi, background Run: runs a tool': 'A3: Run denial closes the native connection before delivering the refusal',
   ...Object.fromEntries(['Session', 'background Run'].flatMap(surface => ADDS.map(scenario =>
     [`Custom ACP, ${surface}: ${scenario}`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn']))),

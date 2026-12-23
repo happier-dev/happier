@@ -968,7 +968,9 @@ describe('Claude plugin SDK query', () => {
             stderr: 'Claude Code login expired',
         });
 
-        await expect(nextMessage).rejects.toThrow('Claude Code login expired');
+        await expect(nextMessage).rejects.toMatchObject({
+            failureCause: { phase: 'client_start', providerErrorMessage: expect.stringContaining('Claude Code login expired') },
+        });
     });
 
     it.each([

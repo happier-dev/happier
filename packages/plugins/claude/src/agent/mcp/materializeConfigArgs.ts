@@ -1,9 +1,8 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { rmdirSync, unlinkSync } from 'node:fs';
-import { rmdir, unlink } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
+import { createSecureTempDirectorySync, type SecureTempDirectory } from '@happier-dev/plugin-sdk/fs';
 import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 
 export type MaterializedClaudeMcpConfigArgs = Readonly<{
@@ -34,6 +33,8 @@ const MATERIALIZED_JSON_FLAG_PREFIXES = {
     // Merged hook and permission settings exceed Windows' 32,767-character command line.
     '--settings': 'happier-claude-settings',
 } as const;
+
+const privateFilePath = (directory: SecureTempDirectory) => join(directory.path, 'payload.json');
 
 type MaterializedJsonFlag = keyof typeof MATERIALIZED_JSON_FLAG_PREFIXES;
 
@@ -87,10 +88,23 @@ export function materializeClaudeMcpConfigArgsForSpawn(
 ): MaterializedClaudeMcpConfigArgs {
     const args = [...inputArgs];
     const createdPaths: string[] = [];
-    const recordFailure = (errors: unknown[], error: unknown) => {
-        if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ENOENT') errors.push(error);
+    const createdDirectories: SecureTempDirectory[] = [];
+    const ignoreMissing = (remove: () => void) => {
+        try { remove(); } catch (error) {
+            if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ENOENT') throw error;
+        }
     };
-    const throwCleanupFailure = (errors: unknown[]) => {
+    const removeCreated = () => {
+        const errors: unknown[] = [];
+        for (const directory of createdDirectories) {
+            try {
+                // Only our own file is deleted: anything else in the folder keeps it and is reported.
+                ignoreMissing(() => unlinkSync(privateFilePath(directory)));
+                ignoreMissing(() => rmdirSync(directory.path));
+                // The folder's owner also removes the ownership file it wrote beside the folder.
+                directory.cleanup();
+            } catch (error) { errors.push(error); }
+        }
         if (errors.length === 0) return;
         reportCleanupFailure('[Claude] MCP private file cleanup incomplete (claude_mcp_cleanup_incomplete)');
         throw new AggregateError(errors, 'Claude MCP private file cleanup incomplete');
@@ -98,11 +112,10 @@ export function materializeClaudeMcpConfigArgsForSpawn(
 
     const materializeValue = (value: string, prefix: string): string => {
         if (!isInlineMcpConfig(value)) return value;
-        const path = writeSecureTempTextFileSync({
-            prefix,
-            suffix: '.json',
-            contents: value,
-        });
+        const directory = createSecureTempDirectorySync({ prefix });
+        createdDirectories.push(directory);
+        const path = privateFilePath(directory);
+        writeFileSync(path, value, { mode: 0o600, flag: 'wx' });
         createdPaths.push(path);
         return path;
     };
@@ -112,12 +125,7 @@ export function materializeClaudeMcpConfigArgsForSpawn(
             args[index] = assignment + materializeValue(value, MATERIALIZED_JSON_FLAG_PREFIXES[flag]);
         }
     } catch (error) {
-        const errors: unknown[] = [];
-        for (const path of createdPaths) {
-            try { unlinkSync(path); } catch (cleanupError) { recordFailure(errors, cleanupError); }
-            try { rmdirSync(dirname(path)); } catch (cleanupError) { recordFailure(errors, cleanupError); }
-        }
-        try { throwCleanupFailure(errors); } catch (cleanupError) {
+        try { removeCreated(); } catch (cleanupError) {
             throw Object.assign(new AggregateError([error, cleanupError], 'Claude MCP materialization failed with incomplete cleanup', { cause: error }), {
           failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
         });
@@ -130,14 +138,7 @@ export function materializeClaudeMcpConfigArgsForSpawn(
         args,
         requiredFiles: createdPaths,
         cleanup: () => {
-            cleanupPromise ??= (async () => {
-                const errors: unknown[] = [];
-                await Promise.all(createdPaths.map(async (path) => {
-                    await unlink(path).catch((error) => recordFailure(errors, error));
-                    await rmdir(dirname(path)).catch((error) => recordFailure(errors, error));
-                }));
-                throwCleanupFailure(errors);
-            })();
+            cleanupPromise ??= (async () => removeCreated())();
             return cleanupPromise;
         },
     };
