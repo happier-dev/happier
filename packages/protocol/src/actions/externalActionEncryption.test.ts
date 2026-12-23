@@ -159,6 +159,16 @@ describe('whole external Action encryption', () => {
     expect(open({ ...envelope, gitHubAppCloneSelection: { installationId: 'installation', repositoryId: 100 } })).toBeNull();
     expect(open({ ...envelope, gitHubAppCloneSelection: undefined })).toBeNull();
   });
+  it('binds the clone of a Start that leaves its Agent to the default and picks a section', () => {
+    const { gitHubAppCloneSelection } = sealExternalActionRequestV2({ writePolicy: predecessorPolicy,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: { ...binding, actionId: 'session.spawn_new' }, material, randomBytes,
+      input: { executionTarget: { serverId: 'srv_test', machineId: 'machine-1' }, directory: { kind: 'managed' },
+        organizationPlacement: { sectionId: 'section-1', tagIds: [] },
+        sessionPlacement: { kind: 'machine', target: { serverId: 'srv_test', machineId: 'machine-1' },
+          projectFiles: { kind: 'git_clone', gitHubApp: { installationId: 'installation', repositoryId: 99 } } } } });
+    expect(gitHubAppCloneSelection).toEqual({ installationId: 'installation', repositoryId: 99 });
+  });
   it('binds the selected GitHub App repository outside a sealed Session birth', () => {
     const spawnBinding = { ...binding, actionId: 'session.spawn_new' };
     const input = { executionTarget: { serverId: 'srv_test', machineId: 'machine-1' },

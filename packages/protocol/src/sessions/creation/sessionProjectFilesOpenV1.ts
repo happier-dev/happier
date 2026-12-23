@@ -1,4 +1,4 @@
-import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
+import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { HostReviewedChildrenPlanV1 } from '../../actions/executor/types.js';
@@ -151,11 +151,11 @@ export function isSessionProjectFilesSourceOpenChildInputV1(input: Readonly<{
 }>): boolean {
   if (!isSessionProjectFilesSourceOpenChildRecipientOperandV1(input)) return false;
   const workflow = readManagedWorkflowProjectFilesPlacementV1(input.binding);
-  const root = workflow ? null : SessionSpawnNewInputV2Schema.safeParse(input.rootInput);
+  const root = workflow ? null : SessionSpawnNewMachineActionInputV2Schema.safeParse(input.rootInput);
   const placement = workflow ?? (root?.success ? root.data.sessionPlacement : undefined);
   if (!placement) return false;
   const expected = buildSessionProjectFilesSourceOpenInputV1(placement);
-  const serverId = workflow ? input.binding?.serverIdentityId : root?.success ? root.data.executionTarget.serverId : undefined;
+  const serverId = workflow ? input.binding?.serverIdentityId : root?.success ? root.data.executionTarget?.serverId : undefined;
   if (!expected || expected.machineId !== input.machineId || expected.serverId !== serverId) return false;
   const parsed = OpenProjectInputV1Schema.parse(input.params);
   const { projectFiles: choice } = readSessionPlacementProjectFilesV1(placement);

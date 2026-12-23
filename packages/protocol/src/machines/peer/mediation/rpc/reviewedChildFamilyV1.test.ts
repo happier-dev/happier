@@ -340,6 +340,11 @@ describe('cross-Machine reviewed child owner', () => {
     expect(isSessionProjectFilesSourceOpenChildInputV1({
       rootInput: spawnRoot, reviewedChild, machineId: 'boat', params: sourceOpenInput,
     })).toBe(true);
+    // A Start may leave its Agent to the person's default.
+    const { agentTarget: _agentTarget, ...defaultAgentRoot } = spawnRoot;
+    expect(isSessionProjectFilesSourceOpenChildInputV1({
+      rootInput: defaultAgentRoot, reviewedChild, machineId: 'boat', params: sourceOpenInput,
+    })).toBe(true);
     expect(readOriginalActionEnvelopeMachineRpcKindV1({
       machineId: 'boat', method: RPC_METHODS.PROJECTS_OPEN,
       envelope: { v: 1, requestId: 'backup-request', target: spawnTarget, input: spawnRoot },

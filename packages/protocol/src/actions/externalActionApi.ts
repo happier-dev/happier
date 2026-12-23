@@ -61,7 +61,7 @@ import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema, Pr
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 import { SessionCreationTagV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
-import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, SessionInPlaceWorkspaceSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { GitHubAppCloneSelectionV1Schema, type GitHubAppCloneSelectionV1 } from '../identity/githubApps.js';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
@@ -1489,7 +1489,7 @@ export function projectExternalActionGitHubAppCloneSelectionV1(actionId: string,
       ? parsed.data.materialization.gitHubApp : undefined;
   }
   if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
-    const parsed = SessionSpawnNewInputV2Schema.safeParse(input);
+    const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
     if (!parsed.success) return undefined;
     const placement = parsed.data.managedTargetPlacement;
     const files = readSessionPlacementProjectFilesV1(parsed.data.sessionPlacement, placement?.projectFiles).projectFiles;
