@@ -15,6 +15,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useLastUsedBackendSelection } from '@/hooks/session/useLastUsedBackendSelection';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 
@@ -207,7 +208,11 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         ? baseTarget : null;
     const previewStart = React.useMemo(() => params.previewStart?.({ accountTarget: baseTarget, authoredTarget: authoredBackendTarget }) ?? null,
         [authoredBackendTarget, baseTarget, params.previewStart]);
-    const previewTarget = previewStart?.ok ? previewStart.fields.agentTarget : null;
+    // A chosen Preset, Role or Crew keeps the Agent it names when that Agent is missing. Launch admission asks for another one.
+    const missingTargetKey = previewStart?.ok === false && 'agentTargetKey' in previewStart.refusal
+        ? readBackendTargetKeyV2(previewStart.refusal.agentTargetKey) : null;
+    const previewTarget = previewStart?.ok ? previewStart.fields.agentTarget
+        : missingTargetKey ? parseBackendTargetKeyV2(missingTargetKey) : null;
     const backendTarget = previewTarget && !backendTargetKeysMatch(baseTarget, previewTarget)
         ? findEntryByTarget(params.entries, previewTarget)?.backendTarget ?? previewTarget : baseTarget;
     const matched = React.useMemo(

@@ -168,6 +168,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   if (declaredTarget && !explicitTarget) return { ok: false as const, refusal: {
     code: 'target_unavailable' as const,
     reason: declaredTarget.source === 'role' ? 'engine_unavailable' as const : 'selection_unavailable' as const,
+    ...(typeof declaredTarget.value === 'string' ? { agentTargetKey: declaredTarget.value } : {}),
     ...(role ? { roleId: role.roleId } : {}),
   } };
   const placement = choice(['composer', composer.placement ?? (composer.executionTarget
