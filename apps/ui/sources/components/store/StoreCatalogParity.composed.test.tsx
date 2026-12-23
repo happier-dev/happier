@@ -529,6 +529,18 @@ it('opens a kind a Community Index gained after it was added, without adding the
     expect(screen.findByTestId('store.listing.failed')).toBeNull();
 });
 
+it('lists a kind a Community Index gained after it was added', async () => {
+    // The built-in Community Index answers too; it holds nothing here.
+    const { answer, sourceId } = await setup('asset-listed-later', 'workflow',
+        async () => Response.json({ v: 1, kind: 'happier-catalog', items: [] }));
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [
+        { summary: { sourceId, kind: 'asset', itemId: 'line-icons', title: 'Line icons', version: '1',
+            assetPackMetadata: { itemType: 'icon', itemCount: 4 } } }] } });
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Line icons'));
+});
+
 it('names a restricted Community listing and its reason instead of a retryable failure', async () => {
     const { serve } = await setup('asset-restricted', 'asset');
     serve(async path => path.startsWith('/v1/community-index/listings/hello')

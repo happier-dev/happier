@@ -27,6 +27,8 @@ export const COMMUNITY_ARTIFACT_KINDS_V1 = [
   'designSystem', 'designTemplate', 'workflow', 'asset',
   ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
 ] as const;
+/** Every kind a Community Index publishes. */
+const COMMUNITY_INDEX_KINDS_V1: readonly RegistryKindV1[] = [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'];
 export const REGISTRY_KINDS_V1 = [...LEGACY_CATALOG_KINDS_V1, 'starter', ...COMMUNITY_ARTIFACT_KINDS_V1] as const;
 export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
 export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;
@@ -103,10 +105,10 @@ export function registrySourceSupportsKindV1(
   source: Readonly<{ kinds: readonly RegistryKindV1[]; format?: RegistryFormatV1; url?: string }>, kind: RegistryKindV1,
 ): boolean {
   if (source.kinds.includes(kind)) return true;
-  // A Community Index serves every kind of its format. The kinds recorded when it was added only
+  // A Community Index serves every kind it publishes. The kinds recorded when it was added only
   // describe what it held then, so a kind it gains later needs no second add.
   return source.format === 'happier-catalog' && source.url !== undefined && isCommunityIndexCatalogUrlV1(source.url)
-    && REGISTRY_FORMAT_KINDS_V1['happier-catalog'].includes(kind);
+    && COMMUNITY_INDEX_KINDS_V1.includes(kind);
 }
 export const RegistrySourcesRecordV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(2),
   sources: z.array(RegistrySourceV1Schema), disabledSourceIds: z.array(z.string().check(z.minLength(1))),
@@ -291,7 +293,7 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
 export function createHappierCommunitySourceV1(indexUrl: string): RegistryRemoteSourceDescriptorV1 {
   return {
     id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
-    kinds: [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'], url: communityIndexCatalogUrlV1(indexUrl),
+    kinds: [...COMMUNITY_INDEX_KINDS_V1], url: communityIndexCatalogUrlV1(indexUrl),
     enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
   };
 }

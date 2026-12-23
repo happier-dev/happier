@@ -12,7 +12,7 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
-    isUserGitHubRegistrySourceV1, resolveRegistryFetchPlanV1,
+    isUserGitHubRegistrySourceV1, registrySourceSupportsKindV1, resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
     type RegistryFormatAdapterV1, type RegistryListPageV1,
 } from '@happier-dev/protocol/registries';
@@ -413,7 +413,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         if (actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1) {
             const args = admitted as ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[typeof actionId]['parse']>;
             const allSources = await readSourcesWith(context.signal, args.refresh === true || options?.explicitRefresh === true);
-            const sources = allSources.filter(source => source.enabled && source.kinds.some(kind => kind === args.kind)
+            const sources = allSources.filter(source => source.enabled && registrySourceSupportsKindV1(source, args.kind)
                 && (args.sourceIds === undefined || args.sourceIds.includes(source.id)));
             const results = await Promise.all(sources.map(async source => {
                 // Views and shelves consume the same source page. A failed sibling
