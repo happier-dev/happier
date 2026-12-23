@@ -466,6 +466,7 @@ import {
     readCurrentCommittedPluginGenerations,
     readCurrentPluginHardRevocationRevision,
     readPreparedImmutablePluginGeneration,
+    type CurrentCommittedPluginGeneration,
 } from '../store/registry/generationStore';
 import {
     resolveCurrentInstalledPluginGenerationRuntimeExecutable,
@@ -618,6 +619,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
         pluginIds?: readonly string[];
         generationAuthority?: PluginRuntimeGenerationAuthority;
+        retainedManagedGenerations?: PluginRuntimeGenerationAuthority['generations'];
         resolveDevelopmentSourceAuthority?: Parameters<
             typeof createBundledActivationSourceResolver
         >[0]['resolveDevelopmentSourceAuthority'];
@@ -777,12 +779,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ? { onDeclarationCensus: (observed: AccountPluginDeclarationCensus) => { declarationCensus = observed; } }
                 : {}),
         }));
-    const committed = params?.accountExecution ? null : params?.generationAuthority ?? await readCurrentCommittedPluginGenerations(
+    const admitted = params?.accountExecution ? null : params?.generationAuthority ?? await readCurrentCommittedPluginGenerations(
         pluginStorePaths,
         {
             isolateInvalidInstalledGenerations: true,
         },
     );
+    const retainedManagedGenerations = params?.retainedManagedGenerations;
+    const committed = admitted && retainedManagedGenerations?.size ? {
+        ...admitted,
+        generations: new Map([...admitted.generations, ...retainedManagedGenerations]),
+    } : admitted;
     const resolveOptionalAccess = committed?.resolveOptionalAccess ?? ((pluginId: string) =>
         committed?.generations.get(pluginId)?.installation?.optionalAccess ?? Object.freeze([]));
     const committedImmutableGenerationIdsByPluginId = new Map(
@@ -886,7 +893,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         // committed package is only a source candidate for plugins being replaced.
         const retainedSourceCustody = params?.pluginIds !== undefined && !params.pluginIds.includes(pluginId)
             ? retainedActivationRegistryLeases.find(lease => lease.pluginIds.has(pluginId))
-                ?.registry.readPluginSourceCustody(pluginId) ?? null
+                ?.registry.readPluginSourceCustody(pluginId)
+                ?? (retainedManagedGenerations?.has(pluginId)
+                    ? params.servingPluginOccurrences?.get(pluginId)?.sourceCustody ?? null
+                    : null)
             : null;
         const activationSource = retainedSourceCustody ? null : accountActivationSources?.sourcesByPluginId.get(pluginId)
             ?? (target ? resolveCommittedActivationSource(target) : null);
@@ -1008,11 +1018,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? await resolveMergedContributionRegistry({ happyHomeDir: params.happyHomeDir })
             : contributes)
         : null;
-    if (committed && committedContributes) {
+    if (admitted && committedContributes) {
         await assertCommittedResourceActivationIdentity({
             candidate: contributes,
             canonical: committedContributes,
-            committed,
+            committed: admitted,
         });
     }
     // Activation only registers handlers. Their invocation-service view is
@@ -7757,6 +7767,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
         readPluginOccurrenceId: readCurrentPluginOccurrenceId,
         isPluginOccurrenceCurrent: isCurrentPluginOccurrence,
         readPluginSourceCustody: readCurrentPluginSourceCustody,
+        readRetainedManagedGenerations(occurrences) {
+            const generations = new Map<string, CurrentCommittedPluginGeneration>();
+            for (const [pluginId, { sourceCustody }] of occurrences) {
+                if (sourceCustody?.kind !== 'managed') continue;
+                const generation = committed?.generations.get(pluginId);
+                if (generation?.immutableGenerationId === sourceCustody.immutableGenerationId) {
+                    generations.set(pluginId, generation);
+                }
+            }
+            return generations;
+        },
         readAdmittedBackgroundServicePlugins(pluginIds) {
             return Object.freeze([...new Set(pluginIds)].map((pluginId) => {
                 const target = activationTargets.find((candidate) => candidate.pluginId === pluginId);

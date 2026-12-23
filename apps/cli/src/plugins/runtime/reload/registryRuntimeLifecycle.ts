@@ -478,6 +478,10 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
       ];
       let registry: ResolvedExecutablePluginRuntimeRegistry;
       try {
+        // Dormant peers do not have activation leases. Their retained occurrences
+        // still carry the already admitted immutable generations into this successor.
+        const retainedManagedGenerations = candidate ? undefined
+          : activeRegistry?.readRetainedManagedGenerations?.(servingSlots.occurrencesByPluginId);
         const stableEventsBroker =
           params.readStableEventsBroker?.() ?? null;
         const targetedContributions =
@@ -548,6 +552,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot }
             : {}),
           generationAuthority,
+          ...(retainedManagedGenerations?.size ? { retainedManagedGenerations } : {}),
           ...(params.resolveDevelopmentSourceAuthority
             ? { resolveDevelopmentSourceAuthority: params.resolveDevelopmentSourceAuthority }
             : {}),

@@ -12,6 +12,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import type { ResolvedContributionInputs } from '@/plugins/projection/registry/types';
 import { createPluginRuntimeOccurrenceId, type PluginRuntimeSlotOccurrence } from '@/plugins/runtime/runtimeSlots';
+import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime/context/accountPluginDataStorage';
@@ -691,6 +692,71 @@ it.each([
         pluginId: peerPluginId, localId: 'identity', input: {}, surface: 'cli',
       })).resolves.toMatchObject({ status: 'executed', value: { edition: 'managed' } });
     }
+  } finally {
+    await owner.changeService.shutdown();
+    await reloadController.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('runs the first Action of a dormant approved archive after a neighboring development root rejoins on restart', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-dormant-neighbor-')));
+  const happyHomeDir = join(root, 'home');
+  const developmentId = 'acme.restart-development';
+  const archiveId = 'acme.restart-archive';
+  const developmentEntry = join(root, 'development.ts');
+  const archivePath = join(root, 'neighbor.tgz');
+  const action = { id: 'identity', title: 'Identity', scopes: ['global'], surfaces: ['cli'],
+    execution: { target: 'daemon' }, dangerLevel: 'safe' } as const;
+  const development = createPluginManifestV2Fixture({ id: developmentId, entrypoints: undefined,
+    contributes: { actions: [action] } });
+  const archive = createPluginManifestV2Fixture({ id: archiveId, contributes: { actions: [action] } });
+  let { owner, reloadController } = createRuntime(happyHomeDir, developmentId);
+  const invoke = (pluginId: string) => reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
+    pluginId, localId: 'identity', input: {}, surface: 'cli',
+  });
+  try {
+    await writeFile(developmentEntry, [
+      `export const manifest = ${JSON.stringify(development)};`,
+      "export function activate(api) { api.actions.register('identity', () => ({ source: 'development' })); }",
+    ].join('\n'));
+    await writeFile(archivePath, await createTestNpmTarball([
+      { name: 'package/package.json', body: JSON.stringify({
+        name: 'dormant-approved-archive-fixture', version: '1.0.0', keywords: ['happier-plugin'],
+        files: ['.happier-plugin', 'daemon.mjs'],
+        happier: { manifest: '.happier-plugin/plugin.json' },
+      }) },
+      { name: 'package/.happier-plugin/plugin.json', body: JSON.stringify(archive) },
+      { name: 'package/daemon.mjs', body: "export function activate(api) { api.actions.register('identity', () => ({ source: 'archive' })); }" },
+    ]));
+    await owner.initialize();
+    await owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: developmentEntry });
+    const pending = (await owner.changeService.listPendingPluginChanges()).changes[0];
+    if (!pending) throw new Error('Expected development review');
+    await expect(owner.changeService.decidePluginChange({ pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust' }))
+      .resolves.toMatchObject({ kind: 'committed', pluginId: developmentId });
+    const installation = await owner.changeService.requestPluginChange({ kind: 'installArchive', locator: archivePath });
+    if (installation.kind !== 'reviewRequired') throw new Error(`Expected archive review: ${JSON.stringify(installation)}`);
+    await expect(owner.changeService.decidePluginChange({ pendingChangeId: installation.pendingChangeId, decision: 'installAndTrust' }))
+      .resolves.toMatchObject({ kind: 'committed', pluginId: archiveId });
+    await expect(invoke(archiveId)).resolves.toMatchObject({ status: 'executed', value: { source: 'archive' } });
+
+    await owner.changeService.shutdown();
+    await reloadController.shutdown();
+    ({ owner, reloadController } = createRuntime(happyHomeDir, developmentId));
+    await owner.initialize();
+    expect((await owner.changeService.controlPluginDevelopment!({ kind: 'status' })).status.plugins)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ pluginId: developmentId, phase: 'active' })]));
+    expect(reloadController.getState().activeRegistry!.activatedPluginIds.has(archiveId)).toBe(false);
+    const firstAction = await executeContributedAction({
+      runtimeRegistry: reloadController.getState().activeRegistry!,
+      actionId: `${archiveId}/identity`,
+      input: {},
+      context: { surface: 'cli' },
+    });
+    expect(firstAction, JSON.stringify(firstAction)).toMatchObject({
+      matched: true, result: { ok: true, result: { source: 'archive' } },
+    });
   } finally {
     await owner.changeService.shutdown();
     await reloadController.shutdown();

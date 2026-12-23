@@ -10,7 +10,7 @@ import type { ScmCommandRunner } from '@/scm/runtime';
 import type { DaemonPluginStoredImageReadRequest } from '@happier-dev/protocol';
 import type { PluginUiReadStoredImageResultV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SharedManagedProviderGatewayBinding } from '../invocation/services/managedServicesAdapter';
-import type { PluginRuntimeOccurrenceId } from '../runtimeSlots';
+import type { PluginRuntimeOccurrenceId, PluginRuntimeSlotOccurrence } from '../runtimeSlots';
 import type { PluginSourceCustody } from '../sourceAuthority';
 import type { CredentialedConnectedAccountAuthenticationHost } from '../connectedAccounts/authenticationHost';
 import type { ReleaseLessPluginDeclaration } from '@/plugins/availability/releaseLessDeclarations';
@@ -147,6 +147,10 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         occurrenceId: string,
     ): boolean;
     readPluginSourceCustody?(pluginId: string): PluginSourceCustody | null;
+    /** Managed generations already admitted for the exact occurrences kept by a successor. */
+    readRetainedManagedGenerations?(
+        occurrences: ReadonlyMap<string, PluginRuntimeSlotOccurrence>,
+    ): PluginRuntimeGenerationAuthority['generations'];
     /** Exact daemon-admitted sources for a background child; this does not activate them. */
     readAdmittedBackgroundServicePlugins?(pluginIds: readonly string[]): readonly AdmittedBackgroundServicePlugin[];
     targetActivationFacts?: Awaited<ReturnType<typeof activatePluginRuntimeRegistry>>['targetActivationFacts'];
