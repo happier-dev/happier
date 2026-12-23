@@ -76,6 +76,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { HAPPIER_PAGE_METRICS, isHappierFocusVisible, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { usePageContentBackgroundColor } from '@/components/ui/lists/usePageContentBackgroundColor';
 import { SelectionListFilterChips } from './SelectionListFilterChips';
+import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListDetailPaneContext } from './SelectionListDetailPaneContext';
 import { renderSelectionListAccessory } from './renderSelectionListAccessory';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
@@ -1687,6 +1688,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 <SelectionListFilterChips
                     filters={filtersInNarrowRow}
                     placement="row"
+                    edge={seatInputInBody ? 'text' : undefined}
                     testID={selectionListTestId(resolvedTestId, 'filters-row')}
                 />
             ) : null}
@@ -1809,6 +1811,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             foregroundOverlay={props.currentUiContextForegroundOverlay} invokeRef={commandInvokeRef} /> : null}
         <ListPresentationProvider value="grouped">
         <SelectionListRosterContext.Provider value={props.roster === true}>
+        <SelectionListPageTextEdgeContext.Provider value={seatInputInBody}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
         <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id || cursorShownAtRest}>
@@ -1864,6 +1867,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
+        </SelectionListPageTextEdgeContext.Provider>
         </SelectionListRosterContext.Provider>
         </ListPresentationProvider>
         </SelectionListActivationCommandContext.Provider>

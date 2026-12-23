@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveSelectionListPaint } from './selectionListPaint';
 import { SelectionListThemeSurfaceContext } from './SelectionListThemeSurfaceContext';
@@ -18,6 +19,7 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 
 import { buildSelectionListSectionHeaderGridA11yProps } from './buildSelectionListOptionA11yProps';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from './_constants';
+import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import type { SelectionListSectionAction } from './_types';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -127,6 +129,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     menuContainer: {
         paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
     },
+    // The list is the page: the title starts under the page's own title.
+    pageTextEdgeContainer: {
+        paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+    },
     // Section presentation: the title starts where a grouped `ItemGroup` title does, in its type role.
     sectionContainer: {
         paddingHorizontal: resolveItemGroupHeaderHorizontalInsetPx(),
@@ -216,6 +222,7 @@ export function SelectionListSectionHeader(
     const isCard = presentation === 'card';
     const density = useResolvedItemDensity();
     const roster = React.useContext(SelectionListRosterContext);
+    const pageTextEdge = React.useContext(SelectionListPageTextEdgeContext);
     const inCheckboxList = React.useContext(SelectionListSelectedMarkContext) === 'checkbox';
     // A menu's untitled group after another (its operations after its choices) starts with the menu's group
     // separator, as `SelectableMenuResults` draws it, so it never reads as the group above. A roster keeps its rule.
@@ -265,7 +272,7 @@ export function SelectionListSectionHeader(
     const header = (
         <View
             testID={props.testID}
-            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, inCheckboxList ? { paddingLeft: selectionState === undefined ? resolveItemTextColumnInset(density) : ITEM_ROW_PADDING_HORIZONTAL[density], paddingRight: ITEM_ROW_PADDING_HORIZONTAL[density] } : null, props.containerStyle]}
+            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, pageTextEdge ? styles.pageTextEdgeContainer : null, inCheckboxList ? { paddingLeft: selectionState === undefined ? resolveItemTextColumnInset(density) : ITEM_ROW_PADDING_HORIZONTAL[density], paddingRight: ITEM_ROW_PADDING_HORIZONTAL[density] } : null, props.containerStyle]}
             {...(gridAria === null ? {} : (gridAria.cell as unknown as Record<string, never>))}
         >
             {props.action && selectionState !== undefined ? (

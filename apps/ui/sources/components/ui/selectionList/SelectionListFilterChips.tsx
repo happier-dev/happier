@@ -300,9 +300,10 @@ export const SelectionListFilterChips = React.memo(function SelectionListFilterC
     /**
      * Where a row's first chip stands: level with the search field above it (`field`, the default), on the
      * page's own edge when the row is a page header's band (`page`), or on its container's own edge under a
-     * bordered field that already stands there (`flush`, `inputPlacement: 'field'`).
+     * bordered field that already stands there (`flush`, `inputPlacement: 'field'`). `text`: on the page header's text
+     * edge, where the list itself is the page (`inputPlacement: 'body'`).
      */
-    edge?: 'field' | 'page' | 'flush';
+    edge?: 'field' | 'page' | 'flush' | 'text';
     testID?: string;
 }>): React.ReactElement | null {
     const styles = stylesheet;
@@ -319,7 +320,7 @@ export const SelectionListFilterChips = React.memo(function SelectionListFilterC
 });
 
 /** The row scrolls sideways; a chip cut at an edge that hides more fades out, so it reads as more, not as the end. */
-function SelectionListFilterChipRow(props: Readonly<{ children: React.ReactNode; edge: 'field' | 'page' | 'flush'; testID?: string }>) {
+function SelectionListFilterChipRow(props: Readonly<{ children: React.ReactNode; edge: 'field' | 'page' | 'flush' | 'text'; testID?: string }>) {
     const styles = stylesheet;
     const mask = useHorizontalScrollEdgeMask({ fadePx: CHIP_ROW_FADE_PX, style: styles.row });
     return mask.wrapScroller(
@@ -330,7 +331,7 @@ function SelectionListFilterChipRow(props: Readonly<{ children: React.ReactNode;
             testID={props.testID}
             style={mask.scrollerStyle}
             contentContainerStyle={[styles.rowContent, props.edge === 'page' ? styles.rowContentPageEdge
-                : props.edge === 'flush' ? styles.rowContentFlush : null]}
+                : props.edge === 'flush' ? styles.rowContentFlush : props.edge === 'text' ? styles.rowContentTextEdge : null]}
             onScroll={mask.onScroll}
             onLayout={mask.onViewportLayout}
             onContentSizeChange={mask.onContentSizeChange}
@@ -453,6 +454,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // A header's band stands on the sheets' edge; its first chip stands on the page text's edge, under the title.
     rowContentFlush: { paddingHorizontal: 0 },
+    rowContentTextEdge: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     rowContentPageEdge: {
         paddingHorizontal: Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - resolveItemGroupContentHorizontalInsetPx()),
     },

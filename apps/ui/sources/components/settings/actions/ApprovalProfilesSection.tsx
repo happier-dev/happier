@@ -6,6 +6,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
 
 import { describeApprovalProfile } from './profile/describeApprovalProfile';
@@ -32,7 +33,10 @@ export const ApprovalProfilesSection = React.memo(function ApprovalProfilesSecti
     const router = useRouter();
     const machineNames = useApprovalProfileMachineNames(props.machineApprovalProfiles);
     return (
+        // A section of the page, in the column its list already keeps, though that list draws a picker's anatomy.
+        <ListPresentationProvider value="page">
         <ItemGroup
+            constrainToContentWidth={false}
             testID="settings-actions:approval-profiles"
             title={t('workflows.triggers.guided.profile.sectionTitle')}
             description={t('approvalProfilePage.sectionDescription')}
@@ -63,6 +67,7 @@ export const ApprovalProfilesSection = React.memo(function ApprovalProfilesSecti
                 />
             ))}
         </ItemGroup>
+        </ListPresentationProvider>
     );
 });
 
