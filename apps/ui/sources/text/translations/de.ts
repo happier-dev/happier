@@ -8674,7 +8674,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Auf einer eingeschränkten Maschine nicht verfügbar. ${machine} erhält deinen Kontoschlüssel nicht, der dafür nötig ist.`,
         restrictedMachineOperationUnsupported: "Auf dieser Maschine nicht verfügbar. Sie ist eingeschränkt.",
         signupDisabled: 'Auf diesem Home sind neue Registrierungen deaktiviert. Melde dich mit einem bestehenden Konto an oder bitte die Home-Administration, Registrierungen zu aktivieren.',
-        accountDisabled: ({ home }: { home: string }) => `Dieses Konto ist auf ${home} deaktiviert. Wende dich an die Home-Administration.`,
+        accountDisabled: ({ home }: { home: string }) => `Dieses Konto ist auf ${home} deaktiviert oder wird gerade gelöscht. Ist es deaktiviert, kann die Home-Administration es wieder aktivieren.`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Kein Konto auf ${home} nutzt diesen Wiederherstellungsschlüssel. Prüfe den Schlüssel oder ob dies das richtige Home ist.`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} hat als ein anderes Home geantwortet als das hier gespeicherte. Es wurde nichts angemeldet. Prüfe die Adresse oder füge dieses Home als neues hinzu.`,

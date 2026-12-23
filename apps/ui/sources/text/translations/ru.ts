@@ -8428,7 +8428,7 @@ export const ru: TranslationStructure = {
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Недоступно на машине с ограниченным доступом. Машина ${machine} не получает ключ вашего аккаунта, необходимый для этого действия.`,
       restrictedMachineOperationUnsupported: "Недоступно на этой машине. У неё ограниченный доступ.",
       signupDisabled: "На этом Home отключено создание новых аккаунтов. Войдите в существующий аккаунт или попросите администратора Home включить регистрацию.",
-      accountDisabled: ({ home }: { home: string }) => `Этот аккаунт отключён в ${home}. Обратитесь к администратору Home.`,
+      accountDisabled: ({ home }: { home: string }) => `Эта учётная запись отключена в ${home} или сейчас удаляется. Если она отключена, администрация Home может включить её снова.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `В ${home} нет аккаунта с этим ключом восстановления. Проверьте ключ или что это нужный Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ответил как другой Home, а не тот, что сохранён здесь. Вход не выполнен. Проверьте адрес или добавьте этот Home как новый.`,

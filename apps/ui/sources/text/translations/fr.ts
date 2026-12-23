@@ -8498,7 +8498,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Indisponible sur une machine restreinte. ${machine} ne reçoit pas la clé de ton compte, qui est nécessaire pour cette action.`,
       restrictedMachineOperationUnsupported: "Indisponible sur cette machine. Elle est restreinte.",
       signupDisabled: "Les inscriptions de nouveaux comptes sont désactivées sur ce Home. Connecte-toi avec un compte existant ou demande à l’administrateur du Home d’activer les inscriptions.",
-      accountDisabled: ({ home }: { home: string }) => `Ce compte est désactivé sur ${home}. Contacte un administrateur du Home.`,
+      accountDisabled: ({ home }: { home: string }) => `Ce compte est désactivé sur ${home} ou en cours de suppression. S’il est désactivé, une administration du Home peut le réactiver.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Aucun compte sur ${home} n’utilise cette clé de récupération. Vérifie la clé, ou qu’il s’agit du bon Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} a répondu comme un Home différent de celui enregistré ici. Aucune connexion n’a été établie. Vérifie l’adresse ou ajoute ce Home comme un nouveau.`,

@@ -8527,7 +8527,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Niedostępne na maszynie z ograniczonym dostępem. ${machine} nie otrzymuje klucza Twojego konta, który jest niezbędny do tej operacji.`,
       restrictedMachineOperationUnsupported: "Niedostępne na tej maszynie. Ma ograniczony dostęp.",
       signupDisabled: "Ten Home ma wyłączone zakładanie nowych kont. Zaloguj się na istniejące konto lub poproś administratora Home o włączenie rejestracji.",
-      accountDisabled: ({ home }: { home: string }) => `To konto jest wyłączone w ${home}. Skontaktuj się z administratorem Home.`,
+      accountDisabled: ({ home }: { home: string }) => `To konto jest wyłączone w ${home} albo jest właśnie usuwane. Jeśli jest wyłączone, administracja Home może je ponownie włączyć.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Żadne konto w ${home} nie używa tego klucza odzyskiwania. Sprawdź klucz lub czy to właściwy Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} odpowiedział jako inny Home niż ten zapisany tutaj. Nikt nie został zalogowany. Sprawdź adres lub dodaj ten Home jako nowy.`,

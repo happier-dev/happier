@@ -8400,7 +8400,7 @@ export const zhHans: TranslationStructure = {
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限机器上不支持此操作。此操作需要你的账户密钥，但 ${machine} 不会收到它。`,
       restrictedMachineOperationUnsupported: "这台机器上不支持此操作。它是受限机器。",
       signupDisabled: "该Home已禁用新账户注册。请使用现有账户登录，或联系Home管理员开启注册。",
-      accountDisabled: ({ home }: { home: string }) => `此账户在 ${home} 上已被禁用。请联系 Home 管理员。`,
+      accountDisabled: ({ home }: { home: string }) => `此账户在 ${home} 上已被停用，或正在删除。如果只是停用，Home 管理员可以重新启用。`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上没有使用此恢复密钥的账户。请检查密钥，或确认这是正确的 Home。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} 以另一个 Home 的身份作出响应，与此处保存的 Home 不同。未进行登录。请检查地址，或将该 Home 添加为新的 Home。`,

@@ -7425,7 +7425,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `受限機器上不支援此操作。此操作需要你的帳戶金鑰，但 ${machine} 不會收到它。`,
         restrictedMachineOperationUnsupported: "這台機器上不支援此操作。它是受限機器。",
         signupDisabled: '此Home已停用新帳號註冊。請使用現有帳號登入，或聯絡Home管理員開啟註冊。',
-        accountDisabled: ({ home }: { home: string }) => `此帳號在 ${home} 上已停用。請聯絡 Home 管理員。`,
+        accountDisabled: ({ home }: { home: string }) => `此帳戶在 ${home} 上已停用，或正在刪除。如果只是停用，Home 管理員可以重新啟用。`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上沒有使用此復原金鑰的帳號。請檢查金鑰，或確認這是正確的 Home。`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} 以另一個 Home 的身分回應，與這裡儲存的 Home 不同。尚未登入。請檢查位址，或將該 Home 新增為新的 Home。`,

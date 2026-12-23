@@ -8160,7 +8160,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `No està disponible en una màquina restringida. ${machine} no rep la clau del teu compte, que és necessària per fer-ho.`,
         restrictedMachineOperationUnsupported: "No està disponible en aquesta màquina. És restringida.",
         signupDisabled: 'Aquest Home té la creació de comptes nous desactivada. Inicia sessió amb un compte existent o demana a l\'administrador del Home que activi els registres.',
-        accountDisabled: ({ home }: { home: string }) => `Aquest compte està desactivat a ${home}. Contacta amb un administrador del Home.`,
+        accountDisabled: ({ home }: { home: string }) => `Aquest compte està desactivat a ${home} o s’està eliminant. Si està desactivat, una administració del Home el pot tornar a activar.`,
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Cap compte de ${home} fa servir aquesta clau de recuperació. Comprova la clau, o que aquest sigui el Home correcte.`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} ha respost com un Home diferent del que hi ha desat aquí. No s'ha iniciat cap sessió. Comprova l'adreça o afegeix aquest Home com un de nou.`,

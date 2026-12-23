@@ -8992,7 +8992,7 @@ localTailscale: {
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `制限付きマシンでは利用できません。この操作にはアカウントキーが必要ですが、${machine} には渡されません。`,
       restrictedMachineOperationUnsupported: "このマシンでは利用できません。制限付きマシンです。",
       signupDisabled: "このHomeでは新規アカウントの作成が無効になっています。既存のアカウントでサインインするか、Home管理者に登録の有効化を依頼してください。",
-      accountDisabled: ({ home }: { home: string }) => `このアカウントは ${home} で無効になっています。Home の管理者にお問い合わせください。`,
+      accountDisabled: ({ home }: { home: string }) => `このアカウントは ${home} で無効になっているか、削除中です。無効の場合は、Home の管理者が再度有効にできます。`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} にこの復元キーを使うアカウントはありません。キーと、正しい Home かどうかを確認してください。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} は、ここに保存されている Home とは別の Home として応答しました。サインインは行われていません。アドレスを確認するか、その Home を新しく追加してください。`,

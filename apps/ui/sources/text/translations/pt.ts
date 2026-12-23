@@ -8787,7 +8787,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Indisponível numa máquina de acesso restrito. ${machine} não recebe a chave da tua conta, que é necessária para esta ação.`,
       restrictedMachineOperationUnsupported: "Indisponível nesta máquina. Tem acesso restrito.",
       signupDisabled: "Este Home está com a criação de novas contas desativada. Entre com uma conta existente ou peça ao administrador do Home para habilitar o cadastro.",
-      accountDisabled: ({ home }: { home: string }) => `Esta conta está desativada em ${home}. Entre em contato com um administrador do Home.`,
+      accountDisabled: ({ home }: { home: string }) => `Esta conta está desativada em ${home} ou está a ser eliminada. Se estiver desativada, uma administração do Home pode reativá-la.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Nenhuma conta em ${home} usa esta chave de recuperação. Verifique a chave ou se este é o Home certo.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} respondeu como um Home diferente do que está salvo aqui. Nenhuma sessão foi iniciada. Confira o endereço ou adicione esse Home como um novo.`,

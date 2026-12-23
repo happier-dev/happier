@@ -9213,7 +9213,7 @@ const enErrors = {
   signupDisabled:
     'This Home has new account sign-ups disabled. Sign in with an existing account, or ask the Home admin to enable sign-ups.',
   accountDisabled: ({ home }: { home: string }) =>
-    `This account is disabled on ${home}. Contact a Home administrator.`,
+    `This account is disabled on ${home}, or it is being deleted. If it is disabled, a Home administrator can re-enable it.`,
   recoveryKeyAccountNotFound: ({ home }: { home: string }) => `No Account on ${home} uses this recovery key. Check the key, or that this is the right Home.`,
   homeIdentityMismatch: ({ home }: { home: string }) =>
     `${home} answered as a different Home than the one saved here. Nothing was signed in. Check the address, or add that Home as a new one.`,

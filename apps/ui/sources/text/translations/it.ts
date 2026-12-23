@@ -8906,7 +8906,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       restrictedMachineOperationUnsupportedNamed: ({ machine }: { machine: string }) => `Non disponibile su una macchina con accesso limitato. ${machine} non riceve la chiave del tuo account, necessaria per questa operazione.`,
       restrictedMachineOperationUnsupported: "Non disponibile su questa macchina. Ha accesso limitato.",
       signupDisabled: "Questo Home ha disattivato la creazione di nuovi account. Accedi con un account esistente o chiedi all'amministratore dell’Home di attivare le registrazioni.",
-      accountDisabled: ({ home }: { home: string }) => `Questo account è disabilitato su ${home}. Contatta un amministratore del Home.`,
+      accountDisabled: ({ home }: { home: string }) => `Questo account è disattivato su ${home} oppure è in corso di eliminazione. Se è disattivato, un’amministrazione del Home può riattivarlo.`,
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Nessun account su ${home} usa questa chiave di recupero. Controlla la chiave, o che questo sia l’Home giusto.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ha risposto come un Home diverso da quello salvato qui. Nessun accesso è stato effettuato. Controlla l’indirizzo o aggiungi quel Home come nuovo.`,
