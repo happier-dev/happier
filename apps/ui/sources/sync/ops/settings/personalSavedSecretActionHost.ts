@@ -113,12 +113,6 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                 return { secretId: ref.resourceId, secretRef: result.resourceRef };
             },
             update: async args => {
-                const resource = (await read(args.secretId)).find(resource => {
-                    const ref = parseSavedSecretRefV1(resource.ref);
-                    return ref.kind === 'shared_resource' && ref.resourceId === args.secretId;
-                });
-                if (!resource) refusal('not_found');
-                if (resource.revision !== args.expectedUpdatedAt) refusal('changed');
                 const result = await updateSavedSecretResourceInContext(account, { resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
                     ...(args.name === undefined ? {} : { nextName: args.name }), ...(args.value === undefined ? {} : { nextValue: args.value }),
                     ...(args.source === undefined ? {} : { nextSource: args.source }), executeAdmittedMutation });
@@ -127,7 +121,12 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                     if ('details' in result) throw Object.assign(new Error(result.reason, { cause: {
                         ok: false, errorCode: result.reason, error: result.reason, details: result.details,
                     } }), { code: result.reason });
-                    if (result.failure) refusal(result.failure.code, result.failure.context);
+                    if (result.failure) {
+                        const { code, context } = result.failure;
+                        if (code === 'resource_not_found') refusal('not_found', context);
+                        if (code === 'resource_changed') refusal('revision_conflict', context);
+                        refusal(code, context);
+                    }
                     refusal(result.reason);
                 }
                 return { revision: args.expectedUpdatedAt + 1 };

@@ -538,15 +538,27 @@ describe('Saved Secret operations through their real Account and Action owners',
             account.materialReadPaths.length = 0;
             const listed = await execute({ actionId: 'secrets.list', input: { secretId: 'rotation-0' }, context: { surface: 'ui' } });
             expect(listed).toMatchObject({ secrets: [{ secretId: 'rotation-0', updatedAt: 3 }] });
+            const beforeRotation = account.materialReadPaths.length;
             expect(await execute({ actionId: 'secrets.update', input: { secretId: 'rotation-0', expectedUpdatedAt: 3, value: 'replacement' },
                 context: { surface: 'ui' } })).toEqual({ secretId: 'rotation-0', updatedAt: 4 });
             expect(account.metadataReadPaths).toEqual([]);
-            // List selection, selected external metadata, update lookup and update material: each reads only this id.
-            expect(account.materialReadPaths).toHaveLength(4);
-            expect(account.materialReadPaths.every(path => new URL(path, 'https://fixture.test').searchParams.get('resourceId') === 'rotation-0')).toBe(true);
+            expect(account.materialReadPaths.slice(beforeRotation)).toEqual([
+                '/v1/account/saved-secrets/resources/materials?resourceId=rotation-0&expectedRevision=3&requireManage=true',
+            ]);
             const writes = account.writes.length;
-            expect(await execute({ actionId: 'secrets.update', input: { secretId: 'rotation-0', expectedUpdatedAt: 3, value: 'stale' },
-                context: { surface: 'ui' } })).toMatchObject({ ok: false, errorCode: 'revision_conflict' });
+            for (const [status, homeCode, errorCode] of [
+                [409, 'resource_changed', 'revision_conflict'],
+                [404, 'resource_not_found', 'not_found'],
+                [403, 'forbidden', 'forbidden'],
+            ] as const) {
+                account.setMaterialReadStatus(status, homeCode);
+                account.materialReadPaths.length = 0;
+                expect(await execute({ actionId: 'secrets.update', input: { secretId: 'rotation-0', expectedUpdatedAt: 3, value: 'refused' },
+                    context: { surface: 'ui' } })).toMatchObject({ ok: false, errorCode });
+                expect(account.materialReadPaths).toEqual([
+                    '/v1/account/saved-secrets/resources/materials?resourceId=rotation-0&expectedRevision=3&requireManage=true',
+                ]);
+            }
             expect(account.writes).toHaveLength(writes);
         } finally { context.dispose(); }
     });
