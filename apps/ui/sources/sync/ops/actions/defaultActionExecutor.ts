@@ -4728,9 +4728,14 @@ function deferActionPort<T>(create: () => T): () => T {
       settleAccountSecurityAction(() => createUiAccountLifecycleAction(accountContext, async path => {
         if (opts?.openRoute) await opts.openRoute(path);
         else {
-          // Account departure replaces the app root before Auth removes credentials.
-          const { router } = await import('expo-router');
-          router.replace(path as never);
+          // Account departure replaces the app root before Auth removes credentials. In a browser the workspace owns
+          // the address and would undo Expo's own move. A phone's Home sits outside its workspace tabs.
+          const [{ router }, { captureMountedWorkspaceAction }] = await Promise.all([
+            import('expo-router'), import('@/components/appShell/workspace/workspaceActionRuntime'),
+          ]);
+          const opened = await captureMountedWorkspaceAction()?.({ actionId: 'workspace.tabs.open', input: { href: path } });
+          if (!opened || (!opened.ok && opened.errorCode === 'workspace_destination_unavailable')) router.replace(path as never);
+          else if (!opened.ok) throw new Error(opened.errorCode);
         }
       })(args)) } : {}),
     ...(opts?.workspaceSyncConflictResolve ? { workspaceSyncConflictResolve: opts.workspaceSyncConflictResolve } : {}),

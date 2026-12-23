@@ -126,11 +126,11 @@ describe('AuthContext with the production connection manager', () => {
             const url = new URL(String(input));
             if (url.origin !== 'https://login-pending.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
-            if (url.pathname === '/v1/account/encryption') {
+            // The launch reads the Account's encryption state here, once.
+            if (url.pathname === '/v1/account/encryption/currentness') {
                 modeStarted.resolve();
                 return await mode.promise;
             }
-            if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/machines') {
                 return Response.json([]);
             }
@@ -163,13 +163,13 @@ describe('AuthContext with the production connection manager', () => {
             // Plain credentials have no encryption material to resolve before the transport applies.
             // Account content bootstrap can still be pending after that connection is available.
             expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
+            mode.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
             await act(async () => {
                 await connection.switchConnectionToActiveServer();
             });
             expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
         } finally {
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
+            mode.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
             await connection.switchConnectionToActiveServer();
             await screen.unmount();
         }
@@ -198,7 +198,7 @@ describe('AuthContext with the production connection manager', () => {
             const url = new URL(String(input));
             if (url.origin !== 'https://restore.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
-            if (url.pathname === '/v1/account/encryption') {
+            if (url.pathname === '/v1/account/encryption/currentness') {
                 if (holdMode) {
                     modeStarted.resolve();
                     return await new Promise<Response>((_resolve, reject) => {
@@ -207,11 +207,10 @@ describe('AuthContext with the production connection manager', () => {
                         else init?.signal?.addEventListener('abort', abort, { once: true });
                     });
                 }
-                return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                return Response.json({ mode: 'e2ee', version: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+                    updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             }
-            if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'e2ee', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
-                updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
             if (url.pathname === '/v1/machines') return Response.json([row]);
             if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -262,20 +261,17 @@ describe('AuthContext with the production connection manager', () => {
         }
     });
 
-    it('refreshes same-Account Auth transport while retaining captured Action authority', async () => {
+    it('keeps the open Account and its admitted Actions through a token renewal', async () => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
         vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' } });
         vi.stubGlobal('document', {});
-        const mode = createDeferred<Response>();
-        let holdMode = false;
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         setRuntimeFetch(async input => {
             const url = new URL(String(input));
             if (url.origin !== 'https://credential.example.test') throw new Error(`Unexpected Home: ${url.origin}`);
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (url.pathname === '/test/captured-action') return Response.json({ ok: true });
-            if (url.pathname === '/v1/account/encryption') return holdMode ? mode.promise : Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
@@ -288,8 +284,11 @@ describe('AuthContext with the production connection manager', () => {
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const home = await profiles.upsertServerProfile({ serverUrl: 'https://credential.example.test' });
         await profiles.setActiveServerId(home.id, { scope: 'device' });
-        const original = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.original' };
-        const refreshed = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.refreshed' };
+        // A renewal keeps the sign-in and changes only its lifetime.
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const signIn = { currentAccount: true, signInId: 'sign-in-a' } as const;
+        const original = { token: createAccountTokenForTests('account-a', signIn) };
+        const refreshed = { token: createAccountTokenForTests('account-a', { ...signIn, expiresAtSeconds: 4_102_448_400 }) };
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, original)).toBe(true);
         const connection = await import('@/sync/runtime/orchestration/connectionManager');
@@ -307,35 +306,26 @@ describe('AuthContext with the production connection manager', () => {
         const actionAccount = await captureLazyActionAccountContext(home.id);
         const actionRetired = vi.fn();
         actionAccount.accountLifetime.onRetire(actionRetired);
-        const reapplied = createDeferred<void>();
-        const release = connection.subscribeAppliedActiveServerRuntimeAvailability(available => {
-            if (available) reapplied.resolve();
-        });
         try {
             await act(async () => {
                 expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { ...original })).toBe(true);
             });
             expect(captureActiveServerAccountScopeLifetime()).toBe(lifetime);
             expect(lifetime.isCurrent()).toBe(true);
-            holdMode = true;
-            expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, refreshed)).toBe(true);
-            expect(lifetime.isCurrent()).toBe(false);
-            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+            await act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, refreshed)).toBe(true);
+            });
+            await flushHookEffects({ cycles: 30 });
+            // The same sign-in goes on: nothing reloads, and work already admitted keeps running on the new bearer.
+            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: refreshed });
+            expect(captureActiveServerAccountScopeLifetime()).toBe(lifetime);
+            expect(lifetime.isCurrent()).toBe(true);
+            expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
             expect(actionAccount.accountLifetime.isCurrent()).toBe(true);
             expect(actionRetired).not.toHaveBeenCalled();
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
-            await act(async () => { await reapplied.promise; });
-            await flushHookEffects({ cycles: 30 });
-            expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: refreshed });
-            const replacement = captureActiveServerAccountScopeLifetime();
-            expect(replacement).not.toBe(lifetime);
-            expect(replacement?.isCurrent()).toBe(true);
-            expect(replacement?.scope).toEqual(lifetime.scope);
             await expect(actionAccount.runPrepared(async () => (await actionAccount.request('/test/captured-action')).json())).resolves.toEqual({ ok: true });
         } finally {
-            mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 }));
             actionAccount.dispose();
-            release();
             await screen.unmount();
         }
     });
