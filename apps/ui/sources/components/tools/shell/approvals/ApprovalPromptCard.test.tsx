@@ -54,10 +54,10 @@ const daemonRpc = vi.hoisted(() => vi.fn<Parameters<typeof createServerScopedMac
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => createServerScopedMachineRpcBoundaryMock(daemonRpc));
 const runtimePermissionDecisionSpy = vi.fn(async () => {});
 const routerPushSpy = vi.hoisted(() => vi.fn());
-function createApprovalTestSource() {
+function createApprovalTestSource(canSendMessages = true) {
     return createTestSessionTranscriptSource({
         sessionId: 'session-1', navigate: routerPushSpy,
-        interaction: { canSendMessages: true, canApprovePermissions: true },
+        interaction: { canSendMessages, canApprovePermissions: true },
         actions: { respondToPermission: runtimePermissionDecisionSpy, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
 }
@@ -953,7 +953,10 @@ describe('ApprovalPromptCard', () => {
         expect(home.requestsFor('/v1/artifacts/approval-1').filter(request => request.input !== null)).toEqual([]);
     });
 
-    it('offers a guest the decision on what they asked, without the right to answer the owner\'s permissions', async () => {
+    it.each([
+        ['offers a guest the decision on what they asked, without the right to answer the owner\'s permissions', true],
+        ['offers no decision to a guest who may only view the Session now', false],
+    ])('%s', async (_name, maySend) => {
         const artifact = buildDiscussionRequesterApprovalArtifact({
             id: 'approval-1', serverId: homeId, serverIdentityId: 'srv_stable-home-a',
             botSessionId: 'session-1', executionAccountId: 'session-owner', requesterAccountId: 'account-1',
@@ -965,14 +968,14 @@ describe('ApprovalPromptCard', () => {
 
         const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
             artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1"
-            canApprovePermissions={false} disabledReason="notGranted" chrome="inline"
-        />, createApprovalTestSource());
+            canApprovePermissions={false} disabledReason={maySend ? 'notGranted' : 'readOnly'} chrome="inline"
+        />, createApprovalTestSource(maySend));
 
         await waitForHomeGovernance(() => {
-            expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBeFalsy();
-            expect(screen.findByTestId('approval-prompt-approve')).toBeTruthy();
+            expect(screen.findByTestId('approval-prompt-requester-waiting')).toBeNull();
+            expect(Boolean(screen.findByTestId('approval-prompt-approve'))).toBe(maySend);
+            expect(Boolean(screen.findByTestId('approval-prompt-reject'))).toBe(maySend);
         });
-        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledNotGranted');
     });
 
     it('offers requester-bound decisions after the requester restores the Home under another local profile id', async () => {

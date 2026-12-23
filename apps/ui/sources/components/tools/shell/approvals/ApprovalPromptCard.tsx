@@ -115,15 +115,15 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
 /**
  * Runtime permission prompts need a live process; artifact decisions use the same access grant without that
  * lifecycle restriction, so a stopped Session never takes the person's answer away. A request only its own
- * requester may decide doesn't use that grant: it lets a person answer the owner's requests, not their own.
+ * requester may decide doesn't use that grant, which is about the owner's requests: they need only work in the Session.
  */
 function resolveArtifactDecisionAccess(
     props: Pick<ApprovalPromptCardProps<ApprovalRequest>, 'canApprove' | 'canApprovePermissions' | 'disabledReason'>,
     sourceHasActions: boolean,
-    interaction: Readonly<{ canApproveActions?: boolean; canApprovePermissions: boolean }>,
+    interaction: Readonly<{ canSendMessages: boolean; canApproveActions?: boolean; canApprovePermissions: boolean }>,
     viewerIsRequester = false,
 ): Readonly<{ canApprove: boolean; disabledReason: TranscriptPermissionDisabledReason | undefined }> {
-    if (viewerIsRequester) return { canApprove: sourceHasActions, disabledReason: undefined };
+    if (viewerIsRequester && interaction.canSendMessages) return { canApprove: sourceHasActions, disabledReason: undefined };
     const presentationAllowsApproval = props.disabledReason === 'inactive'
         ? props.canApprove !== false
         : props.canApprovePermissions ?? props.canApprove ?? true;
