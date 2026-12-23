@@ -466,14 +466,15 @@ it('settles an unanswered package read when its hosted bridge disconnects', asyn
     expect(retry.hidden).toBe(false);
 });
 
-it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Session Details with the mounted Session’s agent as reviewer (%s)', async (entry) => {
+it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Session Details with the Session’s own model and connection as reviewer (%s)', async (entry) => {
+    const sessionEngine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection: { v: 1, updatedAt: 7, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' } } };
     const { root, artifact, context, discussions } = studioFixture(1440);
     const frameId = 'pricing-page';
     const starts: unknown[] = [];
-    const readSession = vi.fn(async (id: string, options: { includeActivity?: boolean }) => {
+    const readSession = vi.fn(async (id: string, options: { includeActivity?: boolean; includeModelSelection?: boolean }) => {
         if (id !== 'session' || options.includeActivity !== false) return null;
-        return { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            agent: { displayName: 'Codex' } };
+        return { ...sessionEngine, ...(options.includeModelSelection ? {} : { modelSelection: undefined }), agent: { displayName: 'Codex' } };
     });
     const executeAction = async (id: string, input: unknown) => {
         if (id === 'artifact.get') return { artifact };
@@ -502,11 +503,11 @@ it.each(['Panel launch', 'Work route'] as const)('starts Keep improving from Ses
     expect(keep?.textContent).toContain('Judged rounds on any model');
     await act(async () => (keep as HTMLButtonElement | undefined)?.click());
     const sheet = root.querySelector('[role=dialog][aria-modal=true]');
-    expect(sheet?.textContent).toContain('Your session stays on Codex');
+    expect(sheet?.textContent).toContain('Your session stays on Codex · glm-5.3-flash');
     expect(readSession).toHaveBeenCalledOnce();
     await act(async () => sheet?.querySelector<HTMLButtonElement>('button[type=submit]')?.click());
     expect(starts).toEqual([expect.objectContaining({
-        sessionId: 'session', engines: ['agent:happier.agent.claude/claude'], judgeEngine: 'agent:happier.agent.codex/codex',
+        sessionId: 'session', engines: ['agent:happier.agent.claude/claude'], judgeEngine: sessionEngine,
         improve: { ref: { serverId: 'home', artifactId: 'work' }, revision: artifact.revision, frameId, rounds: 3 },
     })]);
 });

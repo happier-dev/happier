@@ -28,6 +28,7 @@ import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCata
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { readSessionAcceptedWorkspace } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
@@ -48,6 +49,7 @@ import { NativePermissionChoiceV1Schema } from '@happier-dev/protocol/sessions/p
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { sessionWorkStatusFactsFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
@@ -186,6 +188,12 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     return { state, requests };
 }
 
+/** The Session's own model and its source; only the owner view carries them. */
+function readSessionChosenModel(session: Session | undefined, agentTarget: PluginUiSessionStateV1['agentTarget']) {
+    const metadata = session && readSessionOwnerMetadataView(session);
+    return metadata && agentTarget ? readSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) : null;
+}
+
 function readScopedSession(
     sessionId: string,
     accountScope: ServerAccountScope | null,
@@ -317,7 +325,10 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const includeActivity = parsed.data.includeActivity !== false;
         const projected = readProjectedSession(parsed.data.sessionId, includeActivity);
         if (!projected) return createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
-        if (!includeActivity || !input.accountScope || projected.state.latestActivity?.kind === 'hidden') return projected.state;
+        const modelSelection = parsed.data.includeModelSelection
+            ? readSessionChosenModel(readScopedSession(parsed.data.sessionId, input.accountScope), projected.state.agentTarget) : null;
+        const chosen = modelSelection ? { modelSelection } : {};
+        if (!includeActivity || !input.accountScope || projected.state.latestActivity?.kind === 'hidden') return { ...projected.state, ...chosen };
         const cancellation = mergeAbortSignals([lifetime.signal, options?.signal]);
         try {
             const latestActivity = await readSessionLatestExternalShareableActivity({
@@ -328,7 +339,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             if (retired) return retired;
             // Reproject after the read so concurrent Work/read-state changes are current too.
             const current = readProjectedSession(parsed.data.sessionId);
-            return current ? PluginUiSessionStateV1Schema.parse({ ...current.state,
+            return current ? PluginUiSessionStateV1Schema.parse({ ...current.state, ...chosen,
                 latestActivity: current.state.latestActivity?.kind === 'hidden' ? { kind: 'hidden' } : latestActivity,
             }) : createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
         } finally { cancellation.dispose(); }

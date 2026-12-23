@@ -24,7 +24,7 @@ import {
     readDesignImprovementFact, type DesignExplorationMode, type DesignPanelImproveEngineLabels, type DesignPanelPrevious,
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
-import { DesignImproveSheetHost, designImprovementRounds, designImprovementVariant, designImproveSetup, designPanelEngineList, saveDesignImprovementRound, useDesignRoundFailureWords, type DesignImprovementView } from './designImproveResults.js';
+import { DesignImproveSheetHost, designImprovementRounds, designImprovementVariant, designImproveSetup, designPanelEngineList, saveDesignImprovementRound, useDesignRoundFailureWords, type DesignImprovementView, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { useDesignPanelEngines, type DesignImproveSetup } from './editor/DesignWorkControls.js';
 import { DesignPanelCard, DesignPanelCardStatus, type DesignPanelMix, type DesignPanelNotice, type DesignPanelPreview, type DesignPanelReview, type DesignPanelVariant } from './designPanelCard.js';
 import { designMixPart, designMixPartKey, toggleDesignMixPart } from './editor/designNavigation.js';
@@ -69,7 +69,7 @@ type MountInput = Readonly<{
         readPinned: (source: NonNullable<DesignMixPart['source']>) => Promise<DesignArtifactEditorOpened>;
         refresh: (candidate: DesignPanelCandidateSelection, revision: ArtifactRevisionV1) => Promise<void>;
     }) => Promise<void>;
-    readSessionEngine?: DesignImproveSetup['readSessionEngine'];
+    readSessionEngine?: ReadDesignSessionEngine;
     displayedRound?: Pick<ReturnType<typeof import('./designDisplayedRevision.js').designDisplayedRevision>, 'readRun' | 'writeRound' | 'write'>;
     readDisplayedRevision?: (ref: DesignPanelVariantRef, options: DesignRevisionReadOptions) => Promise<DisplayedDesignRevision>;
     mixDraft?: DesignPanelMixDraft;
@@ -584,11 +584,12 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         let lastRoundSave: Promise<ArtifactRevisionV1 | undefined> = Promise.resolve(undefined);
         let improveEnded: DesignImprovementView['ended'];
         const brief = typeof accepted.brief === 'string' && accepted.brief ? accepted.brief : undefined;
-        const listEngines = designPanelEngineList(input.executeAction, { sessionId: session.sessionId }, lifetime.signal);
+        const listEngines = designPanelEngineList(input.executeAction, { sessionId: session.sessionId }, lifetime.signal, {
+            readSessionEngine: input.readSessionEngine, used: [...engines, accepted.judgeEngine],
+        });
         function improveSetup(target: Parameters<typeof designImproveSetup>[0]['target']) {
             return designImproveSetup({ executeAction: input.executeAction, sessionId: session.sessionId, signal: lifetime.signal, target,
                 ...(input.presentFailure ? { presentFailure: input.presentFailure } : {}),
-                readSessionEngine: input.readSessionEngine,
                 from: improvement && brief ? { brief } : { previous: current } });
         }
         async function readDisplayed(ref: DesignPanelVariantRef, round?: DesignImprovementRoundIdentity): Promise<DisplayedDesignRevision> {

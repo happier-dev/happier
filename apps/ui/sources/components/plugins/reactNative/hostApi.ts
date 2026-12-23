@@ -1356,6 +1356,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('readSession');
             const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
                 ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+                ...(options?.includeModelSelection !== undefined ? { includeModelSelection: options.includeModelSelection } : {}),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(

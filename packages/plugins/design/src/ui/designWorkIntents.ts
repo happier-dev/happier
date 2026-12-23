@@ -268,8 +268,8 @@ export function designPanelStartInput(
     ref: Readonly<{ serverId: string; artifactId: string }>;
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
     frame: Readonly<{ frameId: string; frameRevision: number }>;
-    engines: readonly string[];
-    judge?: string;
+    engines: readonly JsonValue[];
+    judge?: JsonValue;
   }>,
 ): Record<string, JsonValue> {
   const { serverId, artifactId } = input.ref;
@@ -292,7 +292,46 @@ export function designPanelStartInput(
 export type DesignPanelProject = Extract<SelectActionInputResult, { kind: 'workflowPlacement' }>['project'];
 
 /** A model the panel can run, from the Session's enabled backends (`execution.backends.enabled`). */
-export type DesignPanelEngine = Readonly<{ value: string; label: string; description?: string; disabled?: boolean }>;
+export type DesignPanelEngine = Readonly<{
+  value: string; label: string; description?: string; disabled?: boolean;
+  /** The exact Agent, model and connection this row starts; without it, `value` is the Agent on its own default. */
+  selection?: JsonValue;
+  /** What this Session runs on. */
+  session?: true;
+}>;
+
+/** What a chosen row hands to `panel/start`: its exact model when it names one. */
+export function designPanelEngineInput(rows: readonly DesignPanelEngine[], value: string): JsonValue {
+  return rows.find((row) => row.value === value)?.selection ?? value;
+}
+
+const sameEngine = (left: unknown, right: unknown) => {
+  const parsed = [left, right].map((engine) => parseWorkflowLiteralEngineSelectionV1(engine));
+  const [a, b] = parsed.map(({ data }) => data && 'agentTarget' in data && data.modelSelection
+    // When a model was picked says nothing about which model it is.
+    ? { ...data, modelSelection: data.modelSelection.ref } : data);
+  return a !== undefined && b !== undefined && pluginJsonValuesEqual(a, b);
+};
+
+/**
+ * Lists an engine the Session or a Run already uses. The enabled backends name Agents only, so one that also chose its
+ * model and connection gets its own row before that Agent's default; an Agent that isn't enabled here adds nothing.
+ */
+export function withDesignPanelEngine(rows: readonly DesignPanelEngine[], engine: unknown, session?: true): readonly DesignPanelEngine[] {
+  const listed = designPanelEngineFor(rows, engine);
+  if (listed) return session ? rows.map((row) => row === listed ? { ...row, session } : row) : rows;
+  const { data } = parseWorkflowLiteralEngineSelectionV1(engine);
+  if (!data || !('agentTarget' in data) || !data.modelSelection) return rows;
+  const at = rows.findIndex((row) => sameEngine(row.value, { agentTarget: data.agentTarget }));
+  const agent = rows[at];
+  if (!agent) return rows;
+  const row: DesignPanelEngine = {
+    value: JSON.stringify(data), label: `${agent.label} · ${data.modelSelection.ref.modelId}`, selection: data,
+    ...(agent.disabled ? { disabled: true, ...(agent.description ? { description: agent.description } : {}) } : {}),
+    ...(session ? { session } : {}),
+  };
+  return [...rows.slice(0, at), row, ...rows.slice(at)];
+}
 
 export function designPanelEngines(result: unknown): readonly DesignPanelEngine[] {
   if (!isRecord(result) || !Array.isArray(result.options)) return [];
@@ -311,12 +350,7 @@ export function designPanelEngines(result: unknown): readonly DesignPanelEngine[
  * same parser reads its option key to the same selection; a model no longer listed has no row.
  */
 export function designPanelEngineFor(rows: readonly DesignPanelEngine[], accepted: unknown): DesignPanelEngine | undefined {
-  const selection = parseWorkflowLiteralEngineSelectionV1(accepted);
-  if (!selection.success) return undefined;
-  return rows.find((row) => {
-    const listed = parseWorkflowLiteralEngineSelectionV1(row.value);
-    return listed.success && pluginJsonValuesEqual(listed.data, selection.data);
-  });
+  return rows.find((row) => sameEngine(row.selection ?? row.value, accepted));
 }
 
 /** Read the models for the Panel’s Session or selected Machine. */

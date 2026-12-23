@@ -55,8 +55,7 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
-import { designImproveSetup, designPanelEngineList } from './designImproveResults.js';
-import type { DesignImproveSetup } from './editor/DesignWorkControls.js';
+import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
 import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
@@ -226,7 +225,7 @@ export type DesignEditorMountInput = Readonly<{
   selfAccountId?: string | null;
   /** The Session a Details pane belongs to: where Ask agent sends a thread. */
   sessionId?: string | null;
-  readSessionEngine?: DesignImproveSetup['readSessionEngine'];
+  readSessionEngine?: ReadDesignSessionEngine;
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
@@ -2622,7 +2621,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   const listSessionPanelEngines = input.sessionId
-    ? designPanelEngineList(input.executeAction, { sessionId: input.sessionId }, input.signal) : undefined;
+    ? designPanelEngineList(input.executeAction, { sessionId: input.sessionId }, input.signal, { readSessionEngine: input.readSessionEngine }) : undefined;
 
   function listPanelEngines(signal: AbortSignal, project?: DesignPanelProject) {
     if (project) return designPanelEngineList(input.executeAction, { machineId: project.machineId }, input.signal)(signal);
@@ -2634,7 +2633,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const name = work.nodes[frameId]?.title ?? title;
     return designImproveSetup({
       executeAction: input.executeAction, sessionId: input.sessionId!, signal: input.signal,
-      presentFailure: input.presentFailure, readSessionEngine: input.readSessionEngine,
+      presentFailure: input.presentFailure,
       from: { brief: `Improve ${name}.` },
       target: { ref, frameId, name, async revision() {
         const saved = await savedWork();

@@ -1104,6 +1104,10 @@ Import `SessionStateV1` from `@happier-dev/plugin-sdk/ui`, and `Text` and
 `includeActivity: false` omits `latestActivity` and transcript-only invalidations;
 omitting it preserves full activity demand.
 
+`readSession` also accepts `includeModelSelection: true`. The state then carries
+`modelSelection`, the model and connection the Session runs on, when the viewer
+owns that choice. For a Session shared with the viewer the field is absent.
+
 The hooks distinguish a successful `null` snapshot (`status: 'missing'`) from
 a failed read (`status: 'unavailable'`). Keep a missing Session's relationship
 visible, but do not offer Retry as though its activity read had failed.

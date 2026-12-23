@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { DesignForm } from '../DesignForm.js';
 import { DEFAULT_DESIGN_EXPLORATION_MODE, type DesignExplorationMode, type DesignPanelImproveEngineLabels } from '../../workflows/designPanelResults.js';
@@ -8,6 +9,7 @@ import {
   designAddedViewport,
   designEditedViewport,
   designPanelEngineFor,
+  designPanelEngineInput,
   designToggledViewport,
   type DesignFormatRow,
   type DesignPanelEngine,
@@ -36,8 +38,8 @@ export type DesignWorkPanel = Readonly<{
       brief: string;
       mode: DesignExplorationMode;
       frameId: string;
-      engines: readonly string[];
-      judge?: string;
+      engines: readonly JsonValue[];
+      judge?: JsonValue;
       project?: DesignPanelProject;
     }>,
   ): Promise<void>;
@@ -348,7 +350,8 @@ export function DesignPanelStartSheet({
     setStarting(true);
     setFailed(undefined);
     panel
-      .start({ brief, mode, frameId, engines: chosen, ...(judge ? { judge } : {}), ...(project ? { project } : {}) })
+      .start({ brief, mode, frameId, engines: chosen.map((value) => designPanelEngineInput(engines ?? [], value)),
+        ...(judge ? { judge: designPanelEngineInput(engines ?? [], judge) } : {}), ...(project ? { project } : {}) })
       .then(onClose, (error: unknown) => {
         setStarting(false);
         setFailed(
@@ -576,12 +579,9 @@ export type DesignImproveSetup = Readonly<{
   name: string;
   /** The engine that drew the design, as the Panel run accepted it. */
   drewWith?: unknown;
-  /** The Session's own model, when its owner says which it is. */
-  session?: Readonly<{ value?: string; label: string }>;
-  readSessionEngine?(signal: AbortSignal): Promise<Readonly<{ engine: unknown; label?: string }> | undefined>;
   /** The Machine the models run on, when it is already loaded. */
   machine?: string;
-  start(request: Readonly<{ engine: string; judge: string; rounds: number; engineLabels?: DesignPanelImproveEngineLabels }>): Promise<void>;
+  start(request: Readonly<{ engine: JsonValue; judge: JsonValue; rounds: number; engineLabels?: DesignPanelImproveEngineLabels }>): Promise<void>;
 }>;
 
 const IMPROVE_ROUNDS = [1, 2, 3, 5] as const;
@@ -656,30 +656,17 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const [rounds, setRounds] = useState<(typeof IMPROVE_ROUNDS)[number]>(3);
   const [starting, setStarting] = useState(false);
   const [startFailed, setStartFailed] = useState<string>();
-  const readSessionEngine = setup.readSessionEngine;
-  const [sessionEngine, setSessionEngine] = useState<Awaited<ReturnType<NonNullable<DesignImproveSetup['readSessionEngine']>>> | null>(null);
-  useEffect(() => {
-    if (!readSessionEngine) return;
-    const request = new AbortController();
-    const settle = (engine: typeof sessionEngine) => {
-      if (!request.signal.aborted) setSessionEngine(engine);
-    };
-    void readSessionEngine(request.signal).then(settle, () => settle(undefined));
-    return () => request.abort();
-  }, [readSessionEngine]);
   const failed = startFailed ?? models.failed;
   // Until the person picks, the sheet opens on the model that drew the design and the Session's own as the reviewer.
   const usable = engines?.filter((row) => !row.disabled) ?? [];
   const pick = (value?: string) => usable.find((row) => row.value === value)?.value ?? usable[0]?.value ?? '';
   const drew = engines ? designPanelEngineFor(engines, setup.drewWith) : undefined;
   const engine = picked || pick(drew?.value);
-  const sessionRow = engines && sessionEngine ? designPanelEngineFor(engines, sessionEngine.engine) : undefined;
-  const sessionValue = sessionRow?.value ?? setup.session?.value;
-  const sessionLabel = sessionEngine?.label ?? sessionRow?.label ?? setup.session?.label;
-  const judge = pickedJudge || pick(sessionValue);
+  const sessionRow = engines?.find((row) => row.session);
+  const judge = pickedJudge || pick(sessionRow?.value);
   const detail = (row: DesignPanelEngine) => row.disabled ? row.description
-    : row.value === drew?.value ? 'Drew this design' : row.value === sessionValue ? 'This session’s agent' : undefined;
-  const ready = Boolean(engine && judge && !starting && (!readSessionEngine || sessionEngine !== null));
+    : row.value === drew?.value ? 'Drew this design' : row.session ? 'This session’s agent' : undefined;
+  const ready = Boolean(engine && judge && !starting);
   const submit = () => {
     if (!ready) return;
     setStarting(true);
@@ -687,7 +674,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
     const improveLabel = usable.find(row => row.value === engine)?.label;
     const judgeLabel = usable.find(row => row.value === judge)?.label;
     const engineLabels = improveLabel && judgeLabel ? { improve: improveLabel, judge: judgeLabel } : undefined;
-    setup.start({ engine, judge, rounds, engineLabels }).then(onClose, (error: unknown) => {
+    setup.start({ engine: designPanelEngineInput(usable, engine), judge: designPanelEngineInput(usable, judge), rounds, engineLabels }).then(onClose, (error: unknown) => {
       setStarting(false);
       setStartFailed(error instanceof Error && error.message ? error.message : 'Keep improving could not be started.');
     });
@@ -730,7 +717,7 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
           ) : null}
         </div>
         <div className="dce-libsave-foot">
-          {sessionLabel ? <span className="note">Your session stays on {sessionLabel}</span> : <span className="sp" />}
+          {sessionRow ? <span className="note">Your session stays on {sessionRow.label}</span> : <span className="sp" />}
           <button type="button" className="dce-btn ghost" onClick={onClose}>Cancel</button>
           <button type="submit" className="dce-btn primary" disabled={!ready}>
             {starting ? <i className="dce-spin" /> : <DesignIcon name="improve" />}{start}

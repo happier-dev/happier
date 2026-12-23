@@ -18,7 +18,7 @@ afterEach(() => {
 const ENGINES = [
     { value: 'agent:happier.agent.gemini/gemini', label: 'Gemini CLI · Gemini 3 Pro' },
     { value: 'agent:happier.agent.codex/codex', label: 'Codex · GPT-5.5' },
-    { value: 'agent:happier.agent.claude/claude', label: 'Claude Code · Opus 5.5' },
+    { value: 'agent:happier.agent.claude/claude', label: 'Claude Code · Opus 5.5', session: true as const },
     { value: 'agent:happier.agent.cursor/cursor', label: 'Cursor · Composer 2', disabled: true, description: 'Not signed in on dev-box-2' },
 ];
 
@@ -42,7 +42,7 @@ describe('Keep improving setup', () => {
         await act(async () => root.render(<DesignImproveSheet onClose={onClose} models={{ engines: ENGINES, failed: undefined, retry: vi.fn() }} setup={{
             // The Panel run keeps the engine as the Workflow owner parsed it, not as the listed key.
             name: 'Plan picker', drewWith: parseWorkflowLiteralEngineSelectionV1(ENGINES[0]!.value).data,
-            session: { value: ENGINES[2]!.value, label: 'Claude Code · Opus 5.5' }, machine: 'dev-box-2', start,
+            machine: 'dev-box-2', start,
         }} />));
 
         await act(async () => button('Start 3 rounds')!.click());

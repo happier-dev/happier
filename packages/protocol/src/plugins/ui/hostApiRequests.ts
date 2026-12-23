@@ -36,6 +36,7 @@ import { SessionIdentityAdditionsV1Schema } from '../../sessions/identity/sessio
 import { SessionStartsAsCrewV1Schema } from '../../sessions/creation/sessionSetupBodyV1.js';
 import { SessionPromptStackV1Schema } from '../../sessions/context/sessionContextV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
+import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from '../../sessions/control/sessionCompactionAvailabilityV1.js';
 import { ActionSessionAddressV1Schema } from '../../actions/sessionTargetV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
@@ -358,6 +359,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Canonical Session selection, independent of catalog presentation and installed availability. */
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
+  /** The Session's chosen model with its source, only when the read asks for it and the viewer owns the choice. */
+  modelSelection: z.optional(SessionModelSelectionSchema),
   compaction: z.optional(AgentSessionCompactionAvailabilityV1Schema),
   /** Private accepted checkout facts; unknown or ambiguous correspondence remains absent. */
   acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV2Schema),
@@ -405,6 +408,8 @@ export const PluginUiReadSessionRequestV1Schema = lazyZodSchema(() => z.strictOb
   sessionId: z.string().check(z.trim(), z.minLength(1)),
   /** False omits latestActivity and avoids transcript-tail acquisition; omission preserves full state. */
   includeActivity: z.optional(z.boolean()),
+  /** Asked for explicitly, so readers built before this field never receive it. */
+  includeModelSelection: z.optional(z.boolean()),
 }));
 export type PluginUiReadSessionRequestV1 = z.infer<typeof PluginUiReadSessionRequestV1Schema>;
 /** `null` is a Session this Account's client cannot reach, never an error. */

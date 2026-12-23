@@ -11,7 +11,7 @@ import { DesignStylesheet } from './DesignStylesheet.js';
 import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import { sameDesignRevision } from './designDisplayedRevision.js';
 import { type DesignPanelPreview, type DesignPanelReview, type DesignPanelRounds, type DesignPanelVariant } from './designPanelCard.js';
-import { designPanelEngines, designPanelEnginesRequest } from './designWorkIntents.js';
+import { designPanelEngines, designPanelEnginesRequest, withDesignPanelEngine } from './designWorkIntents.js';
 import { DESIGN_LIBRARY_CSS } from './editor/DesignLibrary.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import {
@@ -33,11 +33,25 @@ export type DesignImproveTarget = Readonly<{
     drewWith?: unknown;
 }>;
 
-/** The Session's models through the one options read the Panel start sheet uses. */
-export function designPanelEngineList(executeAction: Execute, placement: Parameters<typeof designPanelEnginesRequest>[0], signal: AbortSignal) {
+/** Reads what the Session runs on: its Agent with the model and connection chosen for it. */
+export type ReadDesignSessionEngine = (signal: AbortSignal) => Promise<unknown>;
+
+/**
+ * The models every Panel sheet offers, through one options read: the enabled Agents, the Session's own model and the
+ * models a Run already used.
+ */
+export function designPanelEngineList(executeAction: Execute, placement: Parameters<typeof designPanelEnginesRequest>[0], signal: AbortSignal,
+    known: Readonly<{ readSessionEngine?: ReadDesignSessionEngine; used?: readonly unknown[] }> = {}) {
     return async (listSignal: AbortSignal) => {
         const request = designPanelEnginesRequest(placement);
-        return designPanelEngines(await executeAction(request.actionId, request.input, { signal: AbortSignal.any([signal, listSignal]) }));
+        const reading = AbortSignal.any([signal, listSignal]);
+        const [options, sessionEngine] = await Promise.all([
+            executeAction(request.actionId, request.input, { signal: reading }),
+            // The Agents still list when the Session's own model can't be read.
+            known.readSessionEngine?.(reading).catch(() => undefined),
+        ]);
+        const rows = (known.used ?? []).reduce<ReturnType<typeof designPanelEngines>>((listed, engine) => withDesignPanelEngine(listed, engine), designPanelEngines(options));
+        return withDesignPanelEngine(rows, sessionEngine, true);
     };
 }
 
@@ -50,14 +64,12 @@ export function designImproveSetup(args: Readonly<{
     sessionId: string;
     signal: AbortSignal;
     presentFailure?: PresentDesignFailure;
-    readSessionEngine?: DesignImproveSetup['readSessionEngine'];
     target: DesignImproveTarget;
     from: Readonly<{ previous: Readonly<{ runId: string; round: number }> } | { brief: string }>;
 }>): DesignImproveSetup {
     const { executeAction, sessionId, signal, target } = args;
     return {
         name: target.name,
-        readSessionEngine: args.readSessionEngine,
         ...(target.drewWith === undefined ? {} : { drewWith: target.drewWith }),
         async start({ engine, judge, rounds, engineLabels }) {
             let result: unknown;

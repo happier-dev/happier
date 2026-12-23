@@ -906,6 +906,8 @@ export interface PluginUiHostApi {
     readSession(sessionId: string, options?: PluginCancellationOptions & Readonly<{
         /** False omits latestActivity and avoids acquiring transcript-tail activity. Defaults to true. */
         includeActivity?: boolean;
+        /** Adds `modelSelection`: the model and connection this Session runs on, when the viewer owns that choice. */
+        includeModelSelection?: boolean;
     }>): Promise<SessionStateV1 | null>;
     /** Read a visible Machine's display name in this mounted Account; another Home or unknown id is unavailable. */
     readMachineDisplayName(request: ReadMachineDisplayNameRequest, options?: PluginCancellationOptions): Promise<ReadMachineDisplayNameResult>;

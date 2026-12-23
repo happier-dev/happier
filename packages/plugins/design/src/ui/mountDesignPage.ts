@@ -197,9 +197,10 @@ export async function mountDesignPage(context: RenderContext) {
     const readSessionEngine = sessionId && typeof hostApi.readSession === 'function'
         ? async (readSignal: AbortSignal) => {
             const session = await hostApi.readSession(sessionId, {
-                includeActivity: false, signal: AbortSignal.any([signal, readSignal]),
+                includeActivity: false, includeModelSelection: true, signal: AbortSignal.any([signal, readSignal]),
             });
-            return session?.agentTarget ? { engine: { agentTarget: session.agentTarget }, label: session.agent?.displayName } : undefined;
+            return session?.agentTarget && { agentTarget: session.agentTarget,
+                ...(session.modelSelection ? { modelSelection: session.modelSelection } : {}) };
         } : undefined;
     const waitForMarkupApproval: NonNullable<DesignEditorMountInput['waitForMarkupApproval']> = async (receipt, signal) => {
         if (receipt.actionId !== SESSION_INPUT_HANDOFF_ACTION_ID_V1) {

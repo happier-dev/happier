@@ -1151,6 +1151,7 @@ export async function createPluginUiHostApiClientFromTransport(
         readSession: async (sessionId, requestOptions) => {
             const payload = PluginUiReadSessionRequestV1Schema.safeParse({ sessionId,
                 ...(requestOptions?.includeActivity !== undefined ? { includeActivity: requestOptions.includeActivity } : {}),
+                ...(requestOptions?.includeModelSelection !== undefined ? { includeModelSelection: requestOptions.includeModelSelection } : {}),
             });
             if (!payload.success) {
                 throw new PluginUiHostApiClientError('invalid_payload', 'readSession request is invalid.');
