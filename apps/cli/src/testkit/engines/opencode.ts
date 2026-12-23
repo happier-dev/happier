@@ -24,6 +24,8 @@ export type OpenCodeVendor = SimulatedVendor & {
   holdStopEvents(): void;
   dropNextPromptResponse(): void;
   failNextPromptWithServerError(): void;
+  /** The model provider refuses the key; OpenCode answers the message before its event stream tells of the end. */
+  refuseKey(): void;
   releaseStopEvents(): void;
   /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
   refuseFiles(by: 'server' | 'model'): void;
@@ -49,6 +51,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   let answerLost = false;
   let dropPromptResponse = false;
   let failPromptWithServerError = false;
+  let keyRefused = false;
   let filesRefusedBy: 'server' | 'model' | null = null;
   let refusedFiles = 0;
   let heldEvents: (() => void)[] | null = null;
@@ -82,7 +85,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     part.text = `${part.text}${text}`;
     running.server.emit('message.part.delta', { sessionID: running.sessionID, messageID: running.assistant.info.id, partID: part.id, field: 'text', delta: text });
   };
-  const closeAnswer = ({ server, assistant }: Turn, end: Row) => {
+  const closeAnswer = ({ server, assistant }: Pick<Turn, 'server' | 'assistant'>, end: Row) => {
     Object.assign(assistant.info, end, { time: { ...assistant.info.time as Row, completed: Date.now() } });
     server.emit('message.updated', { info: assistant.info });
   };
@@ -111,6 +114,18 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     if (fileRefusedBy === 'server') return answer({ name: 'BadRequest', data: { message: 'The attached file is not supported.' } }, 400);
     const choice = body.model ?? MODEL;
     const model = { ...choice, ...(body.variant ? { variant: body.variant } : {}) };
+    if (keyRefused) {
+      const late: (() => void)[] = [];
+      const behind: Server = { ...server, emit: (type, properties) => { late.push(() => server.emit(type, properties)); } };
+      const user = store(behind, sessionID, { role: 'user', agent: 'build', model }, body.parts);
+      const assistant = beginAnswer(behind, sessionID, user, model);
+      const error = apiError('Incorrect API key provided.', 401);
+      closeAnswer({ server: behind, assistant }, { error });
+      behind.emit('session.error', { sessionID, error });
+      for (const type of ['session.status', 'session.idle']) behind.emit(type, { sessionID, status: { type: 'idle' } });
+      setTimeout(() => { for (const emit of late) emit(); }, 10);
+      return answer(assistant);
+    }
     const user = store(server, sessionID, { role: 'user', agent: 'build', model }, body.parts);
     const settled = new Promise<Message>(resolve => {
       if (turn) {
@@ -271,6 +286,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       loseNextAnswer() { answerLost = true; },
       dropNextPromptResponse() { dropPromptResponse = true; },
       failNextPromptWithServerError() { failPromptWithServerError = true; },
+      refuseKey() { keyRefused = true; },
       // OpenCode keeps such a turn open and tries again once the limit has passed.
       async hitUsageLimit() { setStatus(readTurn(), { ...LIMIT, next: Date.now() + 7_200_000 }); },
       holdStopEvents() { heldEvents = []; },

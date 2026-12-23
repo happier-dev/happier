@@ -1492,6 +1492,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
     if (!turnId) return false;
     const emittedAtMs = Date.now();
+    const providerUserMessageId = state.currentTurnProviderUserMessageId;
     foregroundToolTracker.reset();
     resetCurrentTurnObservations();
     await publishOpenCodeTurnFailed({
@@ -1499,6 +1500,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       scope: params.scope,
       turnId,
       emittedAtMs,
+      providerUserMessageId,
       issue: buildOpenCodeProviderErrorIssue({
         code: 'opencode_provider_session_error',
         error,
@@ -2883,6 +2885,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       };
       let acceptanceForThisSend: PendingPromptAcceptance | null = null;
       let retireAcceptance: ((event: OpenCodeRuntimeEvent) => void) | null = null;
+      let failedTurnProviderUserMessageId: string | null = null;
       try {
         const mcpRegistration = await params.mcpRegistration;
         assertPromptTurnStillOwnsDispatch();
@@ -2968,6 +2971,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         retireAcceptance = (event: OpenCodeRuntimeEvent): void => {
           if ('turnId' in event && event.turnId === turnId
             && (event.kind === 'turn-cancelled' || event.kind === 'turn-failed')) {
+            // The turn a steer joins names the message that opened it, not the steer.
+            if (event.kind === 'turn-failed' && !steering) failedTurnProviderUserMessageId = event.providerUserMessageId ?? null;
             retired.reject(new OpenCodePromptIdentityUnresolvedError(
               'OpenCode turn retired while dispatched input custody remained unresolved.',
             ));
@@ -3118,6 +3123,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           providerUserMessageId,
         };
       } catch (error) {
+        // The provider's refusal can settle the turn while its message is still being recorded.
+        if (failedTurnProviderUserMessageId) return { providerUserMessageId: failedTurnProviderUserMessageId };
         if (steering) {
           if (ownsActiveHostTurn(turnId)) state.currentTurnPromptAcceptedAtMs = incumbentPromptAcceptedAtMs;
           if (!nativeInputDispatched || isPromptRejectedBeforeProviderEffect(error)

@@ -73,6 +73,23 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }
   }));
 
+  it('says that the sign-in failed when the provider refuses the key while the message is still being saved', () => withOpenCodeEngine(async engine => {
+    engine.vendor.refuseKey();
+    const { daemonSession } = engine.services.storage as PluginServices['storage'];
+    const set: typeof daemonSession.set = async (...entry) => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await daemonSession.set(...entry);
+    };
+    const conversation = await start({ ...engine, services: { ...engine.services, storage: { daemonSession: { ...daemonSession, set } } } }, 'First message');
+    try {
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Authentication failed') });
+      expect(conversation.shown()).toContain('"httpStatus":401');
+      expect(conversation.shown()).not.toContain('opencode_input_custody_unknown');
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+
   const refusalCases = [{ by: 'server' }, { by: 'model' },
     ...(surface === 'Session' ? [{ by: 'server' as const, resultOnly: true }] : [])] as const;
   for (const refusal of refusalCases) {
