@@ -258,6 +258,20 @@ paths relative to the package root.
   pnpm exec vitest run sources/path/to/spec.test.tsx
 ```
 
+The Protocol type check takes the same quick slots. It compiles your lane's
+tree and, only when that has errors, its base. Errors that the base already
+has don't fail it. Exit 0 means no added errors, 1 means your change adds
+errors, and 75 means the check did not run.
+
+```bash
+./apps/stack/bin/hstack-exec --repo="$lane_path" --cwd=packages/protocol -- \
+  pnpm run typecheck
+```
+
+It doesn't check whether generated files are current; the rolling writer owns
+those. The coordinating checkout keeps the scheduled route, because it holds
+everybody's edits.
+
 On a Linux controller with automatic worker routing, a direct, read-only
 Vitest run from a sparse lane takes the lane's committed base and its current
 tracked and unignored edits. The worker has the full source tree and can reuse

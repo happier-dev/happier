@@ -310,10 +310,22 @@ is_sparse_focused_test() {
   return "$sparse_focused_status"
 }
 
+# A package type check from a lane takes a quick slot too, and compares with the lane's base.
+try_run_focused_typecheck() {
+  case "${invoked_cwd#"$command_cwd_root/"}: $* " in packages/protocol:*typecheck*) ;; *) return 1 ;; esac
+  # A linked worktree is a lane. The coordinating checkout holds everybody's edits.
+  [ -f "$command_cwd_root/.git" ] || return 1
+  node "$executor_repo_root/scripts/testing/runFocusedTypecheck.mjs" --probe "$command_cwd_root" packages/protocol "$@" || return 1
+  ensure_launcher_control_scope "$@"
+  HAPPIER_EXEC_CONFIG_PATH="$config_path" \
+    exec node "$executor_repo_root/scripts/testing/runFocusedTypecheck.mjs" --run "$command_cwd_root" packages/protocol
+}
+
 try_run_sparse_focused_test() {
   [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "${CI-}" ] \
     && [ "${command_mode-}" = auto ] && [ "${target_count-0}" -gt 0 ] \
     && [ -z "$explicit_target" ] && [ "$control_stdin" = 0 ] && [ "$(uname -s 2>/dev/null || true)" = Linux ] || return 1
+  [ -n "${queue_first_option-}" ] || try_run_focused_typecheck "$@" || :
   if is_sparse_focused_test "$@"; then :
   else
     [ "$sparse_focused_status" = 1 ] && return 1

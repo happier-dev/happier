@@ -229,6 +229,26 @@ test('ordinary sparse routing uses the installed Vitest runner without choosing 
   assert.match(installed.stdout + installed.stderr, /HSTACK_FOCUSED_WORKTREE/u);
 });
 
+test('a lane sends its Protocol type check to a quick slot and the shared checkout does not', {
+  skip: process.platform !== 'linux',
+}, t => {
+  const { primary, lane, env, write } = fixture(t);
+  const invoke = (repo, ...command) => {
+    write(repo, 'packages/protocol/package.json', '{"name":"fixture-protocol","scripts":{"typecheck":"exit 3","typecheck:local":"exit 3","test":"exit 3"}}');
+    const { status, stdout, stderr } = spawnSync(launcher, [`--repo=${repo}`, '--cwd=packages/protocol', ...command], { cwd: root, env, encoding: 'utf8' });
+    return { status, output: stdout + stderr };
+  };
+  for (const command of [['--', 'pnpm', 'run', 'typecheck'], ['--script=typecheck:local']]) {
+    const { status, output } = invoke(lane, ...command);
+    assert.match(output, /HSTACK_FOCUSED_WORKTREE/u);
+    // The fixture has no worker, so the check did not run.
+    assert.equal(status, 75, output);
+    assert.match(output, /packages\/protocol NOT RUN/u);
+  }
+  assert.doesNotMatch(invoke(lane, '--', 'pnpm', 'run', 'test').output, /HSTACK_FOCUSED_WORKTREE/u);
+  assert.doesNotMatch(invoke(primary, '--', 'pnpm', 'run', 'typecheck').output, /HSTACK_FOCUSED_WORKTREE/u);
+});
+
 test('ordinary sparse heartbeat requests retain the wrapper, literal preflight and composed worker cost', {
   skip: process.platform !== 'linux',
 }, async t => {

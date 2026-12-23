@@ -644,23 +644,27 @@ async function executeWorker(request, { ref, phase, repository, scratch, directF
   }
 }
 
-async function runFocusedWorktree(argv, signal) {
+async function runFocusedWorktree(argv, signal, named = false) {
   const separator = argv.indexOf('--');
   if (separator < 2) throw new Error('A focused worktree run requires a repository, component and test command');
   const [repo, component, ...options] = argv.slice(0, separator);
+  // A type check submits the same command for the lane's tree and its base.
+  const submitted = named ? options.shift() : undefined;
   const command = argv.slice(separator + 1);
   const { captureFocusedWorktree } = await import('./lib/focusedWorktreeInput.mjs');
   const { resourceClass } = resolveExactTreeRunnerPlacement(readExactTreeCommand(command).argv, {
     repoRoot: repo, cwd: component, readTestSources: () => [],
   });
   const { context, captured: { base, tree } } = await reportFocusedWorktreeCapture(resourceClass,
-    () => captureFocusedWorktree(repo, { signal }), signal);
+    () => named ? { base: submitted, tree: git(repo, ['rev-parse', '--verify', submitted]) } : captureFocusedWorktree(repo, { signal }), signal);
+  if (named) context.focusedTree = true;
   console.error(`HSTACK_FOCUSED_WORKTREE base=${base} tree=${tree}`);
   return await main([`--repo=${repo}`, `--base=${tree}`, `--component=${component}`, ...options, '--', ...command], signal, context);
 }
 
 // Schema, server and priority requests keep the scheduled route.
 export function isOrdinaryFocusedRequest(request) {
+  if (request.focusedTree) return !request.red && !request.queueFirst && request.component === 'packages/protocol';
   return request.focusedWorktree === true && !request.red && !request.queueFirst && !request.baselineProbe
     && !request.serverSource && !request.workspaceCustody && request.validationKind !== 'typecheck' && request.literalTests?.length > 0
     && ['apps/ui', 'apps/cli'].includes(request.component) && request.preparationComponent === request.component
@@ -669,6 +673,7 @@ export function isOrdinaryFocusedRequest(request) {
 
 async function main(argv, signal, focused) {
   if (argv[0] === '--focused-worktree') return await runFocusedWorktree(argv.slice(1), signal);
+  if (argv[0] === '--focused-tree') return await runFocusedWorktree(argv.slice(1), signal, true);
   if (argv[0] === '--admitted') return await runAdmittedPhase(argv.slice(1), signal);
   if (argv[0] === '--worker') {
     const request = await readWorkerRequest();
@@ -688,6 +693,7 @@ async function main(argv, signal, focused) {
     ? await reportExactPreflight(focused, () => prepareExactTreeRequest(process.cwd(), argv), signal)
     : await prepareExactTreeRequest(process.cwd(), argv);
   if (focused) request.focusedWorktree = true;
+  if (focused?.focusedTree) request.focusedTree = true;
   if (retry !== undefined) {
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
