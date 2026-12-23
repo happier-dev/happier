@@ -69,6 +69,7 @@ import {
   isReviewedSessionActionCreationChild,
   dispatchOriginalAccountAction,
   readExternalActionRequesterInvocation,
+  readOpenedMachineExecutorKeyPin,
   type ExternalActionMachineRequestSigningKey,
   type DeploymentArchiveOriginForHost,
   type DeploymentChildDerivationRefusal,
@@ -874,7 +875,10 @@ export async function callExactMachineRpc(params: Readonly<{
           if (!installationId || typeof encodedKey !== 'string') throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
           const publicKey = decodeBase64(encodedKey, 'base64');
           if (encodeBase64(publicKey, 'base64') !== encodedKey) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_invalid');
-          const sealing = { installationId, installationPublicKey: publicKey,
+          const executorKeyPin = machineCodec.mode === 'plain' ? undefined : await readOpenedMachineExecutorKeyPin({
+            credentials: params.credentials, machineId, serverHttpBaseUrl: params.serverUrl ?? resolveServerHttpBaseUrl(),
+            ...(attemptSignal ? { signal: attemptSignal } : {}) });
+          const sealing = { installationId, installationPublicKey: publicKey, executorKeyPin,
             randomBytes: (length: number) => new Uint8Array(randomBytes(length)) };
           request = privateRequest.kind === 'requester_session_bootstrap_v1'
             ? sealSessionRequesterBootstrapRpcRequestV1({ ...sealing, request: { ...privateRequest, requesterBootstrap: bootstrap } })

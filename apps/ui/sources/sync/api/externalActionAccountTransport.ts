@@ -218,7 +218,7 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
 }
 
 /** The reader's opened Machine content for the installation sealer; a Machine it cannot open stays Home-vouched. */
-function readOpenedExecutorKeyPin(account: LazyActionAccountContext, machineId: string) {
+export function readOpenedExecutorKeyPin(account: LazyActionAccountContext, machineId: string) {
     if (!areServerAccountScopesEqual(storage.getState().profileScope, account.accountLifetime.scope)) return undefined;
     const machine = storage.getState().machines[machineId];
     if (!machine?.metadata || machine.availability?.kind === 'locked' || !machine.storageMode) return undefined;

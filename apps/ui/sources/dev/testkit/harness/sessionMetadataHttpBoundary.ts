@@ -44,7 +44,7 @@ export function createSessionMetadataHttpBoundary(readSessions: () => Readonly<R
         },
         /** Mirror the current /v1/sessions hosted create/load transport contract. */
         createSessionFromPost(sessionId: string, init: RequestInit): Response {
-            const body = z.strictObject({ tag: z.string().check(z.minLength(1)), metadataLayoutVersion: z.literal(1),
+            const body = z.strictObject({ tag: z.string().check(z.minLength(1)), preparedFinalSessionId: z.optional(z.string()), metadataLayoutVersion: z.literal(1),
                 sharedMetadata: z.strictObject({ ciphertext: z.string().check(z.minLength(1)) }), ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema,
                 displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
                 agentState: z.null(), dataEncryptionKey: z.nullable(z.string()), encryptionMode: z.enum(['plain', 'e2ee']),

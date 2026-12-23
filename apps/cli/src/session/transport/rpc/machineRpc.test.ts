@@ -118,6 +118,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
@@ -938,6 +939,37 @@ describe('callMachineRpc', () => {
       params: { kind: request.kind, input: request.input,
         requesterBootstrap: { kind: 'installation_sealed_v1', installationId: 'installed-current' } } });
     expect(JSON.stringify(emitted)).not.toContain('private-bob-token');
+  });
+
+  it.each(['same', 'another'] as const)('seals an own encrypted Machine\'s handoff check when its content names %s installation key', async named => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const { encryption } = accountDataKeyCredentials(3);
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption };
+    const contentKey = new Uint8Array(32).fill(4);
+    const publicKey = named === 'same' ? installation.publicKey : tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey;
+    const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: contentKey });
+    const machine = { id: 'machine-session', kind: 'persistent', storageMode: 'e2ee', seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+      revokedAt: null, replacedByMachineId: null, accessClass: 'full', daemonState: null, daemonStateVersion: 0, metadataVersion: 1,
+      metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home', installationPublicKey: Buffer.from(publicKey).toString('base64url') }),
+      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+      dataEncryptionKey: publishedMachineDataEncryptionKey({ contentKey, recipientPublicKey: encryption.publicKey }),
+      access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
+    axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } } : { status: 200, data: { machine } });
+    let emitted = 0;
+    const method = RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3;
+    socket.emit.mockImplementation(async (_event, payload, ack) => {
+      emitted += 1;
+      expect(await openedWith(contentKey, payload.params, payload.method)).toMatchObject({ requesterBootstrap: { kind: 'installation_sealed_v1' } });
+      ack({ ok: true, result: await responseForRequest(contentKey, payload, { ok: true }) });
+    });
+    const sent = callExactMachineRpc({ credentials, machineId: 'machine-session', method, requireCurrentMachine: true, request: {
+      kind: 'requester_session_handoff_preflight_bootstrap_v1', input: { sessionId: 'bob-existing-session', sourceMachineId: 'source',
+        targetMachineId: 'machine-session', sourceSessionStorageMode: 'persisted', targetPath: '/workspace' },
+      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: credentials.token } } } });
+    if (named === 'same') await expect(sent).resolves.toEqual({ ok: true });
+    else await expect(sent).rejects.toMatchObject({ errorCode: 'installation_key_mismatch' });
+    expect(emitted).toBe(named === 'same' ? 1 : 0);
   });
 
   it.each(['full', 'restricted', 'future-class'] as const)('preserves %s custody admission through the existing-state handoff Action result', async accessClass => {

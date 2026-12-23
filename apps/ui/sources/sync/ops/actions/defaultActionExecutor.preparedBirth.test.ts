@@ -201,14 +201,14 @@ it.each([
 it.each([
     { mode: 'plain', outcome: 'accepted' }, { mode: 'plain', outcome: 'lost_response' },
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
-    { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'team' },
+    { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'other_installation' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
     const forbiddenDelivery = outcome === 'restricted' || outcome === 'ephemeral';
-    const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || forbiddenDelivery);
+    const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || outcome === 'other_installation' || forbiddenDelivery);
     const teamAudience = outcome === 'team' || outcome === 'own_root_team';
     const currentOwner = outcome === 'own_root_current';
     const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
@@ -406,6 +406,19 @@ it.each([
             });
         } finally { account.dispose(); }
     };
+    if (mode === 'e2ee' && !forbiddenDelivery) {
+        // The key this App read in the Machine's own content; the Home's row may carry another one.
+        const { publicKey } = outcome === 'other_installation' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)) : birthInstallation;
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().activateProfileScope({ serverId: 'srv_birth', accountId: 'recipient' });
+        storage.getState().applyMachines([createMachineFixture({ id: 'asleep-machine', storageMode: 'e2ee',
+            metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(publicKey, 'base64url') }) })], true);
+    }
+    if (outcome === 'other_installation') {
+        await expect(run()).rejects.toMatchObject({ errorCode: 'installation_key_mismatch' });
+        expect(postedBootstraps).toEqual([]);
+        return;
+    }
     if (forbiddenDelivery) {
         await expect(run()).rejects.toMatchObject({ code: 'access_denied' });
         expect(events).toEqual([]);

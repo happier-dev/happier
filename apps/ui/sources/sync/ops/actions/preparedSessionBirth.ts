@@ -35,6 +35,7 @@ import { prepareCurrentSessionDataKeyEnvelopes } from '@/sync/encryption/prepare
 import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
@@ -308,7 +309,8 @@ export async function createUiPreparedSessionBirthV1(
                     } as const;
                     return sealSessionRequesterBootstrapRpcRequestV1({
                         request: accountMode === 'e2ee' ? proveSessionRequesterRequestV1(request, resolveAccountProofKeys(account.credentials)) : request,
-                        installationId, installationPublicKey, randomBytes }).requesterBootstrap;
+                        installationId, installationPublicKey, randomBytes,
+                        executorKeyPin: readOpenedExecutorKeyPin(account, machine.id) }).requesterBootstrap;
                 })();
             const body = SessionPendingTemplateOnboardingRequestV1Schema.parse({
                 request: { v: 1, sessionId: birth.sessionId,

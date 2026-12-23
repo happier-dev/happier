@@ -253,21 +253,23 @@ envelope can then read the substituted installation key.
   operation reads; app dispatch of requester credentials, controller codecs
   and finite wakes to a Machine whose content the app has opened; and CLI
   dispatch of requester credentials and codecs to an own-Account Machine, read
-  from the installed publication that dispatch already fetches.
+  from the installed publication that dispatch already fetches. Requests sealed for
+  an installed Machine (`sealInstalledRequest`) take the same pin: the app's
+  prepared Session start and the CLI's handoff and workspace requests.
   An operation reader compares
   the minted root's `accountEncryptionMode` with its own persisted Account mode
   and refuses a mismatch, so Home cannot skip the check by minting `plain`.
+- **Workspace content.** `createWorkspaceSyncTargetContent` checks the same pin
+  before it seals to the destination Machine. The source daemon reads that Machine
+  once per workspace step on an encrypted Account.
 
 The delivered key stays Home-vouched in two cases. Plain-mode readers and plain
 Machine or Environment content are server-readable by contract. A Machine whose
 content the reader cannot open, such as a foreign custodian's managed
 controller without a content grant, has no unforgeable source. The owner
 accepted that residual (2026-11-20). Not yet pinned (open, 2026-11-22): CLI
-finite wakes and scoped managed controllers, the daemon's retained checkout
-teardown, the managed creation codec, the codec of a
-remote Setup receiver, the daemon's requester-projection seal, and the session
-requester bootstrap RPC (`sealInstalledRequest`), which is a second sealer
-without the Account mode.
+finite wakes and scoped managed controllers, the managed creation codec, the
+codec of a remote Setup receiver, and the daemon's requester-projection seal.
 
 The Environment pin is trust-on-first-use: it is only as trustworthy as Home was
 when the writer read the key. A collector reinstall changes the key and refuses

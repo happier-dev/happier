@@ -902,6 +902,27 @@ export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine
     installationPublicKey: metadata.installationPublicKey });
 }
 
+/** The sender's own decode of a Machine's content; a Machine it cannot open stays Home-vouched. */
+export async function readOpenedMachineExecutorKeyPin(input: Readonly<{
+  credentials: StoredCredentials; machineId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
+  readMachine?: import('@/api/api').ApiClient['getMachine'];
+}>): Promise<InstallationKeyPinV1 | null | undefined> {
+  const { machineId } = input;
+  try {
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const machine = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+      if (input.readMachine) return input.readMachine(machineId, options);
+      const { ApiClient } = await import('@/api/api');
+      return (await ApiClient.create(input.credentials)).getMachine(machineId, options);
+    });
+    return machine ? readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.encryptionMode === 'e2ee' ? 'e2ee' : 'plain',
+      installationPublicKey: machine.metadata?.installationPublicKey }) : undefined;
+  } catch (error) {
+    if (error instanceof MachineContentKeyUnavailableError) return undefined;
+    throw error;
+  }
+}
+
 /** Existing callers need only an installed/not-installed answer from the same owner. */
 export async function readExternalActionInstalledMachine(
   input: Parameters<typeof readExternalActionInstalledMachineResult>[0],
@@ -1201,22 +1222,11 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
       await assertCurrent();
       return { status: response.status, value: response.data };
     },
-    // The reader's own decode of the executor's Machine content; a Machine it cannot open stays Home-vouched.
     readExecutorKeyPin: async machineId => {
-      try {
-        const options = params.signal ? { signal: params.signal } : undefined;
-        const machine = await runWithServerHttpBaseUrl(home, async () => {
-          if (params.readExecutorMachine) return params.readExecutorMachine(machineId, options);
-          const { ApiClient } = await import('@/api/api');
-          return (await ApiClient.create(params.credentials)).getMachine(machineId, options);
-        });
-        await assertCurrent();
-        return machine ? readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.encryptionMode === 'e2ee' ? 'e2ee' : 'plain',
-          installationPublicKey: machine.metadata?.installationPublicKey }) : undefined;
-      } catch (error) {
-        if (error instanceof MachineContentKeyUnavailableError) return undefined;
-        throw error;
-      }
+      const pin = await readOpenedMachineExecutorKeyPin({ credentials: params.credentials, machineId, serverHttpBaseUrl: home,
+        ...(params.readExecutorMachine ? { readMachine: params.readExecutorMachine } : {}), ...(params.signal ? { signal: params.signal } : {}) });
+      await assertCurrent();
+      return pin;
     },
   });
 }

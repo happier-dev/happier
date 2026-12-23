@@ -1100,6 +1100,24 @@ describe('requester bootstrap installation confidentiality', () => {
       machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey })).toBeNull();
   });
 
+  it('seals a request for an installed Machine only to the key that Machine publishes in its own content', () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const boundRequest = { ...request, requesterBootstrap: { ...request.requesterBootstrap,
+      sessionId: 'offline-session', sessionCreationDisposition: 'created' as const } };
+    const seal = (executorKeyPin?: ReturnType<typeof bootstrap.readExecutorKeyPinFromMachineContentV1>) =>
+      bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request: boundRequest, installationId: 'installation',
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes, executorKeyPin });
+    const pin = (key: Uint8Array | null) => bootstrap.readExecutorKeyPinFromMachineContentV1({ machineId: 'machine', contentMode: 'e2ee',
+      installationPublicKey: key && Buffer.from(key).toString('base64url') });
+    expect(() => seal(pin(tweetnacl.sign.keyPair().publicKey))).toThrow(expect.objectContaining({ errorCode: 'installation_key_mismatch' }));
+    expect(() => seal(pin(null))).toThrow(expect.objectContaining({ errorCode: 'installation_key_unbound' }));
+    for (const sealed of [seal(pin(installation.publicKey)), seal()]) {
+      expect(bootstrap.openSessionRequesterBootstrapRpcRequestV1({ request: sealed.requesterBootstrap, machineId: 'machine',
+        installationId: 'installation', installationPrivateKey: installation.secretKey })?.requesterBootstrap)
+        .toMatchObject({ sessionId: 'offline-session' });
+    }
+  });
+
   it('rejects malformed or small-order installation keys before sealing sensitive material', () => {
     for (const installationPublicKey of [new Uint8Array(31), new Uint8Array(32)]) {
       expect(() => bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request, installationId: 'installation',

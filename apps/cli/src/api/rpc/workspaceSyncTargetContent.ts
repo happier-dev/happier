@@ -7,6 +7,7 @@ import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceRout
   WorkspaceSyncSeedRoutingV1Schema, type WorkspaceSyncSeedRoutingV1,
   type WorkspaceSyncSourceWriterTargetRoutingV1, type WorkspaceSyncSourceRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import type { MachineInstallationIdentityV1, MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { assertExecutorKeyPinnedV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
   openBoxBundleWithSecretKey, sealBoxBundle, isValidBoxBundlePublicKey } from '@happier-dev/protocol/crypto/boxBundle';
@@ -54,12 +55,16 @@ export function createWorkspaceSyncTargetContent(input: Readonly<{
   destination: MachineInstallationPublicIdentityV1;
   method: string;
   routing: InstalledWorkspaceRouting;
+  /** From the destination Machine content this computer opened; see `readExecutorKeyPinFromMachineContentV1`. */
+  executorKeyPin?: InstallationKeyPinV1 | null | undefined;
 }>): SocketRpcContent {
+  const installationPublicKey = decodeBase64(input.destination.installationPublicKey, 'base64url');
+  assertExecutorKeyPinnedV1({ machineId: input.destination.machineId, installationPublicKey, executorKeyPin: input.executorKeyPin });
   const replySeed = entropy(32);
   const replyPublicKeyBase64 = encodeBase64(deriveBoxPublicKeyFromSeed(replySeed), 'base64url');
   const replySecretKey = deriveBoxSecretKeyFromSeed(replySeed);
   const destination = { machineId: input.destination.machineId, installationId: input.destination.installationId };
-  const publicKey = deriveBoxPublicKeyFromEd25519PublicKey(decodeBase64(input.destination.installationPublicKey, 'base64url'));
+  const publicKey = deriveBoxPublicKeyFromEd25519PublicKey(installationPublicKey);
   const { requestContent, responseEnvelope, responseContent } = getSchemas();
   return { mode: 'e2ee', cipher: {
     encryptRaw: async rpc => JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', ...destination,

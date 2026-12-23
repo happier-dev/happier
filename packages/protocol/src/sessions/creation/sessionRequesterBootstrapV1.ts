@@ -970,11 +970,21 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
 }
 
 /**
- * The one installation sealer. For an E2EE Account it refuses a Home-delivered key that differs from the
- * executor pin the sealer read from that Machine's own E2EE content (null: the content publishes no key).
- * An undefined pin means the sealer cannot open that content, so the delivered key stays Home-vouched;
- * plain Accounts are server-readable by contract.
+ * Refuses a Home-delivered key that differs from the executor pin the sealer read from that Machine's own
+ * E2EE content (null: the content publishes no key). An undefined pin means the sealer cannot open that
+ * content, so the delivered key stays Home-vouched.
  */
+export function assertExecutorKeyPinnedV1(input: Readonly<{
+  machineId: string; installationPublicKey: Uint8Array; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
+}>): void {
+  if (input.executorKeyPin === undefined) return;
+  const details = { machineId: input.machineId, recovery: 'restart_daemon' };
+  if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details);
+  if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId,
+    computeMachineInstallationKeyFingerprintV1(input.installationPublicKey))) refuseInstallationKey('installation_key_mismatch', details);
+}
+
+/** The one installation sealer for an Action. Plain Accounts are server-readable by contract, so their key is not pinned. */
 function sealInstallationContext(input: Readonly<{
   plaintext: z.infer<typeof InstallationContextPlaintextV1Schema> | z.infer<typeof ExternalActionInvocationTransportKeyV1Schema>;
   installationId: string;
@@ -983,12 +993,7 @@ function sealInstallationContext(input: Readonly<{
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
 }>) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
-  if (input.accountEncryptionMode === 'e2ee' && input.executorKeyPin !== undefined) {
-    const details = { machineId: input.machineId, recovery: 'restart_daemon' };
-    if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details);
-    if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId,
-      computeMachineInstallationKeyFingerprintV1(input.installationPublicKey))) refuseInstallationKey('installation_key_mismatch', details);
-  }
+  if (input.accountEncryptionMode === 'e2ee') assertExecutorKeyPinnedV1(input);
   const plaintext = new TextEncoder().encode(JSON.stringify(input.plaintext));
   const ciphertext = input.installationXWing
     ? sealXWingBoxV1({ plaintext, recipientPublicKey: input.installationXWing.publicKey, purpose: 'requester-bootstrap',
@@ -1398,10 +1403,15 @@ function readInstalledRequestMachineId(request: InstalledRequest): string {
   return request.kind === 'requester_session_bootstrap_v1' ? request.input.executionTarget.machineId : request.input.targetMachineId;
 }
 
-function sealInstalledRequest<T extends InstalledRequest>(input: Readonly<{
+type SealInstalledRequestInput<T extends InstalledRequest> = Readonly<{
   request: T; installationId: string; installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
-}>) {
+  /** From the Machine content the sender opened; see `readExecutorKeyPinFromMachineContentV1`. */
+  executorKeyPin?: InstallationKeyPinV1 | null | undefined;
+}>;
+
+function sealInstalledRequest<T extends InstalledRequest>(input: SealInstalledRequestInput<T>) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
+  assertExecutorKeyPinnedV1({ ...input, machineId: readInstalledRequestMachineId(input.request) });
   const plaintext = InstallationPlaintextV1Schema.parse({ v: 1, machineId: readInstalledRequestMachineId(input.request),
     installationId: input.installationId, request: input.request });
   const ciphertext = sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(plaintext)),
@@ -1434,31 +1444,20 @@ export function readProvenSessionRequesterRequestV1(request: InstalledRequest): 
 }
 
 /** Existing box framing; confidentiality is independent of Machine content storage mode. */
-export function sealSessionRequesterBootstrapRpcRequestV1(input: Readonly<{
-  request: OpenedRequest;
-  installationId: string;
-  installationPublicKey: Uint8Array;
-  randomBytes(length: number): Uint8Array;
-}>) {
+export function sealSessionRequesterBootstrapRpcRequestV1(input: SealInstalledRequestInput<OpenedRequest>) {
   const request = SessionRequesterBootstrapOpenedRequestV1Schema.parse(input.request);
   return sealInstalledRequest({ ...input, request });
 }
 
-export function sealSessionRequesterHandoffBootstrapRpcRequestV1(input: Readonly<{
-  request: OpenedHandoffRequest; installationId: string; installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
-}>) {
+export function sealSessionRequesterHandoffBootstrapRpcRequestV1(input: SealInstalledRequestInput<OpenedHandoffRequest>) {
   return sealInstalledRequest({ ...input, request: SessionRequesterHandoffBootstrapOpenedRequestV1Schema.parse(input.request) });
 }
 
-export function sealSessionRequesterHandoffPreflightBootstrapRpcRequestV1(input: Readonly<{
-  request: OpenedHandoffPreflightRequest; installationId: string; installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
-}>) {
+export function sealSessionRequesterHandoffPreflightBootstrapRpcRequestV1(input: SealInstalledRequestInput<OpenedHandoffPreflightRequest>) {
   return sealInstalledRequest({ ...input, request: SessionRequesterHandoffPreflightBootstrapOpenedRequestV1Schema.parse(input.request) });
 }
 
-export function sealSessionRequesterHandoffWorkspaceCaptureRpcRequestV1(input: Readonly<{
-  request: OpenedHandoffWorkspaceCaptureRequest; installationId: string; installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
-}>) {
+export function sealSessionRequesterHandoffWorkspaceCaptureRpcRequestV1(input: SealInstalledRequestInput<OpenedHandoffWorkspaceCaptureRequest>) {
   return sealInstalledRequest({ ...input, request: SessionRequesterHandoffWorkspaceCaptureOpenedRequestV1Schema.parse(input.request) });
 }
 

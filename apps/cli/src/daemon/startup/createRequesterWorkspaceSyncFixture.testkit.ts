@@ -263,8 +263,11 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetResourceKey = targetResourceMode === 'e2ee' ? createMachineDataEncryptionKeyV1({
     material: targetMaterial, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetMaterial.machineKey).publicKey,
     randomBytes: tweetnacl.randomBytes }) : null;
+  const targetKeys = tweetnacl.sign.keyPair();
+  const targetInstallation = { version: 1 as const, createdAt: 1, installationId: 'target-parent-installation',
+    publicKey: Buffer.from(targetKeys.publicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
   const targetMetadata = { host: 'target', platform: 'linux', homeDir: installed.directory,
-    happyCliVersion: 'test', happyHomeDir: installed.directory };
+    happyCliVersion: 'test', happyHomeDir: installed.directory, installationPublicKey: targetInstallation.publicKey };
   // A daemon publishes its installation key in its own Machine content; an E2EE
   // sealer pins the Home-delivered key to it (docs/encryption.md).
   const sourceMetadata = { host: 'source', platform: 'linux', homeDir: installed.directory,
@@ -303,9 +306,6 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const selectedRoot = role === 'use' && !options.isolationOff ? member.workspaceRoot : installed.directory;
   const sourcePath = join(selectedRoot, 'source-parent-ref');
   const targetPath = join(options.remoteTarget ? installed.directory : selectedRoot, 'target-parent-ref');
-  const targetKeys = tweetnacl.sign.keyPair();
-  const targetInstallation = { version: 1 as const, createdAt: 1, installationId: 'target-parent-installation',
-    publicKey: Buffer.from(targetKeys.publicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
   const targetInstallationPath = join(installed.directory, 'target-installation.json');
   if (options.remoteTarget) await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
   const withTargetInstallation = <T>(run: () => T): T => requesterWorkspaceSyncTargetInstallationFiles.run({

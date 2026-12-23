@@ -93,6 +93,8 @@ type ScenarioConfig = Readonly<{
   custodianVariant: 'legacy' | 'dataKey';
   requesterVariant: 'legacy' | 'dataKey';
   workspaceActionKind: 'copy_once' | 'create_relationship';
+  /** What this computer reads as the source computer's key in that Machine's own content. */
+  sourceContentKey?: 'same' | 'another' | 'unreadable';
 }>;
 
 async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: (ctx: Readonly<{
@@ -324,7 +326,14 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       daemonStateVersion: 0,
     };
     const client = runWithServerHttpBaseUrl(serverUrl, () =>
-      new ApiMachineClient(custodianCredentials.token, machine));
+      new ApiMachineClient(custodianCredentials.token, machine, undefined, {
+        readWorkspaceSyncParentMachine: async (_credentials, machineId) => {
+          if (config.sourceContentKey === 'unreadable') return null;
+          const key = config.sourceContentKey === 'another' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61)).publicKey : null;
+          return { ...machine, id: machineId, encryptionMode: 'e2ee', metadata: { host: 'source', platform: 'linux', happyCliVersion: '0.3.0',
+            happyHomeDir: '/home', homeDir: '/home', installationPublicKey: key ? Buffer.from(key).toString('base64url') : sourceIdentity.publicKey } };
+        },
+      }));
     let currentEmitWithAck: (event: string, raw: unknown) => Promise<unknown> = async () => ({ ok: true, result: { kind: 'materialized' } });
     const socket = createApiSessionSocketStub({
       connected: true,
@@ -621,6 +630,29 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
       });
     },
   );
+
+  it.each(['another', 'unreadable'] as const)('sends workspace work only to the key the destination computer publishes (%s)', async sourceContentKey => {
+    await setupCrossAccountProjectOpenFixture({ custodianVariant: 'dataKey', requesterVariant: 'dataKey', workspaceActionKind: 'copy_once', sourceContentKey }, async (ctx) => {
+      let sent = 0;
+      ctx.setEmitWithAck(async (_event, raw) => {
+        sent += 1;
+        const packet = raw as { method: string; params: unknown; workspaceSyncSourceRouting: unknown };
+        return await ctx.encodeSourceReply(packet, WorkspaceSyncSourceRoutingV1Schema.parse(packet.workspaceSyncSourceRouting), { kind: 'materialized' });
+      });
+      const opened = ctx.client.callWorkspaceSyncProjectSource({
+        machineId: ctx.sourceMachineId, operationId: ctx.operationId, sourceWorkspace: ctx.sourceWorkspace,
+        credentials: ctx.custodianCredentials, request: ctx.openInput,
+        context: { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: ctx.inMemoryAuthorization,
+          originalActionEnvelope: ctx.envelope, verifyMachineAdmissionCurrent: async () => true,
+          machineAdmission: { actorAccountId: ctx.requesterAccountId, custodianAccountId: ctx.custodianAccountId, machineId: ctx.targetMachineId,
+            installationId: ctx.targetInstallationId, role: 'manage', encryptionMode: 'e2ee' } },
+      });
+      // A destination this computer cannot open keeps the key its Home delivered.
+      if (sourceContentKey === 'unreadable') await expect(opened).resolves.toEqual({ kind: 'materialized' });
+      else await expect(opened).rejects.toMatchObject({ errorCode: 'installation_key_mismatch' });
+      expect(sent).toBe(sourceContentKey === 'unreadable' ? 1 : 0);
+    });
+  });
 
   it.each(['legacy', 'dataKey'] as const)(
     'still refuses a forged two-way prepare under a cross-Account E2EE one-way copy_once projects.open (%s custodian)',
