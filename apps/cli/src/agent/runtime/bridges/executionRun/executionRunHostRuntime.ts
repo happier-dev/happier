@@ -32,6 +32,7 @@ export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-custody-unknown' }>, 'sessionId' | 'sequence'>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'config-options' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'sessionId' | 'sequence'>;
 
 export type ExecutionRunRuntimeProvisionOptions = Readonly<{

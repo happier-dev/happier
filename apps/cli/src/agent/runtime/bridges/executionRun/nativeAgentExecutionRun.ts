@@ -1543,6 +1543,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             emitRunEvent({ kind: 'checkpoint', checkpointId: event.providerSessionId });
             return;
         }
+        if (event.kind === 'config-options') {
+            for (const listener of runtimeEventListeners) listener({ ...event, emittedAtMs: event.emittedAtMs ?? Date.now() });
+            return;
+        }
         const active = canonical ? null : turnInteraction.observe(event);
         if (event.kind === 'runtime-ended') {
             // A correlated turn failure already owns recovery; native process

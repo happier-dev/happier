@@ -186,6 +186,7 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
       ?? run.launch?.modelSelection?.modelId
       ?? run.launch?.modelId,
     sessionConfigOptionOverrides: run.launch?.sessionConfigOptionOverrides,
+    effortOptionId: run.effortOptionId,
   });
   return {
     runId: run.runId,

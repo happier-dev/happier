@@ -51,6 +51,7 @@ const RetainedRunStateSchema = z.strictObject({
   notifyParentOnCompletion: z.optional(z.boolean()), turnCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   runReportPolicy: z.optional(FollowPolicyV1Schema),
   effectiveEngine: z.optional(z.strictObject({ agentId: z.string().check(z.minLength(1)), modelId: z.optional(z.string()) })),
+  effortOptionId: z.optional(z.string().check(z.minLength(1))),
   launch: z.optional(z.strictObject({
     projectRef: z.optional(QualifiedProjectKeyV1Schema),
     projectSourceRef: z.optional(ProjectSourcesReadInputV1Schema),

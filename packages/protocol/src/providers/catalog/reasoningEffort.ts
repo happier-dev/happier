@@ -28,6 +28,14 @@ export function presentTeamReasoningEffortRefusal(refusal: TeamReasoningEffortRe
 
 export const PROVIDER_REASONING_EFFORT_OPTION_ID = 'reasoning_effort' as const;
 
+/** The option an Agent declares as its effort: the host's own id, else the one it marks as such. */
+export function findReasoningEffortOption<Option extends Readonly<{ id?: unknown; category?: unknown; type?: unknown }>>(
+  options: readonly Option[],
+): Option | undefined {
+  return options.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)
+    ?? options.find(option => option.category === 'thought_level' && option.type === 'select');
+}
+
 /** Read the selected effort from the host's resolved configuration options. */
 export function readProviderReasoningEffortSelection(
   options: Readonly<Record<string, Readonly<{ value: unknown }>>> | undefined,

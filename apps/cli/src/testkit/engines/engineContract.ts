@@ -52,8 +52,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   ...Object.fromEntries(['Session', 'background Run'].flatMap(surface => ADDS.map(scenario =>
     [`Custom ACP, ${surface}: ${scenario}`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn']))),
   'Copilot, Session: shows the model and effort': 'B1c: the Session picker hides the effort the native model reports when its request override is absent',
-  ...Object.fromEntries(['Gemini', 'Kilo', 'Qwen', 'Kiro', 'Auggie', 'CodeBuddy', 'FX', 'Antigravity', 'Cursor', 'Droid', 'Kimi', 'Custom ACP'].map(agent =>
-    [`${agent}, background Run: shows the model and effort`, 'B1c: a Run names only an effort whose option is called "reasoning_effort"'])),
 };
 
 /** Names the process that made a private folder; it lies beside the folder. */

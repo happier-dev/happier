@@ -30,6 +30,7 @@ export function projectExecutionRunPublicState(
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: run.launch?.modelSelection?.modelId ?? run.launch?.modelId,
     sessionConfigOptionOverrides: run.launch?.sessionConfigOptionOverrides,
+    effortOptionId: run.effortOptionId,
   });
   const resolvedSelection = projectExecutionRunResolvedSelection({
     source: run.launch?.selectionSource,

@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '../../providers/selection/v2.js';
-import { readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/providerModelCatalogV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 
@@ -62,10 +62,12 @@ function readBoundedNonEmptyString(value: unknown): string | undefined {
 export function projectExecutionRunRequestedConfiguration(params: Readonly<{
   modelId?: string;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
+  /** What the running Agent calls its effort option, once it has said so. */
+  effortOptionId?: string;
 }>): ExecutionRunRequestedConfiguration | undefined {
   const modelId = readBoundedNonEmptyString(params.modelId);
   const reasoningEffort = readBoundedNonEmptyString(
-    readProviderReasoningEffortSelection(params.sessionConfigOptionOverrides?.overrides),
+    params.sessionConfigOptionOverrides?.overrides[params.effortOptionId ?? PROVIDER_REASONING_EFFORT_OPTION_ID]?.value,
   );
   if (modelId === undefined && reasoningEffort === undefined) return undefined;
   return {

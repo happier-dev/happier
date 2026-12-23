@@ -11,6 +11,7 @@ import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from
 import { normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal } from './turnDelivery';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
@@ -933,6 +934,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           void this.handleBackendRuntimeEnded(runId, controller, event).catch(() => {
             logger.warnLocalFile('[EXECUTION RUN] Native termination settlement failed', { runId, code: 'execution_run_settlement_failed' });
           });
+        } else if (event.kind === 'config-options') {
+          const run = this.runs.get(runId);
+          const effortOptionId = findReasoningEffortOption(event.configOptions)?.id;
+          if (!run || !effortOptionId || run.effortOptionId === effortOptionId) return;
+          this.runs.set(runId, { ...run, effortOptionId });
+          this.emitPublicStateUpdated(runId);
         }
       }) : undefined;
     return () => { unsubscribeRuntimeEvents?.(); occurrence.dispose(); };

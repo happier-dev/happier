@@ -21,7 +21,7 @@ import { BotTemplateInstanceSchema } from '../../bots/templates/templateInstance
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
+import { findReasoningEffortOption } from '../../providers/catalog/reasoningEffort.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionPermissionApprovalReviewerClaimV1Schema } from '../permissions/v1.js';
 import { SessionPublisherGenerationV1Schema } from '../control/machineSessionTerminalV1.js';
@@ -1124,11 +1124,7 @@ export function projectSessionObservedControlsV1(
     ? readRecord(models.availableModels.find((candidate: unknown) => readRecord(candidate)?.id === current.data))
     : null;
   const modelOptions: readonly unknown[] = Array.isArray(selectedModel?.modelOptions) ? selectedModel.modelOptions : [];
-  const effort = readRecord(modelOptions.find(option => readRecord(option)?.id === PROVIDER_REASONING_EFFORT_OPTION_ID)
-    ?? modelOptions.find(option => {
-      const control = readRecord(option);
-      return control?.category === 'thought_level' && control.type === 'select';
-    }));
+  const effort = findReasoningEffortOption(modelOptions.flatMap(option => readRecord(option) ?? []));
   const currentEffort = SessionOwnerCatalogIdentifierV1Schema.safeParse(effort?.currentValue);
   return {
     model: { id: current.data, ...(currentEffort.success ? { reasoningEffort: currentEffort.data } : {}) },
