@@ -1,3 +1,4 @@
+import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 export { PROJECT_SOURCE_ACTION_IDS_V1 } from './projectSourcesActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -189,11 +190,13 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     // null profile falls back to each person's own Account settings and a left-out one to whatever other defaults apply
     // (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1, F2).
     approvalPresentation: {
-      referenceForField: (path, value) => path !== 'patch.sessionDefaults.defaults.approvalProfileId' ? undefined
+      referenceForField: (path, value, _input, parent) => path === 'patch.sessionDefaults.defaults.[]'
+        ? readReplacedDefaultsApprovalReference(value, parent)
+        : path !== 'patch.sessionDefaults.defaults.approvalProfileId' ? undefined
         : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
         : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined,
       clearInputPaths: ['patch.sessionDefaults.defaults'],
-      absentInputPaths: ['patch.sessionDefaults.defaults.approvalProfileId'],
+      absentInputPaths: ['patch.sessionDefaults.defaults.approvalProfileId', 'patch.sessionDefaults.defaults.[]'],
       inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
         { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
         { path: 'expectedRevision', title: 'Expected revision', widget: 'number', required: true },

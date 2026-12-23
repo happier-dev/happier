@@ -356,6 +356,24 @@ describe('Home runtime Action parity', () => {
     expect(actionArgs).toEqual(before);
   });
 
+  const claude = 'agent:happier.agent.claude/claude';
+  const keepsProfile = { approvalProfileId: 'profile-a' };
+  it.each([
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: keepsProfile }, 1],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: { ...keepsProfile, permissionModeByAgentTargetKey: { [claude]: 'read-only' } } }, 1],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: null }, 0],
+    ['teams.policy.set', { v: 1, teamId: 'team-a', managedDefaults: { team: keepsProfile, groups: { 'group-a': keepsProfile } } }, 2],
+    ['teams.policy.set', { v: 1, teamId: 'team-a', managedGroupDefaults: { teamGroupId: 'group-a', defaults: keepsProfile } }, 1],
+    ['projects.organization.update', { projectRef: { serverId: 'home-a', projectKey: 'project-a' }, expectedRevision: 'absent',
+      sessionDefaults: { expectedRevision: 2, defaults: keepsProfile } }, 1],
+    ['projects.sources.update', { serverId: 'home-a', sourceId: 'source', expectedRevision: 4,
+      patch: { sessionDefaults: { expectedRevision: 2, defaults: keepsProfile } } }, 1],
+  ] as const)('%s says once per replaced group that a permission mode it leaves out goes (%j)', (actionId, actionArgs, groups) => {
+    expect(getActionSpec(actionId).inputSchema.safeParse(actionArgs).success).toBe(true);
+    const entries = describeApprovalActionFields({ actionId, actionArgs }).rows.flatMap(row => row.kind === 'value' ? row.entries ?? [] : []);
+    expect(entries.filter(entry => entry.reference?.kind === 'replacedDefaults')).toHaveLength(groups);
+  });
+
   it('exposes invitation admission and Team selection to MCP while retaining dangerous Ask', () => {
     for (const id of ['teams.invitations.preview', 'teams.invitations.accept', 'teams.get', 'teams.list'] as const) {
       expect(getActionSpec(id).surfaces.mcp, id).toBe(true);

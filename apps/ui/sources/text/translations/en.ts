@@ -1793,7 +1793,7 @@ const enInbox = {
 const enApprovals = {
     publicLinkFields: { document: "Document", audience: "Audience", anonymous: "Anyone with the link", signedIn: "Signed-in viewers", consent: "Require consent", networkOff: "Disable network access", preserveExisting: "Keep existing publication" },
     projectFields: { project: "Project", yourDefaults: "Your defaults", sharedDefaults: "Shared defaults", profileNotSet: "None set here. Any profile set here before is removed.", profileEachAccount: "Each person's own Account settings" },
-    defaultsFields: { thenAccount: "Each person's own Account settings then apply.", thenHome: "The Home default then applies, or else each person's own Account settings.", thenTeam: "A default from another Group, the Team or the Home then applies, or else each person's own Account settings.", unlistedGroups: "Any Group not listed here loses all its defaults, including its approval profile." },
+    defaultsFields: { thenAccount: "Each person's own Account settings then apply.", thenHome: "The Home default then applies, or else each person's own Account settings.", thenTeam: "A default from another Group, the Team or the Home then applies, or else each person's own Account settings.", unlistedGroups: "Any Group not listed here loses all its defaults, including its approval profile.", others: "Other defaults", othersRemoved: "Everything not listed here is removed, including permission modes and the Machine." },
     requesterRunsAs: "Runs as",
     requesterWritesWith: "Writes with",
     requesterAction: "Action",

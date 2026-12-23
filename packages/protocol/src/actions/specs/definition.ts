@@ -368,7 +368,7 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     /**
      * Members whose absence changes something, because the request replaces their whole group. Review reads each one
      * first in its group, and reads it when the request leaves it out or clears its group, through
-     * `referenceForField(path, undefined)`. A list's `[]` stands for the items the request doesn't name. In-process review metadata only.
+     * `referenceForField(path, undefined)`. `[]` stands for the items or members the request doesn't name. In-process review metadata only.
      */
     absentInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Maps keyed by Home settings registry keys. The viewing Account supplies labels; a supplied null explicitly clears that entry. */

@@ -10,6 +10,11 @@ export function readDefaultsProfileApprovalReference(value: unknown, leftOut: Ap
   return value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined;
 }
 
+/** The `[]` of replaced Session defaults: one sentence for everything the request leaves out. A cleared group already says so. */
+export function readReplacedDefaultsApprovalReference(value: unknown, parent: unknown): ApprovalActionReference | undefined {
+  return value === undefined && parent !== undefined ? { kind: 'replacedDefaults', id: null } : undefined;
+}
+
 /** Home, Team, and Group defaults share the same placement document. */
 export function readDefaultsPlacementApprovalReference(
   path: string, value: unknown, parent: unknown,

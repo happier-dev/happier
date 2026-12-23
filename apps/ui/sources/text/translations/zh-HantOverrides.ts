@@ -2206,7 +2206,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   approvals: {
     publicLinkFields: { document: "文件", audience: "存取對象", anonymous: "擁有連結的任何人", signedIn: "已登入的檢視者", consent: "要求同意", networkOff: "停用網路存取", preserveExisting: "保留現有發佈" },
     projectFields: { project: "專案", yourDefaults: "你的預設設定", sharedDefaults: "共用預設設定", profileNotSet: "此處未設定。如果先前在此設定過設定檔，它將被移除。", profileEachAccount: "每個人自己的帳戶設定" },
-    defaultsFields: { thenAccount: "之後將套用每個人自己的帳戶設定。", thenHome: "之後將套用 Home 預設值；如果沒有，則套用每個人自己的帳戶設定。", thenTeam: "之後將套用其他群組、團隊或 Home 的預設值；如果沒有，則套用每個人自己的帳戶設定。", unlistedGroups: "未在此列出的群組將失去其所有預設值，包括審批設定檔。" },
+    defaultsFields: { thenAccount: "之後將套用每個人自己的帳戶設定。", thenHome: "之後將套用 Home 預設值；如果沒有，則套用每個人自己的帳戶設定。", thenTeam: "之後將套用其他群組、團隊或 Home 的預設值；如果沒有，則套用每個人自己的帳戶設定。", unlistedGroups: "未在此列出的群組將失去其所有預設值，包括審批設定檔。", others: "其他預設值", othersRemoved: "未在此列出的所有內容都將被移除，包括權限模式和機器。" },
     requesterRunsAs: "執行身分",
     requesterWritesWith: "寫入憑證",
     requesterAction: "操作",

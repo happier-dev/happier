@@ -1110,6 +1110,9 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         const own = viewer !== null && viewer.accountId === reference.id && areServerProfileIdentifiersEquivalent(viewer.serverId, approvalServerId);
         if (own) return { text: t('accountDisplay.yours'), named: true };
     }
+    if (reference?.kind === 'replacedDefaults') {
+        return { text: t('approvals.defaultsFields.othersRemoved'), named: true, label: t('approvals.defaultsFields.others') };
+    }
     if (reference?.kind === 'approvalProfile') {
         const label = t('teams.settings.memberDefaults.approvalProfile');
         if (reference.id === null) return { text: readUnsetApprovalProfile(reference.unset), named: true, label };

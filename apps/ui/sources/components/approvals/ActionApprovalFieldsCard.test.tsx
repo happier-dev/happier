@@ -1454,6 +1454,31 @@ it.each([
     }
 });
 
+// The profile stays, so a strict permission mode the request leaves out was the silent part (SEC-REVIEW 2026-12-23, point 5).
+const KEEPS_PROFILE = { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID } as const;
+it.each([
+    { name: 'Home', request: homeDefaults(KEEPS_PROFILE) },
+    { name: 'Team', request: teamDefaults({ managedDefaults: { team: KEEPS_PROFILE, groups: {} } }) },
+    { name: 'one Group', request: teamDefaults({ managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: KEEPS_PROFILE } }) },
+    { name: 'a Project', request: { actionId: 'projects.organization.update' as const, actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' },
+        expectedRevision: 'absent', sessionDefaults: { expectedRevision: 2, defaults: KEEPS_PROFILE } } } },
+    { name: 'a Source', request: { actionId: 'projects.sources.update' as const, actionArgs: { serverId: 'home-a', sourceId: 'source', expectedRevision: 4,
+        patch: { sessionDefaults: { expectedRevision: 2, defaults: KEEPS_PROFILE } } } } },
+])('says ahead of the fold that defaults left out go, permission modes included: $name', async ({ request }) => {
+    expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+    for (const collapsed of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId="home-a"
+            presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        const at = text.indexOf(t('approvals.defaultsFields.othersRemoved'));
+        expect(at).toBeGreaterThanOrEqual(0);
+        for (const fold of [t('approvals.details'), t('approvals.technicalDetails')].map(label => text.indexOf(label)).filter(index => index >= 0)) {
+            expect(at).toBeLessThan(fold);
+        }
+        await screen.unmount();
+    }
+});
+
 it('says nothing about defaults a Home or Team policy request leaves alone', async () => {
     for (const request of [{ actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 2, teamsVisibleToMembers: true } },
         teamDefaults({ admissionMode: 'invite_only' })]) {

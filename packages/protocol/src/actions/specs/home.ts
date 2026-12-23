@@ -97,7 +97,7 @@ import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlan
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
-import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference } from './governanceDefaultsApproval.js';
+import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
@@ -585,8 +585,8 @@ function createHomeGovernanceActionSpecs() {
     approvalPresentation: {
       summary: () => null,
       clearInputPaths: ['sessionDefaults'],
-      // The save replaces the stored defaults, so a profile it leaves out goes.
-      absentInputPaths: ['sessionDefaults.approvalProfileId'],
+      // The save replaces the stored defaults, so what it leaves out goes.
+      absentInputPaths: ['sessionDefaults.approvalProfileId', 'sessionDefaults.[]'],
       inputHints: { fields: HOME_POLICY_FIELDS.map(field => {
         if (field.path === 'sessionDefaults') return { ...field, title: 'settingsAgents.detailPage.sessionDefaultsTitle' };
         if (field.path !== TEAM_PROVIDER_KINDS_PATH) return field;
@@ -596,6 +596,7 @@ function createHomeGovernanceActionSpecs() {
       }) },
       referenceForField: (path, value, _input, parent) => {
         if (path === 'sessionDefaults.approvalProfileId') return readDefaultsProfileApprovalReference(value, 'notSetForHome');
+        if (path === 'sessionDefaults.[]') return readReplacedDefaultsApprovalReference(value, parent);
         return readDefaultsPlacementApprovalReference(path, value, parent);
       },
     },

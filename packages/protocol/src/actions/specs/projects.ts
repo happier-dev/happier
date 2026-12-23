@@ -1,3 +1,4 @@
+import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
@@ -172,13 +173,14 @@ function createProjectContextActionSpecs() {
     // replaced whole, so a cleared or left-out profile reads too: null falls back to the person's own Account settings,
     // left out to whatever other defaults apply (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1, F2).
     approvalPresentation: {
-      referenceForField: (path, value) => path === 'projectRef' && typeof value === 'object' && value !== null
+      referenceForField: (path, value, _input, parent) => path === 'projectRef' && typeof value === 'object' && value !== null
         && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
+        : path === 'sessionDefaults.defaults.[]' ? readReplacedDefaultsApprovalReference(value, parent)
         : path !== 'sessionDefaults.defaults.approvalProfileId' ? undefined
         : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
         : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined,
       clearInputPaths: ['sessionDefaults.defaults'],
-      absentInputPaths: ['sessionDefaults.defaults.approvalProfileId'],
+      absentInputPaths: ['sessionDefaults.defaults.approvalProfileId', 'sessionDefaults.defaults.[]'],
       inputHints: { fields: [
         { path: 'projectRef', title: 'approvals.projectFields.project', widget: 'json', required: true },
         { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },

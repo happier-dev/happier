@@ -293,6 +293,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'teamCredentialAudience'; id: string; resourceId: string; audience: 'group' | 'teamMembership' }>
   /** An explicit null is the default picker’s None choice, or, with `unset`, what the target falls back to. An omitted field has no reference. */
   | Readonly<{ kind: 'approvalProfile'; id: string | null; unset?: ApprovalProfileUnsetReading }>
+  /** Session defaults replaced whole: what the request doesn't list goes, a permission mode or a Machine included. */
+  | Readonly<{ kind: 'replacedDefaults'; id: null }>
   | Readonly<{ kind: 'setting'; id: string }>
   | Readonly<{ kind: 'providerConnection'; id: string; displayName?: string; catalogSourceKey?: string; agentTargetKey?: string }>
   | Readonly<{ kind: 'providerModel'; id: string; connectionId: string; agentTargetKey: string; catalogSourceKey?: string }>
@@ -1016,8 +1018,8 @@ function appendApprovalStructuredMembers(value: unknown, depth: number, output: 
 }
 
 /**
- * A declared member the request leaves out of the group it replaces (or clears) reads as what that removes. A list's
- * declared `[]` stands for the items it doesn't name; a cleared group also drops what its own groups held.
+ * A declared member the request leaves out of the group it replaces (or clears) reads as what that removes. A
+ * declared `[]` stands for the items or members it doesn't name; a cleared group also drops what its own groups held.
  */
 function appendAbsentApprovalMembers(group: Record<string, unknown> | readonly unknown[] | null, depth: number, output: ApprovalStructuredValueEntry[],
   references: ApprovalStructuredReferences): void {
