@@ -33,6 +33,7 @@ export function CrewRosterList({ crew, titleOf, agentIdForRow, metaOf, density, 
                 title={titleOf(row)} titleQualifier={isLead ? t('crews.lead') : row.as === 'subagent' ? t('crews.subagent') : undefined}
                 titleMeta={metaOf?.(row)} subtitle={row.job || undefined} subtitleLines={0}
                 treeGuide={inTree ? { continues, last } : undefined}
+                treeHasChildren={(rows.children.get(row.rowId)?.length ?? 0) > 0 || (isLead && members.length > 0)}
                 icon={agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} />
                     : <Icon name="users" size={20} color={theme.colors.text.tertiary} />} />
             {/* What the lead starts shares one level with the crew's other members, so its line runs on to them. */}

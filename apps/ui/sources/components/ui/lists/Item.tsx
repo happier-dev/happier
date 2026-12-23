@@ -194,6 +194,8 @@ export interface ItemProps {
      * elbow has room. `continues[i]` keeps ancestor level i's line running past this row; `last` ends this row's own.
      */
     treeGuide?: Readonly<{ continues: readonly boolean[]; last: boolean }>;
+    /** Rows of the drawn tree hang from this one: its line starts under its own mark. */
+    treeHasChildren?: boolean;
     /**
      * Render `bottomElement` below the row's Pressable instead of inside it. Use this when the bottom
      * content holds its own controls (a repair button, a link): each keeps its own activation and the
@@ -430,6 +432,8 @@ export interface ItemProps {
 const MENU_ROW_HEIGHT_STYLE = { minHeight: MENU_ROW_METRICS.minHeightPx } as const;
 /** A page directory row's edges (`PageDirectoryRowsContext`): its section title stands the heading's optical inset in from the rows' box. */
 const DIRECTORY_ROW_EDGES = resolveHappierCatalogDirectoryRowEdges(PAGE_LIST_METRICS.headingOpticalInsetPx);
+/** Drawn from the row's own content edge, over its full height. */
+const TREE_LINES_STYLE = { position: 'absolute', top: 0, bottom: 0 } as const;
 const DIRECTORY_ROW_CONTENT_STYLE = { paddingHorizontal: DIRECTORY_ROW_EDGES.contentInsetPx } as const;
 const DIRECTORY_ROW_FILL_STYLE = { marginHorizontal: DIRECTORY_ROW_EDGES.fillInsetPx } as const;
 /** A directory row's mark leads its column, so whatever its width it starts on the section title's edge. */
@@ -1001,6 +1005,7 @@ function ItemRow(props: ItemProps & Readonly<{
         bottomElementInset,
         treeIndentPx,
         treeGuide,
+        treeHasChildren,
         bottomElementOutsidePressable = false,
         titleAccessory,
         titleQualifier,
@@ -2505,26 +2510,31 @@ function ItemRow(props: ItemProps & Readonly<{
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
     const treeIndentNode = React.useMemo(() => {
-        if (!treeStartPx) return null;
-        if (!treeGuide) return <View style={{ width: treeStartPx }} />;
+        if (!treeGuide && !treeHasChildren) return treeStartPx ? <View style={{ width: treeStartPx }} /> : null;
         // Each level is one tree step; a line runs under its parent's glyph centre and turns into this row's glyph.
-        const level = treeGuide.continues.length;
-        const step = treeStartPx / (level + 1);
+        const step = resolvedIconBoxSize + resolvedIconMarginRight;
         const centre = resolvedIconBoxSize / 2;
+        const level = treeGuide ? treeGuide.continues.length : -1;
         const left = level * step + centre;
         const reach = Math.max(0, step - centre - theme.space.s4);
         const { stroke, line, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border.default, reach);
-        return <View style={{ width: treeStartPx, alignSelf: 'stretch' }} pointerEvents="none">
-            {treeGuide.continues.map((runs, index) => runs
-                ? <View key={index} style={[line, { top: 0, bottom: 0, width: stroke, left: index * step + centre }]} />
-                : null)}
-            {treeGuide.last ? <View style={[elbow, { top: 0, height: '50%', left, width: reach,
-                borderLeftWidth: stroke, borderBottomWidth: stroke, borderBottomLeftRadius: elbowRadius }]} /> : <>
-                <View style={[line, { top: 0, bottom: 0, width: stroke, left }]} />
-                <View style={[line, { top: '50%', height: stroke, left, width: reach }]} />
-            </>}
-        </View>;
-    }, [resolvedIconBoxSize, theme.colors.border.default, theme.space.s4, treeGuide, treeStartPx]);
+        return <>
+            {/* The lines span the whole row, its padding included, so they meet the rows above and below. */}
+            <View style={TREE_LINES_STYLE} pointerEvents="none">
+                {treeGuide?.continues.map((runs, index) => runs
+                    ? <View key={index} style={[line, { top: 0, bottom: 0, width: stroke, left: index * step + centre }]} />
+                    : null)}
+                {!treeGuide ? null : treeGuide.last ? <View style={[elbow, { top: 0, height: '50%', left, width: reach,
+                    borderLeftWidth: stroke, borderBottomWidth: stroke, borderBottomLeftRadius: elbowRadius }]} /> : <>
+                    <View style={[line, { top: 0, bottom: 0, width: stroke, left }]} />
+                    <View style={[line, { top: '50%', height: stroke, left, width: reach }]} />
+                </>}
+                {/* A parent's own line leaves from under its mark. */}
+                {treeHasChildren ? <View style={[line, { top: '50%', marginTop: centre + theme.space.s2, bottom: 0, width: stroke, left: left + step }]} /> : null}
+            </View>
+            {treeStartPx ? <View style={{ width: treeStartPx }} /> : null}
+        </>;
+    }, [resolvedIconBoxSize, resolvedIconMarginRight, theme.colors.border.default, theme.space.s2, theme.space.s4, treeGuide, treeHasChildren, treeStartPx]);
     const content = React.useMemo(() => (
         <>
             <View style={[containerCore, containerPadding, style]} onLayout={measuresRowWidth ? handleRowLayout : undefined}>

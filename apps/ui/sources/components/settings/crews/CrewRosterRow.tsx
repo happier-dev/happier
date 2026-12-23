@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HAPPIER_PAGE_METRICS, HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -73,6 +73,7 @@ export function CrewRosterRow(props: Readonly<{
     editable: boolean;
     lead: boolean;
     treeGuide?: React.ComponentProps<typeof Item>['treeGuide'];
+    treeHasChildren: boolean;
     hasChildren: boolean;
     onOpen: () => void;
     onOpenRole: (id: string) => void;
@@ -149,7 +150,7 @@ export function CrewRosterRow(props: Readonly<{
         <Item testID={id} title={title} subtitle={row.job || undefined}
             titleQualifier={qualifier || undefined}
             titleMeta={joinHappierFacts(props.engineLabel, row.setup ? setup : null) || undefined}
-            treeGuide={props.treeGuide}
+            treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
             icon={props.agentId ? <AgentGlyphSlotMark agentId={props.agentId} slotPx={20} /> : <Icon name="users" size={20} color={theme.colors.text.tertiary} />}
             accessibilityState={{ expanded: open }}
             onPress={props.onOpen}
@@ -157,7 +158,9 @@ export function CrewRosterRow(props: Readonly<{
             rightElement={editable ? <RowActionRevealSlot revealed={phone || hovered || open || menu || active} style={styles.rowActions}>
                 {!lead ? <EntityDragGripTrigger testID={`${id}.grip`} accessibilityLabel={move}
                     onPress={drag.open ?? (() => {})} onKeyDown={props.onKeyDown} active={active}
-                    controlRef={drag.webPointer ? drag.dragRef : undefined} revealed={phone || hovered || open || active} /> : null}
+                    controlRef={drag.webPointer ? drag.dragRef : undefined} revealed={phone || hovered || open || active} />
+                    // The lead never moves; its line keeps the grip's room so every row's text ends on one edge.
+                    : <View style={styles.gripRoom} />}
                 <DropdownMenu open={menu} onOpenChange={setMenu} items={[
                     ...(drag.open ? [{ id: 'move', title: move }] : []),
                     ...(canNest ? [
@@ -225,6 +228,7 @@ const styles = StyleSheet.create(theme => ({
     after: { borderBottomWidth: 2, borderColor: theme.colors.border.default },
     inside: { borderWidth: 2, borderColor: theme.colors.border.default },
     openCard: { backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.md },
+    gripRoom: { width: HAPPIER_DRAG_GRIP_METRICS.pointer.box },
     rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     fields: { gap: theme.space.s12, padding: theme.space.s12, paddingInlineEnd: theme.space.s16 },
     instructions: { gap: theme.space.s4 },

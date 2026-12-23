@@ -176,6 +176,8 @@ export function CrewEditor(props: CrewEditorProps) {
                 agentId={agentIdForRow?.(row, starters)} engineLabel={props.engineLabelForRow?.(row, starters)}
                 inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} editable={editable} lead={row.rowId === crew.lead?.rowId}
                 treeGuide={inTree ? { continues, last } : undefined}
+                // Under the lead come its own rows, the crew's other Sessions and Add session.
+                treeHasChildren={children.length > 0 || (row.rowId === crew.lead?.rowId && (editable || topSessions))}
                 open={expanded.has(row.rowId)} focusJob={focusJobRowId === row.rowId} hasChildren={children.length > 0}
                 automations={row.as === 'session' ? <CrewRowAutomationSummary row={row}
                     scope={props.scope ?? null} api={props.api} roles={roles} /> : undefined}
