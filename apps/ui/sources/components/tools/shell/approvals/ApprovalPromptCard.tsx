@@ -277,7 +277,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
             } else setRecordedArtifactId(props.artifact.id);
         } catch (error) {
-            if (!settledOnCard) alertApprovalFailure(error);
+            // Home could not answer: the approval stays saved, and the same press can be given again.
+            if (!settledOnCard) alertApprovalFailure(error, undefined, decision === 'approve' ? () => { void onDecision('approve'); } : undefined);
         } finally {
             setIsDeciding(false);
         }

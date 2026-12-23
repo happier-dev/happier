@@ -6,9 +6,9 @@ import { useRouter, type Href } from 'expo-router';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { actionAutomationTriggerKeyV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
+import { actionAutomationTriggerKeyV1, isApprovedTargetActionUnclaimed, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequesterConfirmationV1Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
 import { readAccountSettingsHistoryRestoreApprovalConflict } from '@/components/settings/account/accountSettingsHistoryRestorePresentation';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -171,6 +171,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       : t('approvals.loadError')
     : null;
   const [isDeciding, setIsDeciding] = React.useState(false);
+  const [isRetrying, setIsRetrying] = React.useState(false);
   const [recordedAnswer, setRecordedAnswer] = React.useState<Readonly<{
     artifactId: string; decision: 'approve' | 'reject' | 'cancel'; delivery?: SessionInputAdmissionResultV1;
   }> | null>(null);
@@ -333,8 +334,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         parsed.request.executionOriginV1.serverId.trim(),
       )
     : approvalServerId;
-  const approvalRouteUnavailable = parsed?.request.status === 'open' && (homeUnavailable
-    || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request)));
+  const approvedRun = parsed?.kind === 'target' && isApprovedTargetActionUnclaimed(parsed.request)
+    && resolveApprovalExecutor(parsed.request).kind === 'daemon';
+  const approvalRouteUnavailable = Boolean(parsed && (approvedRun || parsed.request.status === 'open') && (homeUnavailable
+    || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request))));
   const approvalHomeBlock = React.useMemo(() => ({ cause: `home_${homeUnavailableReason ?? 'unknown'}` as const }), [homeUnavailableReason]);
   // The Home is named as the person knows it. Its exact identity stays the fallback: when this
   // device has no profile for it, or the saved route no longer matches the Home that asked.
@@ -370,6 +373,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     accessGrants,
   }), [accessGrants, approvalServerId, artifact?.id, decidingAccountId, props.artifactId]);
   const requesterMayDecide = useApprovalRequesterViewer(requesterConfirmation, approvalServerId);
+  const viewerMayDecide = !requesterConfirmation || requesterMayDecide;
   const requesterOperationCredentialUses = React.useMemo(() => readApprovalOperationCredentialUses(
     parsed?.kind === 'target' ? parsed.request.execution
       : parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request.execution : undefined), [parsed]);
@@ -490,7 +494,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
       triggerConsent?: ApprovalDecisionOptions['triggerConsent']; cancelingChecks?: true }>) => {
       const cancelingChecks = decision === 'cancel' && choice?.cancelingChecks === true;
-      if (!parsed || (!cancelingChecks && decisionInFlightRef.current) || parsed.request.status !== 'open') return;
+      const runningApproved = approvedRun && decision === 'approve';
+      if (!parsed || (!cancelingChecks && decisionInFlightRef.current)
+        || (parsed.request.status !== 'open' && !runningApproved)) return;
+      if (runningApproved && (!viewerMayDecide || approvalRouteUnavailable)) return;
       // Answering a shared check's consent is not approving the Action (D15), so the Action's withholding never gates it.
       const triggerConsent = decision === 'approve' ? choice?.triggerConsent : undefined;
       // Fails closed for a programmatic press too, not only for the dimmed control.
@@ -500,6 +507,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         if (!cancelingChecks) {
           decisionInFlightRef.current = true;
           setIsDeciding(true);
+          setIsRetrying(runningApproved);
         }
         if (triggerConsent) {
           // The request stays open while its checks settle; the refreshed Artifact says what happens next.
@@ -508,10 +516,12 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           // The Action owner carries the deciding Account's signed authority to
           // the exact executor, including on another Account's Machine.
           if (!await decideActionApproval(decision)) return;
-          setRecordedDecision(decision);
-          // "Next time in this Session" is saved only once this approval ran; a refused run saves nothing.
-          const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
-          if (consentSave) await consentSave;
+          if (!runningApproved) {
+            setRecordedDecision(decision);
+            // "Next time in this Session" is saved only once this approval ran; a refused run saves nothing.
+            const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
+            if (consentSave) await consentSave;
+          }
         } else {
           // An agent's window choice is approved with the exact window the person picked.
           if (decision === 'approve' && bindingChoice.needsChoiceBeforeApprove) {
@@ -578,7 +588,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         }
       }
     },
-    [approvalWithheld, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
   );
 
   const resultResend = useApprovalResultResend({
@@ -802,8 +812,16 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const checking = checksDecision?.kind === 'checking';
   const cancellation = viewerDecision.decision === 'cancel' ? viewerDecision : null;
   const withdrawal = !consent && !checking && (override || !projectCommand) ? cancellation : null;
-  const decisionBar = parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
-    && (!requesterConfirmation || requesterMayDecide) ? (
+  // The first attempt of an answer given here says nothing about a retry until it comes back.
+  const decisionBar = approvedRun && viewerMayDecide && (!isDeciding || isRetrying) ? (
+    <ApprovalDecisionBar testID="approvals.actions" busy={isDeciding}
+      destructive={targetPresentation.decision?.destructive === true}
+      irreversible={targetPresentation.irreversible}
+      note={approveWithheldReason ?? t('approvals.transientFailure')} noteTestID="approvals.not-run"
+      approve={{ testID: 'approvals.retry', label: t('common.retry'), disabled: approveDisabled,
+        accessibilityHint: approveWithheldReason ?? undefined, onPress: () => decide('approve') }} />
+  ) : parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
+    && viewerMayDecide ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}
       destructive={targetPresentation.decision?.destructive === true && !consent && !checking}
       irreversible={(review?.irreversible === true || targetPresentation.irreversible) && !confidentialAction && !consent && !checking}
@@ -839,7 +857,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         onPress: () => decide('reject') }} />
   ) : null;
   // An Agent enable request answers "Always in <place>" through its own controller, so it offers no Session row.
-  const sessionConsent = !capabilityEnable && (decisionBar || sessionConsentChoice.saveFailed) ? (
+  const sessionConsent = !approvedRun && !capabilityEnable && (decisionBar || sessionConsentChoice.saveFailed) ? (
     <ApprovalSessionConsentRow choice={sessionConsentChoice} open={Boolean(decisionBar) && !consent && !checking && !override}
       agentLabel={describeApprovalAgent(parsed.request.createdBy.agentId)} actionTitle={actionValue}
       disabled={isDeciding || approveDisabled} />
@@ -992,7 +1010,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     displayStatus, executionFailure,
     pendingOverrideStatus: override ? pendingDecisionStatus : undefined,
     /** The host can offer ordinary one-press approval without answering a check. */
-    approvable: Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
+    approvable: !approvedRun && Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
     /** Why the host leaves ordinary approval for Review, if there is a reason to show. */
     approveWithheldReason: approveWithheldReason ?? (override
       ? t('workflows.triggers.checks.overrideTitle', { workflow: t('workflows.triggers.checks.aCheckLead') }) : null),

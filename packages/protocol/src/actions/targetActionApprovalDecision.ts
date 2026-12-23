@@ -18,7 +18,7 @@ import { createApprovalAutomaticContinuationV1, answerApprovalAutomaticConsentV1
 import type { ApprovalAutomaticContinuationV1 } from './executor/automaticApprovalContinuation.js';
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
 import type { ActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
-import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
+import { isApprovalRequestExecutionApproved, isApprovedTargetActionUnclaimed } from '../approvals/approvalAutomaticChecks.js';
 
 /** The existing target Artifact uses the same pending engine as built-in Actions. */
 export function createTargetActionAutomaticContinuationV1(deps: Readonly<{
@@ -157,7 +157,7 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
       if (existing.status === 'canceled') return buildTargetActionApprovalDecisionResult(existing);
       if (existing.status === 'failed' && existing.execution?.errorCode === 'approval_canceled'
         && existing.execution.effectAttempted === false) return buildTargetActionApprovalDecisionResult(existing);
-      if (existing.status === 'approved' && isApprovalRequestExecutionApproved(existing) && !existing.execution) {
+      if (isApprovedTargetActionUnclaimed(existing)) {
         const canceledAtMs = nextTimestamp(existing);
         const failed: TargetActionApprovalRequestV1 = { ...existing, status: 'failed', updatedAtMs: canceledAtMs,
           execution: { executedAtMs: canceledAtMs, ok: false, effectAttempted: false,
@@ -222,7 +222,7 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
     const liveInputsUnavailable = executor.kind === 'live_invocation'
       && deps.hasLiveInvocation !== undefined && !deps.hasLiveInvocation(artifactId);
     if (existing.status === 'executing' && isApprovalRequestExecutionApproved(existing)) return failure('approval_execution_outcome_unknown');
-    if (existing.status !== 'open' && (existing.status !== 'approved' || !isApprovalRequestExecutionApproved(existing))) return failure('approval_not_open');
+    if (existing.status !== 'open' && !isApprovedTargetActionUnclaimed(existing)) return failure('approval_not_open');
     const admission = resolveApprovalRequestApproveAdmission(existing);
     if (admission.status === 'unavailable') {
       return admission.reason === 'live_invocation_unavailable'

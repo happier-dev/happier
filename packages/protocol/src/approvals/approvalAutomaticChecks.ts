@@ -145,3 +145,10 @@ export function isApprovalRequestExecutionApproved(request: Readonly<{
   return request.automaticChecks.phase === 'passed'
     && (!request.automaticChecks.humanApprovalRequired || request.automaticChecks.humanDecision?.kind === 'approve');
 }
+
+/** Approved target-Action receipts remain claimable until execution starts. */
+export function isApprovedTargetActionUnclaimed(
+  request: Parameters<typeof isApprovalRequestExecutionApproved>[0] & Readonly<{ status: string; execution?: unknown }>,
+): boolean {
+  return request.status === 'approved' && request.execution === undefined && isApprovalRequestExecutionApproved(request);
+}

@@ -205,6 +205,57 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
     }
 });
 
+it.each(['home unavailable', 'executing'] as const)('offers Retry only for an approved request that never ran (%s)', async scenario => {
+    const { accountId } = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home',
+        machines: [createMachineFixture({ id: 'machine-exact' })] });
+    const read = (fields: Record<string, unknown>) => TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', createdAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+        qualifiedActionId: 'happier.design/actions/screenshot', input: {}, secretInputPaths: [], inputFields: [],
+        sourceCustody: { kind: 'development', registeredRootId: 'design-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Capture Design',
+        replayPlacement: { serverId: 'capture-home', machineId: 'machine-exact' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'capture-home',
+            serverIdentityId: 'srv_plugin_home', accountId, machineId: 'machine-exact', actionId: 'action.invoke',
+            requestId: 'judge/capture/0', caller: { kind: 'workflowRun', runId: 'judge',
+                authorization: { principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'workflow-pat' },
+                    admittedPermissionCeiling: 'default' } } }, ...fields });
+    const decision = { kind: 'approve', decidedAtMs: 2 };
+    const artifactId = await storePluginApproval(scenario === 'executing' ? read({ status: 'executing', updatedAtMs: 2, decision })
+        : read({ status: 'open', updatedAtMs: 1 }));
+    let version = 1;
+    servePluginDecision(account.serverId, async request => {
+        // The first press is saved while the requester's Home does not answer; the second one runs.
+        const unavailable = version === 1;
+        const execution = { executedAtMs: 3, ok: true, result: { captured: true } };
+        const next = unavailable ? read({ status: 'approved', updatedAtMs: 2, decision })
+            : read({ status: 'executed', updatedAtMs: 3, decision, execution });
+        const committed = await account.home.artifacts(account.serverId).handle(`/v1/artifacts/${artifactId}`, {
+            method: 'POST', body: JSON.stringify({ expectedHeaderVersion: version, expectedBodyVersion: version,
+                header: encodePlainArtifactStoredContent(buildTargetActionApprovalArtifactHeaderV1(next)),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(next) }) }),
+        });
+        expect(await committed?.json()).toMatchObject({ success: true });
+        version += 1;
+        return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: decisionSpec.id, requestId: request.requestId,
+            execution: unavailable ? { ok: false, errorCode: 'project_requester_home_unavailable', error: 'project_requester_home_unavailable', effectAttempted: false }
+                : { ok: true, result: { ok: true, status: 'executed', execution } } }) };
+    });
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    expect(screen.findByTestId('approvals.retry')).toBeNull();
+    if (scenario === 'executing') return;
+    await screen.pressByTestIdAsync('approvals.approve');
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.getTextContent()).toContain('approvals.transientFailure');
+    await screen.unmount();
+
+    const reopened = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    await reopened.pressByTestIdAsync('approvals.retry');
+    expect(decisionRequests().map(({ input }) => input)).toEqual(Array(2).fill(
+        { artifactId, decision: 'approve', serverIdentityId: 'srv_plugin_home', originServerId: 'capture-home' }));
+    expect(reopened.getTextContent()).toContain('approvals.status.executed');
+    expect(reopened.findByTestId('approvals.retry')).toBeNull();
+});
+
 it.each(['approve', 'reject'] as const)('routes plugin %s from the creator profile through this device profile for the same Home', async decision => {
     await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home', machines: [createMachineFixture({ id: 'machine-exact' })] });
     // Deny answers an Agent's request. The same Account's personal request offers Cancel request.

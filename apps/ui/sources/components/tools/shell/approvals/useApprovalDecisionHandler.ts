@@ -176,14 +176,18 @@ export function readApprovalDecisionFailure(error: unknown) {
  * The one alert for a decision that failed: the readable reason, and its typed code only behind a
  * deliberate Technical details, including when the approved effect has a recorded failure.
  */
-export function alertApprovalFailure(error: unknown, fallbackMessage = t('approvals.decisionError')): void {
+export function alertApprovalFailure(error: unknown, fallbackMessage = t('approvals.decisionError'),
+    /** Offered only when nothing ran and the same answer can be given again. */ retry?: () => void): void {
     // A confirmed cancellation is already visible in the approval or execution receipt.
     if (error instanceof HappyError && (error.code === 'approval_canceled'
         || error instanceof ApprovalExecutionError && error.code === 'cancelled')) return;
     const { reason, code } = presentApprovalFailure(error, fallbackMessage);
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
+    const { transient, uncertain } = readApprovalDecisionAvailability(code, diagnostic?.failureCause);
     alertActionFailure({ reason, code, requestId: diagnostic?.requestId,
         ...(code === 'access_denied' || code === 'credential_scope_denied' ? { title: t('approvals.couldntRun') } : {}),
+        ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
+            ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),
         context: {
             ...readSafeFailureDetails(diagnostic?.details),
             ...diagnostic?.failureCause,

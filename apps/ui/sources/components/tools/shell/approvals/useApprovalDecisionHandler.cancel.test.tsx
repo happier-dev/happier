@@ -23,7 +23,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-const { assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure, useApprovalDecisionHandler } = await import('./useApprovalDecisionHandler');
+const { alertApprovalFailure, assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure, useApprovalDecisionHandler } = await import('./useApprovalDecisionHandler');
 
 describe('built-in approval decisions through the canonical owner', () => {
     it('presents the typed Workflow reason for both recorded and live approval failures', async () => {
@@ -76,6 +76,20 @@ describe('built-in approval decisions through the canonical owner', () => {
             .toEqual({ reason: t('approvals.transientFailure'), code: errorCode });
         expect(presentRecordedApprovalFailure({ errorCode, error: errorCode }))
             .toEqual({ reason: t('approvals.transientFailure'), code: errorCode });
+    });
+    it.each([
+        ['project_requester_home_unavailable', true],
+        ['database_connection_unavailable', false],
+        ['access_denied', false],
+    ] as const)('offers the same answer again only when nothing ran (%s)', async (code, offered) => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const retry = vi.fn();
+        alertApprovalFailure(new HappyError('transport detail', false, { code }), undefined, retry);
+        const button = vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(({ text }) => text === t('common.retry'));
+        expect(Boolean(button)).toBe(offered);
+        button?.onPress?.();
+        expect(retry).toHaveBeenCalledTimes(offered ? 1 : 0);
     });
     it('keeps connection loss uncertain for plain, recorded, and decision-executor failures', () => {
         const errorCode = 'database_connection_unavailable';
