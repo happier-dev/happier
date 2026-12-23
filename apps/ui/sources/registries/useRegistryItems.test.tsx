@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { MarketplaceIndexSourceSnapshotV1Schema, deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { HAPPIER_PICKS_SOURCE_ID, registryMarketplaceSourceV1, createRegistryHostV1,
     REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, projectPluginRegistrySourceDeclarationV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -1726,7 +1727,8 @@ it('keeps a refused next-page Action as typed presenter input, and loads nothing
     await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
     expect(hook.getCurrent().hasNextPage).toBe(true);
     const firstReads = pageReads.length;
-    storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, actions: { 'registries.items.list': { enabled: false } } } });
+    storage.getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+        actions: { 'registries.items.list': { enabled: false } } }) });
     const { RegistryActionFailure } = await import('./registryActionFailure');
     const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
     const failure = await hook.getCurrent().nextPage().catch((error: unknown) => error);
