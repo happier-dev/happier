@@ -81,6 +81,7 @@ let attachRequestSignals: AbortSignal[] = [];
 let materializeRequestIssued = createDeferred<void>();
 let materializeRequestSignals: AbortSignal[] = [];
 let materializeReply: Promise<unknown> = Promise.resolve(null);
+let materializeSession: ReturnType<typeof createSessionFixture> | undefined;
 let linkRequestIssued = createDeferred<void>();
 let linkRequestSignals: AbortSignal[] = [];
 let linkReply: Promise<unknown> = Promise.resolve(null);
@@ -299,21 +300,29 @@ describe('useExternalSessionRuntime', () => {
     materializeRequestIssued = createDeferred<void>();
     materializeRequestSignals = [];
     materializeReply = Promise.resolve(null);
+    materializeSession = undefined;
     linkRequestIssued = createDeferred<void>();
     linkRequestSignals = [];
     linkReply = Promise.resolve(null);
     const http = createHomeHubArtifactHttpBoundary('account-a');
     const sessions = createSessionMetadataHttpBoundary(() => ({}));
+    const materializeSessions = createSessionMetadataHttpBoundary(() => materializeSession
+      ? { [materializeSession.id]: materializeSession }
+      : {});
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
     servedHome = await serveExternalSessionBrowseHome({ homes: [
       ...['srv_server-1', 'srv_server-2', 'srv_server-owned-a', 'srv_server-owned-b', 'srv_server-owned'].map(key => ({
         key, serverUrl: 'https://external-' + key + '.test', serverIdentityId: key, accountId: 'account-a',
       })),
-    ], route: ({ path, url, body, method }) => {
+    ], route: ({ home, accountId, path, url, body, method }) => {
       if (path === '/v1/machines/read-batch' && method === 'POST') return createMachineReadBatchResponseFixture(body,
         id => id === machine.id ? machine : null);
       if (path === '/v1/machines/machine-1') return Response.json({ machine });
       if (path === '/v1/machines') return Response.json([machine]);
+      if (materializeSession && home === 'srv_server-owned' && accountId === 'account-a') {
+        const materializeSessionResponse = materializeSessions.handle(url);
+        if (materializeSessionResponse) return materializeSessionResponse;
+      }
       return sessions.handle(url) ?? http.request(url);
     } });
     appStateBaseline = new Set(appStateListeners);
@@ -399,20 +408,26 @@ describe('useExternalSessionRuntime', () => {
       ok: true, machineOnline: true, runnerActive: false, activity: 'idle',
     });
     materializeReply = new Promise(() => {});
+    const metadata = {
+      path: '/tmp/workspace', host: 'tester.local',
+      externalSessionV1: { v: 1, agentId: 'opencode', machineId: 'machine-1', remoteSessionId: 'remote-1',
+        linkedAtMs: 1, source: { kind: 'opencodeServer', directory: '/tmp/workspace' } },
+    } as const;
+    // Admission resolves the owner Machine from the stored Session, independently of the view.
+    const session = createSessionFixture({ id: 'session-1', serverId: 'srv_server-owned', metadata });
+    materializeSession = session;
+    storage.setState({ sessions: { ...storage.getState().sessions, [session.id]: session } });
     const render = () => renderHook(() => {
-      const runtime = useExternalSessionRuntime({ sessionId: 'session-1', metadata: {
-        path: '/tmp/workspace', host: 'tester.local',
-        externalSessionV1: { v: 1, agentId: 'opencode', machineId: 'machine-1', remoteSessionId: 'remote-1',
-          linkedAtMs: 1, source: { kind: 'opencodeServer', directory: '/tmp/workspace' } },
-      } });
-      return useExternalSessionMaterialize({ sessionId: 'session-1', hasWriteAccess: true, externalSessionRuntime: runtime });
+      const runtime = useExternalSessionRuntime({ sessionId: session.id, metadata });
+      return useExternalSessionMaterialize({ sessionId: session.id, hasWriteAccess: true, externalSessionRuntime: runtime });
     });
     const first = await render();
-    let pending!: Promise<unknown>;
-    await act(async () => {
-      pending = first.getCurrent().requestMaterialize();
-      await materializeRequestIssued.promise;
-    });
+    let pending!: ReturnType<ReturnType<typeof first.getCurrent>['requestMaterialize']>;
+    act(() => { pending = first.getCurrent().requestMaterialize(); });
+    expect(await Promise.race([
+      materializeRequestIssued.promise.then(() => 'request issued'),
+      pending.then(() => 'observer settled before dispatch'),
+    ])).toBe('request issued');
     await first.unmount();
     expect(materializeRequestSignals[0]?.aborted).toBe(true);
     await expect(pending).resolves.toBeNull();
