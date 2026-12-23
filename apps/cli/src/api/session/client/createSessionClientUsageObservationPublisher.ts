@@ -3,6 +3,8 @@ import type { SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/ses
 import type { UsageEventIngestRequest } from '@happier-dev/protocol';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { createNativeUsageProjectResolver } from '@/usage/collector/nativeUsageProjectResolver';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -58,6 +60,7 @@ export function createSessionClientUsageObservationPublisher(
         projectResolver.catch(() => { projectResolver = null; });
         return projectResolver;
     };
+    let warnedProjectUnavailable = false;
     return {
         async publish(input: Parameters<typeof publisher.publish>[0]) {
             const rawMetadata = params.getSessionMetadata?.();
@@ -75,17 +78,24 @@ export function createSessionClientUsageObservationPublisher(
                 projectKey = params.protectedLaunchPlacement?.projectKey ?? null;
                 workspaceId = params.protectedLaunchPlacement?.workspaceId ?? null;
             } else if (projectKey == null && workspaceId == null && input.projectKey === undefined && input.workspaceId === undefined
-                && projectContext && accountId && rootPath && metadata.machineId === projectContext.machineId) {
+                && projectContext && accountId && rootPath && metadata.machineId === projectContext.machineId
+                // Without a chosen folder there is no Project to name; a lookup would list the private folder as one.
+                && readSessionDirectoryKind(metadata) !== 'managed') {
                 try {
                     const resolveProject = await readProjectResolver(projectContext, accountId);
                     const root = resolveSessionWorkspaceRootForMachine({ metadata, machineId: projectContext.machineId, candidatePath: rootPath });
-                    const project = await resolveProject(projectContext.signal)({ rootPath: root.machinePath });
+                    const project = await resolveProject(projectContext.signal).page()({ rootPath: root.machinePath });
                     projectKey = project.projectKey;
                     workspaceId = project.workspaceId ?? null;
-                } catch {
+                } catch (error) {
                     // Accounting remains valid without Project evidence. Never substitute
                     // another Account, infer a containing checkout, or disclose its root.
-                    logger.debug('[USAGE] Session Project attribution unavailable');
+                    if (!warnedProjectUnavailable && !projectContext.signal.aborted) {
+                        warnedProjectUnavailable = true;
+                        logger.warn('[USAGE] Session Project attribution unavailable; usage is saved without a Project', {
+                            sessionId: input.sessionId, code: readActionErrorCodeV1(error) ?? (error instanceof Error ? error.name : 'unknown'),
+                        });
+                    }
                 }
             }
             const accounting = input.metadata?.usageAccounting;

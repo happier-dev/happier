@@ -103,6 +103,36 @@ describe('Session usage transport publisher', () => {
             expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
         });
     });
+    it.each([
+        ['warns once, without the folder, when the Project cannot be read', {}, 1],
+        ['asks for no Project when no folder was chosen', { sessionDirectoryV1: { v: 1, kind: 'managed' } }, 0],
+    ])('%s', async (_name, directoryMetadata, warnings) => {
+        await withTempDir('session-usage-project-', async directory => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+            const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+            const observed: unknown[] = [];
+            // The Account sign-in is gone, so the real resolver refuses with its typed code.
+            const readCredentials = vi.fn(async () => null);
+            const publisher = createSessionClientUsageObservationPublisher({ token,
+                transport: { serverId: 'home', serverUrl: 'https://usage-project-refusal.test',
+                    createSessionSocketTransport: () => { throw new Error('unused'); } },
+                getSessionMetadata: () => ({ machineId: 'machine', path: '/private/folder', ...directoryMetadata }),
+                emitUsageEvent: async (request) => { observed.push(request); return { success: true }; },
+                projectContext: { machineId: 'machine', signal: new AbortController().signal,
+                    deviceLocalSecretKeyFile: join(directory, 'device.key'), readCredentials },
+            });
+            await publisher.publish({ ...input, turnId: 'first' });
+            await publisher.publish({ ...input, turnId: 'second' });
+            expect(observed).toEqual([
+                expect.objectContaining({ turnId: 'first', projectKey: null, workspaceId: null }),
+                expect.objectContaining({ turnId: 'second', projectKey: null, workspaceId: null }),
+            ]);
+            expect(readCredentials.mock.calls.length > 0).toBe(warnings > 0);
+            expect(warn.mock.calls.map(([, facts]) => facts)).toEqual(Array.from({ length: warnings }, () =>
+                expect.objectContaining({ code: 'usage_account_authority_unavailable' })));
+            expect(JSON.stringify(warn.mock.calls)).not.toContain('/private/folder');
+        });
+    });
     it('publishes the captured request source after metadata switches and removes forged metadata proof', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: { server: { usageAnalytics: {
             version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
