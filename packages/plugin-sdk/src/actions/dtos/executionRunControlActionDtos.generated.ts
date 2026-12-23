@@ -86,7 +86,7 @@ export type ExecutionRunControlActionInputById = {
         resultContract?: ActionDtoShape_aa94b4f75d0b16d6;
         structuredInput?: ActionDtoShape_fbd9a03795045d2d;
         resume?: boolean | undefined;
-        delivery?: 'interrupt' | 'prompt' | 'steer_if_supported' | undefined;
+        delivery?: 'interrupt' | 'prompt' | 'steer' | 'steer_if_supported' | undefined;
     };
     readonly "execution.run.ensure": {
         [x: string]: unknown;

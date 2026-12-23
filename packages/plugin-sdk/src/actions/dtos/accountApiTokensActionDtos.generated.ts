@@ -17,14 +17,18 @@ export type AccountApiTokensActionInputById = {
                 serverIdentityId: string;
                 contentPublicKey: string;
                 wrappedContentPrivateKey: string;
-                embedSessionRecipientPublicKey?: string | undefined;
-                embedSessionRecipientBinding?: string | undefined;
             } | {
                 v: 2;
                 serverIdentityId: string;
                 contentPublicKey: string;
                 accountXWingPublicKey: string;
                 wrappedContentMaterial: string;
+            } | {
+                v: 3;
+                serverIdentityId: string;
+                contentPublicKey: string;
+                embedSessionRecipientPublicKey: string;
+                embedSessionRecipientBinding?: string | undefined;
             };
         };
         authorizeUnattendedTeamAccess?: boolean | undefined;

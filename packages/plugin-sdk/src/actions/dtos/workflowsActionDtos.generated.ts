@@ -1907,6 +1907,8 @@ export type WorkflowsActionResultById = {
             excerpt?: string | undefined;
             ownerAccountId?: string | undefined;
             access?: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | undefined;
+            owner?: ActionDtoShape_7329bd0273040256;
+            ownerDisplayName?: null | string | undefined;
             sharedTeamIds?: string[] | undefined;
             savedBy?: ActionDtoShape_21583f7362cf6a1f;
             updatedAt?: number | undefined;
@@ -1929,6 +1931,8 @@ export type WorkflowsActionResultById = {
             excerpt?: string | undefined;
             ownerAccountId?: string | undefined;
             access?: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | undefined;
+            owner?: ActionDtoShape_7329bd0273040256;
+            ownerDisplayName?: null | string | undefined;
             sharedTeamIds?: string[] | undefined;
             savedBy?: ActionDtoShape_21583f7362cf6a1f;
             updatedAt?: number | undefined;

@@ -2833,7 +2833,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "secondWords": [
       "list",
       "read",
-      "save",
       "duplicate",
       "delete",
       "credential"
