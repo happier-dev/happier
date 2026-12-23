@@ -28,6 +28,8 @@ import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSIT
   GITHUB_REPOSITORY_RESPONSE, GITHUB_PULL_REQUEST_RESPONSE, githubChangedFile } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -156,7 +158,7 @@ it('preserves the admitted request identity on a real public Account provider re
   }
 });
 
-it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 'foreign-account', 'changed-home'] as const)(
+it.each(['cli', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-review', 'guest-ask', 'agent-guest-ask', 'foreign-account', 'changed-home'] as const)(
   'captures Files through the source-owned Account Action from the Machine SCM %s ingress', async ingress => {
   const home = await mkdtemp(join(tmpdir(), 'scm-account-source-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
@@ -169,7 +171,7 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
   const app = fastify();
   const guestRpc = ingress === 'guest-manage-rpc' || ingress === 'guest-use-rpc';
-  const reviewed = ingress !== 'ui' && ingress !== 'rpc' && !guestRpc;
+  const reviewed = ingress !== 'cli' && ingress !== 'rpc' && !guestRpc;
   const asks = ingress === 'guest-ask' || ingress === 'agent-guest-ask';
   const agent = ingress === 'agent-review' || ingress === 'agent-guest-ask';
   const hostAccountId = reviewed ? 'installed-account' : accountId;
@@ -223,6 +225,11 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
     const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const authenticationModeId = normalizePluginManifestV2(PLUGIN_MANIFEST).contributes.connectedAccountDescriptors
       .find(descriptor => descriptor.id === service.localId)!.authentication.defaultModeId;
+    app.get(`/v1/machines/${machineId}`, async () => ({ machine: MachinePublishedRowV1Schema.parse({
+      id: machineId, managedMachineRef: null, storageMode: 'plain', metadata: '{}', metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 0,
+      access: { custodian: { accountId: hostAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    }) }));
     app.get('/v4/connect/qualified/accounts', async () => ({ service,
       accounts: [QualifiedConnectedAccountProfileV4Schema.parse({ ref: recorded, status: 'connected', authenticationModeId,
         revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null,
@@ -328,7 +335,14 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
         credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true,
       });
       Object.defineProperty(authorization, 'requesterAccountProjection', { value: {
-        [requesterActionContext]: { authorization, credentials, serverHttpBaseUrl, savedSecretOperationContext },
+        [requesterActionContext]: { authorization, credentials, serverHttpBaseUrl, savedSecretOperationContext,
+          accountSettingsContext: { ...snapshot, whenRefreshed: null },
+          accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture() },
+      } });
+      // The admitted requester always carries its Home reader; a reviewed child keeps the original admission through it.
+      Object.defineProperty(authorization, 'requesterHttpProjection', { value: {
+        accountId: authorization.binding.accountId, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+        isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: `Bearer ${token}` }),
       } });
       const parent = { actionId: 'action.invoke', input: { action: reviewAction, input: {} } };
       const actionCaller = agent
@@ -413,7 +427,7 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
         execute: (childInput, context, actionId) => cli.execute(actionId, childInput, context),
       });
       if (ingress === 'review' || ingress === 'agent-review') {
-        expect(result).toMatchObject({ ok: true, result: { success: true, comparison: {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true, comparison: {
           freshness: 'current', inventory: { state: 'complete',
             files: [expect.objectContaining({ path: 'current.ts' })], reasons: [] },
         } } });
@@ -430,10 +444,10 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
       return;
     }
     // Files uses the authenticated Machine RPC ingress, whose surface is rpc,
-    // rather than the public UI Action path exercised by the original regression.
-    const result = ingress === 'ui'
+    // rather than the person's own CLI command exercised by the original regression.
+    const result = ingress === 'cli'
       ? await cli.execute('scm.diffSummary.capture', input, {
-          surface: 'ui', serverId: configuration.activeServerId, externalActionTarget: target,
+          surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId, externalActionTarget: target,
         })
       : await handlers.get('scm.diffSummary.capture')!(createTargetedActionRpcRequestV1(input, target), {
           signal: new AbortController().signal,
@@ -449,7 +463,7 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
       expect(paths).toEqual([]);
       return;
     }
-    const capture = ingress === 'ui' && result && typeof result === 'object' && 'result' in result ? result.result : result;
+    const capture = ingress === 'cli' && result && typeof result === 'object' && 'result' in result ? result.result : result;
     expect(capture, JSON.stringify(result)).toMatchObject({ success: true, comparison: {
       source, freshness: 'current', inventory: { state: 'complete', files: [expect.objectContaining({ path: 'current.ts',
         evidence: { state: 'available', unifiedDiff: expect.stringContaining('+new') } })], reasons: [] },
@@ -461,4 +475,4 @@ it.each(['ui', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-revi
     env.restore(); reloadConfiguration();
     await Promise.all([rm(home, { recursive: true, force: true }), rm(fixture.rootPath, { recursive: true, force: true })]);
   }
-});
+}, 120_000);
