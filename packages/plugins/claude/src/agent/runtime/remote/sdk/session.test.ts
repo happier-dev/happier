@@ -192,7 +192,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       operations.beginProviderTurn('typed-cause-turn');
       await operations.sendProviderTurnPrompt('hello');
       await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed',
-        diagnostic: expect.objectContaining({ details: expect.objectContaining({ failureCause }) }),
+        diagnostic: expect.objectContaining({ details: expect.objectContaining({
+          // A start refusal keeps the vendor's reason, redacted; a later failure keeps codes only.
+          failureCause: causeKind === 'session' ? { ...failureCause, providerErrorMessage: expect.any(String) } : failureCause,
+        }) }),
       })));
       expect(JSON.stringify(events)).not.toContain('fixture-private-provider-detail');
     } finally { unregister.close(); subscription.dispose(); await operations.disposeProviderSession(); }

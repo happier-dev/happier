@@ -24,7 +24,7 @@ import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/exter
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { resolveModelDisplayName, type AgentModelDescriptor } from '@happier-dev/plugin-sdk/agents';
 import {
   createAgentSessionPreAdmissionBuffer,
@@ -344,7 +344,8 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         ...(issuedIdentity ? {selection: issuedIdentity} : runtimeAuthServiceId ? { selection: { serviceId: runtimeAuthServiceId } } : {}),
       });
       const { providerErrorMessage, ...failureFacts } = event.issue.failureCause ?? {};
-      const startupReason = event.issue.failureCause?.phase === 'client_start' ? providerErrorMessage : undefined;
+      const startupReason = event.issue.failureCause?.phase === 'client_start' && providerErrorMessage
+        ? projectPluginFailureText(new Error(providerErrorMessage)) : undefined;
       return {
         kind: event.kind,
         turnId: event.turnId,
