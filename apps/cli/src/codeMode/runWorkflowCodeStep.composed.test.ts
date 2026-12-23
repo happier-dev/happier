@@ -265,7 +265,8 @@ describe('runWorkflowCodeStep', () => {
     const { spawn } = await import('node:child_process');
     const workspaceSource = {
       kind: 'target' as const,
-      resolveExecutable: async () => process.execPath,
+      // A source may name its runtime at once instead of through a promise.
+      resolveExecutable: () => process.execPath,
       spawn: (request: { command: string; args: readonly string[] }) => {
         const child = spawn(request.command, [...request.args], { stdio: ['pipe', 'pipe', 'pipe'] });
         return Object.assign(child, { terminateTree: async () => { child.kill('SIGKILL'); } });

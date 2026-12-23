@@ -282,7 +282,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     runtimeExecutable = params.runtimeExecutable ?? (
       useManagedWorkspaceProcess && params.workspaceSource
-        ? await awaitPreparation(params.workspaceSource.resolveExecutable('node', env))
+        ? await awaitPreparation(Promise.resolve(params.workspaceSource.resolveExecutable('node', env)))
         : resolveJavaScriptRuntimeExecutable({
             isBunRuntime: isBun(),
             processEnv: env,
