@@ -55,7 +55,7 @@ describe('SessionWorkMapView', () => {
         await screen.unmount();
     }, 180_000);
 
-    it('lets the shared treatment ring every node by its tone, a stalled report as much as one that needs you', async () => {
+    it('rings a held node, a stalled report as much as one that needs you, and leaves a failed one on plain paper', async () => {
         // The mocks install at run time, so the renderer loads after them (a cold import is slow under load).
         const { SessionWorkMapView } = await import('./SessionWorkMapView');
         const { projectSessionWorkMap } = await import('./workMapProducer');
@@ -90,7 +90,9 @@ describe('SessionWorkMapView', () => {
         // The shared map draws the one treatment (equal ring and tint, not necessarily the same entry).
         expect(nodeStyles('stalled')).toContainEqual(workStatusSurfaceStyle('attention'));
         expect(nodeStyles('asks')).toContainEqual(workStatusSurfaceStyle('attention'));
-        expect(nodeStyles('broke')).toContainEqual(workStatusSurfaceStyle('danger'));
+        // A failure is said by its status glyph alone (5723906402e).
+        expect(nodeStyles('broke')).not.toContainEqual(workStatusSurfaceStyle('danger'));
+        expect(nodeStyles('broke')).not.toContainEqual(workStatusSurfaceStyle('attention'));
         const busy = nodeStyles('busy');
         expect(busy).not.toContainEqual(workStatusSurfaceStyle('attention'));
         expect(busy).not.toContainEqual(workStatusSurfaceStyle('danger'));
