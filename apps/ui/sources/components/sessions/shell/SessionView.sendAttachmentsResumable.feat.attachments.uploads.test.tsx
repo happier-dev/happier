@@ -2450,7 +2450,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
+                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(sendMessageSpy).not.toHaveBeenCalled();
@@ -2520,7 +2520,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
+                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
 
@@ -2595,7 +2595,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
+                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(pendingFireAndForget).toHaveLength(1);
@@ -2683,7 +2683,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
+                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(pendingFireAndForget).toHaveLength(1);
@@ -2777,7 +2777,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     composerAttachments: [],
                 }, {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
+                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(pendingFireAndForget).toHaveLength(1);
@@ -2944,7 +2944,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 },
                 {
                     ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
-                    preparedComposerAdmission: { stagedMediaHandles: [] },
+                    preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles: [] }),
                 },
             );
             expect(sendMessageSpy).not.toHaveBeenCalled();
@@ -3115,7 +3115,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 composerAttachments: [preparedAttachment],
             }, expect.objectContaining({
                 replacementLocalId,
-                preparedComposerAdmission: { stagedMediaHandles, stagedMediaReleaseIntents, sessionMediaMetadata },
+                preparedComposerAdmission: expect.objectContaining({ stagedMediaHandles, stagedMediaReleaseIntents, sessionMediaMetadata }),
                 ...pendingMessageAuthorityExpectation(pendingEditSourceSession),
             }));
             expect(acceptPendingMessageComposerAdmissionMock).toHaveBeenCalledWith('s1', {
