@@ -1,4 +1,5 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { GSC_ACCESS_WITHDRAWAL_UNCONFIRMED } from '@happier-dev/protocol/growth/privateGscOAuth';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -12,6 +13,9 @@ import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
 function formatWorkflowPostWriteFailure(postWriteFailure: ActionExecuteFailure): string {
     if (isWorkflowMcpWebhookRemovalFailure(postWriteFailure)) {
         return t('workflows.triggers.section.mcpWebhookRemovalUnconfirmed');
+    }
+    if (postWriteFailure.errorCode === GSC_ACCESS_WITHDRAWAL_UNCONFIRMED) {
+        return t('workflows.triggers.section.gscAccessWithdrawalUnconfirmed');
     }
     const failure = WorkflowActionFailureV1Schema.safeParse(postWriteFailure).data;
     const error = new WorkflowActionError({
@@ -31,7 +35,8 @@ export function publishWorkflowPostWriteFailure(key: string, failure: ActionExec
 
 /** Account trigger editors already present setup refusals separately. */
 export function publishWorkflowTriggerPostWriteFailure(receipt: Awaited<ReturnType<typeof removeWorkflowTrigger>>): void {
-    if (!isWorkflowMcpWebhookRemovalFailure(receipt.postWriteFailure)) return;
+    if (!isWorkflowMcpWebhookRemovalFailure(receipt.postWriteFailure)
+        && receipt.postWriteFailure?.errorCode !== GSC_ACCESS_WITHDRAWAL_UNCONFIRMED) return;
     const key = 'set' in receipt ? `${receipt.set.automationId}:${receipt.set.revision}`
         : `${receipt.automationId}:${receipt.removedRevision ?? ''}`;
     publishWorkflowPostWriteFailure(`workflow-trigger-follow-up:${key}`, receipt.postWriteFailure);

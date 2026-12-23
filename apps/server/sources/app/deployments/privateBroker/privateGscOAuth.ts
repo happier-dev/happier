@@ -212,6 +212,8 @@ export async function createPrivateGscOAuth(
                         }
                         const { refreshToken } = value;
                         try {
+                            // Google ends the person's whole grant, which their other properties still use.
+                            if (await store.hasGscCredential(intent)) return { ok: true };
                             const response = await fetcher(REVOKE_URL, { method: 'POST', redirect: 'error', signal,
                                 headers: { 'content-type': 'application/x-www-form-urlencoded' },
                                 body: new URLSearchParams({ token: refreshToken }) });

@@ -160,6 +160,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 WHERE resource_id = $1 AND revision = $2 AND NOT withdrawn AND envelope = $3::jsonb`,
             [binding.resourceId, binding.resourceRevision, current, replacement]);
         },
+        async hasGscCredential({ homeId, accountId }: Pick<PrivateBrokerCredentialBindingV1, 'homeId' | 'accountId'>): Promise<boolean> {
+            const { rowCount } = await pool.query(`SELECT 1 FROM broker_credential_binding WHERE scope->>'homeId' = $1
+                AND scope->>'accountId' = $2 AND target->>'provider' = 'gsc-oauth' AND NOT withdrawn AND envelope IS NOT NULL LIMIT 1`,
+            [homeId, accountId]);
+            return rowCount === 1;
+        },
         async beginGscOAuthAttempt(input: Readonly<{
             binding: PrivateBrokerCredentialBindingV1;
             connectedAccountId: string;

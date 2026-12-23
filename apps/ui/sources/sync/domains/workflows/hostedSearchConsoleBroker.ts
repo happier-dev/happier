@@ -5,7 +5,7 @@ import {
     PrivateGscConsentResultSchema,
     SignedPrivateGscOAuthIntentSchema,
     type PrivateGscOAuthEnrollment,
-    type PrivateGscScheduleIntent,
+    type PrivateGscConsentIntent,
 } from '@happier-dev/protocol/growth/privateGscOAuth';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -17,7 +17,7 @@ import { signBrokerConsentWithInstalledAccount } from './hostedDataViewBroker';
 import { WorkflowActionError } from './workflowActionError';
 
 export async function writeHostedSearchConsoleConsent(account: LazyActionAccountContext,
-    enrollment: PrivateGscOAuthEnrollment, intent: PrivateGscScheduleIntent, signal?: AbortSignal) {
+    enrollment: PrivateGscOAuthEnrollment, intent: PrivateGscConsentIntent, signal?: AbortSignal) {
     if (intent.operation === 'gsc.arm' && (enrollment.property !== intent.property
         || enrollment.connectedAccountId !== intent.connectedAccountId)) {
         throw new WorkflowActionError({ rawCode: 'broker_scope_mismatch', message: 'broker_scope_mismatch' });

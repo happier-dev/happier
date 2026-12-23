@@ -171,6 +171,16 @@ describe('private Search Console credential enrollment', () => {
                 expect((await send(disarm)).json()).toEqual({ ok: true });
                 expect((await send(await signed('gsc.arm', schedule))).statusCode).toBe(409);
 
+                // Google ends a person's whole grant at once, so it is only told when no other property still needs it.
+                const second = { ...binding, resourceId: 'broker:gsc-second', projectId: 'second-site' };
+                const secondConsent = new URL(await broker.gscOAuth!.beginEnrollment({ binding: second, accountSigningPublicKey,
+                    connectedAccountId: 'connected-gsc', property: 'sc-domain:second.test', proofLifetimeMs: 60_000 }));
+                expect((await request(secondConsent.searchParams.get('state')!)).statusCode).toBe(200);
+                expect((await send(await signed('gsc.withdraw', second))).json()).toEqual({ ok: true });
+                expect(revocations).toHaveLength(0);
+                expect((await storage.database.query('SELECT envelope, withdrawn FROM broker_credential_binding WHERE resource_id = $1',
+                    [second.resourceId])).rows).toEqual([{ envelope: null, withdrawn: true }]);
+
                 const withdrawal = await signed('gsc.withdraw');
                 const home = createAuthenticatedTestApp();
                 registerPrivateGscConsentRoute(home);

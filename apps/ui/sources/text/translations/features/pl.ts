@@ -23835,6 +23835,7 @@ const pl: WorkflowTriggersCopy = {
         info: 'To, co startuje z tej sesji, i to, co w niej zapisuje.',
         saveFailed: 'Nie udało się zapisać tego wyzwalacza. Twoje zmiany nadal tu są.',
         mcpWebhookRemovalUnconfirmed: 'Nie udało się potwierdzić usunięcia webhooka MCP. Poprzednia subskrypcja może być nadal aktywna. Odwołaj ją u dostawcy MCP.',
+        gscAccessWithdrawalUnconfirmed: 'Nie udało się potwierdzić zakończenia poprzedniego dostępu do Search Console. Możesz go usunąć na swoim koncie Google, ale zatrzyma to też inne harmonogramy Search Console.',
         machineInfo: "Co startuje z tej maszyny i jakie przepływy pracy na niej działają.",
         machineEmpty: 'Uruchamiaj tu przepływ pracy według harmonogramu lub gdy coś się wydarzy.',
         alsoRunsHere: "Działa też tutaj",

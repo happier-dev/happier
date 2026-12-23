@@ -512,7 +512,8 @@ it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console
     f.rows.set(id, projected);
     return projected;
   });
-  const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, withdrawPrivateGscSchedule,
+  const withdrawPrivateGscAccess = vi.fn(async (): Promise<void> => { throw new Error('broker away'); });
+  const actions = createWorkflowTriggerActions({ ...f.deps, preparePrivateGscSchedule, withdrawPrivateGscSchedule, withdrawPrivateGscAccess,
     automations: { ...f.deps.automations, reconcile } });
   const input = { automationId: initial.set.automationId, triggerId, expectedRevision: initial.set.revision, patch: { cloudGrowth } };
   const installed = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
@@ -538,6 +539,29 @@ it.each(['move', 'pause and renew'] as const)('can %s an existing Search Console
   await expect(actions.update(renew, installed)).resolves.toMatchObject({
     set: { automationId: initial.set.automationId, enabled: true, triggers: [{ id: triggerId, enabled: true }] },
   });
+  // Pausing keeps the access; removing the schedule ends it, and says so when that could not be confirmed.
+  expect(withdrawPrivateGscAccess).not.toHaveBeenCalled();
+  // A second schedule on the same access keeps it until the last one goes.
+  const second = await f.actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth: legacyGrowth, trigger });
+  await actions.update({ automationId: second.set.automationId, triggerId: second.set.triggers[0]!.id,
+    expectedRevision: second.set.revision, patch: { cloudGrowth } }, installed);
+  expect(await actions.remove({ automationId: second.set.automationId }, installed)).not.toHaveProperty('postWriteFailure');
+  expect(withdrawPrivateGscAccess).not.toHaveBeenCalled();
+  // Renewing with other access ends the access it replaces.
+  const renewed = { ...enrollment, binding: { ...enrollment.binding, resourceId: 'broker:other-gsc' } };
+  preparePrivateGscSchedule.mockResolvedValueOnce({ startsAt, enrollment: renewed });
+  const current = (await actions.list({ automationId: initial.set.automationId })).sets[0]!;
+  const again = await actions.update({ automationId: current.automationId, triggerId, expectedRevision: current.revision,
+    patch: { enabled: false } }, installed);
+  await expect(actions.update({ ...input, expectedRevision: again.set.revision,
+    patch: { cloudGrowth: { ...cloudGrowth, secret: { ...cloudGrowth.secret, resourceId: 'broker:other-gsc' } } } }, installed))
+    .resolves.toMatchObject({ postWriteFailure: { errorCode: 'gsc_access_withdrawal_unconfirmed' } });
+  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(enrollment, undefined);
+  await expect(actions.remove({ automationId: initial.set.automationId }, installed)).resolves.toMatchObject({
+    deleted: true, postWriteFailure: { errorCode: 'gsc_access_withdrawal_unconfirmed' },
+  });
+  expect(withdrawPrivateGscAccess).toHaveBeenLastCalledWith(renewed, undefined);
+  expect(f.rows.has(initial.set.automationId)).toBe(false);
 });
 
 it('requires installed consent and preserves the exact first Search Console occurrence', async () => {

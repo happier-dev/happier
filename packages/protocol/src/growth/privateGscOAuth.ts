@@ -42,6 +42,9 @@ export const PrivateGscArmConsentSchema = lazyZodSchema(() => z.strictObject({
     schedule: AutomationScheduleSchema,
 }));
 
+/** The schedule is gone, but the stored access or the provider's own grant could not be confirmed as ended. */
+export const GSC_ACCESS_WITHDRAWAL_UNCONFIRMED = 'gsc_access_withdrawal_unconfirmed';
+
 export const PrivateGscWithdrawalResultSchema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true),
     cleanup: z.optional(z.literal('oauth_provider_revoke_uncertain')),
@@ -71,10 +74,11 @@ export const SignedPrivateGscOAuthIntentSchema = lazyZodSchema(() => {
 
 export type PrivateGscOAuthIntent = z.output<typeof SignedPrivateGscOAuthIntentSchema>['request'];
 export type PrivateGscOAuthEnrollment = z.output<typeof PrivateGscOAuthEnrollmentSchema>;
-export type PrivateGscScheduleIntent = Omit<Extract<PrivateGscOAuthIntent, { operation: 'gsc.arm' }>,
-    keyof PrivateGscOAuthEnrollment['binding'] | 'operationId' | 'issuedAt' | 'expiresAt'>
-    | Omit<Extract<PrivateGscOAuthIntent, { operation: 'gsc.disarm' }>,
-        keyof PrivateGscOAuthEnrollment['binding'] | 'operationId' | 'issuedAt' | 'expiresAt'>;
+type UnsignedPrivateGscIntent<Operation extends PrivateGscOAuthIntent['operation']> = Omit<
+    Extract<PrivateGscOAuthIntent, { operation: Operation }>,
+    keyof PrivateGscOAuthEnrollment['binding'] | 'operationId' | 'issuedAt' | 'expiresAt'>;
+export type PrivateGscConsentIntent = UnsignedPrivateGscIntent<'gsc.arm'> | UnsignedPrivateGscIntent<'gsc.disarm'>
+    | UnsignedPrivateGscIntent<'gsc.withdraw'>;
 
 export function createPrivateGscOAuthSigningInput(intent: PrivateGscOAuthIntent): Uint8Array {
     return new TextEncoder().encode(`happier:private-deployment-broker:search-console:v1\0${createCanonicalJsonSigningInput(intent)}`);

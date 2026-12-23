@@ -595,6 +595,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const { writeHostedSearchConsoleConsent } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
             await writeHostedSearchConsoleConsent(account, enrollment, { operation: 'gsc.disarm', ...scope }, signal);
         },
+        withdrawPrivateGscAccess: async (enrollment, signal) => {
+            const { writeHostedSearchConsoleConsent } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
+            const result = await writeHostedSearchConsoleConsent(account, enrollment, { operation: 'gsc.withdraw' }, signal);
+            // The broker forgot the access, but Google did not confirm the revocation.
+            if ('cleanup' in result && result.cleanup) throw new Error(result.cleanup);
+        },
         withdrawPrivateProvisionArm: async (arm, signal) => {
             account.assertCurrent();
             signal?.throwIfAborted();

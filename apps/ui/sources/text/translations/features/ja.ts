@@ -23743,6 +23743,7 @@ const ja: WorkflowTriggersCopy = {
         info: 'このセッションから始まるものと、ここに書き込むもの。',
         saveFailed: 'このトリガーを保存できませんでした。変更はそのまま残っています。',
         mcpWebhookRemovalUnconfirmed: 'MCP Webhook の削除を確認できませんでした。以前のサブスクリプションが引き続き有効な可能性があります。MCP プロバイダーで解除してください。',
+        gscAccessWithdrawalUnconfirmed: '以前の Search Console へのアクセスの終了を確認できませんでした。Google アカウントで削除できますが、ほかの Search Console スケジュールも停止します。',
         machineInfo: "このマシンから始まるものと、ここで実行されるワークフロー。",
         machineEmpty: 'スケジュールや何かが起きたときに、ここでワークフローを実行します。',
         alsoRunsHere: "ここでも実行",

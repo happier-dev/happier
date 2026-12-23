@@ -429,7 +429,9 @@ function AccountTriggerPopover(props: Readonly<{
                     },
                 } },
             }, { accountLifetime });
-            if (accountLifetime.isCurrent()) props.onWritten(saved.set);
+            if (!accountLifetime.isCurrent()) return;
+            publishWorkflowTriggerPostWriteFailure(saved);
+            props.onWritten(saved.set);
         } catch (error) {
             if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
         }

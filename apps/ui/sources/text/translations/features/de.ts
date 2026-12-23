@@ -23304,6 +23304,7 @@ const de: WorkflowTriggersCopy = {
         info: 'Was von dieser Session aus startet und was hierhin schreibt.',
         saveFailed: 'Dieser Auslöser konnte nicht gespeichert werden. Deine Änderungen sind noch da.',
         mcpWebhookRemovalUnconfirmed: 'Das Entfernen des MCP-Webhooks konnte nicht bestätigt werden. Das alte Abonnement ist möglicherweise noch aktiv. Widerrufe es beim MCP-Anbieter.',
+        gscAccessWithdrawalUnconfirmed: 'Das Ende des bisherigen Zugriffs auf die Search Console konnte nicht bestätigt werden. Du kannst ihn in deinem Google-Konto entfernen, das stoppt aber auch deine anderen Search-Console-Zeitpläne.',
         machineInfo: "Was von diesem Rechner aus startet und welche Workflows auf ihm laufen.",
         machineEmpty: 'Führe hier einen Workflow nach Zeitplan oder bei einem Ereignis aus.',
         alsoRunsHere: "Läuft auch hier",

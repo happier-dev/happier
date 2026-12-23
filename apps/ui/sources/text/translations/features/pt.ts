@@ -23792,6 +23792,7 @@ const pt: WorkflowTriggersCopy = {
         info: 'O que começa a partir desta sessão e o que escreve nela.',
         saveFailed: 'Não foi possível salvar este gatilho. Suas alterações ainda estão aqui.',
         mcpWebhookRemovalUnconfirmed: 'Não foi possível confirmar a remoção do webhook do MCP. A assinatura anterior ainda pode estar ativa. Revogue-a no provedor de MCP.',
+        gscAccessWithdrawalUnconfirmed: 'Não foi possível confirmar o fim do acesso anterior ao Search Console. Você pode removê-lo na sua conta do Google, mas isso também interrompe seus outros agendamentos do Search Console.',
         machineInfo: "O que começa nesta máquina e os fluxos que rodam nela.",
         machineEmpty: 'Execute aqui um fluxo de trabalho em um horário ou quando algo acontecer.',
         alsoRunsHere: "Também roda aqui",
