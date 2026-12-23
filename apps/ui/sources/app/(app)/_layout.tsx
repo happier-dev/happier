@@ -9,7 +9,7 @@ import 'react-native-reanimated';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { createAppStackScreenOptions, useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
@@ -156,7 +156,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
     const auth = useAuth();
     const isAuthenticated = auth.isAuthenticated;
     const { theme } = useUnistyles();
-    const preferredLanguage = getPreferredLanguage();
+    const preferredLanguage = usePreferredLanguage();
     const windowContext = resolveDesktopWindowContext();
     const isDesktopShell = isDesktopHost();
     const newSessionPresentationMode = useSetting('newSessionPresentationModeV1');

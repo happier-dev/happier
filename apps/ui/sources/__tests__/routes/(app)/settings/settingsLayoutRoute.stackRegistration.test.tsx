@@ -106,10 +106,6 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => false,
 }));
 
-vi.mock('@/components/navigation/Header', () => ({
-    createHeader: () => null,
-}));
-
 vi.mock('@/utils/platform/platform', () => ({
     isRunningOnMac: () => false,
 }));
@@ -150,33 +146,26 @@ describe('SettingsLayoutRoute stack registration', () => {
         expect(screenNames.some((name) => name.startsWith('teams/'))).toBe(false);
     });
 
-    it('refreshes stack chrome translations when the language changes and the route rerenders', async () => {
-        translationPrefix = 'en';
-        const mod = await import('@/app/(app)/settings/_layout');
-        const SettingsLayoutRoute = (mod.default as unknown as {
-            type: React.ComponentType<Record<string, never>>;
-        }).type;
-
+    it('refreshes the open page\'s native bar as soon as the language changes', async () => {
+        const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
+        const { default: SettingsLayoutRoute } = await import('@/app/(app)/settings/_layout');
         const screen = await renderScreen(<SettingsLayoutRoute />);
-        const readProvidersScreen = () => (
-            screen.findAllByType(Stack.Screen).find((node) => node.props?.name === 'agents')
-        );
         const readIndexScreen = () => (
             screen.findAllByType(Stack.Screen).find((node) => node.props?.name === 'index')
         );
         const readStack = () => screen.findByType(Stack as never);
 
         expect(readStack().props.screenOptions?.headerBackTitle).toBe('en:common.back');
-        expect(readProvidersScreen()?.props.options?.headerTitle).toBe('en:settingsAgents.title');
+        expect(readIndexScreen()?.props.options?.headerTitle).toBe('en:settings.title');
         expect(readIndexScreen()?.props.options?.headerBackTitle).toBe('en:common.home');
 
+        // Nothing else renders this layout: the page that changes the language is inside it.
         translationPrefix = 'fr';
-        await act(async () => {
-            await screen.update(<SettingsLayoutRoute />);
-        });
+        await act(async () => { commitPreferredLanguage('fr'); });
 
         expect(readStack().props.screenOptions?.headerBackTitle).toBe('fr:common.back');
-        expect(readProvidersScreen()?.props.options?.headerTitle).toBe('fr:settingsAgents.title');
+        expect(readIndexScreen()?.props.options?.headerTitle).toBe('fr:settings.title');
         expect(readIndexScreen()?.props.options?.headerBackTitle).toBe('fr:common.home');
+        await act(async () => { commitPreferredLanguage(null); });
     });
 });
