@@ -47,7 +47,8 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -150,7 +151,7 @@ import { splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { serveSessionActionHome } from '../../../ui/sources/dev/testkit/harness/sessionActionHome';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createLegacyAccountEncryptionCurrentnessFixture } from '../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineReadBatchResponseFixture } from '../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { createDefaultActionExecutor } from '../../../ui/sources/sync/ops/actions/defaultActionExecutor';
 
@@ -1402,6 +1403,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     onRead(authorization: string | undefined): void }>;
   onRequestPath?: (path: string | undefined) => void;
   artifacts?: ReturnType<typeof fastify>;
+  /** The requester's signed recipient, which Home returns when their encrypted Artifact is sealed. */
+  sealCurrentness?: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>>;
   /** The key the target daemon publishes in its own E2EE content; defaults to the key Home delivers. */
   machineContentInstallationPublicKey?: Uint8Array;
   switchedRequesterFingerprint?: string;
@@ -1530,11 +1533,15 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (options.launchProfile && request.url?.endsWith('/connected-metadata/presentation')) {
       return respond({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, entries: [] } } });
     }
+    if (request.url === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && options.sealCurrentness) return respond(options.sealCurrentness);
     if (request.url === '/v1/account/encryption/currentness') {
       const contentKeyFingerprint = options.encryptedBirth?.requesterFingerprint ?? options.switchedRequesterFingerprint;
       const accountScopedWriteV2At = options.requesterAccountScopedWriteV2At === undefined
         ? 1 : options.requesterAccountScopedWriteV2At;
-      return respond({ ...createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 0 }),
+      return respond({ ...createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 0,
+        // Home always names the key of an encrypted Account; Bob's encrypted sign-ins here hold this secret.
+        ...(mode === 'e2ee' ? { contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({
+          secret: new Uint8Array(32).fill(23) }).contentKeyFingerprint } : {}) }),
         ...(contentKeyFingerprint ? { accountScopedWriteV2At, contentKeyFingerprint } : {}),
         ...(options.rotatedRequesterFingerprint ? { rotatedContentKeyFingerprint: options.rotatedRequesterFingerprint } : {}) });
     }
@@ -2335,7 +2342,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           startedAt: Date.now(), startedWithCliVersion: 'test', machineId: 'host-machine', accountId: 'alice', controlToken: 'host-control' }));
         // Each mode signs in the same token afresh: its Account Settings scope starts empty.
         resetActiveAccountSettingsSnapshotForTests(); resetInMemoryAccountSettingsContextForTests();
-        await enableAppMachineTelemetryRole({ credentials, serverId: homeIdentityId, serverHttpBaseUrl: target.url,
+        await enableAppMachineTelemetryRole({ credentials, credentialProfileId: homeIdentityId, serverId: homeIdentityId, serverHttpBaseUrl: target.url,
           machineId: 'alice-machine', context: { surface: 'cli', authority: 'present_user' } });
         expect(machineReads.length).toBeGreaterThan(0);
         expect(machineReads.every(authorization => authorization === `Bearer ${credentials.token}`)).toBe(true);
@@ -2863,7 +2870,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'session.spawn_new' });
     const invocation = { caller: { kind: 'host' as const }, surface: 'mcp' as const, authority: 'account_automation' as const,
       callerPermissionMode: 'read-only' as const, workspaceWrites: 'deny' as const };
-    const result = await dispatchOriginalAccountAction({ actionId: 'session.spawn_new', input: {}, requestId: 'request-1',
+    const result = await dispatchOriginalAccountAction({ actionId: 'session.spawn_new',
+      input: { creationKey: 'prepared-session', executionTarget: { serverId: homeIdentityId, machineId: 'alice-machine' },
+        directory: { kind: 'path', path: '/tmp' }, permissionMode: 'read-only',
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' },
       credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation', invocation });
@@ -2915,7 +2925,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       try {
         const credentials: StoredCredentials = { token: token('terminal'), encryption: null, credentialProvenance: 'stored_session' };
         await writeStoredCredentialsForServerId('home', credentials);
-        const credentialFileReads = vi.spyOn(fsPromises, 'readFile');
+        const credentialFileReads = vi.spyOn(fsPromises, 'open');
         const readCredentials = vi.fn(() => readStoredCredentialsForServerId('home'));
         const sentAuthorizations: Array<string | undefined> = [];
         const target = await home('plain', [], { allowedTerminalSecurity: true,
@@ -2928,7 +2938,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         expect(await executor.execute('account.security.get', {}, { surface: 'cli' }))
           .toMatchObject({ ok: true, result: { encryptionMode: 'plain' } });
         expect(readCredentials).toHaveBeenCalledTimes(1);
-        expect(credentialFileReads.mock.calls.filter(([path]) => String(path) === join(configuration.serversDir, 'home', 'access.key')))
+        expect(credentialFileReads.mock.calls.filter(([path, flags]) => flags === 'r' && String(path) === join(configuration.serversDir, 'home', 'access.key')))
           .toHaveLength(1);
         expect(sentAuthorizations.length).toBeGreaterThan(0);
         expect(sentAuthorizations.every(value => value === `Bearer ${credentials.token}`)).toBe(true);
@@ -3142,7 +3152,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         const credentials: StoredCredentials = { token: token('terminal'), encryption: mode === 'plain' ? null
           : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
         await writeStoredCredentialsForServerId('home', credentials);
-        const credentialFileReads = vi.spyOn(fsPromises, 'readFile');
+        const credentialFileReads = vi.spyOn(fsPromises, 'open');
         const readCredentials = vi.fn(() => readStoredCredentialsForServerId('home'));
         const sentAuthorizations: Array<string | undefined> = [];
         const replacement = { ...credentials, token: token() };
@@ -3163,7 +3173,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           });
         expect(result).toEqual({ ok: true, result: ownMachineResult });
         expect(readCredentials).toHaveBeenCalledTimes(1);
-        expect(credentialFileReads.mock.calls.filter(([path]) => String(path) === join(configuration.serversDir, 'home', 'access.key')))
+        expect(credentialFileReads.mock.calls.filter(([path, flags]) => flags === 'r' && String(path) === join(configuration.serversDir, 'home', 'access.key')))
           .toHaveLength(1);
         expect(sentAuthorizations.length).toBeGreaterThan(0);
         expect(sentAuthorizations.every(value => value === `Bearer ${credentials.token}`)).toBe(true);
@@ -4054,7 +4064,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     await artifacts.ready();
     const stopped = LocalServiceActionResultV1Schema.parse({ v: 1, requestId: 'stop-request',
       action: 'stop_managed', status: 'succeeded', auditEvents: [] });
-    const target = await home(mode, events, { originalOwnAction: actionId, artifacts, onRequestPath: path => requestPaths.push(path),
+    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
+      : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
+    const target = await home(mode, events, { originalOwnAction: actionId, artifacts,
+      ...(mode === 'e2ee' ? { sealCurrentness: await createAccountSealCurrentnessFixture(credentials, homeIdentityId) } : {}),
+      onRequestPath: path => requestPaths.push(path),
       ownExecution: { ok: true, result: stopped } });
     const reviewed = LocalServiceActionRequestV1Schema.parse({ requestId: 'stop-request', action: 'stop_managed', target: {
       kind: 'managed_service', managedServiceId: 'moved-instance', machineId: 'alice-machine',
@@ -4063,8 +4077,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       },
     }, force: false, confirmationNonce: 'stop-confirmation' });
     const input = { ...reviewed, confirmationNonce: createLocalServiceActionConfirmationNonceV1(reviewed) };
-    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null
-      : { type: 'legacy', secret: new Uint8Array(32).fill(23) }, credentialProvenance: 'stored_session' };
     terminal.interactive = false;
     const output = captureConsoleText();
     try {
@@ -4079,7 +4091,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
               actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } } }) } }),
       });
       const [approval, emitted] = output.lines.map(line => JSON.parse(line) as unknown);
-      expect(output.lines).toHaveLength(2);
+      expect(output.lines, output.text()).toHaveLength(2);
       expect(approval).toMatchObject({ ok: true, data: { kind: 'approval_request_created', actionId } });
       expect(emitted, JSON.stringify(emitted)).toMatchObject({ ok: true, data: stopped });
       const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
