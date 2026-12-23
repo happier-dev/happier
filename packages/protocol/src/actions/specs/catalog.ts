@@ -41,7 +41,7 @@ export const ActionSpecSearchResultSchema = lazyZodSchema(() => z.strictObject({
 
 export const ActionSpecGetResultSchema = lazyZodSchema(() => z.strictObject({
   actionSpec: ActionDiscoveryDefinitionV1Schema,
-  schemaSections: z.optional(z.array(z.strictObject({ path: z.string(), description: z.string() }))),
+  schemaSections: z.optional(z.array(z.strictObject({ path: z.string(), description: z.optional(z.string()) }))),
   schemaSection: z.optional(z.strictObject({ path: z.string(), schema: z.record(z.string(), z.unknown()) })),
   invocationContext: z.optional(z.strictObject({
     sessionId: z.optional(z.string()),

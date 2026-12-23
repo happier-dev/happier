@@ -28,7 +28,7 @@ describe('Action schema sections', () => {
       type: 'client_tool_result', tool_call_id: 'chatcmpl-tool-8db299df89f6584d',
       result: JSON.stringify({ ok: true, ...output as Record<string, unknown> }), is_error: false,
     })).byteLength);
-    expect(wireBytes.every(bytes => bytes < 64000)).toBe(true);
+    for (const bytes of wireBytes) expect(bytes).toBeLessThan(64000);
     console.info(JSON.stringify({ surface, discoveryReads: 2, wireBytes }));
   });
 

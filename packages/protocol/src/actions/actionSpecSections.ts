@@ -162,15 +162,15 @@ function escapePointer(value: string): string {
   return value.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
-function describeDefinition(body: unknown): string {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'Shared grammar';
+function describeDefinition(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
   const schema = body as JsonSchemaObject;
   if (typeof schema.description === 'string') return schema.description;
   if (typeof schema.title === 'string') return schema.title;
   if (Array.isArray(schema.enum)) return `${schema.enum.length} allowed values`;
-  // The path already names this section. Its fields belong to the retrievable
-  // grammar; repeating them here overflowed the complete LiveKit result packet.
-  return typeof schema.type === 'string' ? schema.type : 'alternative shapes';
+  // The path already names this section. Its shape belongs to the retrievable
+  // grammar; repeating it for hundreds of sections overflowed the LiveKit result packet.
+  return undefined;
 }
 
 function schemaSectionPathParts(path: string): string[] {
@@ -199,13 +199,14 @@ function readSchemaSection(definition: ActionDiscoveryDefinitionV1, path: string
  */
 export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefinitionV1, schemaPath?: string) {
   const reference = (path: string) => ({ $ref: `happier-action-spec:${encodeURIComponent(definition.id)}#${path}` });
-  const schemaSections: { path: string; description: string }[] = [];
+  const schemaSections: { path: string; description?: string }[] = [];
   const project = (schema: JsonSchemaObject, root: string): JsonSchemaObject => {
     const definitions = schema.definitions;
     if (!definitions || typeof definitions !== 'object' || Array.isArray(definitions)) return schema;
     for (const [name, body] of Object.entries(definitions)) {
       const path = `/${root}/definitions/${escapePointer(name)}`;
-      schemaSections.push({ path, description: describeDefinition(body) });
+      const description = describeDefinition(body);
+      schemaSections.push({ path, ...(description === undefined ? {} : { description }) });
     }
     const { definitions: _definitions, ...rootSchema } = schema;
     return rootSchema;
@@ -227,7 +228,7 @@ export function projectActionSpecSchemaSections(definition: ActionDiscoveryDefin
 
 type ActionSpecGetOutputResultV1 = Readonly<{
   actionSpec: ActionDiscoveryDefinitionV1;
-  schemaSections?: readonly Readonly<{ path: string; description: string }>[];
+  schemaSections?: readonly Readonly<{ path: string; description?: string | undefined }>[];
   schemaSection?: Readonly<{ path: string; schema: JsonSchemaObject }>;
 }>;
 
