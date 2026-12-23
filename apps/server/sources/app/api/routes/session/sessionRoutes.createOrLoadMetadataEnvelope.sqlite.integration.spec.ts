@@ -159,8 +159,8 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
 
     it.each(["resource-bound", "enrolled"] as const)("binds a managed protected Session owner envelope to the signed %s birth", async placement => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
-        const owner = await createRotatedE2eeAccount({ seed: 56 });
-        const custodian = await createRotatedE2eeAccount({ seed: 57 });
+        const owner = await createRotatedE2eeAccount();
+        const custodian = await createRotatedE2eeAccount();
         const homeId = await getOrCreateServerIdentityId();
         const installationId = randomUUID();
         const guestKeys = tweetnacl.sign.keyPair();

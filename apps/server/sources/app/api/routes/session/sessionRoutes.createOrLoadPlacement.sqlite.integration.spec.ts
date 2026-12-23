@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 
 import { db } from "@/storage/db";
@@ -29,7 +29,6 @@ describe("session create-or-load placement (SQLite integration)", () => {
     });
 
     beforeEach(() => {
-        vi.resetModules();
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
         });
