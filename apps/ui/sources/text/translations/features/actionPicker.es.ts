@@ -44,7 +44,7 @@ export const actionPicker = createActionPickerTranslations({
         session: { conversation: "Conversación", lifecycle: "Iniciar, detener y archivar", organization: "Organizar", access: "Acceso y uso compartido", execution: "Ejecuciones y terminales" },
         agents: { configuration: "Configuración", setup: "Instalación", voice: "Voz" },
         prompts: { prompts: "Prompts y skills", memory: "Memoria" },
-        workflows: { workflows: "Workflows", automations: "Automatizaciones" },
+        workflows: { workflows: "Flujos de trabajo", automations: "Automatizaciones" },
         projects: { setup: "Instalación", execution: "Trabajo en proyectos" },
         scm: { git: "Git", review: "Revisiones" },
         files: { files: "Archivos", code: "Código" },

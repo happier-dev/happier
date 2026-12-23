@@ -436,7 +436,7 @@ const fr: StoreAppPageTranslation = {
   installNote: 'Ensuite, tu choisis la machine qui l’exécute.',
   needsReviewHint: 'Doit être vérifiée avant l’installation',
   runsLabel: 'Exécute',
-  services: ({ count }) => (count === 1 ? '1 service' : `${count} services`),
+  services: ({ count }) => count < 2 ? `${count} service` : `${count} services`,
   needsLabel: 'Requiert',
   memory: ({ size }) => `Environ ${size}`,
   licenceLabel: 'Licence',

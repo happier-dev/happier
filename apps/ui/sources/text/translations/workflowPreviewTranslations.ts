@@ -103,7 +103,7 @@ export const workflowPreviewTranslations = {
   fr: {
     view: "Vue",
     steps: ({ count }) => count === 1 ? "1 étape" : `${count} étapes`,
-    agents: ({ count }) => count === 1 ? "1 agent" : `${count} agents`,
+    agents: ({ count }) => count < 2 ? `${count} agent` : `${count} agents`,
     approvals: ({ count }) => count === 1 ? "1 approbation" : `${count} approbations`,
     readOnly: "Lecture seule",
     previous: "Étape précédente",
@@ -199,7 +199,7 @@ export const workflowPreviewTranslations = {
   pl: {
     view: "Widok",
     steps: ({ count }) => pluralPl(count, `${count} krok`, `${count} kroki`, `${count} kroków`),
-    agents: ({ count }) => pluralPl(count, `${count} agent`, `${count} agenci`, `${count} agentów`),
+    agents: ({ count }) => count === 1 ? '1 agent' : `${count} ${pluralPl(count, 'agent', 'agenci', 'agentów')}`,
     approvals: ({ count }) => pluralPl(count, `${count} zatwierdzenie`, `${count} zatwierdzenia`, `${count} zatwierdzeń`),
     readOnly: "Tylko do odczytu",
     previous: "Poprzedni krok",

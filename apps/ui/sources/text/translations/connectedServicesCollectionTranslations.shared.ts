@@ -95,7 +95,6 @@ export const en = {
     usageResetExpiresOn: ({ date }: { date: string }) => `Expires ${date}`,
     use: 'Use',
     usedByDefault: 'Default · new sessions use this account',
-    accountIdFact: ({ id }: { id: string }) => `ID ${id}`,
     hideIdentitiesTitle: 'Hide account emails and IDs',
     hideIdentitiesDescription: 'For streaming and demos. Masks emails and account IDs everywhere on this device; names you gave accounts stay.',
     privacyTitle: 'Privacy',

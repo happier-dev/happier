@@ -4,7 +4,6 @@ export const en = {
     scope: { allChanges: 'All changes' },
     subTabs: {
         changes: 'Changes',
-        sync: 'Sync',
         history: 'History',
     },
     header: {

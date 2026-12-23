@@ -8,7 +8,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     captionYou: "Wählst, was sie darf",
     captionHome: "Prüft jede Anfrage gegen deine Einstellungen",
     captionApp: "Möchte dein Home nutzen",
-    factAccount: "Account",
+    factAccount: "Konto",
     factHome: "Home",
     factName: "App-Name",
     factReturnsTo: "Zurück zu",

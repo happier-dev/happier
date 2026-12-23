@@ -88,7 +88,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workersSection: 'Workers',
     offlineWorkers: ({ count }: { count: number }) => `${count} sin conexión`,
     offlineWorkersDetail: 'No disponible ahora mismo',
-    poolsSection: 'Pools',
+    poolsSection: "Grupos",
     workerSettings: 'Configuración de workers…',
     workerSettingsDetail: 'Tus valores predeterminados para este checkout',
     oneWayCopy: 'Los workers se ejecutan desde una copia nueva y unidireccional de este checkout. Nada se copia de vuelta.',

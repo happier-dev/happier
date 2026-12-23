@@ -417,10 +417,8 @@ export const en = {
             stopped: "Stopped on purpose",
         },
         lookAtOption: {
-            logs: "Logs",
             receipts: "Deploy receipts",
             health: "Health checks",
-            repository: "Repository",
         },
         thenQuestion: "What should it do then?",
         thenDescription: "This also sets what it may change without asking you.",

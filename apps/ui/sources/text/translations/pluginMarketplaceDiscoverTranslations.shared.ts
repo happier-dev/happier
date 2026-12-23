@@ -132,7 +132,6 @@ export const marketplacePresentationEnglish = { en: {
         diagnosticsTechnicalCode: ({ code }: { code: string }) => `Technical code: ${code}`,
         discover: {
             publisherLabel: ({ displayName, id }: { displayName: string; id: string }) => `Publisher label: ${displayName} (${id})`,
-            categories: ({ values }: { values: string }) => `Categories: ${values}`,
             runtimeSummary: ({ realms, platforms }: { realms: string; platforms: string }) => `Runs in: ${realms} · Platforms: ${platforms}`,
             reviewStatus: { curated: 'Curated recommendation', unreviewed: 'Unreviewed', withdrawn: 'Withdrawn' },
             executableRealm: { daemon: 'background service', client: 'app', hostedWeb: 'hosted web' },

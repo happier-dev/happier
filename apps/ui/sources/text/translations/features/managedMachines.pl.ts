@@ -1,4 +1,5 @@
 import { managedMachinesEn, type ManagedMachinesTranslations } from '../managedMachinesTranslations.shared';
+import { pluralPl } from '../workflowTranslations.shared';
 
 export const managedMachines: ManagedMachinesTranslations = {
     managedRetention: {
@@ -314,8 +315,6 @@ export const managedMachines: ManagedMachinesTranslations = {
             openSummary: "Pokazuje podsumowanie nowej maszyny",
             rename: "Zmień nazwę",
             location: "Lokalizacja",
-            region: "Region",
-            image: "Obraz",
             account: "Konto",
             joins: "Dołącza do",
             runsOn: "Działa na",
@@ -431,7 +430,6 @@ export const managedMachines: ManagedMachinesTranslations = {
             notJoined: "Nie dołączył",
             notConfirmed: "Niepotwierdzone",
             continueSetup: "Kontynuuj konfigurację",
-            inspect: "Szczegóły",
         },
         provider: {
             unreachableCause: ({ provider }: { provider: string }) => `${provider} nie odpowiada.`,
@@ -502,8 +500,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             help: "Przebudowuje ten sam Devcontainer z tymi skutkami. Przed wykonaniem pojawi się prośba o potwierdzenie.",
         },
         dependencies: {
-            activeSessions: managedMachinesEn.managedMachines.dependencies.activeSessions,
-            busySessions: managedMachinesEn.managedMachines.dependencies.busySessions,
+            activeSessions: "Usunięcie kończy wszystkie aktywne sesje na tej maszynie. Jeśli chcesz dokończyć pracę, poczekaj, aż się zakończy.",
+            busySessions: ({ sessions }: { sessions: string }) => `Usunięcie kończy te pracujące sesje: ${sessions}. Jeśli chcesz dokończyć pracę, poczekaj z usunięciem, aż się zakończy.`,
             title: "Odwołania do tej maszyny",
             help: "Sprawdza Twoje tablice, profile, pule maszyn, przypisania przepływów pracy i automatyzacji oraz wdrożenia. Sesje nie są sprawdzane. Usunięcie usuwa tę maszynę i jej dysk; odwołania pozostają bez zmian.",
             empty: "W sprawdzonej konfiguracji Twojego konta nie znaleziono odwołań.",
@@ -743,14 +741,13 @@ export const managedMachines: ManagedMachinesTranslations = {
             fact: ({ label, value }: { label: string; value: string }) => `${label}: ${value}`,
             applyRun: ({ machine }: { machine: string }) => `Skonfiguruj ${machine}`,
             tab: {
-                attachedPreset: managedMachinesEn.machinePresets.setup.tab.attachedPreset,
-                attachedRevision: managedMachinesEn.machinePresets.setup.tab.attachedRevision,
+                attachedPreset: "Dołączony preset",
+                attachedRevision: ({ revision }: { revision: number }) => `Rewizja ${revision}`,
                 title: "Konfiguracja",
                 lede: ({ machine }: { machine: string }) => `Czym jest skonfigurowana ${machine}. Happier sprawdza to po otwarciu tej strony i przed każdą zmianą.`,
                 ledeEmpty: ({ machine }: { machine: string }) => `Na ${machine} nie skonfigurowano niczego poza Happier. Zacznij od presetu lub dodawaj przepisy po kolei. Każdą zmianę zobaczysz przed zastosowaniem.`,
                 checking: "Sprawdzanie…",
                 checkAgain: "Sprawdź ponownie",
-                preset: "Preset",
                 bundledPreset: "Preset Happier",
                 presetUnreadable: "Preset, którego nie możesz otworzyć",
                 presetFacts: ({ revision, count }: { revision: number; count: number }) => `Wersja ${revision} · przepisy: ${count}`,
@@ -1016,9 +1013,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         denied: "Tylko właściciel maszyny lub osoba, która może nią zarządzać, widzi, kto jej używa.",
         refreshFailed: ({ machine }: { machine: string }) => `Nie udało się odświeżyć pracy na ${machine}.`,
         sessions: ({ count }: { count: number }) => (count === 1 ? `1 sesja` : `${count} sesji`),
-        scripts: ({ count }: { count: number }) => (count === 1 ? `1 skrypt` : `${count} skryptów`),
         tasks: ({ count }: { count: number }) => `${count} ${count === 1 ? 'aktywna praca' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'aktywne prace' : 'aktywnych prac'}`,
-        terminals: ({ count }: { count: number }) => (count === 1 ? `1 terminal` : `${count} terminali`),
+        terminals: ({ count }: { count: number }) => count === 1 ? '1 terminal' : `${count} ${pluralPl(count, 'terminal', 'terminale', 'terminali')}`,
     },
     machineSignIn: {
         inboxTitle: "Potwierdź logowanie maszyny",

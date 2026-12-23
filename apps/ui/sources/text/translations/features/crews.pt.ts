@@ -169,4 +169,5 @@ export const ptCrews = {
     notConnected: 'Não conectado',
     included: 'Incluído',
     version: ({ version }) => `Versão ${version}`,
+    sessionEditUnavailable: "Não foi possível alterar a equipe desta sessão.",
 } satisfies TranslationStructure['crews'];

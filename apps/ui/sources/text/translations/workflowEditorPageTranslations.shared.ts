@@ -192,7 +192,6 @@ export const en = {
         agentAndWhereTitle: 'Agent and where it runs',
         modelAndPermissionsTitle: 'Model and permissions',
         thisStepTitle: 'This step',
-        sessionTitle: 'Session',
         inputsTitle: 'Inputs and output',
     },
     /** Why a background run can't be chosen (the run-as availability owner's closed reasons). */
@@ -208,7 +207,6 @@ export const en = {
         stepOptions: 'Step options',
         whereMissing: 'No machine chosen',
         none: 'None',
-        inputCount: ({ count }: { count: number }) => count === 1 ? '1 input' : `${count} inputs`,
         finalOutput: ({ output }: { output: string }) => `Final output: ${output}`,
         originSession: 'The session that started it',
         conversationShared: 'Shared',

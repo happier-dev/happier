@@ -1174,7 +1174,7 @@ const it: StoreCommunityTranslation = {
     likes: ({ count, shown }) => (count === 1 ? `${shown} mi piace` : `${shown} mi piace`),
     verified: 'Verificato',
     uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usi`),
-    followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} follower`),
+    followers: ({ count,shown }) => `${shown} follower`,
     previewUnavailable: 'Qui non è disponibile un’anteprima visiva.',
     exactContent: 'Contenuto pubblico esatto',
     useCopies: 'Salva una tua copia. La pagina pubblicata non cambia.',

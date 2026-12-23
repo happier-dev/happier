@@ -54,7 +54,6 @@ export type ReviewWalkthroughTranslations = {
         moreEngines: (params: Readonly<{ count: number; machine: string | null }>) => string;
         findingsOnly: string;
         changes: string;
-        instructions: string;
         instructionsPlaceholder: string;
         defaultInstructions: string;
         alsoWalkthrough: string;
@@ -408,7 +407,6 @@ export const en: ReviewWalkthroughTranslations = {
             : (machine ? `${count} more agents aren’t set up on ${machine}` : `${count} more agents aren’t set up here`),
         findingsOnly: 'findings only',
         changes: 'Changes',
-        instructions: 'Instructions',
         instructionsPlaceholder: 'What should the review look at?',
         defaultInstructions: 'Review these changes for correctness, risk and missing tests.',
         alsoWalkthrough: 'Also write a walkthrough',

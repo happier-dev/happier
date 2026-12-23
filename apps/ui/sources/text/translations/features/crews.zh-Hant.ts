@@ -169,4 +169,5 @@ export const zhHantCrews = {
     notConnected: '未連接',
     included: '包含內容',
     version: ({ version }) => `版本 ${version}`,
+    sessionEditUnavailable: "無法變更此工作階段的小隊。",
 } satisfies TranslationStructure['crews'];

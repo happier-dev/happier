@@ -505,7 +505,7 @@ export const deploymentReceiptTranslations = {
     cancelAnyway: "Annulla distribuzione",
     providerBuildCaption: ({ platform, branch }) => `Inviato a ${platform}. ${platform} lo compila dal proprio lato; ogni push su ${branch} distribuisce di nuovo.`,
     openOnPlatform: ({ platform }) => `Apri su ${platform}`,
-    platformStepPush: "Push",
+    platformStepPush: "Invia",
     platformStepBuildOn: ({ platform }) => `Build su ${platform}`,
     platformStepPromote: "Promuovi",
     platformStepRoute: "Instrada",

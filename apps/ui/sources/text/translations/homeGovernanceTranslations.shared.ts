@@ -1005,7 +1005,6 @@ export const en = {
             resetDoneLine: ({ date }: { date: string }) => `It lasts until ${date}.`,
             tokenDoneTitle: 'Reset token ready',
             tokenDoneLine: ({ date }: { date: string }) => `It can be claimed until ${date}.`,
-            tokenLabel: 'Token',
             copyToken: 'Copy',
             copied: 'Copied',
             refused: {

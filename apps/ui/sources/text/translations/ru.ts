@@ -830,7 +830,7 @@ const settingsAppearanceTranslationExtension = {
     themeActionsFor: ({ name }: { name: string }) => `${name}, ещё действия`,
     moreInStore: "Больше тем в Store",
     moreInStoreDescription: "Из каталога Happier, Open VSX и ваших плагинов.",
-    sourceStore: "Store",
+    sourceStore: "Магазин",
     sourceYours: "Создано вами",
     sourcePlugin: "Плагин",
     editTheme: "Изменить",
@@ -991,7 +991,7 @@ const settingsAppearanceTranslationExtension = {
     tokenSubtitle: 'Переопределение токена общедоступного цвета',
     recentColors: 'Последние цвета',
     colorPickerFallback: 'Введите значение цвета или повторно используйте последний цвет.',
-    invalidColor: 'Use hex, rgb(...), rgba(...), or transparent.',
+    invalidColor: "Используйте hex, rgb(...), rgba(...) или transparent.",
     invalidProfileName: 'Неверное имя профиля.',
     profileLimitReached: 'Достигнут лимит тем.',
     contrastWarning: ({ pair }: { pair: string }) => `Низкий контраст с: ${pair}.`,
@@ -2466,8 +2466,7 @@ export const ru: TranslationStructure = {
         generalGroupFooter: 'Ваши сочетания клавиш действуют на всех устройствах аккаунта.',
         singleKeyTitle: 'Одноклавишные сочетания клавиш',
         singleKeySubtitle: 'Клавиши вроде ? работают, когда вы не набираете текст.',
-        conflictsTitle: ({ count }: { count: number }) => `${count} shortcut conflict${count === 1 ? '' : 's'} detected`,
-        conflictsSubtitle: ({ count }: { count: number }) => `${count} command${count === 1 ? '' : 's'} need review before all shortcuts can be active.`,
+        conflictsSubtitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'команду нужно', few: 'команды нужно', many: 'команд нужно' })} проверить, чтобы все сочетания заработали.`,
         conflictsGroupTitle: 'Конфликты',
         conflictBrowserReserved: 'Браузер использует эти клавиши сам. Выберите другие.',
         conflictDuplicate: 'Эти команды используют одни и те же клавиши. Измените одну из них.',
@@ -2491,13 +2490,13 @@ export const ru: TranslationStructure = {
   shortcutHostDesktop: paneKeyboardTranslations['ru'].desktop,
   shortcutHostBrowser: paneKeyboardTranslations['ru'].browser,
         setCommandButton: 'Изменить',
-        setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
-        setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
+        setCommandAccessibility: ({ command }: { command: string }) => `Задать сочетание: ${command}`,
+        setShortcutPromptTitle: ({ command }: { command: string }) => `Задать сочетание для: ${command}`,
         setShortcutPromptMessage: 'Нажмите нужные клавиши, например Alt+K.',
         setShortcutPromptPlaceholder: 'Альт+К',
         setShortcutInvalidTitle: 'Неверный ярлык',
         setShortcutInvalidMessage: 'Введите хотя бы одну немодифицирующую клавишу, опционально с помощью Mod, Ctrl, Shift или Alt.',
-        resetCommandAccessibility: ({ command }: { command: string }) => `Reset ${command} shortcut`,
+        resetCommandAccessibility: ({ command }: { command: string }) => `Сбросить сочетание: ${command}`,
         commands: {
             findOpen: transcriptFindTranslations['ru'].findOpen,
             findNext: transcriptFindTranslations['ru'].findNext,
@@ -2590,6 +2589,27 @@ export const ru: TranslationStructure = {
             splitCanvasSplitDown: "Разделить вниз",
             splitCanvasSplitRight: "Разделить вправо",
             splitCanvasToggleMaximize: "Переключить разворачивание раздела",
+            workspaceHistoryBack: "Назад в приложении",
+            workspaceHistoryForward: "Вперёд в приложении",
+            workspaceTabNext: "Следующая вкладка рабочего пространства",
+            workspaceTabPrevious: "Предыдущая вкладка рабочего пространства",
+            workspaceTabNew: "Новая вкладка рабочего пространства",
+            workspaceTabClose: "Закрыть вкладку рабочего пространства",
+            workspaceTabCloseAll: "Закрыть все вкладки рабочего пространства",
+            workspaceTabReopen: "Открыть закрытую вкладку рабочего пространства заново",
+            workspaceTabSelect1: "Выбрать вкладку рабочего пространства 1",
+            workspaceTabSelect2: "Выбрать вкладку рабочего пространства 2",
+            workspaceTabSelect3: "Выбрать вкладку рабочего пространства 3",
+            workspaceTabSelect4: "Выбрать вкладку рабочего пространства 4",
+            workspaceTabSelect5: "Выбрать вкладку рабочего пространства 5",
+            workspaceTabSelect6: "Выбрать вкладку рабочего пространства 6",
+            workspaceTabSelect7: "Выбрать вкладку рабочего пространства 7",
+            workspaceTabSelect8: "Выбрать вкладку рабочего пространства 8",
+            workspaceTabSelect9: "Выбрать последнюю вкладку рабочего пространства",
+            terminalJump: "Перейти к терминалу",
+            terminalToggle: "Показать или скрыть терминал",
+            terminalNewShell: "Новый терминал",
+            terminalSplit: "Разделить терминал",
         },
     },
 
@@ -2634,7 +2654,7 @@ export const ru: TranslationStructure = {
 
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
-      selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,
+      selectedCount: ({ count }: { count: number }) => `${plural({ count, one: 'Выбрано', few: 'Выбраны', many: 'Выбрано' })} ${count} ${plural({ count, one: 'сообщение', few: 'сообщения', many: 'сообщений' })}`,
 
       selectAll: 'Выбрать все',
 
@@ -2644,11 +2664,11 @@ export const ru: TranslationStructure = {
 
       copy: 'Копировать',
 
-      copyA11y: ({ count }: { count: number }) => count === 1 ? 'Copy 1 message' : `Copy ${count} messages`,
+      copyA11y: ({ count }: { count: number }) => `Копировать ${count} ${plural({ count, one: 'сообщение', few: 'сообщения', many: 'сообщений' })}`,
 
       send: 'Отправить',
 
-      sendA11y: ({ count }: { count: number }) => count === 1 ? 'Send 1 message to another session' : `Send ${count} messages to another session`,
+      sendA11y: ({ count }: { count: number }) => `Отправить ${count} ${plural({ count, one: 'сообщение', few: 'сообщения', many: 'сообщений' })} в другую сессию`,
 
       copySuccess: 'Скопировано',
 
@@ -2666,7 +2686,7 @@ export const ru: TranslationStructure = {
 
         newSessionSubtitle: 'Добавить в черновик новой сессии',
 
-        searchPlaceholder: 'Search sessions...',
+        searchPlaceholder: "Поиск сессий…",
 
         noResults: 'Подходящих сессий нет',
 
@@ -2678,7 +2698,7 @@ export const ru: TranslationStructure = {
 
         addNote: 'Добавить примечание (необязательно)',
 
-        addNotePlaceholder: 'Type a note to prepend...',
+        addNotePlaceholder: "Добавьте заметку в начало…",
 
         send: 'Отправить',
 
@@ -2717,7 +2737,12 @@ export const ru: TranslationStructure = {
             openBackups: 'Открыть резервные копии',
             status: { ...actionOperationInboxTranslations.actionOperations.status,
                 outcomeUncertain: 'Результат не подтверждён. Проверьте машину.',
-                failedTimes: ({ count }: { count: number }) => `Ошибка ${count}×` },
+                failedTimes: ({ count }: { count: number }) => `Ошибка ${count}×`,
+                accepted: "Запускается",
+                running: "Выполняется",
+                succeeded: "Завершено",
+                failed: "Ошибка",
+                cancelled: "Отменено", },
             attempts: 'Попытки',
             failureGeneric: 'Действие не завершено.',
             isolationReview: {
@@ -2787,6 +2812,75 @@ export const ru: TranslationStructure = {
                 expired: 'Этот вопрос закрыт. Если машине всё ещё нужен пароль, она снова спросит здесь.',
                 failed: 'Не удалось отправить пароль. Проверьте, что машина в сети, и попробуйте ещё раз.',
             },
+            sections: {
+                inProgress: "Выполняется",
+                needsAttention: "Требуют внимания",
+                recent: "Недавние",
+            },
+            clearRecent: "Очистить недавние",
+            dismiss: "Скрыть",
+            followUpNeedsAttention: "Сессия создана; настройка требует внимания",
+            observation: {
+                reconnecting: "Переподключение",
+                unavailable: "Статус недоступен",
+            },
+            details: "Подробности",
+            resultSummary: "Результат",
+            pluginAction: "Действие плагина",
+            machine: "Машина",
+            session: "Сессия",
+            elapsed: "Прошло",
+            settled: "Завершено",
+            reference: "Идентификатор",
+            detailFields: {
+                strategy: "Стратегия",
+                result: "Результат",
+                createdSession: "Созданная сессия",
+                phase: "Этап",
+            },
+            forkStrategies: {
+                native: "Нативный форк",
+                providerNative: "Форк у провайдера",
+                acpNative: "Форк в агенте",
+                replay: "Happier Replay",
+                auto: "Автоматически",
+            },
+            spawnResults: {
+                created: "Создана новая сессия",
+                rejoined: "Возврат к существующей сессии",
+            },
+            handoffResults: {
+                completed: "Сессия перенесена на целевую машину",
+            },
+            warning: {
+                cleanupTitle: "Очистка источника требует внимания",
+                cleanupDescription: "Сессия успешно перенесена, но очистка на исходной машине не завершилась.",
+                tailnetLogoutTitle: "Выход из Tailscale не подтверждён",
+                tailnetLogoutDescription: ({ node }: { node: string }) => `Машина удалена. ${node} может всё ещё оставаться в вашем tailnet.`,
+            },
+            recovery: {
+                title: "Восстановление",
+                forkLineage: "Откройте исходную сессию и проверьте, создал ли этот запрос дочернюю. Не запускайте форк повторно.",
+                spawnCustody: "Проверьте, есть ли созданная сессия в списке сессий. Не создавайте её снова, пока результат неизвестен.",
+                handoff: ({ actions }: { actions: string }) => `Доступные действия для восстановления передачи: ${actions}`,
+                resumeAction: "Возобновить передачу",
+                resumeRequested: "Возобновление передачи запрошено.",
+                resumeNoLongerAvailable: "Эту передачу больше не нужно возобновлять вручную.",
+                resumeFailed: "Не удалось возобновить передачу. Проверьте её текущий статус и повторите попытку.",
+            },
+            cancel: {
+                stop: "Остановить",
+                requested: "Отмена запрошена.",
+                alreadySettled: "Это действие уже завершилось.",
+                unsupported: "Это действие нельзя отменить.",
+                notFound: "Это действие больше недоступно для отмены.",
+                failed: "Не удалось запросить отмену. Действие может ещё выполняться.",
+            },
+            unavailableTitle: "Статус недоступен",
+            unavailableDescription: "Этого действия больше нет в текущей истории активности.",
+            detailAccessibilityLabel: "Подробности действия",
+            expectedDuring: ({ operation }) => `Ожидаемо во время: ${{ stop: 'остановка', restart: 'перезапуск', deploy: 'развёртывание', reboot: 'перезагрузка машины', backup: 'резервное копирование' }[operation]}`,
+            progress: ({ current, total }: { current: number; total: number }) => `${current} из ${total}`,
         },
     openSession: ({ session }: { session: string }) => `Открыть сессию: ${session}`,
     pluginDisabled: ({ name }: { name: string }) => `${name} выключен. Его элементы сохраняются; их страницы снова откроются, когда он вернётся.`,
@@ -2816,7 +2910,7 @@ export const ru: TranslationStructure = {
     publicLinkFields: { document: "Документ", audience: "Аудитория", anonymous: "Все, у кого есть ссылка", signedIn: "Вошедшие пользователи", consent: "Запрашивать согласие", networkOff: "Отключить доступ к сети", preserveExisting: "Сохранить существующую публикацию" },
     deploymentDefaults: { content: "Параметры развёртывания по умолчанию", summary: "Новые значения по умолчанию находятся в этом подготовленном документе. Существующие окружения сохраняют свои значения." },
     teamFields: { group: "Группа" },
-    projectFields: { project: "Проект", checkout: "Worktree", yourDefaults: "Ваши настройки по умолчанию", sharedDefaults: "Общие настройки по умолчанию", profileNotSet: "Здесь не задан. Если ранее здесь был задан профиль, он будет удалён.", profileEachAccount: "Собственные настройки аккаунта каждого" },
+    projectFields: { project: "Проект", checkout: "Рабочее дерево", yourDefaults: "Ваши настройки по умолчанию", sharedDefaults: "Общие настройки по умолчанию", profileNotSet: "Здесь не задан. Если ранее здесь был задан профиль, он будет удалён.", profileEachAccount: "Собственные настройки аккаунта каждого" },
     defaultsFields: { thenAccount: "Затем действуют собственные настройки аккаунта каждого.", thenHome: "Затем действует настройка по умолчанию для Home, а если её нет — собственные настройки аккаунта каждого.", thenTeam: "Затем действует настройка по умолчанию другой группы, команды или Home, а если её нет — собственные настройки аккаунта каждого.", otherGroups: "Другие группы", unlistedGroups: "Любая группа, не указанная здесь, теряет все свои настройки по умолчанию, включая профиль одобрения.", others: "Другие настройки по умолчанию", othersRemoved: "Любая настройка по умолчанию, не указанная здесь, будет удалена, например режимы разрешений или машина." },
     requesterRunsAs: "Выполняется от имени",
     requesterWritesWith: "Запись с помощью",
@@ -3023,7 +3117,6 @@ export const ru: TranslationStructure = {
     confirmApproveBody: "Это выполнит запрошенное действие.",
     confirmRejectTitle: "Отклонить запрос?",
     confirmRejectBody: "Это отклонит запрос.",
-    generation: ({ generation }: { generation: string }) => `Поколение: ${generation}`,
     status: {
       open: "Ожидает",
       approved: "Подтверждено",
@@ -3177,13 +3270,6 @@ export const ru: TranslationStructure = {
       if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} набора настроек`;
       return `${count} наборов настроек`;
     },
-    profileStackCount: ({ count }: { count: number }) => {
-      const mod10 = count % 10;
-      const mod100 = count % 100;
-      if (mod10 === 1 && mod100 !== 11) return `${count} элемент`;
-      if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} элемента`;
-      return `${count} элементов`;
-    },
     noProfilesTitle: "Нет наборов настроек",
     noProfilesSubtitle: "Создайте набор настроек, чтобы использовать стеки набора настроек.",
     stackEntries: "Элементы стека",
@@ -3220,7 +3306,6 @@ export const ru: TranslationStructure = {
     failedToLoad: "Не удалось загрузить запуски",
     noMachinesAvailable: "Нет доступных машин.",
     groupLabel: ({ groupId }: { groupId: string }) => `Группа ${groupId}`,
-    serverTitle: ({ serverId }: { serverId: string }) => `Сервер ${serverId}`,
     machinesSubtitle: "Машины",
     openMachine: "Открыть машину",
     a11y: {
@@ -3229,12 +3314,11 @@ export const ru: TranslationStructure = {
     },
     openRun: "Открыть запуск",
     openSession: "Открыть сессию",
-    sessionTitle: ({ sessionId }: { sessionId: string }) => `Сессия ${sessionId}`,
     runLabel: ({ runId }: { runId: string }) => `запуск ${runId}`,
     detail: {
       pid: ({ pid }: { pid: number }) => `PID ${pid}`,
       cpu: ({ percent }: { percent: string }) => `${percent}% CPU`,
-      memory: ({ megabytes }: { megabytes: number }) => `${megabytes} MB`,
+      memory: ({ megabytes }: { megabytes: number }) => `${megabytes} МБ`,
     },
     runDetails: {
       failedToLoad: "Не удалось загрузить запуск",
@@ -3312,7 +3396,6 @@ export const ru: TranslationStructure = {
         `Рабочие процессы сохраняют только текст сообщения, поэтому ${reference} больше не будет указывать на выбранный объект. Удалите ссылку из сообщения или укажите путь к файлу.`,
     list: {
       interval: ({ minutes, timezone }: { minutes: number; timezone: string | null }) => `Каждые ${minutes} мин${timezone ? ` (${timezone})` : ""}`,
-      cron: ({ expression, timezone }: { expression: string | null; timezone: string | null }) => `Cron${expression ? `: ${expression}` : ""}${timezone ? ` (${timezone})` : ""}`,
       schedule: "Расписание",
       event: ({ eventId }: { eventId: string }) => `Событие: ${eventId}`,
       sessionLifecycleParentTurn: ({ sessionId }: { sessionId: string }) => `Когда завершится ход · ${sessionId}`,
@@ -3391,7 +3474,6 @@ export const ru: TranslationStructure = {
         webhookEndpointAwaitingConfirmation: 'Happier ещё не получил проверенное событие от этого вебхука, поэтому доставка пока не подтверждена. Сохраните вебхук у провайдера и проверьте снова. Триггер можно сохранить сейчас, но он не сработает до получения события с проверенной подписью.',
         webhookEndpointRecheck: 'Проверить вебхук снова',
         eventFilter: 'Только когда',
-        eventFilterPlaceholder: '{"v":1,"all":[…]}',
         eventFilterInvalid: 'Введите корректный фильтр событий.',
         maximumObservationAge: 'Максимальный возраст наблюдения (мс)',
         maximumObservationAgeInvalid: 'Введите целое число миллисекунд.',
@@ -3404,7 +3486,6 @@ export const ru: TranslationStructure = {
         executionNoTools: 'Без инструментов',
         executionReadOnly: 'Только чтение',
       },
-      groupAutomationTitle: "Рабочий процесс",
       groupScheduleTitle: "Расписание",
       toggleEnableTitle: "Включить рабочий процесс",
       toggleEnableSubtitle:
@@ -3484,11 +3565,6 @@ export const ru: TranslationStructure = {
         endpointTitle: "Конечная точка вебхука",
         observationPlacementTitle: "Расположение наблюдения за событиями",
         endpointObservingSince: ({ time }: { time: string }) => `Принимает доставки с ${time}`,
-        transportTitle: "How events arrive",
-        transportCheckpointedPull: "Polling",
-        transportDurablePush: "Webhook",
-        disclosureCheckpointedPull: "The source is checked from its saved checkpoint. Delayed or unavailable sources may report gaps.",
-        disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
         sourceStatusUnreported: "Ожидание первого отчёта",
         webhookTerminated: "Подписка на webhook завершена.",
         webhookRenewalMachineNeeded: "Подписка на webhook скоро истечёт. Подключите её машину к сети, чтобы продлить подписку.",
@@ -4110,7 +4186,6 @@ export const ru: TranslationStructure = {
       runCommandInTerminal: "Выполните следующую команду в терминале:",
       runCommandInTerminalWithCommand: ({ command }: { command: string }) =>
         `Выполните следующую команду в терминале:\n\n${command}`,
-      command: ({ name }: { name: string }) => `happier connect ${name}`,
     },
   },
 
@@ -4184,7 +4259,7 @@ export const ru: TranslationStructure = {
         disabledByServerSuffix: " (отключено Home)",
         chooseIncluded: 'Выбрать, что включить',
         pasteDoctorJson: {
-          title: "CLI doctor JSON",
+          title: "JSON из CLI doctor",
           subtitle:
             "Если машина недоступна из UI, выполните happier doctor --json на машине и вставьте сюда.",
           placeholder: "{ \"capturedAt\": \"...\", ... }",
@@ -4377,7 +4452,6 @@ export const ru: TranslationStructure = {
       readyDeep: "Глубокий индекс готов на этой машине",
       unavailableLight: "Лёгкий индекс ещё не готов на этой машине",
       unavailableDeep: "Глубокий индекс ещё не готов на этой машине",
-      diskUsage: ({ lightMb, deepMb }: { lightMb: number; deepMb: number }) => `Лёгкий ${lightMb} МБ · Глубокий ${deepMb} МБ`,
       diskUsageFormatted: ({ light, deep }: { light: string; deep: string }) => `Лёгкий ${light} · Глубокий ${deep}`,
       diskUsageUnavailable: "Использование диска недоступно",
       ...memoryEmbeddingsTranslationExtension.status,
@@ -4608,7 +4682,6 @@ export const ru: TranslationStructure = {
           tapToEdit: "Нажмите, чтобы изменить",
           meta: {
             target: ({ value }: { value: string }) => `Цель: ${value}`,
-            model: ({ value }: { value: string }) => `Модель: ${value}`,
             intent: ({ value }: { value: string }) => `Намерение: ${value}`,
           },
         },
@@ -4849,7 +4922,7 @@ export const ru: TranslationStructure = {
 		    mcpServersFieldCommand: "Команда",
 		    mcpServersFieldArgs: "Аргументы",
 		    mcpServersFieldUrl: "URL",
-		    mcpServersBindingTargetMachine: ({ machine }: { machine: string }) => `Machine: ${machine}`,
+		    mcpServersBindingTargetMachine: ({ machine }: { machine: string }) => `Машина: ${machine}`,
 		    mcpServersBindingTargetMachineTitle: "Машина",
 		    mcpServersValidationFailed: "Настройки сервера MCP недействительны.",
 		    mcpServersServerNotFound: "Сервер не найден.",
@@ -4857,7 +4930,7 @@ export const ru: TranslationStructure = {
 		    mcpServersAddBindingSubtitle: "Включите этот сервер для машин или рабочих пространств.",
 		    mcpServersSaveDisabledSubtitle: "Нет изменений для сохранения.",
 		    mcpServersDeleteTitle: "Удалить MCP-сервер?",
-		    mcpServersDeleteConfirm: ({ name }: { name: string }) => `Delete "${name}"?`,
+		    mcpServersDeleteConfirm: ({ name }: { name: string }) => `Удалить «${name}»?`,
 		    mcpServersDeleteSubtitle: "Удалите этот сервер из своего каталога",
 		    mcpServersNoMachineSelected: "Машина не выбрана",
 		    mcpServersDetectedTitle: "Обнаружено из конфигураций провайдера",
@@ -4865,7 +4938,7 @@ export const ru: TranslationStructure = {
 		    mcpServersDetectedRefreshTitle: "Обновить обнаруженные серверы",
 		    mcpServersDetectedRefreshSubtitle: "Сканировать файлы конфигурации поставщика на этой машине",
 		    mcpServersImportTitle: "Импортировать сервер MCP?",
-		    mcpServersImportConfirm: ({ provider, name }: { provider: string; name: string }) => `Import "${name}" from ${provider}?`,
+		    mcpServersImportConfirm: ({ provider, name }: { provider: string; name: string }) => `Импортировать «${name}» из ${provider}?`,
 		    mcpServersImportAction: "Импорт",
 		    mcpServersPickWorkspaceTitle: "Выберите корень рабочей области",
 		    mcpServersEditorEnv: "Среда",
@@ -5326,7 +5399,7 @@ export const ru: TranslationStructure = {
       },
       settingsMismatch: {
         title: "Несоответствие настроек CLI и фактического Home",
-        subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
+        subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • определено: ${resolved}`,
       },
       accountMismatch: {
         title: "Несоответствие аккаунта (UI vs демон)",
@@ -5413,7 +5486,6 @@ export const ru: TranslationStructure = {
     title: "Подключённые сервисы",
     authChip: {
       label: "Авторизация",
-      labelWithCount: ({ count }: { count: number }) => `Авторизация: ${count}`,
       nativeLabel: "Нативная",
       connectedCountLabel: ({ count }: { count: number }) => `${count} подключено`,
       runsThrough: ({ source }: { source: string }) => `Работает через ${source}`,
@@ -5469,15 +5541,13 @@ export const ru: TranslationStructure = {
     },
     errors: {
       credentialReferencedByGroup: 'Эта подключённая учётная запись используется группой аккаунтов. Отключение удалит её из этих групп и при необходимости сбросит активный выбор.',
-      runtimeCooldown: ({ time }: { time: string }) => `This account is cooling down until ${time}.`,
+      runtimeCooldown: ({ time }: { time: string }) => `Этот аккаунт на паузе до ${time}.`,
       runtimeCooldownOverrideTitle: 'Переключиться на аккаунт в режиме ожидания?',
-      runtimeCooldownOverrideBody: ({ time }: { time: string }) =>
-        `This account is cooling down until ${time}. Switch manually anyway?`,
+      runtimeCooldownOverrideBody: ({ time }: { time: string }) => `Этот аккаунт на паузе до ${time}. Всё равно переключиться вручную?`,
       runtimeCooldownOverrideConfirm: 'Всё равно переключить',
       unknownResetTime: 'неизвестное время',
       generationConflict: 'Эта группа аккаунтов изменилась до завершения действия. Обновите список аккаунтов и повторите попытку.',
-      generationConflictWithGeneration: ({ generation }: { generation: number }) =>
-        `This account group changed before the action completed. Refresh the account list and try again. Current generation: ${generation}.`,
+      generationConflictWithGeneration: ({ generation }: { generation: number }) => `Эта группа аккаунтов изменилась до завершения действия. Обновите список аккаунтов и повторите попытку. Текущее поколение: ${generation}.`,
       generationRequired: 'Для этого действия нужна свежая версия группы аккаунтов. Обновите список аккаунтов и повторите попытку.',
       groupNotFound: 'Эта группа аккаунтов больше не существует. Обновите список аккаунтов и повторите попытку.',
       groupMemberNotFound: 'Этот аккаунт больше не входит в группу. Обновите список аккаунтов и повторите попытку.',
@@ -5503,34 +5573,34 @@ export const ru: TranslationStructure = {
       httpQuotaHttpFailure: "Источник квот вернул ошибку HTTP.",
       quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `Не удалось подтвердить, кому принадлежит ${accounts}, поэтому лимиты и порядок переключения не показаны.` : 'Не удалось подтвердить, кому принадлежит аккаунт, поэтому лимиты и порядок переключения не показаны.',
       quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} Повторите попытку после ${time}.`,
-      requestFailedWithStatus: ({ status }: { status: number }) => `The connected-service request failed (${status}). Refresh and try again.`,
+      requestFailedWithStatus: ({ status }: { status: number }) => `Запрос к подключённому сервису не удался (${status}). Обновите страницу и повторите попытку.`,
       generic: 'Действие подключённого сервиса не выполнено. Обновите данные и повторите попытку.',
-      accountRuntimeChanged: 'The connection service changed while this action was running. Refresh this page to load the current service before continuing.',
+      accountRuntimeChanged: "Сервис подключения изменился во время этого действия. Обновите страницу, чтобы загрузить текущий сервис, и продолжайте.",
       accountSharedMachineUnavailable: "Подключение аккаунта на общей Машине недоступно. Используйте свою Машину или, если сервис это поддерживает, способ входа в Аккаунт, не требующий Машины.",
       oauthCompletionNotSent: "Happier не смог отправить запрос на вход. Проверьте подключение и повторите попытку.",
-      accountMachineUnavailable: 'The selected machine cannot handle this connection right now. Check that it is online and Happier is running, then refresh this page.',
+      accountMachineUnavailable: "Выбранная машина сейчас не может обработать это подключение. Проверьте, что она в сети и Happier на ней запущен, затем обновите страницу.",
       browserSignInMachineUnavailable: "Для этого входа в браузере одна из ваших машин должна быть в сети. Подключите машину к сети или войдите через приложение Happier на телефоне или компьютере.",
       browserSignInMachineUpdateRequired: "Обновите Happier на Машине, которую хотите использовать для этого входа, или войдите через приложение Happier на телефоне или компьютере.",
       browserSignInMachineCustodianRequired: "Только владелец Машины может войти в аккаунт на ней",
       accountAuthenticationUnavailable: "Сервис входа временно недоступен. Повторите попытку через некоторое время.",
       accountAppServiceUnavailable: "Этот сервис входа недоступен в приложении. Проверьте настройки плагина и обновите страницу.",
-      accountServiceUnavailable: 'This connection action is unavailable on the selected machine. Check the service and plugin settings there, then refresh this page.',
-      accountOperationUnsupported: 'Happier could not verify support for this connection action. Check that the Home, machine and service plugin are up to date, then refresh this page.',
-      accountConfigurationRequired: 'This service needs more account settings before it can connect. Complete the required fields and continue.',
+      accountServiceUnavailable: "Это действие с подключением недоступно на выбранной машине. Проверьте там настройки сервиса и плагина, затем обновите страницу.",
+      accountOperationUnsupported: "Happier не смог проверить, поддерживается ли это действие с подключением. Убедитесь, что Home, машина и плагин сервиса обновлены, затем обновите страницу.",
+      accountConfigurationRequired: "Для подключения этому сервису нужны дополнительные настройки аккаунта. Заполните обязательные поля и продолжайте.",
       accountConfigurationChanged: "Настройки этого аккаунта изменились. Обновите, чтобы увидеть текущие настройки.",
-      accountStateUncertain: 'Happier could not confirm how this action finished. Refresh this page and check the current account and connection state before starting another attempt.',
-      accountAuthenticationRestartRequired: 'This connection step is no longer active. Start it again and use the new sign-in link or code when prompted.',
-      accountOperationBusy: 'Another connected-account operation is still finishing. Wait for it to finish, then refresh this page before continuing.',
-      accountAuthenticationRejected: 'The service could not accept this sign-in. Check the account details and try again.',
-      accountIdentityMismatch: 'This sign-in or action refers to a different account or service. Return to the intended account and connect it again.',
-      accountAccessUnavailable: 'This account cannot be used in the current context. Check the selected account, service and access permissions before continuing.',
+      accountStateUncertain: "Happier не смог подтвердить, чем закончилось это действие. Обновите страницу и проверьте текущее состояние аккаунта и подключения, прежде чем начинать новую попытку.",
+      accountAuthenticationRestartRequired: "Этот шаг подключения больше не активен. Начните его заново и используйте новую ссылку или код для входа, когда они появятся.",
+      accountOperationBusy: "Ещё не завершилась другая операция с подключённым аккаунтом. Дождитесь её окончания и обновите страницу, прежде чем продолжать.",
+      accountAuthenticationRejected: "Сервис не принял этот вход. Проверьте данные аккаунта и повторите попытку.",
+      accountIdentityMismatch: "Этот вход или действие относится к другому аккаунту или сервису. Вернитесь к нужному аккаунту и подключите его снова.",
+      accountAccessUnavailable: "Этот аккаунт нельзя использовать в текущем контексте. Проверьте выбранный аккаунт, сервис и права доступа, прежде чем продолжать.",
       catalogSignInRequired: "Войдите в этот Home ещё раз, затем повторите изменение подключённого аккаунта.",
       catalogEncryptionUnavailable: "Happier не удалось проверить состояние шифрования этого аккаунта. Обновите страницу и повторите попытку. Если проблема останется, заново подключите это устройство к аккаунту.",
       catalogContentUnreadable: "Happier не удалось прочитать сохранённый каталог подключённых аккаунтов. Обновите страницу и повторите попытку. Если проблема останется, попросите оператора Home проверить сохранённые данные аккаунта.",
       catalogSecretUnavailable: "Сохранённые учётные данные, необходимые для этого изменения, больше недоступны. Выберите доступные учётные данные и повторите попытку.",
       catalogCancelled: "Изменение подключённого аккаунта отменено. Повторите попытку, когда будете готовы.",
       catalogDefaultsUnavailable: "Happier не удалось загрузить подключённые аккаунты по умолчанию. Обновите подключённые аккаунты и повторите это действие.",
-      accountSaveUnavailable: 'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
+      accountSaveUnavailable: "Happier не смог сохранить или прочитать состояние аккаунта. Проверьте подключение к Home, обновите страницу и проверьте аккаунт, прежде чем продолжать.",
       signInLoadFailed: ({ service }: { service: string }) => `Не удалось загрузить вход в ${service}. Попробуйте ещё раз.`,
     },
     diagnostics: {
@@ -5655,7 +5725,6 @@ export const ru: TranslationStructure = {
     quota: {
       refreshing: "Обновление использования…",
       loading: "Загрузка…",
-      error: ({ message }: { message: string }) => `Ошибка: ${message}`,
       lastUpdated: ({ time }: { time: string }) => `Обновлено: ${time}`,
       lastUpdatedStale: ({ time }: { time: string }) =>
         `Обновлено: ${time} • устарело`,
@@ -5904,7 +5973,6 @@ export const ru: TranslationStructure = {
         statusReady: "Готово",
         statusSwitching: "Переключение",
         statusExhausted: "Исчерпано",
-        statusError: "Ошибка",
         statusUnknown: "Неизвестно",
         statusNeedsMembers: "Нужны включённые участники",
         activeMember: ({ profileId }: { profileId: string }) => `Активный: ${profileId}`,
@@ -7387,8 +7455,6 @@ export const ru: TranslationStructure = {
       sessionDefaultsAccountDescription: ({ agent }: { agent: string }) => `Сохраняется в аккаунте и используется на всех машинах при запуске новой сессии с ${agent}.`,
       noMachineTitle: 'Выберите машину',
       noMachineDescription: ({ agent }: { agent: string }) => `Настройка ${agent} зависит от машины, на которой он работает. Выберите её выше.`,
-      cliVersion: ({ cli, version }: { cli: string; version: string }) => `CLI ${cli} ${version}`,
-      cliName: ({ cli }: { cli: string }) => `CLI ${cli}`,
       checkedAt: ({ time }: { time: string }) => `проверено ${time}`,
       signInTitle: 'Вход',
       signInGuide: 'Инструкция по входу',
@@ -7517,7 +7583,6 @@ export const ru: TranslationStructure = {
       installNotSupported: "Установка не поддерживается на этой машине.",
       installFailed: "Установка не удалась.",
       installed: "Установлено.",
-      logPath: ({ logPath }: { logPath: string }) => `Лог: ${logPath}`,
     },
     setupGuideUrlTitle: "URL руководства по настройке",
     authentication: {
@@ -8655,8 +8720,7 @@ export const ru: TranslationStructure = {
         `Установлено (v${installedVersion}) — доступно обновление (v${latestVersion})`,
       notInstalled: "Не установлено",
       latest: "Последняя",
-      latestSubtitle: ({ version, tag }: { version: string; tag: string }) =>
-        `${version} (tag: ${tag})`,
+      latestSubtitle: ({ version, tag }: { version: string; tag: string }) => `${version} (тег: ${tag})`,
       registryCheck: "Проверка реестра",
       registryCheckFailed: ({ error }: { error: string }) => `Ошибка: ${error}`,
       installSource: "Источник установки",
@@ -8776,7 +8840,6 @@ export const ru: TranslationStructure = {
     paused: "Обновления приостановлены · Проверьте статус в Cursor",
     title: "Cursor Cloud",
   },
-    managedProjectInPlace: ({ folder }: { folder: string }) => `В ${folder}`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `На ${machine}, в копии`,
     devinCloud: {
       title: "Devin Cloud",
@@ -8863,7 +8926,6 @@ export const ru: TranslationStructure = {
       model: 'Модель',
       permission: 'Разрешения',
       machine: 'Машина',
-      folder: 'Папка',
       presetsTitle: 'Пресеты',
       presetsDescription: 'Как начинается сессия: агент, место и правила',
       rolesTitle: 'Роли',
@@ -8875,7 +8937,6 @@ export const ru: TranslationStructure = {
       noMatches: 'Ничего не найдено',
       fromComposer: 'Из вашего композера',
       sets: 'Задаёт',
-      instructions: 'Инструкции',
       editAll: 'Изменить пресеты, команды и роли',
       default: 'По умолчанию',
       showDetails: ({ title }: { title: string }) => `Подробности: ${title}`,
@@ -8915,7 +8976,6 @@ export const ru: TranslationStructure = {
     seededInputPlaceholder: ({ subject }: { subject: string }) => `Спросите о «${subject}» или скажите, что сделать…`,
     recipeComposerTitle: "Где запустить?",
     recipeComposerSubmit: "Использовать эту настройку",
-    recipeComposerMachine: "Машина",
     recipeComposerMachineNotReady: "Сейчас офлайн или не настроена для сессий. Рецепт сохраняет эту машину.",
     recipeComposerNoEligibleAgents: "На этой машине нет подходящих агентов.",
     recipeComposerFolderRetained: "Сохранено как было. Эту папку сейчас нельзя загрузить здесь.",
@@ -9589,7 +9649,7 @@ export const ru: TranslationStructure = {
     otherSessions: "Другие сессии",
     viewOptions: 'Параметры вида',
     searchSessions: 'Поиск сеансов',
-    searchSessionsPlaceholder: 'Поиск сеансов...',
+    searchSessionsPlaceholder: "Поиск сессий…",
     closeSearch: 'Закрыть поиск',
     searchEverythingFor: ({ query }: { query: string }) => `Искать «${query}» везде`,
     searchGroupInThisView: 'В этом представлении',
@@ -9717,12 +9777,12 @@ export const ru: TranslationStructure = {
     moveSheetDisabledMaxDepth: 'Это превысит предел глубины папки.',
     moveSheetDisabledUnavailable: 'Этот пункт назначения недоступен.',
     dragHandleA11yLabel: 'Перетащите ручку',
-    dragA11yPickedUp: ({ item }: { item: string }) => 'Picked up ' + item + '.',
-    dragA11yDroppedReorder: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' near ' + destination + '.',
-    dragA11yDroppedNest: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' into ' + destination + '.',
-    dragA11yDroppedRoot: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' to ' + destination + '.',
-    dragA11yCancelled: ({ item }: { item: string }) => 'Move cancelled for ' + item + '.',
-    dragA11yBlocked: ({ item, reason }: { item: string; reason: string }) => 'Could not move ' + item + ': ' + reason,
+    dragA11yPickedUp: ({ item }: { item: string }) => `Взято: ${item}.`,
+    dragA11yDroppedReorder: ({ item, destination }: { item: string; destination: string }) => `${item} — перемещено к ${destination}.`,
+    dragA11yDroppedNest: ({ item, destination }: { item: string; destination: string }) => `${item} — перемещено внутрь ${destination}.`,
+    dragA11yDroppedRoot: ({ item, destination }: { item: string; destination: string }) => `${item} — перемещено в ${destination}.`,
+    dragA11yCancelled: ({ item }: { item: string }) => `Перемещение отменено: ${item}.`,
+    dragA11yBlocked: ({ item, reason }: { item: string; reason: string }) => `Не удалось переместить ${item}: ${reason}`,
     dragA11yBlockedDescendantCycle: 'пункт назначения находится внутри перемещенной папки',
     dragA11yBlockedLeafCannotBeParent: 'сеансы не могут содержать другие элементы',
     dragA11yBlockedMaxDepth: 'достигнут предел глубины папки',
@@ -9739,12 +9799,12 @@ export const ru: TranslationStructure = {
     selectionSelectedCount: ({ count }: { count: number }) => `Выбрано: ${count}`,
     selectionSelect: 'Выбрать',
     selectionCompose: 'Написать',
-    selectionA11ySelectedCount: ({ count }: { count: number }) => count === 1 ? '1 session selected' : `${count} sessions selected`,
+    selectionA11ySelectedCount: ({ count }: { count: number }) => `${plural({ count, one: 'Выбрана', few: 'Выбраны', many: 'Выбрано' })} ${count} ${plural({ count, one: 'сессия', few: 'сессии', many: 'сессий' })}`,
     selectionCheckboxA11yLabel: 'Выберите сеанс',
     selectionSelectAction: 'Выбрать',
     selectionSelectAllVisible: 'Выбрать все',
     selectionSelectAllVisibleA11yLabel: 'Выбрать все видимые сессии',
-    selectionMoveSheetSourceLabel: ({ count }: { count: number }) => count === 1 ? '1 selected session' : `${count} selected sessions`,
+    selectionMoveSheetSourceLabel: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'выбранная сессия', few: 'выбранные сессии', many: 'выбранных сессий' })}`,
     selectionAddTags: 'Добавить теги',
     selectionRemoveTags: 'Удалить теги',
     selectionSetTags: 'Задать теги',
@@ -9760,8 +9820,8 @@ export const ru: TranslationStructure = {
         [action, ...[succeeded > 0 ? `${succeeded} готово` : null, failed > 0 ? `${failed} с ошибкой` : null, skipped > 0 ? `${skipped} пропущено` : null, cancelled > 0 ? `${cancelled} отменено` : null].filter(Boolean)].join(' · '),
     selectionStop: 'Остановить',
     selectionSelectFailed: 'Выбрать неудачные',
-    selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
-    selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
+    selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} (выбрано сессий: ${count})?`,
+    selectionConfirmA11yLabel: ({ action }: { action: string }) => `Подтвердить: ${action}`,
 
     emptyState: {
       title: "Сессий пока нет",
@@ -9789,7 +9849,6 @@ export const ru: TranslationStructure = {
     browseSourceCodexConnectedServices: ({ service }: { service: string }) => `Подключённые сервисы ${service}`,
     browseSourceClaudeDefault: "Стандартная конфигурация Claude",
     browseSourceOpenCodeDefault: "Стандартный сервер OpenCode",
-    browseSourceCursorCli: "Cursor CLI",
     browseSourceCursorApp: "Приложение Cursor",
     browseCandidates: "Доступные сессии",
     browseNoMachines: "Для прямых сессий пока нет доступных машин.",
@@ -9916,7 +9975,6 @@ export const ru: TranslationStructure = {
     removeFromAttention: "Убрать из «Ждут вас»",
     removeFromAttentionSubtitle: "После прочтения снова опустится ниже в списке",
     executionRunsSubtitle: "Посмотреть запуски этой сессии",
-    automationsTitle: "Рабочие процессы",
     automationsSubtitle: "Управляйте запланированными сообщениями для этой сессии",
     viewSessionLogTitle: "Открыть лог сессии",
     viewSessionLogSubtitle: "Открыть хвост лога в реальном времени для этой сессии",
@@ -10097,7 +10155,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       signInAgain: "Войдите снова",
     },
     labels: {
-      server: "Home",
       socket: "Сокет",
       authenticated: "Авторизовано",
       lastSync: "Последняя синхронизация",
@@ -11599,7 +11656,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             connectTerminalTitle: 'Отсканируйте QR для подключения терминала',
             memorySearchTitle: 'Поиск в памяти',
             memorySearchSubtitle: 'Поиск по прошлым разговорам',
-            sessionFallbackTitle: ({ id }: { id: string }) => `Session ${id}`,
             sessionFallbackSubtitle: 'Переключиться на сеанс',
             sessionRequiredTitle: 'Требуется сеанс',
             sessionRequiredBody: 'Сначала откройте сеанс, чтобы эта команда могла нацелиться на него.',
@@ -11875,7 +11931,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         },
       dropToAttach: "Перетащите, чтобы прикрепить файлы",
       providerUsage: {
-        title: "Использование",
         accessibilityLabel: ({ value }: { value: string }) =>
           `Использование: ${value}`,
         remaining: ({ percent }: { percent: string }) => `осталось ${percent}`,
@@ -12075,7 +12130,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     mode: {
       sectionTitle: "Режим",
-      badge: ({ name }: { name: string }) => `Режим: ${name}`,
       badgePending: ({ name }: { name: string }) => `Режим: ${name} (ожидает)`,
       refreshModesA11y: "Обновить режимы",
       pendingSwitching: ({ from, to }: { from: string; to: string }) =>
@@ -12383,8 +12437,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         `Список задач(количество: ${count})`,
       webSearchQuery: ({ query }: { query: string }) =>
         `Веб-поиск(запрос: ${query})`,
-      grepPattern: ({ pattern }: { pattern: string }) =>
-        `grep(шаблон: ${pattern})`,
       multiEditEdits: ({ path, count }: { path: string; count: number }) =>
         `${path} (${count} ${plural({ count, one: "правка", few: "правки", many: "правок" })})`,
       readingFile: ({ file }: { file: string }) => `Чтение ${file}`,
@@ -12608,12 +12660,12 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
       worktrees: {
         createFromCurrentBranchTitle: "Новое рабочее дерево из текущей ветки",
-        createFromCurrentBranchSubtitle: ({ branch }: { branch: string }) => `Create a new worktree from ${branch} and start a session there.`,
+        createFromCurrentBranchSubtitle: ({ branch }: { branch: string }) => `Создать новое рабочее дерево из ${branch} и начать в нём сессию.`,
         createFromCurrentBranchDetachedSubtitle: "Переключитесь на ветку перед созданием рабочего дерева из текущей ветки.",
         createFromAnotherBranchTitle: "Новое рабочее дерево из другой ветки",
         createFromAnotherBranchSubtitle: "Откройте поток нового сеанса, чтобы выбрать другую ветвь или повторно использовать существующее рабочее дерево.",
         removeTitle: "Удалить рабочее дерево",
-        removeSubtitle: ({ target }: { target: string }) => `Remove ${target} from this repository.`,
+        removeSubtitle: ({ target }: { target: string }) => `Удалить ${target} из этого репозитория.`,
         pruneTitle: "Обрезайте залежавшиеся рабочие деревья",
         pruneSubtitle: "Очистите устаревшие метаданные рабочего дерева для этого репозитория.",
         createFailed: "Не удалось создать рабочее дерево.",
@@ -12712,8 +12764,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       'Атрибуция контрольной точки разделена с другой активностью worktree.',
     checkpointAttributionUnknown:
       'Не удалось определить атрибуцию контрольной точки.',
-    otherRepositoryChanges: ({ count }: { count: number }) =>
-      `Прочие изменения репозитория (${count})`,
     noSessionAttributedChanges:
       "Изменения, привязанные к сессии, не обнаружены.",
     noLatestTurnChanges:
@@ -12862,6 +12912,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             directWriteGrant: {
               revoke: "Отозвать",
             },
+            delegationOutcomeUnknown: "Не удалось подтвердить передачу",
+            delegationCheckSession: "Проверьте беседу в сессии, прежде чем повторять попытку.",
+            delegationCommentNotUpdated: "Передача отправлена. Обновите, чтобы увидеть актуальный комментарий.",
           },
           errors: {
             empty: "Комментарий не может быть пустым",
@@ -12918,7 +12971,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           previewUnavailableA11y: "Предварительный просмотр мультимедиа недоступен.",
           noPreview: "Здесь нет предпросмотра",
           browserRecording: "Запись браузера",
-          unavailableImageA11y: ({ name }: { name: string }) => `${name} unavailable`,},
+          unavailableImageA11y: ({ name }: { name: string }) => `${name}: недоступно`,},
         cannotDisplayBinary: "Невозможно отобразить содержимое бинарного файла",
         diff: "Различия",
       file: "Файл",
@@ -13041,8 +13094,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     sourceControlOperations: {
       title: "Контроль версий",
       actorThisSession: "эта сессия",
-      actorSession: ({ sessionIdPrefix }: { sessionIdPrefix: string }) =>
-        `сессия ${sessionIdPrefix}`,
       running: ({ operation, actor }: { operation: string; actor: string }) =>
         `Выполняется: ${operation} · ${actor}`,
       lockedBy: ({ actor }: { actor: string }) =>
@@ -13286,19 +13337,19 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         gone: 'Недоступно',
         unknown: 'Неизвестно',
       },
-      address: ({ value }: { value: string }) => `Address: ${value}`,
-      folder: ({ value }: { value: string }) => `Folder: ${value}`,
-      label: ({ value }: { value: string }) => `Label: ${value}`,
-      process: ({ value }: { value: string }) => `Process: ${value}`,
-      workspace: ({ value }: { value: string }) => `Workspace: ${value}`,
-      confidence: ({ value }: { value: string }) => `Confidence: ${value}`,
+      address: ({ value }: { value: string }) => `Адрес: ${value}`,
+      folder: ({ value }: { value: string }) => `Папка: ${value}`,
+      label: ({ value }: { value: string }) => `Метка: ${value}`,
+      process: ({ value }: { value: string }) => `Процесс: ${value}`,
+      workspace: ({ value }: { value: string }) => `Рабочее пространство: ${value}`,
+      confidence: ({ value }: { value: string }) => `Достоверность: ${value}`,
             confidenceLabel: {
                 strong: 'Высокая точность совпадения',
                 moderate: 'Вероятное совпадение',
                 tentative: 'Предварительное совпадение',
             },
-      diagnostic: ({ value }: { value: string }) => `Diagnostic: ${value}`,
-      countBadge: ({ total, running }: { total: string; running: string }) => `${total} services · ${running} running`,
+      diagnostic: ({ value }: { value: string }) => `Диагностика: ${value}`,
+      countBadge: ({ total, running }: { total: string; running: string }) => `${total} ${plural({ count: Number(total), one: 'сервис', few: 'сервиса', many: 'сервисов' })} · работает: ${running}`,
     },
     pane: {
       runningOn: ({ count, machine }: { count: number; machine: string }) => `${count} запущено на ${machine}`,
@@ -13429,17 +13480,17 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     managed: {
       title: 'Управляемые службы',
       emptyTitle: 'Нет управляемых служб',
-      owner: ({ value }: { value: string }) => `Owner: ${value}`,
-      route: ({ value }: { value: string }) => `Route: ${value}`,
-      launchMode: ({ value }: { value: string }) => `Mode: ${value}`,
+      owner: ({ value }: { value: string }) => `Владелец: ${value}`,
+      route: ({ value }: { value: string }) => `Маршрут: ${value}`,
+      launchMode: ({ value }: { value: string }) => `Режим: ${value}`,
             launchModeLabel: {
                 detectedAfterStart: 'Обнаружено после запуска',
                 assignedAtStart: 'Порт назначен при запуске',
                 registeredByTool: 'Зарегистрировано инструментом',
             },
       url: ({ value }: { value: string }) => `URL: ${value}`,
-      inventory: ({ value }: { value: string }) => `Inventory: ${value}`,
-      diagnostic: ({ value }: { value: string }) => `Diagnostic: ${value}`,
+      inventory: ({ value }: { value: string }) => `Перечень: ${value}`,
+      diagnostic: ({ value }: { value: string }) => `Диагностика: ${value}`,
       stopActionA11y: 'Остановить локальный сервис',
       restartActionA11y: 'Перезапустить локальный сервис',
       status: {
@@ -13691,7 +13742,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       marked: ({ count }: { count: string }) => `Отмечено: ${count}`,
       elementCount: ({ count }: { count: number }) => `Элементов: ${count}`,
       removeMark: ({ label }: { label: string }) => `Удалить ${label}`,
-      markElement: ({ label }: { label: string }) => `Элемент ${label}`,
       markRegion: 'Область',
       markStroke: 'Рисунок',
     },
@@ -14186,7 +14236,6 @@ deleteWarning: "Сохранённые входы и данные сайтов �
       familyAvailable: ({ family }: { family: string }) => `${family}: доступно`,
       familyUnavailable: ({ family }: { family: string }) => `${family}: недоступно`,
       httpFlow: ({ method, path, statusCode }: { method: string; path: string; statusCode: string }) => `${method} ${path} - ${statusCode}`,
-      webSocketFlow: ({ subprotocol }: { subprotocol: string }) => `WebSocket - ${subprotocol}`,
       tunnelFlow: ({ flowId }: { flowId: string }) => `Туннель ${flowId}`,
       flowBytes: ({ bytesIn, bytesOut }: { bytesIn: string; bytesOut: string }) => `Вход ${bytesIn} B / выход ${bytesOut} B`,
       flowMessages: ({ messagesIn, messagesOut }: { messagesIn: string; messagesOut: string }) => `Сообщения ${messagesIn}/${messagesOut}`,
@@ -14412,7 +14461,6 @@ deleteWarning: "Сохранённые входы и данные сайтов �
             statusTimedOut: 'Истекло время ожидания',
             statusBlocked: 'Заблокировано',
             statusDegraded: 'Сборщик работает с ограничениями',
-            error: ({ reasonCode }: { reasonCode: string }) => `Ошибка: ${reasonCode}`,
             expand: 'Развернуть',
             collapse: 'Свернуть',
             loading: 'Загрузка свойств…',
@@ -14475,11 +14523,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
       },
       labels: {
         status: "Статус",
-        statusValue: ({ value }: { value: string }) => `Status: ${value}`,
-        runId: ({ value }: { value: string }) => `Run ID: ${value}`,
-        backend: ({ value }: { value: string }) => `Backend: ${value}`,
-        permissions: ({ value }: { value: string }) => `Permissions: ${value}`,
-        mode: ({ value }: { value: string }) => `Mode: ${value}`,
+        statusValue: ({ value }: { value: string }) => `Статус: ${value}`,
         intent: "Намерение",
         backendId: "ID бэкенда",
         permissionMode: "Режим разрешений",
@@ -14898,7 +14942,6 @@ settingsSession: {
 	        layoutRecentActivitySubtitle: 'Одна лента, сначала новые',
 	        layoutActiveInactiveTitle: 'Активные и неактивные',
 	        attentionPlacementTitle: "Ждёт вас и В работе",
-	        sectionsTitle: 'Разделы',
 	        placementInPlaceTitle: "Только в своём проекте",
 	        placementAtTopTitle: "Только вверху",
 	        placementBothTitle: "Вверху и в своём проекте",
@@ -14910,7 +14953,6 @@ settingsSession: {
 	        detailCurrentWork: 'Текущая работа',
 	        detailProgress: 'Прогресс',
 	        detailProject: 'Проект',
-	        detailMachine: 'Машина',
 	        detailBranch: 'Ветка',
 	        detailPullRequest: 'Запрос на слияние',
 	        detailChanges: 'Изменения',
@@ -15434,7 +15476,7 @@ settingsSession: {
           "Выберите, где во время сессии показывать запросы на подтверждение.",
         applyChangesFooter:
           "Выберите, когда изменения разрешений вступают в силу для запущенных сессий.",
-        modeLabels: { default: 'По умолчанию', readOnly: 'Только чтение', safeYolo: 'Авто', yolo: 'Yolo' },
+        modeLabels: { default: 'По умолчанию', readOnly: 'Только чтение', safeYolo: 'Авто', },
         defaultPermissionModeTitle: "Режим разрешений по умолчанию",
         promptSurface: {
           composerTitle: "Рядом с вводом (рекомендуется)",
@@ -15550,9 +15592,8 @@ settingsSession: {
               noDirectAgents: "Ни один из включённых агентов пока не может запускать прямые сессии, поэтому новые сессии — это сессии Happier.",
               persistedSubtitle: "Сохраняйте новые сеансы в Happier и синхронизируйте их между устройствами по умолчанию.",
               directSubtitle: "Запускайте прямые сеансы с привязкой к машине, если поставщик поддерживает это.",
-              globalSubtitle: ({ label }: { label: string }) => `Global default: ${label}`,
+              globalSubtitle: ({ label }: { label: string }) => `Общее значение по умолчанию: ${label}`,
               useGlobalDefault: "Использовать глобальное значение по умолчанию",
-              currently: ({ label }: { label: string }) => `Currently: ${label}`,
           },
       replayResume: {
         title: "Воспроизведение для возобновления",
@@ -17096,7 +17137,6 @@ settingsSession: {
     accountServiceUnlinkHomeConfirmAction: 'Остановить вход',
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `Повторно подключить ${accountService}?` : 'Повторно подключить свою учётную запись?',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `Учётная запись или ключ подписи${accountService ? ` для ${accountService}` : ''} изменились. Продолжайте, только если вы ожидаете это изменение. Happier заменит доверенные данные входа, сохранённые для этого Home.`,
-    server: "Home",
     backup: "Резервная копия",
     backupDescription: "Ключ восстановления возвращает доступ к этому зашифрованному аккаунту. Храните его в безопасном месте, например в менеджере паролей.",
     recoveryKeyRowDescription: "Вернёт доступ, если вы потеряете все устройства.",
@@ -17186,7 +17226,6 @@ settingsSession: {
 
   changelog: {
     // Used by the changelog screen
-    version: ({ version }: { version: string }) => `Версия ${version}`,
     noEntriesAvailable: "Записи журнала изменений недоступны.",
   },
 
@@ -17203,7 +17242,7 @@ settingsSession: {
     onboardingShowcase: {
         details: {
             ...PRODUCT_STORY_DETAILS_ENGLISH,
-            voice: { ...PRODUCT_STORY_DETAILS_ENGLISH.voice, body: "Спрашивайте о сессиях и отправляйте сообщения голосом. Разрешите голосовому агенту одобрять запросы за вас или отключите это в настройках Голоса." },
+            voice: { ...PRODUCT_STORY_DETAILS_ENGLISH.voice, body: "Спрашивайте о сессиях и отправляйте сообщения голосом. Разрешите голосовому агенту одобрять запросы за вас или отключите это в настройках Голоса.", wideTitle: "Коллега, с которым\nможно поговорить." },
             handoff: {
                 wideTitle: "Перенесите запущенную сессию\nна другую машину.",
                 body: "Передайте запущенную сессию на настольный компьютер, VPS или машину для разработки и продолжите с того места, где остановились. Рабочее дерево можно перенести вместе с ней: целиком или только изменения. Happier создаст копию рядом, ничего не перезаписывая, а игнорируемые файлы останутся на месте, если вы не укажете их явно.",
@@ -17211,6 +17250,86 @@ settingsSession: {
             worktrees: {
                 wideTitle: "Рабочее дерево для каждой сессии.\nЕсли захотите.",
                 body: "Начните сессию в отдельном рабочем дереве Git — полноценной рабочей копии со своей веткой, чтобы несколько агентов могли работать с одним репозиторием, не мешая друг другу. Выберите ветку, и Happier создаст рабочее дерево, предложит имя и повторно использует существующее дерево вместо создания дубликата. Начать в текущей папке тоже можно одним нажатием.",
+            },
+            anywhere: {
+                wideTitle: "Начните где угодно.\nПродолжайте везде.",
+                body: "Сессия сохраняет контекст, пока вы переходите между терминалом, компьютером, браузером, планшетом и телефоном. Можно отойти от машины, не отрываясь от работы.",
+            },
+            existingSessions: {
+                wideTitle: "Ваши сессии?\nУже здесь.",
+                body: "Happier находит сессии, которые уже идут на ваших компьютерах, и собирает их в одном привычном месте. Не нужно импортировать проекты и привыкать к новому порядку работы.",
+            },
+            terminalTuis: {
+                wideTitle: "Любите терминал?\nМы тоже.",
+                body: "Оставайтесь в родном TUI Claude Code, Codex или OpenCode. Happier показывает ту же живую сессию, когда удобнее экран побольше или телефон.",
+            },
+            cockpit: {
+                wideTitle: "Ваш кокпит для кода.\nВ одном касании.",
+                body: "Переходите из разговора к файлу, диффу, ветке или живой оболочке, не покидая сессию. У каждого инструмента свой экран, подогнанный под устройство в вашей руке.",
+            },
+            sessionTeam: {
+                wideTitle: "Сессии, которые\nработают командой.",
+                body: "Сессия может запустить другую, поставить ей конкретную задачу и прочитать результат. Делите работу между Claude, Codex и совместимыми агентами, а каждая сессия сохранит понятную историю.",
+            },
+            queue: {
+                wideTitle: "Ставьте в очередь.\nНаправляйте. Форкайте.",
+                body: "Готовьте следующие сообщения, пока агент работает, меняйте их порядок и текст, направляйте текущий ход, когда планы меняются. Сделайте форк или откат, если хотите проверить другой путь.",
+            },
+            attention: {
+                wideTitle: "Всегда ясно,\nгде нужны вы.",
+                body: "Ожидающие подтверждения и вопросы поднимаются над шумом, а работающие сессии остаются вместе. Запускайте много агентов и не открывайте каждую переписку, чтобы узнать, как дела.",
+            },
+            review: {
+                wideTitle: "Проверьте дифф.\nОтправьте точные заметки.",
+                body: "Оставляйте замечания к конкретным изменённым строкам, выбирайте, какие комментарии включить, и отправляйте структурированный контекст текущему агенту — или начните с него отдельную сессию.",
+            },
+            agentSwitching: {
+                wideTitle: "Начните в Codex.\nЗакончите в Claude.",
+                body: "Смените агента, который продолжит сессию, если другая модель подходит лучше. Happier перенесёт полезный контекст, а сессия останется единым местом для работы.",
+            },
+            navigation: {
+                wideTitle: "Двигайтесь по работе,\nа не по окнам.",
+                body: "Переходите между сессиями, файлами, изменениями, вкладками терминала и всем, что требует внимания. Навигация остаётся рядом с работой и не водит вас по вложенным экранам настроек.",
+            },
+            machines: {
+                wideTitle: "На каждом\nвашем компьютере.",
+                body: "Подключайте ноутбуки, настольные компьютеры, VPS и серверы для разработки, которыми вы управляете. Выбирайте, где работает каждая сессия, а код и инструменты держите на своих местах.",
+            },
+            surfaces: {
+                wideTitle: "Приложение, голос,\nCLI и MCP.",
+                body: "Начинайте работу и направляйте её там, где удобно сейчас. Это разные двери в одни и те же сессии Happier с общим видом на прогресс и всё, что ждёт вас.",
+            },
+            mcp: {
+                wideTitle: "Одна настройка MCP.\nДля всех агентов.",
+                body: "Опишите серверы один раз и используйте их во всех поддерживаемых агентах, даже если те настраивают MCP по-своему. Happier может и сам предоставлять действия своих сессий через MCP.",
+            },
+            subscriptions: {
+                wideTitle: "Используйте подписки,\nкоторые уже есть.",
+                body: "Подключите аккаунты Claude и OpenAI, за которые уже платите, вместо ещё одного пакета моделей. Следите за расходом в приложении и выбирайте подходящий аккаунт для следующей сессии.",
+            },
+            accounts: {
+                wideTitle: "Больше аккаунтов.\nМеньше остановок.",
+                body: "Держите под рукой личные, рабочие и командные аккаунты и знайте их лимиты, пока долгая задача не встала. Выбирайте осознанно, а не узнавайте о квоте посреди сессии.",
+            },
+            customization: {
+                wideTitle: "Настройте Happier\nпод себя.",
+                body: "Подберите темы, профили, промпты и рабочие настройки под то, как вы на самом деле работаете. Продукт подстраивается, но не прячет от вас ни агента, ни машину.",
+            },
+            privacy: {
+                wideTitle: "Открытый код.\nПриватность в основе.",
+                body: "Выберите сквозное шифрование, чтобы Relay хранил только зашифрованные данные сессий, или разместите Relay на своей инфраструктуре. Исходный код открыт: его можно изучить и улучшить.",
+            },
+            automations: {
+                wideTitle: "Ваши агенты\nпо расписанию.",
+                body: "Превратите повторяющуюся задачу в сессию по расписанию: следите за pull request, проверяйте очередь задач или запускайте промпт для обслуживания. Результат появится рядом с остальной работой.",
+            },
+            prompts: {
+                wideTitle: "Сохраняйте промпты,\nкоторые работают.",
+                body: "Сохраняйте инструкции, навыки и профили агентов, а не собирайте их заново для каждой сессии. Проверенные приёмы будут под рукой на любом устройстве, где начнётся следующая задача.",
+            },
+            pets: {
+                wideTitle: "Больше не в одиночку.\nВстречайте питомцев.",
+                body: "Маленький спутник следит за сессиями в Happier и добавляет немного тепла долгой работе. Он необязательный, игривый и чуть милее, чем строго необходимо.",
             },
         },
                 "title": "Добро пожаловать в Happier",
@@ -17411,8 +17530,7 @@ settingsSession: {
   },
 
     terminal: {
-        plaintextStorage: 'Home-managed (not end-to-end encrypted)',
-        plaintextStorageDescription: 'This Home can read Account data. The connection response is encrypted for this terminal.',
+        plaintextStorageDescription: "Этот Home может читать данные аккаунта. Ответ с данными подключения зашифрован для этого терминала.",
     // Used by terminal connection screens
     webBrowserRequired: "Требуется веб-браузер",
     webBrowserRequiredDescription:
@@ -17835,12 +17953,10 @@ settingsSession: {
         body: 'Happier собирает уже запущенные вами сессии, чтобы вы начинали в знакомой обстановке.',
       },
       a3: {
-        eyebrow: 'Терминал',
         title: 'Любите терминал? Мы тоже.',
         body: 'Продолжайте работать в терминальном интерфейсе, а когда понадобится больше места, откройте ту же сессию в приложении.',
       },
       a4: {
-        eyebrow: 'Рабочая панель',
         title: 'Всё необходимое в одном касании.',
         body: 'Откройте рабочую панель сессии на телефоне и управляйте работой без поиска нужного окна.',
       },
@@ -17855,7 +17971,6 @@ settingsSession: {
         body: 'Ставьте следующие сообщения в очередь, меняйте направление в процессе или исследуйте перспективный путь в ответвлении, сохраняя контекст.',
       },
       a7: {
-        eyebrow: 'Внимание',
         title: 'Всегда знайте, где вы нужны.',
         body: 'Сессии, которым нужно ваше участие, поднимаются наверх. Выберите, как их показывать, и настройка начнёт действовать после завершения установки.',
       },
@@ -18448,14 +18563,7 @@ settingsSession: {
         actionable: number;
     }) => `${total} находок • ${warning} предупреждений • ${error} ошибок • ${actionable} можно исправить`,
     localRelays: 'Локальные Relay',
-    runtimeSummary: ({ cliVersion, daemonVersion, daemonRing, installationCount, serviceCount, warningCount }: {
-        cliVersion: string;
-        daemonVersion: string;
-        daemonRing: string;
-        installationCount: number;
-        serviceCount: number;
-        warningCount: number;
-    }) => `CLI ${cliVersion} • daemon ${daemonVersion} (${daemonRing}) • ${installationCount} installations • ${serviceCount} services • ${warningCount} warnings`,
+    runtimeSummary: ({ cliVersion, daemonVersion, daemonRing, installationCount, serviceCount, warningCount }: { cliVersion: string; daemonVersion: string; daemonRing: string; installationCount: number; serviceCount: number; warningCount: number; }) => `CLI ${cliVersion} • демон ${daemonVersion} (${daemonRing}) • установок: ${installationCount} • служб: ${serviceCount} • предупреждений: ${warningCount}`,
     transferExposure: {
       title: "Публикация передачи",
       status: "Публикация передачи",
@@ -18780,6 +18888,7 @@ settingsSession: {
     save: "Сохранить",
     saving: "Сохранение...",
     error: "Не удалось загрузить артефакт",
+    contentUnavailable: "Это содержимое недоступно. Если им только что поделились с вами, повторите попытку, когда предоставление доступа завершится.",
   },
 
   friends: {
@@ -20688,9 +20797,9 @@ settingsSession: {
     defaultStorage: {
       title: "Тип сеанса по умолчанию",
       footer: "Переопределяет тип сеанса Happier/прямого сеанса по умолчанию на уровне учетной записи для новых сеансов, когда выбран этот набор настроек.",
-      accountDefaultSubtitle: ({ label }: { label: string }) => `Account default: ${label}`,
+      accountDefaultSubtitle: ({ label }: { label: string }) => `По умолчанию для аккаунта: ${label}`,
       useAccountDefault: "Использовать учетную запись по умолчанию",
-      currently: ({ label }: { label: string }) => `Currently: ${label}`,
+      currently: ({ label }: { label: string }) => `Сейчас: ${label}`,
     },
     aiBackend: {
       antigravitySubtitleExperimental: 'CLI Antigravity (экспериментально)',
@@ -21391,7 +21500,7 @@ settingsSession: {
         unavailableBody: ({ name, owner }: { name: string; owner: string }) => `«${name}» больше вам не доступен. Попросите ${owner} снова им поделиться.`,
     },
     checkouts: {
-        chipLabel: ({ machine, branch }: { machine: string; branch: string }) => `Checkout: ${machine} · ${branch}`,
+        chipLabel: ({ machine, branch }: { machine: string; branch: string }) => `Рабочая копия: ${machine} · ${branch}`,
         waiting: ({ machine }: { machine: string }) => `Ожидание ${machine}`,
         shownWhenReachable: ({ machine }: { machine: string }) => `Появится, когда ${machine} будет доступен`,
         outOfReach: ({ machine }: { machine: string }) => `${machine} вне досягаемости`,
@@ -22747,7 +22856,7 @@ settingsSession: {
         setupRevision: ({ revision }: { revision: number }) => `Ревизия ${revision}`,
         setupSharedSourceTitle: "Откройте общий источник",
         setupAddHomeToOpenLink: "Добавьте Дом, затем откройте ссылку снова.",
-        checkoutWorktrees: ({ count }: { count: number }) => (count === 1 ? `1 worktree` : `worktree: ${count}`),
+        checkoutWorktrees: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'рабочее дерево', few: 'рабочих дерева', many: 'рабочих деревьев' })}`,
         open: "Открыть…",
         actions: "Действия с источником",
         loading: "Загрузка источников",
@@ -23751,7 +23860,6 @@ settingsSession: {
         offAtSource: 'Выключено',
         memoryOff: 'Не загружена · память выключена',
         skill: 'Инструкции навыка',
-        document: 'Документ',
         addDocument: 'Добавить документ',
         remove: 'Убрать из этой сессии',
         open: 'Открыть',

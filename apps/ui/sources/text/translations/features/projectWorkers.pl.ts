@@ -86,7 +86,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     noCopyNeeded: 'bez kopii',
     runOn: ({ name }: { name: string }) => `Uruchom ${name} na`,
     workersSection: 'Workery',
-    offlineWorkers: ({ count }: { count: number }) => `${count} offline`,
+    offlineWorkers: ({ count }: { count: number }) => `Offline: ${count}`,
     offlineWorkersDetail: 'Chwilowo niedostępne',
     poolsSection: 'Pule',
     workerSettings: 'Ustawienia workerów…',

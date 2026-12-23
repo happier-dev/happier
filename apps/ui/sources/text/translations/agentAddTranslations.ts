@@ -21,7 +21,6 @@ export const en = {
   clear: 'Clear',
   status: {
     builtIn: 'Built into Happier',
-    open: 'Open',
     added: 'Added',
     cantRun: "Can't run here",
     unknown: 'Unknown',
@@ -77,9 +76,6 @@ export const en = {
     checksumVerifiedBody:
       "Each machine checks its download against the registry's SHA-256 before anything runs.",
     checksumMissing: 'Checksum not published by the registry',
-    checkedByRegistry: 'Checked by the ACP Registry',
-    checkedByRegistryBody:
-      'The registry checks that it starts and offers sign-in. It is not signed.',
     installsTitle: 'What it installs',
     installsArchive: ({ file }: Readonly<{ file: string }>) => file,
     installsArchiveBody:
@@ -151,9 +147,6 @@ export const en = {
     offlineBody: "Installs when it's back online.",
     firstUse: 'Installs on first use',
     firstUseBody: 'Downloads the first time a session starts with it.',
-    footerOffline: ({ machine }: Machine) =>
-      `${machine} installs when it's back online.`,
-    done: 'Done',
   },
   confirm: {
     title: ({ name, version }: Readonly<{ name: string; version?: string }>) =>

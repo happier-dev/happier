@@ -37,7 +37,6 @@ export const setupFidelityCopy = {
     keyName: 'Name',
     keyNamePlaceholder: 'Shown wherever the key is chosen',
     keyNameOptional: 'Optional. Shown wherever the key is chosen.',
-    keyAdd: 'Add key',
     keyReveal: 'Show key',
     keyHide: 'Hide key',
     keyClear: 'Clear key',
@@ -45,15 +44,10 @@ export const setupFidelityCopy = {
     secretDocumentPaste: "Paste the document",
     secretDocumentReadFailed: "Couldn’t read that file. Paste the document instead.",
     secretDocumentJsonSummary: ({ count }: { count: number }) => `JSON document · ${count} keys`,
-    serviceAccountJson: 'Service account JSON',
-    secretJsonPaste: 'Paste the JSON',
-    secretJsonPasteOrDrop: 'Paste the JSON or drop a file',
     manualUseSavedSecret: 'Use a saved secret',
     methodBrowser: 'With a browser',
     methodCode: 'Sign in with a code',
-    methodToken: 'With a setup token',
     methodApiKey: 'API key',
-    methodRecommended: 'Recommended',
 };
 
 
@@ -230,7 +224,6 @@ export const en = {
     detailUsageSignedOutAt: ({ time }: { time: string }) => `Last known at ${time} · can’t refresh while signed out`,
     detailUsageCreditsOnly: 'Included limits used · credits available',
     usageAppearsAfterSession: 'Usage appears after a Session reports it.',
-    detailResetsIn: ({ countdown }: { countdown: string }) => `in ${countdown}`,
     detailUsedByTitle: 'Used by',
     detailUsedByDefault: 'Its default account',
     detailUsedByPool: ({ pool }: { pool: string }) => `Through ${pool}`,

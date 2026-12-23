@@ -90,7 +90,7 @@ export const caCrews = {
     subagentsDescription: "Fan una tasca, informen del resultat i acaben. Qualsevol sessió de l’equip els pot fer servir.",
     factYours: "Teu",
     factShared: "Compartit amb tu",
-    sessionCount: ({ count }) => count === 1 ? "1 sessió" : `${count} sessions`,
+    sessionCount: ({ count }) => count === 1 ? `${count} sessió` : `${count} sessions`,
     subagentCount: ({ count }) => count === 1 ? "1 subagent" : `${count} subagents`,
     setup: "Configuració",
     optional: "opcional",
@@ -169,4 +169,5 @@ export const caCrews = {
     notConnected: 'No connectat',
     included: 'Inclòs',
     version: ({ version }) => `Versió ${version}`,
+    sessionEditUnavailable: "No s’ha pogut canviar l’equip d’aquesta sessió.",
 } satisfies TranslationStructure['crews'];

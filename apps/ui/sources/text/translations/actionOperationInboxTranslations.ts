@@ -74,7 +74,6 @@ export const actionOperationInboxTranslations = {
         },
         cancel: {
             stop: 'Stop',
-            hint: 'Cancellation stops future work when the action supports it. It does not roll back work that already completed.',
             requested: 'Cancellation requested.',
             alreadySettled: 'This action has already finished.',
             unsupported: 'This action does not support cancellation.',
@@ -154,6 +153,5 @@ export const actionOperationInboxTranslations = {
         setupReviewTitle: ({ project }: { project: string }) => `Set up ${project}`,
         detailAccessibilityLabel: 'Action details',
         openBackups: 'Open backups',
-        emptyDescription: 'Long-running actions will appear here.',
     },
 } as const;

@@ -169,4 +169,5 @@ export const deCrews = {
     notConnected: 'Nicht verbunden',
     included: 'Enthalten',
     version: ({ version }) => `Version ${version}`,
+    sessionEditUnavailable: "Die Crew dieser Session konnte nicht geändert werden.",
 } satisfies TranslationStructure['crews'];

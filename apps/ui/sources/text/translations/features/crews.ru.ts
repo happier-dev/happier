@@ -169,4 +169,5 @@ export const ruCrews = {
     notConnected: 'Не подключено',
     included: 'Включено',
     version: ({ version }) => `Версия ${version}`,
+    sessionEditUnavailable: "Не удалось изменить команду этой сессии.",
 } satisfies TranslationStructure['crews'];

@@ -303,7 +303,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       copyAs: '复制为',
       syntax_markdown: 'Markdown',
       syntax_html: 'HTML',
-      syntax_picture: 'Picture',
+      syntax_picture: "图片",
       syntax_url: 'URL',
       copySnippet: '复制代码片段',
       copyLink: '复制链接',

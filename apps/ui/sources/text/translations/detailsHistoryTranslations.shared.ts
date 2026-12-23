@@ -27,7 +27,6 @@ export type DetailsHistoryTranslations = Readonly<{
     stashApplyA11y: string;
     stashDiscardEllipsis: string;
     stashSwitcherA11y: string;
-    stashCount: (params: Count) => string;
 }>;
 
 
@@ -46,5 +45,4 @@ export const detailsHistoryTranslationsEnglish = { en: {
         stashApplyA11y: 'Apply these changes and keep the stash',
         stashDiscardEllipsis: 'Discard…',
         stashSwitcherA11y: 'Choose a stash',
-        stashCount: ({ count }) => (count === 1 ? '1 stash' : `${count} stashes`),
     } } satisfies Pick<Record<string, DetailsHistoryTranslations>, "en">;

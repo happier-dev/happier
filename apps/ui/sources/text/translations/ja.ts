@@ -836,7 +836,7 @@ const settingsAppearanceTranslationExtension = {
     themeActionsFor: ({ name }: { name: string }) => `${name}、その他の操作`,
     moreInStore: "Storeでほかのテーマを見る",
     moreInStoreDescription: "Happierカタログ、Open VSX、プラグインから。",
-    sourceStore: "Store",
+    sourceStore: "ストア",
     sourceYours: "自分で作成",
     sourcePlugin: "プラグイン",
     editTheme: "編集",
@@ -997,7 +997,7 @@ const settingsAppearanceTranslationExtension = {
     tokenSubtitle: 'パブリック カラー トークン オーバーライド',
     recentColors: '最近の色',
     colorPickerFallback: '色の値を入力するか、最近使用した色を再利用します。',
-    invalidColor: 'Use hex, rgb(...), rgba(...), or transparent.',
+    invalidColor: "16 進数、rgb(...)、rgba(...)、または transparent を使用してください。",
     invalidProfileName: 'プロファイル名が無効です。',
     profileLimitReached: 'テーマの制限に達しました。',
     contrastWarning: ({ pair }: { pair: string }) => `${pair} とのコントラストが低いです。`,
@@ -2318,12 +2318,10 @@ export const ja: TranslationStructure = {
                 body: 'Happier は開始済みのセッションをまとめるので、いつもの作業から始められます。',
             },
             a3: {
-                eyebrow: 'ターミナル',
                 title: 'ターミナルが好きですか？私たちもです。',
                 body: 'TUI での作業をそのまま続けて、広い画面が必要になったら同じセッションをアプリに移せます。',
             },
             a4: {
-                eyebrow: 'コックピット',
                 title: '必要なものすべてに、ワンタップで。',
                 body: 'スマートフォンからセッションのコックピットを開いて、ウィンドウを探し回ることなく作業を進められます。',
             },
@@ -2338,7 +2336,6 @@ export const ja: TranslationStructure = {
                 body: '追加の依頼を並べたり、途中で方向を変えたり、有望な道を分岐させたり。コンテキストは失われません。',
             },
             a7: {
-                eyebrow: '対応が必要',
                 title: 'あなたを必要とする作業が、いつでもわかる。',
                 body: '対応が必要なセッションは上に表示されます。表示方法をここで選ぶと、セットアップ完了後に反映されます。',
             },
@@ -2614,8 +2611,7 @@ export const ja: TranslationStructure = {
         generalGroupFooter: 'ショートカットはアカウントのすべてのデバイスで使えます。',
         singleKeyTitle: '単一キーのショートカット',
         singleKeySubtitle: '入力中でないときに ? などのキーが使えます。',
-        conflictsTitle: ({ count }: { count: number }) => `${count} shortcut conflict${count === 1 ? '' : 's'} detected`,
-        conflictsSubtitle: ({ count }: { count: number }) => `${count} command${count === 1 ? '' : 's'} need review before all shortcuts can be active.`,
+        conflictsSubtitle: ({ count }: { count: number }) => `すべてのショートカットを有効にするには、${count} 件のコマンドの確認が必要です。`,
         conflictsGroupTitle: '競合',
         conflictBrowserReserved: 'このキーはブラウザーが使用しています。別のキーを選んでください。',
         conflictDuplicate: 'これらのコマンドは同じキーを使っています。どれかを変更してください。',
@@ -2639,13 +2635,13 @@ export const ja: TranslationStructure = {
   shortcutHostDesktop: paneKeyboardTranslations['ja'].desktop,
   shortcutHostBrowser: paneKeyboardTranslations['ja'].browser,
         setCommandButton: '変更',
-        setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
-        setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
+        setCommandAccessibility: ({ command }: { command: string }) => `${command} のショートカットを設定`,
+        setShortcutPromptTitle: ({ command }: { command: string }) => `${command} のショートカットを設定`,
         setShortcutPromptMessage: '使用するキーを押してください（例: Alt+K）。',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: '無効なショートカット',
         setShortcutInvalidMessage: '少なくとも 1 つの非修飾キーを入力します。必要に応じて Mod、Ctrl、Shift、または Alt を入力します。',
-        resetCommandAccessibility: ({ command }: { command: string }) => `Reset ${command} shortcut`,
+        resetCommandAccessibility: ({ command }: { command: string }) => `${command} のショートカットをリセット`,
         commands: {
             findOpen: transcriptFindTranslations['ja'].findOpen,
             findNext: transcriptFindTranslations['ja'].findNext,
@@ -2738,6 +2734,27 @@ export const ja: TranslationStructure = {
             splitCanvasSplitDown: "下に分割",
             splitCanvasSplitRight: "右に分割",
             splitCanvasToggleMaximize: "分割の最大化を切り替え",
+            workspaceHistoryBack: "アプリ内で前に戻る",
+            workspaceHistoryForward: "アプリ内で次に進む",
+            workspaceTabNext: "次のワークスペースタブ",
+            workspaceTabPrevious: "前のワークスペースタブ",
+            workspaceTabNew: "新しいワークスペースタブ",
+            workspaceTabClose: "ワークスペースタブを閉じる",
+            workspaceTabCloseAll: "ワークスペースタブをすべて閉じる",
+            workspaceTabReopen: "閉じたワークスペースタブを開き直す",
+            workspaceTabSelect1: "ワークスペースタブ 1 を選択",
+            workspaceTabSelect2: "ワークスペースタブ 2 を選択",
+            workspaceTabSelect3: "ワークスペースタブ 3 を選択",
+            workspaceTabSelect4: "ワークスペースタブ 4 を選択",
+            workspaceTabSelect5: "ワークスペースタブ 5 を選択",
+            workspaceTabSelect6: "ワークスペースタブ 6 を選択",
+            workspaceTabSelect7: "ワークスペースタブ 7 を選択",
+            workspaceTabSelect8: "ワークスペースタブ 8 を選択",
+            workspaceTabSelect9: "最後のワークスペースタブを選択",
+            terminalJump: "ターミナルへ移動",
+            terminalToggle: "ターミナルの表示を切り替え",
+            terminalNewShell: "新しいターミナル",
+            terminalSplit: "ターミナルを分割",
         },
     },
 
@@ -2782,7 +2799,7 @@ export const ja: TranslationStructure = {
 
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
-      selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,
+      selectedCount: ({ count }: { count: number }) => `${count} 件のメッセージを選択中`,
 
       selectAll: 'すべて選択',
 
@@ -2792,11 +2809,11 @@ export const ja: TranslationStructure = {
 
       copy: 'コピー',
 
-      copyA11y: ({ count }: { count: number }) => count === 1 ? 'Copy 1 message' : `Copy ${count} messages`,
+      copyA11y: ({ count }: { count: number }) => `${count} 件のメッセージをコピー`,
 
       send: '送信',
 
-      sendA11y: ({ count }: { count: number }) => count === 1 ? 'Send 1 message to another session' : `Send ${count} messages to another session`,
+      sendA11y: ({ count }: { count: number }) => `${count} 件のメッセージを別のセッションに送信`,
 
       copySuccess: 'コピーしました',
 
@@ -2814,7 +2831,7 @@ export const ja: TranslationStructure = {
 
         newSessionSubtitle: '新規セッションの下書きに追加',
 
-        searchPlaceholder: 'Search sessions...',
+        searchPlaceholder: "セッションを検索…",
 
         noResults: '一致するセッションはありません',
 
@@ -2826,7 +2843,7 @@ export const ja: TranslationStructure = {
 
         addNote: 'メモを追加（任意）',
 
-        addNotePlaceholder: 'Type a note to prepend...',
+        addNotePlaceholder: "先頭に追加するメモを入力…",
 
         send: '送信',
 
@@ -2865,7 +2882,12 @@ export const ja: TranslationStructure = {
             openBackups: 'バックアップを開く',
             status: { ...actionOperationInboxTranslations.actionOperations.status,
                 outcomeUncertain: '結果を確認できていません。マシンを確認してください。',
-                failedTimes: ({ count }: { count: number }) => `失敗 ${count}×` },
+                failedTimes: ({ count }: { count: number }) => `失敗 ${count}×`,
+                accepted: "開始中",
+                running: "進行中",
+                succeeded: "完了",
+                failed: "失敗",
+                cancelled: "キャンセル済み", },
             attempts: '試行',
             failureGeneric: '操作が完了しませんでした。',
             isolationReview: {
@@ -2935,6 +2957,75 @@ export const ja: TranslationStructure = {
                 expired: 'この質問は終了しました。マシンがまだパスワードを必要とする場合は、ここで再度確認します。',
                 failed: 'パスワードを送信できませんでした。マシンがオンラインか確認してから、もう一度お試しください。',
             },
+            sections: {
+                inProgress: "進行中",
+                needsAttention: "対応が必要",
+                recent: "最近",
+            },
+            clearRecent: "最近の項目を消去",
+            dismiss: "閉じる",
+            followUpNeedsAttention: "セッションを作成しました。セットアップの確認が必要です",
+            observation: {
+                reconnecting: "再接続中",
+                unavailable: "状態を取得できません",
+            },
+            details: "詳細",
+            resultSummary: "結果",
+            pluginAction: "プラグインのアクション",
+            machine: "マシン",
+            session: "セッション",
+            elapsed: "経過時間",
+            settled: "終了時刻",
+            reference: "参照番号",
+            detailFields: {
+                strategy: "方式",
+                result: "結果",
+                createdSession: "作成されたセッション",
+                phase: "フェーズ",
+            },
+            forkStrategies: {
+                native: "ネイティブ分岐",
+                providerNative: "プロバイダーのネイティブ分岐",
+                acpNative: "エージェントのネイティブ分岐",
+                replay: "Happier リプレイ",
+                auto: "自動",
+            },
+            spawnResults: {
+                created: "新しいセッションを作成しました",
+                rejoined: "既存のセッションに戻りました",
+            },
+            handoffResults: {
+                completed: "セッションを移動先のマシンに移しました",
+            },
+            warning: {
+                cleanupTitle: "移動元のクリーンアップの確認が必要です",
+                cleanupDescription: "セッションは移動できましたが、移動元のマシンのクリーンアップが完了しませんでした。",
+                tailnetLogoutTitle: "Tailscale のログアウトを確認できません",
+                tailnetLogoutDescription: ({ node }: { node: string }) => `マシンは削除されました。${node} はまだ tailnet に残っている可能性があります。`,
+            },
+            recovery: {
+                title: "復旧",
+                forkLineage: "元のセッションを開き、この分岐リクエストで子セッションが作成されたか確認してください。分岐をもう一度始めないでください。",
+                spawnCustody: "作成されたセッションがあるか、セッション一覧を確認してください。結果がわからない間は、セッションの作成をもう一度始めないでください。",
+                handoff: ({ actions }: { actions: string }) => `引き継ぎの担当側から、次の復旧操作が報告されました: ${actions}`,
+                resumeAction: "引き継ぎを再開",
+                resumeRequested: "引き継ぎの再開をリクエストしました。",
+                resumeNoLongerAvailable: "この引き継ぎは、手動で再開する必要がなくなりました。",
+                resumeFailed: "引き継ぎを再開できませんでした。現在の状態を確認して、もう一度お試しください。",
+            },
+            cancel: {
+                stop: "停止",
+                requested: "キャンセルをリクエストしました。",
+                alreadySettled: "この操作はすでに終了しています。",
+                unsupported: "この操作はキャンセルできません。",
+                notFound: "この操作はもうキャンセルできません。",
+                failed: "キャンセルをリクエストできませんでした。操作がまだ実行中の可能性があります。",
+            },
+            unavailableTitle: "状態を取得できません",
+            unavailableDescription: "この操作は、現在のアクティビティ履歴にはもうありません。",
+            detailAccessibilityLabel: "操作の詳細",
+            expectedDuring: ({ operation }) => `想定内の動作です（${{ stop: '停止', restart: '再起動', deploy: 'デプロイ', reboot: 'マシンの再起動', backup: 'バックアップ' }[operation]}）`,
+            progress: ({ current,total }: { current: number; total: number }) => `${current} / ${total}`,
         },
     openSession: ({ session }: { session: string }) => `セッションを開く: ${session}`,
     pluginDisabled: ({ name }: { name: string }) => `${name} はオフになっています。項目は残り、再びオンになるとページを開けるようになります。`,
@@ -3171,7 +3262,6 @@ export const ja: TranslationStructure = {
     confirmApproveBody: "要求されたアクションを実行します。",
     confirmRejectTitle: "拒否しますか？",
     confirmRejectBody: "要求を拒否します。",
-    generation: ({ generation }: { generation: string }) => `世代: ${generation}`,
     status: {
       open: "保留中",
       approved: "承認済み",
@@ -3319,7 +3409,6 @@ export const ja: TranslationStructure = {
     voiceStackSubtitle: "Happier Voice に適用",
     profileStacks: "プリセットスタック",
     profileStacksSubtitle: ({ count }: { count: number }) => `${count}件のプリセット`,
-    profileStackCount: ({ count }: { count: number }) => `${count}件`,
     noProfilesTitle: "プリセットがありません",
     noProfilesSubtitle: "プリセットスタックを使うにはプリセットを作成してください。",
     stackEntries: "スタック項目",
@@ -3356,7 +3445,6 @@ export const ja: TranslationStructure = {
     failedToLoad: "実行の読み込みに失敗しました",
     noMachinesAvailable: "利用可能なマシンがありません。",
     groupLabel: ({ groupId }: { groupId: string }) => `グループ ${groupId}`,
-    serverTitle: ({ serverId }: { serverId: string }) => `サーバー ${serverId}`,
     machinesSubtitle: "マシン",
     openMachine: "マシンを開く",
     a11y: {
@@ -3365,7 +3453,6 @@ export const ja: TranslationStructure = {
     },
     openRun: "実行を開く",
     openSession: "セッションを開く",
-    sessionTitle: ({ sessionId }: { sessionId: string }) => `セッション ${sessionId}`,
     runLabel: ({ runId }: { runId: string }) => `実行 ${runId}`,
     detail: {
       pid: ({ pid }: { pid: number }) => `PID ${pid}`,
@@ -3448,7 +3535,6 @@ export const ja: TranslationStructure = {
         `ワークフローはメッセージ本文だけを保存するため、${reference} は選んだ対象を指さなくなります。メッセージから削除するか、代わりにファイルパスをメンションしてください。`,
     list: {
       interval: ({ minutes, timezone }: { minutes: number; timezone: string | null }) => `${minutes}分ごと${timezone ? `（${timezone}）` : ""}`,
-      cron: ({ expression, timezone }: { expression: string | null; timezone: string | null }) => `Cron${expression ? `: ${expression}` : ""}${timezone ? `（${timezone}）` : ""}`,
       schedule: "スケジュール",
       event: ({ eventId }: { eventId: string }) => `イベント: ${eventId}`,
       sessionLifecycleParentTurn: ({ sessionId }: { sessionId: string }) => `ターンが終了したとき · ${sessionId}`,
@@ -3532,7 +3618,6 @@ export const ja: TranslationStructure = {
         webhookEndpointAwaitingConfirmation: 'Happier はこの Webhook から検証済みの配信をまだ受信していないため、配信経路の動作は確認できていません。プロバイダーで Webhook を保存してから再確認してください。トリガーはどちらの場合も保存できますが、署名付きの配信が届くまで実行されません。',
         webhookEndpointRecheck: 'Webhook を再確認',
         eventFilter: '次の場合のみ',
-        eventFilterPlaceholder: '{"v":1,"all":[…]}',
         eventFilterInvalid: '有効なイベントフィルターを入力してください。',
         maximumObservationAge: '監視結果の最大経過時間（ミリ秒）',
         maximumObservationAgeInvalid: 'ミリ秒を整数で入力してください。',
@@ -3540,7 +3625,6 @@ export const ja: TranslationStructure = {
         executionNoTools: 'ツールなし',
         executionReadOnly: '読み取り専用',
       },
-      groupAutomationTitle: "ワークフロー",
       groupScheduleTitle: "スケジュール",
       toggleEnableTitle: "ワークフローを有効化",
       toggleEnableSubtitle:
@@ -3617,13 +3701,8 @@ export const ja: TranslationStructure = {
         endpointTitle: "Webhook エンドポイント",
         observationPlacementTitle: "イベント監視の配置",
         endpointObservingSince: ({ time }: { time: string }) => `${time} から配信を受信中`,
-        transportTitle: "How events arrive",
-        transportCheckpointedPull: "Polling",
         transportSocket: 'ライブ接続',
-        transportDurablePush: "Webhook",
-        disclosureCheckpointedPull: "The source is checked from its saved checkpoint. Delayed or unavailable sources may report gaps.",
         disclosureSocket: 'イベントはプロバイダー自身のライブ接続を通じて届きます。接続が途切れていた間のイベントは再配信されません。',
-        disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
         sourceStatusUnreported: "最初の報告を待機中",
         webhookTerminated: "Webhook のサブスクリプションが終了しました。",
         webhookRenewalMachineNeeded: "Webhook のサブスクリプションがまもなく期限切れになります。更新するには、そのマシンをオンラインにしてください。",
@@ -3752,7 +3831,7 @@ export const ja: TranslationStructure = {
         replyHandoffDeliverAgainConfirmButton: "もう一度送信",
         nativeExecutionTitle: "ネイティブ実行",
         nativeExecutionCall: ({ callId }: { callId: string }) => `呼び出し ${callId}`,
-        nativeExecutionSidechain: ({ sidechainId }: { sidechainId: string }) => `Sidechain ${sidechainId}`,
+        nativeExecutionSidechain: ({ sidechainId }: { sidechainId: string }) => `サイドチェーン ${sidechainId}`,
         historyTitle: "何が起きたか",
         historyEvent: {
             run_started: "開始",
@@ -4518,7 +4597,6 @@ export const ja: TranslationStructure = {
 	      signInAgain: "再度サインイン",
 	    },
 	    labels: {
-	      server: "Home",
 	      socket: "ソケット",
 	      authenticated: "認証済み",
 	      lastSync: "最終同期",
@@ -4743,7 +4821,6 @@ export const ja: TranslationStructure = {
       runCommandInTerminal: "ターミナルで次のコマンドを実行してください:",
       runCommandInTerminalWithCommand: ({ command }: { command: string }) =>
         `ターミナルで次のコマンドを実行してください:\n\n${command}`,
-      command: ({ name }: { name: string }) => `happier connect ${name}`,
     },
   },
 
@@ -4805,7 +4882,7 @@ export const ja: TranslationStructure = {
         disabledByServerSuffix: "（Homeにより無効）",
         chooseIncluded: '含める内容を選ぶ',
         pasteDoctorJson: {
-          title: "CLI doctor JSON",
+          title: "CLI doctor の JSON",
           subtitle:
             "UIからマシンに接続できない場合、PCで happier doctor --json を実行してここに貼り付けてください。",
           placeholder: '{ "capturedAt": "...", ... }',
@@ -4903,7 +4980,7 @@ export const ja: TranslationStructure = {
         platformLabel: "プラットフォーム",
         osVersionLabel: "OS バージョン",
         deviceModelLabel: "デバイスモデル",
-        serverUrlLabel: "Home URL",
+        serverUrlLabel: "Home の URL",
         serverVersionLabel: "Home版本",
         deploymentTypeLabel: "デプロイ種別",
         deploymentType: {
@@ -4992,8 +5069,7 @@ export const ja: TranslationStructure = {
             readyDeep: "このマシンでディープインデックスが準備完了",
             unavailableLight: "このマシンではライトインデックスがまだ準備できていません",
             unavailableDeep: "このマシンではディープインデックスがまだ準備できていません",
-            diskUsage: ({ lightMb, deepMb }: { lightMb: number; deepMb: number }) => `Light ${lightMb} MB · Deep ${deepMb} MB`,
-            diskUsageFormatted: ({ light, deep }: { light: string; deep: string }) => `Light ${light} · Deep ${deep}`,
+            diskUsageFormatted: ({ light,deep }: { light: string; deep: string }) => `ライト ${light} · ディープ ${deep}`,
             diskUsageUnavailable: "ディスク使用量は利用できません",
             ...memoryEmbeddingsTranslationExtension.status,
         },
@@ -5221,7 +5297,6 @@ export const ja: TranslationStructure = {
         tapToEdit: "タップして編集",
         meta: {
           target: ({ value }: { value: string }) => `対象: ${value}`,
-          model: ({ value }: { value: string }) => `モデル: ${value}`,
           intent: ({ value }: { value: string }) => `インテント: ${value}`,
         },
       },
@@ -5938,7 +6013,7 @@ localTailscale: {
       },
       settingsMismatch: {
         title: "CLI設定と解決されたHomeの不一致",
-        subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
+        subtitle: ({ settings,resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • 解決先: ${resolved}`,
       },
       accountMismatch: {
         title: "アカウント不一致（UI vs デーモン）",
@@ -6025,7 +6100,6 @@ localTailscale: {
     title: "接続済みサービス",
     authChip: {
       label: "認証",
-      labelWithCount: ({ count }: { count: number }) => `認証: ${count}`,
       nativeLabel: "ネイティブ",
       connectedCountLabel: ({ count }: { count: number }) => `${count} 件接続済み`,
       runsThrough: ({ source }: { source: string }) => `${source} 経由で実行`,
@@ -6081,15 +6155,13 @@ localTailscale: {
     },
     errors: {
       credentialReferencedByGroup: 'この接続アカウントはアカウントグループで使用されています。切断すると、それらのグループから削除され、必要に応じてアクティブ設定も解除されます。',
-      runtimeCooldown: ({ time }: { time: string }) => `This account is cooling down until ${time}.`,
+      runtimeCooldown: ({ time }: { time: string }) => `このアカウントは ${time} までクールダウン中です。`,
       runtimeCooldownOverrideTitle: 'クールダウン中のアカウントに切り替えますか？',
-      runtimeCooldownOverrideBody: ({ time }: { time: string }) =>
-        `This account is cooling down until ${time}. Switch manually anyway?`,
+      runtimeCooldownOverrideBody: ({ time }: { time: string }) => `このアカウントは ${time} までクールダウン中です。それでも手動で切り替えますか？`,
       runtimeCooldownOverrideConfirm: 'それでも切り替える',
       unknownResetTime: '不明な時刻',
       generationConflict: 'このアカウントグループは操作完了前に変更されました。アカウント一覧を更新して再試行してください。',
-      generationConflictWithGeneration: ({ generation }: { generation: number }) =>
-        `This account group changed before the action completed. Refresh the account list and try again. Current generation: ${generation}.`,
+      generationConflictWithGeneration: ({ generation }: { generation: number }) => `このアカウントグループは操作完了前に変更されました。アカウント一覧を更新して、もう一度お試しください。現在の世代: ${generation}。`,
       generationRequired: 'この操作には新しいアカウントグループのバージョンが必要です。アカウント一覧を更新して再試行してください。',
       groupNotFound: 'このアカウントグループはもう存在しません。アカウント一覧を更新して再試行してください。',
       groupMemberNotFound: 'このアカウントはもうグループのメンバーではありません。アカウント一覧を更新して再試行してください。',
@@ -6115,34 +6187,34 @@ localTailscale: {
       httpQuotaHttpFailure: "使用量取得先から HTTP エラーが返されました。",
       quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `${accounts}の所有者を確認できなかったため、上限と切り替え順序を保留しています。` : 'アカウントの所有者を確認できなかったため、上限と切り替え順序を保留しています。',
       quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} ${time}以降にもう一度お試しください。`,
-      requestFailedWithStatus: ({ status }: { status: number }) => `The connected-service request failed (${status}). Refresh and try again.`,
+      requestFailedWithStatus: ({ status }: { status: number }) => `接続済みアカウントのリクエストに失敗しました（${status}）。更新してもう一度お試しください。`,
       generic: '接続サービスの操作に失敗しました。更新して再試行してください。',
-      accountRuntimeChanged: 'The connection service changed while this action was running. Refresh this page to load the current service before continuing.',
+      accountRuntimeChanged: "操作の実行中に接続サービスが変更されました。このページを更新して現在のサービスを読み込んでから続けてください。",
       accountSharedMachineUnavailable: "共有マシンではアカウントを接続できません。自分のマシンを使うか、サービスが対応している場合はマシンを必要としないアカウントのサインイン方法を選んでください。",
       oauthCompletionNotSent: "Happier はサインインリクエストを送信できませんでした。接続を確認して、もう一度お試しください。",
-      accountMachineUnavailable: 'The selected machine cannot handle this connection right now. Check that it is online and Happier is running, then refresh this page.',
+      accountMachineUnavailable: "選択したマシンは現在この接続を処理できません。オンラインで Happier が動いていることを確認し、このページを更新してください。",
       browserSignInMachineUnavailable: "ブラウザーでこのサインインを行うには、自分のマシンが1台オンラインになっている必要があります。マシンをオンラインにするか、Happierのスマートフォンまたはデスクトップアプリでサインインしてください。",
       browserSignInMachineUpdateRequired: "このサインインに使うマシンの Happier を更新するか、スマートフォンまたはデスクトップの Happier アプリでサインインしてください。",
       browserSignInMachineCustodianRequired: "このマシンでサインインできるのは、その所有者だけです",
       accountAuthenticationUnavailable: "サインインサービスを一時的に利用できません。しばらくしてからもう一度お試しください。",
       accountAppServiceUnavailable: "アプリでこのサインインサービスを利用できません。プラグインの設定を確認し、このページを更新してください。",
-      accountServiceUnavailable: 'This connection action is unavailable on the selected machine. Check the service and plugin settings there, then refresh this page.',
-      accountOperationUnsupported: 'Happier could not verify support for this connection action. Check that the Home, machine and service plugin are up to date, then refresh this page.',
-      accountConfigurationRequired: 'This service needs more account settings before it can connect. Complete the required fields and continue.',
+      accountServiceUnavailable: "選択したマシンではこの接続操作を利用できません。そのマシンのサービスとプラグインの設定を確認し、このページを更新してください。",
+      accountOperationUnsupported: "この接続操作に対応しているか確認できませんでした。Home、マシン、サービスのプラグインが最新であることを確認し、このページを更新してください。",
+      accountConfigurationRequired: "このサービスに接続するには、アカウントの追加設定が必要です。必須項目を入力して続けてください。",
       accountConfigurationChanged: "このアカウントの設定が変更されました。更新して現在の設定を確認してください。",
-      accountStateUncertain: 'Happier could not confirm how this action finished. Refresh this page and check the current account and connection state before starting another attempt.',
-      accountAuthenticationRestartRequired: 'This connection step is no longer active. Start it again and use the new sign-in link or code when prompted.',
-      accountOperationBusy: 'Another connected-account operation is still finishing. Wait for it to finish, then refresh this page before continuing.',
-      accountAuthenticationRejected: 'The service could not accept this sign-in. Check the account details and try again.',
-      accountIdentityMismatch: 'This sign-in or action refers to a different account or service. Return to the intended account and connect it again.',
-      accountAccessUnavailable: 'This account cannot be used in the current context. Check the selected account, service and access permissions before continuing.',
+      accountStateUncertain: "この操作がどう終わったか確認できませんでした。もう一度始める前に、このページを更新して現在のアカウントと接続の状態を確認してください。",
+      accountAuthenticationRestartRequired: "この接続手順は無効になりました。もう一度始めて、表示された新しいサインインリンクかコードを使ってください。",
+      accountOperationBusy: "接続済みアカウントの別の操作がまだ終わっていません。終わるのを待ち、このページを更新してから続けてください。",
+      accountAuthenticationRejected: "サービスがこのサインインを受け付けませんでした。アカウントの情報を確認して、もう一度お試しください。",
+      accountIdentityMismatch: "このサインインまたは操作は、別のアカウントかサービスのものです。目的のアカウントに戻って接続し直してください。",
+      accountAccessUnavailable: "ここではこのアカウントを使えません。続ける前に、選択したアカウント、サービス、アクセス権を確認してください。",
       catalogSignInRequired: "このHomeに再度サインインしてから、接続済みアカウントの変更を再試行してください。",
       catalogEncryptionUnavailable: "このアカウントの暗号化状態を確認できませんでした。更新して再試行してください。問題が続く場合は、このデバイスをアカウントに再接続してください。",
       catalogContentUnreadable: "保存された接続済みアカウントのカタログを読み取れませんでした。更新して再試行してください。問題が続く場合は、Homeの管理者に保存されたアカウントデータの確認を依頼してください。",
       catalogSecretUnavailable: "この変更に必要な保存済み認証情報が利用できなくなりました。利用可能な認証情報を選択して再試行してください。",
       catalogCancelled: "接続済みアカウントの変更はキャンセルされました。準備ができたら再試行してください。",
       catalogDefaultsUnavailable: "デフォルトの接続済みアカウントを読み込めませんでした。接続済みアカウントを更新してから、この操作を再試行してください。",
-      accountSaveUnavailable: 'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
+      accountSaveUnavailable: "アカウントの状態を保存または読み取れませんでした。Home への接続を確認し、このページを更新してアカウントを確認してから続けてください。",
       signInLoadFailed: ({ service }: { service: string }) => `${service} のサインインを読み込めませんでした。もう一度お試しください。`,
     },
     diagnostics: {
@@ -6266,7 +6338,6 @@ localTailscale: {
     quota: {
       refreshing: "使用量を更新中…",
       loading: "読み込み中…",
-      error: ({ message }: { message: string }) => `エラー: ${message}`,
       lastUpdated: ({ time }: { time: string }) => `最終更新: ${time}`,
       lastUpdatedStale: ({ time }: { time: string }) => `最終更新: ${time} • 古い`,
       noData: "クォータデータはまだありません",
@@ -6513,7 +6584,6 @@ localTailscale: {
         statusReady: "準備完了",
         statusSwitching: "切り替え中",
         statusExhausted: "使い切り",
-        statusError: "エラー",
         statusUnknown: "不明",
         statusNeedsMembers: "有効なメンバーが必要",
         activeMember: ({ profileId }: { profileId: string }) => `アクティブ: ${profileId}`,
@@ -7988,8 +8058,6 @@ localTailscale: {
           sessionDefaultsAccountDescription: ({ agent }: { agent: string }) => `アカウントに保存され、${agent} で新しいセッションを開始するときにすべてのマシンで使われます。`,
           noMachineTitle: 'マシンを選択',
           noMachineDescription: ({ agent }: { agent: string }) => `${agent} の設定は実行するマシンによって異なります。上で選択してください。`,
-          cliVersion: ({ cli, version }: { cli: string; version: string }) => `${cli} CLI ${version}`,
-          cliName: ({ cli }: { cli: string }) => `${cli} CLI`,
           checkedAt: ({ time }: { time: string }) => `${time} に確認`,
           signInTitle: 'サインイン',
           signInGuide: 'サインインガイド',
@@ -8116,7 +8184,6 @@ localTailscale: {
         installNotSupported: "このマシンではインストールに対応していません。",
         installFailed: "インストールに失敗しました。",
         installed: "インストール済み。",
-        logPath: ({ logPath }: { logPath: string }) => `ログ: ${logPath}`,
       },
       setupGuideUrlTitle: "セットアップガイド URL",
       authentication: {
@@ -9341,7 +9408,6 @@ localTailscale: {
     paused: "ライブ更新を一時停止中 · Cursor で状態を確認してください",
     title: "Cursor Cloud",
   },
-    managedProjectInPlace: ({ folder }: { folder: string }) => `${folder} 内`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `${machine} のコピー内`,
     devinCloud: {
       title: "Devin Cloud",
@@ -9428,7 +9494,6 @@ localTailscale: {
       model: 'モデル',
       permission: '権限',
       machine: 'マシン',
-      folder: 'フォルダ',
       presetsTitle: 'プリセット',
       presetsDescription: 'セッションの始め方：エージェント、場所、ルール',
       rolesTitle: 'ロール',
@@ -9440,7 +9505,6 @@ localTailscale: {
       noMatches: '一致なし',
       fromComposer: 'コンポーザーから',
       sets: '設定内容',
-      instructions: '指示',
       editAll: 'プリセット、クルー、ロールを編集',
       default: 'デフォルト',
       showDetails: ({ title }: { title: string }) => `詳細: ${title}`,
@@ -9479,7 +9543,6 @@ localTailscale: {
     seededInputPlaceholder: ({ subject }: { subject: string }) => `「${subject}」について質問、または指示を入力…`,
     recipeComposerTitle: "どこで実行しますか？",
     recipeComposerSubmit: "この設定を使用",
-    recipeComposerMachine: "マシン",
     recipeComposerMachineNotReady: "現在オフラインか、セッション用に設定されていません。レシピはこのマシンを保持します。",
     recipeComposerNoEligibleAgents: "このマシンで実行できるエージェントはありません。",
     recipeComposerFolderRetained: "保存されたまま保持されます。このフォルダーは現在ここで読み込めません。",
@@ -10835,7 +10898,7 @@ localTailscale: {
         },
         subagents: {
           messages: {
-            teamLabel: ({ teamId }: { teamId: string }) => `Team: ${teamId}`,
+            teamLabel: ({ teamId }: { teamId: string }) => `チーム: ${teamId}`,
             memberLabel: ({ memberLabel, teamId }: { memberLabel: string; teamId: string }) =>
               `${memberLabel} · ${teamId}`,
             launch: {
@@ -11353,7 +11416,6 @@ localTailscale: {
             connectTerminalTitle: 'QRをスキャンして端末を接続します',
             memorySearchTitle: 'サーチメモリー',
             memorySearchSubtitle: '過去の会話を横断的に検索する',
-            sessionFallbackTitle: ({ id }: { id: string }) => `Session ${id}`,
             sessionFallbackSubtitle: 'セッションに切り替える',
             sessionRequiredTitle: 'セッションが必要です',
             sessionRequiredBody: 'このコマンドでターゲットにできるように、最初にセッションを開きます。',
@@ -11801,7 +11863,7 @@ localTailscale: {
     otherSessions: "その他のセッション",
     viewOptions: '表示オプション',
     searchSessions: 'セッションを検索',
-    searchSessionsPlaceholder: 'セッションを検索...',
+    searchSessionsPlaceholder: "セッションを検索…",
     closeSearch: '検索を閉じる',
     searchEverythingFor: ({ query }: { query: string }) => `すべてから「${query}」を検索`,
     searchGroupInThisView: 'この表示内',
@@ -11929,12 +11991,12 @@ localTailscale: {
     moveSheetDisabledMaxDepth: 'これはフォルダーの深さの制限を超える可能性があります。',
     moveSheetDisabledUnavailable: 'この宛先は利用できません。',
     dragHandleA11yLabel: 'ハンドルをドラッグします',
-    dragA11yPickedUp: ({ item }: { item: string }) => 'Picked up ' + item + '.',
-    dragA11yDroppedReorder: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' near ' + destination + '.',
-    dragA11yDroppedNest: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' into ' + destination + '.',
-    dragA11yDroppedRoot: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' to ' + destination + '.',
-    dragA11yCancelled: ({ item }: { item: string }) => 'Move cancelled for ' + item + '.',
-    dragA11yBlocked: ({ item, reason }: { item: string; reason: string }) => 'Could not move ' + item + ': ' + reason,
+    dragA11yPickedUp: ({ item }: { item: string }) => `${item} をつかみました。`,
+    dragA11yDroppedReorder: ({ item,destination }: { item: string; destination: string }) => `${item} を ${destination} の近くに移動しました。`,
+    dragA11yDroppedNest: ({ item,destination }: { item: string; destination: string }) => `${item} を ${destination} の中に移動しました。`,
+    dragA11yDroppedRoot: ({ item,destination }: { item: string; destination: string }) => `${item} を ${destination} に移動しました。`,
+    dragA11yCancelled: ({ item }: { item: string }) => `${item} の移動をキャンセルしました。`,
+    dragA11yBlocked: ({ item,reason }: { item: string; reason: string }) => `${item} を移動できませんでした: ${reason}`,
     dragA11yBlockedDescendantCycle: '移動先は移動したフォルダー内です',
     dragA11yBlockedLeafCannotBeParent: 'セッションに他の項目を含めることはできません',
     dragA11yBlockedMaxDepth: 'フォルダーの深さの制限に達しました',
@@ -11951,12 +12013,12 @@ localTailscale: {
     selectionSelectedCount: ({ count }: { count: number }) => `${count}件選択中`,
     selectionSelect: '選択',
     selectionCompose: '作成',
-    selectionA11ySelectedCount: ({ count }: { count: number }) => count === 1 ? '1 session selected' : `${count} sessions selected`,
+    selectionA11ySelectedCount: ({ count }: { count: number }) => `${count} 件のセッションを選択中`,
     selectionCheckboxA11yLabel: 'セッションの選択',
     selectionSelectAction: '選択',
     selectionSelectAllVisible: 'すべて選択',
     selectionSelectAllVisibleA11yLabel: '表示中のすべてのセッションを選択',
-    selectionMoveSheetSourceLabel: ({ count }: { count: number }) => count === 1 ? '1 selected session' : `${count} selected sessions`,
+    selectionMoveSheetSourceLabel: ({ count }: { count: number }) => `選択した ${count} 件のセッション`,
     selectionAddTags: 'タグを追加',
     selectionRemoveTags: 'タグを削除',
     selectionSetTags: 'タグを設定',
@@ -11972,8 +12034,8 @@ localTailscale: {
         [action, ...[succeeded > 0 ? `完了 ${succeeded}` : null, failed > 0 ? `失敗 ${failed}` : null, skipped > 0 ? `スキップ ${skipped}` : null, cancelled > 0 ? `キャンセル ${cancelled}` : null].filter(Boolean)].join(' · '),
     selectionStop: '停止',
     selectionSelectFailed: '失敗したものを選択',
-    selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
-    selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
+    selectionConfirm: ({ action,count }: { action: string; count: number }) => `選択した ${count} 件のセッションに「${action}」を実行しますか？`,
+    selectionConfirmA11yLabel: ({ action }: { action: string }) => `「${action}」を確定`,
 
     emptyState: {
       title: "セッションはまだありません",
@@ -12001,7 +12063,6 @@ localTailscale: {
     browseSourceCodexConnectedServices: ({ service }: { service: string }) => `${service} の接続済みサービス`,
     browseSourceClaudeDefault: "デフォルトの Claude 設定",
     browseSourceOpenCodeDefault: "デフォルトの OpenCode サーバー",
-    browseSourceCursorCli: "Cursor CLI",
     browseSourceCursorApp: "Cursor アプリ",
     browseCandidates: "利用可能なセッション",
     browseNoMachines: "直接セッションに利用できるマシンはまだありません。",
@@ -12136,7 +12197,6 @@ localTailscale: {
     removeFromAttention: "「対応待ち」から外す",
     removeFromAttentionSubtitle: "既読になったらリストの下に戻します",
     executionRunsSubtitle: "このセッションの実行を表示",
-    automationsTitle: "ワークフロー",
     automationsSubtitle: "このセッションのスケジュール済みメッセージを管理",
     viewSessionLogTitle: "セッションログを表示",
     viewSessionLogSubtitle: "このセッションのライブログ末尾を開く",
@@ -12324,7 +12384,6 @@ localTailscale: {
       },
     dropToAttach: "ドロップして添付",
     providerUsage: {
-      title: "使用量",
       accessibilityLabel: ({ value }: { value: string }) =>
         `使用量: ${value}`,
       remaining: ({ percent }: { percent: string }) => `残り ${percent}`,
@@ -12524,7 +12583,6 @@ localTailscale: {
     },
     mode: {
       sectionTitle: "モード",
-      badge: ({ name }: { name: string }) => `モード: ${name}`,
       badgePending: ({ name }: { name: string }) => `モード: ${name} (保留中)`,
       refreshModesA11y: "モードを更新",
       pendingSwitching: ({ from, to }: { from: string; to: string }) =>
@@ -12882,8 +12940,6 @@ localTailscale: {
         `Todoリスト(count: ${count})`,
       webSearchQuery: ({ query }: { query: string }) =>
         `Web検索(query: ${query})`,
-      grepPattern: ({ pattern }: { pattern: string }) =>
-        `grep(pattern: ${pattern})`,
       multiEditEdits: ({ path, count }: { path: string; count: number }) =>
         `${path} (${count}件の編集)`,
       readingFile: ({ file }: { file: string }) => `${file}を読み取り中`,
@@ -13118,7 +13174,7 @@ localTailscale: {
       staged: "ステージ済み",
       pending: "保留中",
       unstaged: "未ステージ",
-      upstreamLabel: ({ upstream }: { upstream: string }) => `Upstream ${upstream}`,
+      upstreamLabel: ({ upstream }: { upstream: string }) => `上流 ${upstream}`,
       noUpstream: "上流なし",
     },
     stageActions: {
@@ -13158,8 +13214,6 @@ localTailscale: {
       'チェックポイントの帰属は他のワークツリー活動と共有されています。',
     checkpointAttributionUnknown:
       'チェックポイントの帰属を判定できませんでした。',
-    otherRepositoryChanges: ({ count }: { count: number }) =>
-      `その他のリポジトリ変更 (${count})`,
     noSessionAttributedChanges:
       "現在、セッションに紐づく変更は検出されていません。",
     noLatestTurnChanges:
@@ -13307,6 +13361,9 @@ localTailscale: {
             directWriteGrant: {
               revoke: "取り消す",
             },
+            delegationOutcomeUnknown: "委任を確認できませんでした",
+            delegationCheckSession: "もう一度試す前に、セッションの会話を確認してください。",
+            delegationCommentNotUpdated: "委任を送信しました。更新すると最新のコメントを確認できます。",
           },
           errors: {
             empty: "コメントを空にできません",
@@ -13362,7 +13419,7 @@ localTailscale: {
           previewUnavailableA11y: "メディアのプレビューは利用できません",
           noPreview: "ここではプレビューできません",
           browserRecording: "ブラウザの録画",
-          unavailableImageA11y: ({ name }: { name: string }) => `${name} unavailable`,},
+          unavailableImageA11y: ({ name }: { name: string }) => `${name} は表示できません`,},
         cannotDisplayBinary: "バイナリファイルの内容を表示できません",
         diff: "差分",
       file: "ファイル",
@@ -13485,8 +13542,6 @@ localTailscale: {
     sourceControlOperations: {
       title: "バージョン管理",
       actorThisSession: "このセッション",
-      actorSession: ({ sessionIdPrefix }: { sessionIdPrefix: string }) =>
-        `セッション ${sessionIdPrefix}`,
       running: ({ operation, actor }: { operation: string; actor: string }) =>
         `実行中: ${operation} · ${actor}`,
       lockedBy: ({ actor }: { actor: string }) =>
@@ -13730,19 +13785,19 @@ localTailscale: {
         gone: '利用不可',
         unknown: '不明',
       },
-      address: ({ value }: { value: string }) => `Address: ${value}`,
-      folder: ({ value }: { value: string }) => `Folder: ${value}`,
-      label: ({ value }: { value: string }) => `Label: ${value}`,
-      process: ({ value }: { value: string }) => `Process: ${value}`,
-      workspace: ({ value }: { value: string }) => `Workspace: ${value}`,
-      confidence: ({ value }: { value: string }) => `Confidence: ${value}`,
+      address: ({ value }: { value: string }) => `アドレス: ${value}`,
+      folder: ({ value }: { value: string }) => `フォルダー: ${value}`,
+      label: ({ value }: { value: string }) => `ラベル: ${value}`,
+      process: ({ value }: { value: string }) => `プロセス: ${value}`,
+      workspace: ({ value }: { value: string }) => `ワークスペース: ${value}`,
+      confidence: ({ value }: { value: string }) => `信頼度: ${value}`,
             confidenceLabel: {
                 strong: '高信頼度の一致',
                 moderate: '一致の可能性あり',
                 tentative: '暫定一致',
             },
-      diagnostic: ({ value }: { value: string }) => `Diagnostic: ${value}`,
-      countBadge: ({ total, running }: { total: string; running: string }) => `${total} services · ${running} running`,
+      diagnostic: ({ value }: { value: string }) => `診断: ${value}`,
+      countBadge: ({ total,running }: { total: string; running: string }) => `サービス ${total} 件 · 実行中 ${running} 件`,
     },
     pane: {
       runningOn: ({ count, machine }: { count: number; machine: string }) => `${machine} で ${count} 件実行中`,
@@ -13873,17 +13928,17 @@ localTailscale: {
     managed: {
       title: '管理対象サービス',
       emptyTitle: '管理対象サービスなし',
-      owner: ({ value }: { value: string }) => `Owner: ${value}`,
-      route: ({ value }: { value: string }) => `Route: ${value}`,
-      launchMode: ({ value }: { value: string }) => `Mode: ${value}`,
+      owner: ({ value }: { value: string }) => `所有者: ${value}`,
+      route: ({ value }: { value: string }) => `ルート: ${value}`,
+      launchMode: ({ value }: { value: string }) => `モード: ${value}`,
             launchModeLabel: {
                 detectedAfterStart: '起動後に検出',
                 assignedAtStart: '起動時にポートを割り当て',
                 registeredByTool: 'ツールにより登録',
             },
       url: ({ value }: { value: string }) => `URL: ${value}`,
-      inventory: ({ value }: { value: string }) => `Inventory: ${value}`,
-      diagnostic: ({ value }: { value: string }) => `Diagnostic: ${value}`,
+      inventory: ({ value }: { value: string }) => `一覧: ${value}`,
+      diagnostic: ({ value }: { value: string }) => `診断: ${value}`,
       stopActionA11y: 'ローカルサービスを停止',
       restartActionA11y: 'ローカルサービスを再起動',
       status: {
@@ -14135,7 +14190,6 @@ localTailscale: {
       marked: ({ count }: { count: string }) => `${count} 件をマーク`,
       elementCount: ({ count }: { count: number }) => `${count} 個の要素`,
       removeMark: ({ label }: { label: string }) => `${label}を削除`,
-      markElement: ({ label }: { label: string }) => `要素 ${label}`,
       markRegion: '範囲',
       markStroke: '描画',
     },
@@ -14630,7 +14684,6 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       familyAvailable: ({ family }: { family: string }) => `${family}: 利用可能`,
       familyUnavailable: ({ family }: { family: string }) => `${family}: 利用不可`,
       httpFlow: ({ method, path, statusCode }: { method: string; path: string; statusCode: string }) => `${method} ${path} - ${statusCode}`,
-      webSocketFlow: ({ subprotocol }: { subprotocol: string }) => `WebSocket - ${subprotocol}`,
       tunnelFlow: ({ flowId }: { flowId: string }) => `トンネル ${flowId}`,
       flowBytes: ({ bytesIn, bytesOut }: { bytesIn: string; bytesOut: string }) => `入力 ${bytesIn} B / 出力 ${bytesOut} B`,
       flowMessages: ({ messagesIn, messagesOut }: { messagesIn: string; messagesOut: string }) => `メッセージ ${messagesIn}/${messagesOut}`,
@@ -14856,7 +14909,6 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
             statusTimedOut: 'タイムアウト',
             statusBlocked: 'ブロック済み',
             statusDegraded: 'コレクターが低下しています',
-            error: ({ reasonCode }: { reasonCode: string }) => `エラー: ${reasonCode}`,
             expand: '展開',
             collapse: '折りたたむ',
             loading: 'プロパティを読み込み中…',
@@ -14919,11 +14971,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
       },
       labels: {
         status: "ステータス",
-        statusValue: ({ value }: { value: string }) => `Status: ${value}`,
-        runId: ({ value }: { value: string }) => `Run ID: ${value}`,
-        backend: ({ value }: { value: string }) => `Backend: ${value}`,
-        permissions: ({ value }: { value: string }) => `Permissions: ${value}`,
-        mode: ({ value }: { value: string }) => `Mode: ${value}`,
+        statusValue: ({ value }: { value: string }) => `状態: ${value}`,
         intent: "意図",
         backendId: "バックエンドID",
         permissionMode: "権限モード",
@@ -15342,7 +15390,6 @@ settingsSession: {
 	        layoutRecentActivitySubtitle: '1つのタイムライン、新しい順',
 	        layoutActiveInactiveTitle: 'アクティブと非アクティブ',
 	        attentionPlacementTitle: "対応待ちと作業中",
-	        sectionsTitle: 'セクション',
 	        placementInPlaceTitle: "プロジェクト内のみ",
 	        placementAtTopTitle: "上部のみ",
 	        placementBothTitle: "上部とプロジェクト内",
@@ -15354,7 +15401,6 @@ settingsSession: {
 	        detailCurrentWork: '現在の作業',
 	        detailProgress: '進捗',
 	        detailProject: 'プロジェクト',
-	        detailMachine: 'マシン',
 	        detailBranch: 'ブランチ',
 	        detailPullRequest: 'プルリクエスト',
 	        detailChanges: '変更',
@@ -15874,7 +15920,7 @@ settingsSession: {
           "セッション中に承認プロンプトをどこに表示するかを選びます。",
         applyChangesFooter:
           "実行中セッションに対して権限変更をいつ適用するかを選びます。",
-        modeLabels: { default: 'デフォルト', readOnly: '読み取り専用', safeYolo: '自動', yolo: 'Yolo' },
+        modeLabels: { default: 'デフォルト', readOnly: '読み取り専用', safeYolo: '自動', },
         defaultPermissionModeTitle: "デフォルト権限モード",
         promptSurface: {
           composerTitle: "入力付近（推奨）",
@@ -15992,7 +16038,6 @@ settingsSession: {
               directSubtitle: "プロバイダーが対応している場合は、マシンに紐づく直接セッションを開始します。",
               globalSubtitle: ({ label }: { label: string }) => `グローバル既定: ${label}`,
               useGlobalDefault: "グローバル既定を使用",
-              currently: ({ label }: { label: string }) => `現在: ${label}`,
           },
       replayResume: {
         title: "リプレイ再開",
@@ -17534,7 +17579,6 @@ settingsSession: {
     accountServiceUnlinkHomeConfirmAction: 'サインインを停止',
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `${accountService} に再接続しますか？` : 'アカウントに再接続しますか？',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `${accountService ? `${accountService} の` : ''}アカウントまたは署名キーが変更されました。この変更を予期している場合のみ続行してください。Happier はこの Home に保存された信頼済みのサインイン情報を置き換えます。`,
-    server: "Home",
     backup: "バックアップ",
     backupDescription: "復旧キーでこの暗号化されたアカウントへのアクセスを復元できます。パスワードマネージャーなど、安全な場所に保存してください。",
     recoveryKeyRowDescription: "すべてのデバイスを失ってもアクセスを復元できます。",
@@ -17642,7 +17686,6 @@ settingsSession: {
 
   changelog: {
     // Used by the changelog screen
-    version: ({ version }: { version: string }) => `バージョン ${version}`,
     noEntriesAvailable: "変更履歴はありません。",
   },
 
@@ -17659,7 +17702,7 @@ settingsSession: {
     onboardingShowcase: {
         details: {
             ...PRODUCT_STORY_DETAILS_ENGLISH,
-            voice: { ...PRODUCT_STORY_DETAILS_ENGLISH.voice, body: "セッションについて聞き、音声でメッセージを送れます。音声エージェントにリクエストの承認を任せることも、Voice の設定で無効にすることもできます。" },
+            voice: { ...PRODUCT_STORY_DETAILS_ENGLISH.voice, body: "セッションについて聞き、音声でメッセージを送れます。音声エージェントにリクエストの承認を任せることも、Voice の設定で無効にすることもできます。", wideTitle: "話しかけられる\n同僚。" },
             handoff: {
                 wideTitle: "実行中のセッションを\n別のマシンへ。",
                 body: "実行中のセッションをデスクトップ、VPS、開発用マシンに引き継いで、中断したところから続けられます。作業ツリーも、全体のスナップショットまたは変更分だけを一緒に移せます。上書きせずに同じ階層にコピーを作成し、無視対象のファイルは指定しない限り転送しません。",
@@ -17667,6 +17710,86 @@ settingsSession: {
             worktrees: {
                 wideTitle: "セッションごとにワークツリー。\n使わない選択も。",
                 body: "セッションを専用の Git ワークツリーで開始できます。独自のブランチを持つ実際のチェックアウトなので、複数のエージェントが互いの作業を妨げずに同じリポジトリで作業できます。ブランチを選ぶと、Happier がワークツリーを作成し、名前を提案します。既存のワークツリーがあれば、複製せずに再利用します。今いるフォルダでの開始も、ワンタップで選べます。",
+            },
+            anywhere: {
+                wideTitle: "どこでも始めて。\nどこでも続ける。",
+                body: "ターミナル、デスクトップ、Web、タブレット、スマートフォンを行き来しても、セッションの文脈はそのまま。マシンから離れても、作業から離れる必要はありません。",
+            },
+            existingSessions: {
+                wideTitle: "あなたのセッション？\nもうここに。",
+                body: "Happier は、お使いのコンピューターですでに動いているセッションを見つけ、使い慣れたひとつの場所にまとめます。プロジェクトの取り込みも、新しいワークフローを覚える必要もありません。",
+            },
+            terminalTuis: {
+                wideTitle: "ターミナルが好き？\n私たちも。",
+                body: "Claude Code、Codex、OpenCode のネイティブ TUI を、これまでどおり拠点に。大きな画面やスマートフォンのほうが便利なときは、Happier が同じライブセッションを映し出します。",
+            },
+            cockpit: {
+                wideTitle: "コーディングのコックピット。\nワンタップで。",
+                body: "セッションを離れずに、会話からファイル、diff、ブランチ、ライブシェルへ。どのツールにも専用の画面があり、手元のデバイスに合ったサイズで表示されます。",
+            },
+            sessionTeam: {
+                wideTitle: "チームとして動く\nセッション。",
+                body: "セッションから別のセッションを始め、的を絞ったタスクを送り、結果を読み取れます。Claude、Codex、対応エージェントで作業を分担しても、各セッションのトランスクリプトは明快なままです。",
+            },
+            queue: {
+                wideTitle: "順番待ち。方向転換。\n分岐。",
+                body: "エージェントの作業中に次の指示を並べ、順番を変えたり編集したり。方向が変わったら、進行中のターンに指示を挟めます。別の道を試したいときは、分岐やロールバックもできます。",
+            },
+            attention: {
+                wideTitle: "対応が必要なものが\nいつでもわかる。",
+                body: "承認待ちや質問は目立つ場所に上がり、作業中のセッションはまとめて表示されます。たくさんのエージェントを動かしても、状態を見るためにトランスクリプトを一つずつ開く必要はありません。",
+            },
+            review: {
+                wideTitle: "diff をレビュー。\n的確な指摘を送る。",
+                body: "変更された行にフィードバックを付け、含めるコメントを選び、整理されたレビュー内容を今のエージェントに送り返せます。それをもとに、的を絞った次のセッションを始めることもできます。",
+            },
+            agentSwitching: {
+                wideTitle: "Codex で始めて。\nClaude で仕上げる。",
+                body: "別のモデルのほうが合うときは、セッションを続けるエージェントを変えられます。Happier が役立つ文脈を引き継ぐので、セッションはひとつのまとまった作業場所のままです。",
+            },
+            navigation: {
+                wideTitle: "動き回るのは作業の中。\nウィンドウの中ではなく。",
+                body: "セッション、ファイル、変更、ターミナルのタブ、対応が必要な場所へすぐに移動。何層もの設定画面を通らずに、いつも作業のそばで操作できます。",
+            },
+            machines: {
+                wideTitle: "あなたの\nすべてのコンピューターで。",
+                body: "自分で管理しているノート PC、デスクトップ、VPS、開発用マシンを接続できます。各セッションの実行場所を選び、コードとツールは本来あるべきマシンに置いておけます。",
+            },
+            surfaces: {
+                wideTitle: "アプリ、音声、CLI、\nそして MCP。",
+                body: "そのときに合った画面や方法で、作業を始めて指示を出せます。入口はいくつあっても、つながる先は同じ Happier セッション。進捗と対応が必要なことも、ひとつにまとまって見えます。",
+            },
+            mcp: {
+                wideTitle: "MCP の設定はひとつ。\nすべてのエージェントに。",
+                body: "サーバーを一度定義すれば、MCP の設定方法が異なるものも含め、対応するコーディングエージェントで使い回せます。Happier 自身のセッション操作を MCP で公開することもできます。",
+            },
+            subscriptions: {
+                wideTitle: "今あるサブスクリプションを\nそのまま使う。",
+                body: "別のモデルパックを買わなくても、すでに契約している Claude や OpenAI のアカウントを接続できます。アプリで使用状況を確認し、次のセッションに合ったアカウントを選べます。",
+            },
+            accounts: {
+                wideTitle: "アカウントは多く。\n急な中断は少なく。",
+                body: "個人、仕事、チームのアカウントをまとめて使え、長いタスクが止まる前に上限を把握できます。セッションの途中で上限に気づくのではなく、あらかじめ選べます。",
+            },
+            customization: {
+                wideTitle: "Happier を\n自分らしく。",
+                body: "テーマ、プロファイル、プロンプト、作業の好みを、自分の作り方に合わせて調整できます。それでも、裏で動くエージェントやマシンが見えなくなることはありません。",
+            },
+            privacy: {
+                wideTitle: "オープンソース。\n設計からプライベート。",
+                body: "エンドツーエンド暗号化を選べば、Relay に保存されるのは暗号化されたセッションデータだけ。自分で管理するインフラに Relay をセルフホストすることもできます。ソースは公開されていて、誰でも確認し、貢献できます。",
+            },
+            automations: {
+                wideTitle: "エージェントを、\nスケジュールどおりに。",
+                body: "繰り返しのタスクを、スケジュールされたセッションに。プルリクエストの監視、Issue の確認、メンテナンス用プロンプトの実行などを任せられます。結果はほかの作業と並んで表示されます。",
+            },
+            prompts: {
+                wideTitle: "うまくいったプロンプトを\n手元に。",
+                body: "再利用できる指示、スキル、エージェントプロファイルを保存しておけば、セッションのたびに作り直す必要はありません。次のタスクをどのデバイスで始めても、うまくいったやり方を使えます。",
+            },
+            pets: {
+                wideTitle: "もう一人じゃない。\nPets に会おう。",
+                body: "小さな相棒が Happier 全体でセッションの動きを見守り、長い作業に少しのぬくもりを添えます。使うかどうかは自由。遊び心があって、必要以上にかわいいです。",
             },
         },
                 "title": "Happierへようこそ",
@@ -17867,8 +17990,7 @@ settingsSession: {
   },
 
     terminal: {
-        plaintextStorage: 'Home-managed (not end-to-end encrypted)',
-        plaintextStorageDescription: 'This Home can read Account data. The connection response is encrypted for this terminal.',
+        plaintextStorageDescription: "この Home はアカウントのデータを読み取れます。接続の応答は、このターミナル向けに暗号化されます。",
     // Used by terminal connection screens
     webBrowserRequired: "Webブラウザが必要です",
     webBrowserRequiredDescription:
@@ -17941,8 +18063,7 @@ settingsSession: {
       "この接続はデバイス上で安全に処理され、サーバーには送信されませんでした。あなたのプライベートデータは安全に保たれ、メッセージを復号できるのはあなただけです。",
     linkProcessedLocally: "リンクはブラウザ内でローカルに処理されました",
     linkProcessedOnDevice: "リンクはデバイス上でローカルに処理されました",
-    switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-      `This connection is for ${serverUrl}. You’re signed in to ${signedInServerUrl}. Switch Homes and continue?`,
+    switchServerToConnectTerminal: ({ serverUrl,signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) => `この接続は ${serverUrl} 向けですが、${signedInServerUrl} にサインインしています。Home を切り替えて続けますか？`,
   },
 
   terminalEmbedded: {
@@ -18809,14 +18930,7 @@ settingsSession: {
         actionable: number;
     }) => `${total} 件の検出結果 • 警告 ${warning} • エラー ${error} • 対応可能 ${actionable}`,
     localRelays: 'ローカル Relay',
-    runtimeSummary: ({ cliVersion, daemonVersion, daemonRing, installationCount, serviceCount, warningCount }: {
-        cliVersion: string;
-        daemonVersion: string;
-        daemonRing: string;
-        installationCount: number;
-        serviceCount: number;
-        warningCount: number;
-    }) => `CLI ${cliVersion} • daemon ${daemonVersion} (${daemonRing}) • ${installationCount} installations • ${serviceCount} services • ${warningCount} warnings`,
+    runtimeSummary: ({ cliVersion,daemonVersion,daemonRing,installationCount,serviceCount,warningCount }: { cliVersion: string; daemonVersion: string; daemonRing: string; installationCount: number; serviceCount: number; warningCount: number; }) => `CLI ${cliVersion} • デーモン ${daemonVersion}（${daemonRing}）• インストール ${installationCount} 件 • サービス ${serviceCount} 件 • 警告 ${warningCount} 件`,
     transferExposure: {
       title: "転送公開",
       status: "転送公開",
@@ -19110,6 +19224,7 @@ settingsSession: {
     save: "保存",
     saving: "保存中...",
     error: "アーティファクトの読み込みに失敗しました",
+    contentUnavailable: "このコンテンツは利用できません。共有されたばかりの場合は、共有が完了してからもう一度お試しください。",
   },
 
   friends: {
@@ -20299,7 +20414,7 @@ settingsSession: {
             durationMinutes: ({ minutes }: { minutes: string | number }) => `${minutes}分`,
             durationHours: ({ hours, minutes }: { hours: string | number; minutes: string | number }) => `${hours}時間${minutes}分`,
             clientDesktop: "デスクトップ",
-            clientWeb: "Web",
+            clientWeb: "ウェブ",
             clientIos: "iPhone と iPad",
             clientAndroid: "Android",
             unknownTool: "名前のないツール",
@@ -23705,7 +23820,6 @@ settingsSession: {
         offAtSource: 'オフ',
         memoryOff: '読み込まれません · メモリはオフです',
         skill: 'スキルの指示',
-        document: 'ドキュメント',
         addDocument: 'ドキュメントを追加',
         remove: 'このセッションから外す',
         open: '開く',

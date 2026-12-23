@@ -128,7 +128,7 @@ export const discussionControlsCopy = {
     whoFilterSessions: 'Sitzungen',
     whoFilterBots: 'Bots',
     whoFilterPeople: 'Personen',
-    whoFilterEngines: 'Engines',
+    whoFilterEngines: "Agenten",
     whoSearch: 'Sitzungen, Bots und Personen suchen',
     whoSearchWithEngines: 'Sitzungen, Bots, Personen und Engines suchen',
     whoSearchWithSaved: 'Rollen, Presets, Sitzungen, Bots und Personen suchen',

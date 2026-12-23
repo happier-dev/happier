@@ -13,7 +13,6 @@ export type ProfileSeedsTranslation = Readonly<{
   openSkills: string;
   missing: string;
   /** The row of a seed whose library has not answered: never the raw id. */
-  pending: string;
   /** A seed the library knows but cannot open right now: named, never called missing. */
   unreadableItem: string;
   remove: ({ skill }: { skill: string }) => string;
@@ -33,7 +32,6 @@ const en: ProfileSeedsTranslation = {
   emptyLibrary: 'Your library has no skills yet.',
   openSkills: 'Open Skills',
   missing: 'Not in your library',
-  pending: 'Skill',
   unreadableItem: 'Can’t be read right now',
   remove: ({ skill }) => `Remove ${skill}`,
   reading: 'Reading your skills…',

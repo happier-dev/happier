@@ -304,7 +304,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       copyAs: 'コピー形式',
       syntax_markdown: 'Markdown',
       syntax_html: 'HTML',
-      syntax_picture: 'Picture',
+      syntax_picture: "画像",
       syntax_url: 'URL',
       copySnippet: 'スニペットをコピー',
       copyLink: 'リンクをコピー',

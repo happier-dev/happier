@@ -54,7 +54,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     primaryOnly: 'Dieses Skript läuft im primären Checkout.',
     poolAutomatic: ({ pool }: { pool: string }) => `${pool}, automatisch`,
     poolAsk: ({ pool }: { pool: string }) => `${pool}, jedes Mal fragen`,
-    agents: 'Agents',
+    agents: "Agenten",
     adHoc: 'Explizite Ad-hoc-Befehle erlauben',
     adHocDetail: 'Befehle folgen deinen Freigabe-Einstellungen für Aktionen.',
     reset: 'Worker-Einstellungen zurücksetzen…',

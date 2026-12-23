@@ -94,7 +94,6 @@ export const en = {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} exited`,
-            exitedWithCode: ({ title, code }: { title: string; code: number }) => `${title} exited with code ${code}`,
             offlineRunning: 'Commands already running there keep running.',
             offlineEmpty: 'You can open a terminal when the Machine is back.',
             connecting: 'Connecting…',
@@ -104,7 +103,6 @@ export const en = {
             connectionLost: ({ title }: { title: string }) => `Lost connection to ${title} · it keeps running`,
             reconnect: 'Reconnect',
             restart: 'Restart',
-            close: 'Close',
             empty: 'No terminals are open.',
             emptyAction: 'New terminal',
         },

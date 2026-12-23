@@ -424,7 +424,7 @@ export const expressionTranslations = {
     skinToneDark: '暗い',
     recentlyUsed: '最近使用',
     morePacks: 'ストアでパックを入手',
-    poweredBy: ({ name }) => `Powered by ${name}`,
+    poweredBy: ({ name }) => `提供: ${name}`,
     familySafe: '全年齢向け',
     gifsFailed: 'GIF を読み込めませんでした',
     gifsFailedReason: 'しばらくしてからもう一度お試しください。',

@@ -304,7 +304,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       copyAs: 'Kopieren als',
       syntax_markdown: 'Markdown',
       syntax_html: 'HTML',
-      syntax_picture: 'Picture',
+      syntax_picture: "Bild",
       syntax_url: 'URL',
       copySnippet: 'Snippet kopieren',
       copyLink: 'Link kopieren',

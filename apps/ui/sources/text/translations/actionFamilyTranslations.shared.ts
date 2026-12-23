@@ -51,7 +51,7 @@ export const surfaceFamilyLabels = {
     automation_occurrences: 'Runs',
     command_palette: 'Search',
     find: 'Find',
-    prompt_picker: promptPickerTranslations.en.open,
+    prompt_picker: promptPickerTranslations.en.open as string,
     session_message_pins: 'Message pins',
     app_updates: 'App updates',
     notification_configuration: 'Notification settings',

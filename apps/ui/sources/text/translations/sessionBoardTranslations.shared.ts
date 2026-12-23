@@ -265,7 +265,6 @@ export type SessionBoardTranslation = Readonly<{
             approvals: (params: Readonly<{ count: number }>) => string;
             workflows: (params: Readonly<{ count: number }>) => string;
             changedFiles: (params: Readonly<{ count: number }>) => string;
-            tokens: (params: Readonly<{ count: number }>) => string;
             contextPercent: (params: Readonly<{ percent: number }>) => string;
             contextOnly: string;
             moreDetails: string;
@@ -553,7 +552,6 @@ export const sessionBoardTranslationsEnglish = { en: {
                 approvals: ({ count }) => `${count} waiting for you`,
                 workflows: ({ count }) => (count === 1 ? '1 run in progress' : `${count} runs in progress`),
                 changedFiles: ({ count }) => `${count} changed`,
-                tokens: ({ count }) => `${count} tokens`,
                 contextPercent: ({ percent }) => `${percent}% context`,
                 contextOnly: 'Context used',
                 moreDetails: 'More details',

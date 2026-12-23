@@ -118,7 +118,6 @@ export type RunPageTranslations = Readonly<{
         who: Readonly<{ review: string; plan: string; delegate: string }>;
         selectedCount: (params: Count) => string;
         focus: Readonly<{ review: string; plan: string; delegate: string }>;
-        optional: string;
         start: Readonly<{
             review: (params: Count) => string;
             plan: string;
@@ -248,7 +247,6 @@ export const runPageTranslationsEnglish = { en: {
                 plan: 'What should the plan cover?',
                 delegate: 'What should it do?',
             },
-            optional: 'optional',
             start: {
                 review: ({ count }) => (count > 1 ? `Start ${count} reviews` : 'Start review'),
                 plan: 'Start plan',

@@ -169,4 +169,5 @@ export const plCrews = {
     notConnected: 'Nie połączono',
     included: 'Zawartość',
     version: ({ version }) => `Wersja ${version}`,
+    sessionEditUnavailable: "Nie udało się zmienić załogi tej sesji.",
 } satisfies TranslationStructure['crews'];

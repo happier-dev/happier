@@ -169,4 +169,5 @@ export const jaCrews = {
     notConnected: '未接続',
     included: '含まれるもの',
     version: ({ version }) => `バージョン ${version}`,
+    sessionEditUnavailable: "このセッションのクルーを変更できませんでした。",
 } satisfies TranslationStructure['crews'];

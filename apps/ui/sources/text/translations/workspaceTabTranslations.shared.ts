@@ -5,7 +5,6 @@ export const en = {
         sectionTitle: 'Open tabs',
         syncTitle: 'Sync open tabs across devices',
         syncDescription: 'Keep open tabs, their order and pins together. Pane sizes and your active tab stay on this device.',
-        syncUnavailable: 'Tab sync is unavailable. Your tabs are kept on this device.',
         recentlyClosed: 'Recently closed',
         reopenTab: 'Reopen closed tab',
     },

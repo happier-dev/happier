@@ -155,7 +155,7 @@ export const themeSurfaces = {
     anyMode: "Alle",
     lightAndDark: "Hell und dunkel",
     modeFilter: "Welche Modi",
-    title: "Themes",
+    title: "Designs",
     description: "Looks für Happier aus dem Happier-Katalog, Open VSX und deinen Plugins. Probiere eins aus, bevor du es installierst.",
     search: "Themes suchen",
     noMatches: ({ query }: { query: string }) => `Keine Themes passen zu „${query}“.`,

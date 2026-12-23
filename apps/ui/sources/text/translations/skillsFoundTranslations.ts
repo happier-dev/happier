@@ -12,7 +12,6 @@ export type SkillsFoundTranslation = Readonly<{
   hideCompare: string;
   inLibrary: string;
   adding: string;
-  plugin: string;
   readBy: (params: Readonly<{ agents: string; count: number }>) => string;
   fromPlugin: (params: Readonly<{ plugin: string }>) => string;
   installedByHappier: string;
@@ -66,7 +65,6 @@ export const en: SkillsFoundTranslation = {
   hideCompare: 'Hide',
   inLibrary: 'In your library',
   adding: 'Adding…',
-  plugin: 'Plugin',
   readBy: ({ agents, count }) =>
     count === 1 ? `${agents} reads it` : `${agents} read it`,
   fromPlugin: ({ plugin }) => `From the ${plugin} plugin`,

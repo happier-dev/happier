@@ -90,7 +90,7 @@ export const frCrews = {
     subagentsDescription: "Ils prennent une tâche, rendent compte, puis s’arrêtent. Toute session de l’équipe peut faire appel à eux.",
     factYours: "À vous",
     factShared: "Partagée avec vous",
-    sessionCount: ({ count }) => count === 1 ? "1 session" : `${count} sessions`,
+    sessionCount: ({ count }) => count < 2 ? `${count} session` : `${count} sessions`,
     subagentCount: ({ count }) => count === 1 ? "1 sous-agent" : `${count} sous-agents`,
     setup: "Configuration",
     optional: "facultatif",
@@ -169,4 +169,5 @@ export const frCrews = {
     notConnected: 'Non connecté',
     included: 'Inclus',
     version: ({ version }) => `Version ${version}`,
+    sessionEditUnavailable: "Impossible de modifier l’équipe de cette session.",
 } satisfies TranslationStructure['crews'];

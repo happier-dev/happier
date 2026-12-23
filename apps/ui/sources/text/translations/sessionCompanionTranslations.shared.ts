@@ -12,7 +12,6 @@ export type SessionCompanionTranslations = Readonly<{
         moreWaiting: (params: Readonly<{ count: number }>) => string;
     }>;
     facts: Readonly<{
-        subagents: string;
         changed: string;
         context: string;
         subagentsValue: (params: Readonly<{ live: number; total: number }>) => string;
@@ -65,7 +64,6 @@ export const sessionCompanionTranslationsEnglish = { en: {
             moreWaiting: ({ count }) => `${count} more waiting`,
         },
         facts: {
-            subagents: 'subagents',
             changed: 'changed',
             context: 'context',
             subagentsValue: ({ live, total }) => (live > 0 ? `${live} of ${total}` : `${total}`),

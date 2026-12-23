@@ -185,7 +185,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       statusPublished: ({ synced }: { synced: string }) => `Pubblicata · sincronizzata ${synced}`,
       statusPaused: 'In pausa · i visitatori vedono una pagina in pausa',
       syncNow: 'Sincronizza ora',
-      handle: 'Handle',
+      handle: "Nome utente",
       handleDetail: ({ username }: { username: string }) => `@${username}`,
       handleDetailWithFriends: ({ username }: { username: string }) =>
         `@${username} · anche il tuo nome utente per Amici`,
@@ -304,7 +304,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       copyAs: 'Copia come',
       syntax_markdown: 'Markdown',
       syntax_html: 'HTML',
-      syntax_picture: 'Picture',
+      syntax_picture: "Immagine",
       syntax_url: 'URL',
       copySnippet: 'Copia snippet',
       copyLink: 'Copia link',

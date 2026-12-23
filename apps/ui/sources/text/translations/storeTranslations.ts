@@ -150,7 +150,6 @@ export type StoreTranslation = Readonly<{
     noSourcesBody: string;
     review: string;
     choose: string;
-    phoneRow: string;
   }>;
 }>;
 
@@ -300,7 +299,6 @@ const en: StoreTranslation = {
     noSourcesBody: 'Browser extensions, MCP servers, skills and agents you add from a catalog show here when their source publishes a newer version.',
     review: 'Review',
     choose: 'Choose',
-    phoneRow: 'Updates',
   },
 };
 
@@ -451,7 +449,6 @@ const ca: StoreTranslation = {
     noSourcesBody: 'Les extensions del navegador, els servidors MCP, les habilitats i els agents que afegeixis d’un catàleg apareixen aquí quan el seu origen publica una versió més nova.',
     review: 'Revisa',
     choose: 'Tria',
-    phoneRow: 'Actualitzacions',
   },
 };
 
@@ -486,7 +483,7 @@ const de: StoreTranslation = {
       search: 'Skills suchen',
     },
     agent: {
-      title: 'Agents',
+      title: "Agenten",
       description:
         'Coding-Agents, die Happier auf deinen Maschinen ausführen kann, eingebaut oder aus einer Registry.',
       search: 'Agents suchen',
@@ -601,7 +598,6 @@ const de: StoreTranslation = {
     noSourcesBody: 'Browsererweiterungen, MCP-Server, Skills und Agents aus einem Katalog erscheinen hier, sobald ihre Quelle eine neuere Version veröffentlicht.',
     review: 'Prüfen',
     choose: 'Wählen',
-    phoneRow: 'Updates',
   },
 };
 
@@ -751,7 +747,6 @@ const es: StoreTranslation = {
     noSourcesBody: 'Las extensiones del navegador, los servidores MCP, las habilidades y los agentes que añadas de un catálogo aparecen aquí cuando su origen publica una versión más nueva.',
     review: 'Revisar',
     choose: 'Elegir',
-    phoneRow: 'Actualizaciones',
   },
 };
 
@@ -902,7 +897,6 @@ const fr: StoreTranslation = {
     noSourcesBody: 'Les extensions de navigateur, serveurs MCP, compétences et agents ajoutés depuis un catalogue apparaissent ici quand leur source publie une nouvelle version.',
     review: 'Examiner',
     choose: 'Choisir',
-    phoneRow: 'Mises à jour',
   },
 };
 
@@ -1052,7 +1046,6 @@ const it: StoreTranslation = {
     noSourcesBody: 'Le estensioni del browser, i server MCP, le skill e gli agenti aggiunti da un catalogo appaiono qui quando la loro origine pubblica una versione più recente.',
     review: 'Rivedi',
     choose: 'Scegli',
-    phoneRow: 'Aggiornamenti',
   },
 };
 
@@ -1201,7 +1194,6 @@ const ja: StoreTranslation = {
     noSourcesBody: 'カタログから追加したブラウザー拡張機能、MCP サーバー、スキル、エージェントは、取得元が新しいバージョンを公開するとここに表示されます。',
     review: '確認',
     choose: '選択',
-    phoneRow: 'アップデート',
   },
 };
 
@@ -1351,7 +1343,6 @@ const pl: StoreTranslation = {
     noSourcesBody: 'Rozszerzenia przeglądarki, serwery MCP, umiejętności i agenci dodani z katalogu pojawią się tutaj, gdy ich źródło opublikuje nowszą wersję.',
     review: 'Przejrzyj',
     choose: 'Wybierz',
-    phoneRow: 'Aktualizacje',
   },
 };
 
@@ -1359,7 +1350,7 @@ const pt: StoreTranslation = {
   publishedInStore: 'Publicado na loja',
   setupFamilyTitle: 'Configuração',
   checksFamilyTitle: 'Verificações',
-  kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', asset: 'pacotes de recursos gráficos', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: 'skills', agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
+  kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', asset: 'pacotes de recursos gráficos', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: "habilidades", agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
   allProjects: "Todos os projetos",
   browseStore: "Explorar a loja",
   suggestionsTitle: "Sugestões para este projeto",
@@ -1502,7 +1493,6 @@ const pt: StoreTranslation = {
     noSourcesBody: 'Extensões do navegador, servidores MCP, skills e agentes que você adicionar de um catálogo aparecem aqui quando a origem publica uma versão mais nova.',
     review: 'Revisar',
     choose: 'Escolher',
-    phoneRow: 'Atualizações',
   },
 };
 
@@ -1652,7 +1642,6 @@ const ru: StoreTranslation = {
     noSourcesBody: 'Расширения браузера, MCP-серверы, навыки и агенты из каталога появятся здесь, когда источник опубликует новую версию.',
     review: 'Просмотреть',
     choose: 'Выбрать',
-    phoneRow: 'Обновления',
   },
 };
 
@@ -1800,7 +1789,6 @@ const zhHans: StoreTranslation = {
     noSourcesBody: '你从目录中添加的浏览器扩展、MCP 服务器、技能和代理，在来源发布新版本后会显示在这里。',
     review: '查看',
     choose: '选择',
-    phoneRow: '更新',
   },
 };
 
@@ -1948,7 +1936,6 @@ const zhHant: StoreTranslation = {
     noSourcesBody: '你從目錄中新增的瀏覽器擴充功能、MCP 伺服器、技能和代理，在來源發布新版本後會顯示在這裡。',
     review: '查看',
     choose: '選擇',
-    phoneRow: '更新',
   },
 };
 

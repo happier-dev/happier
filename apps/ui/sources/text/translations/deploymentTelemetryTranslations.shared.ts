@@ -228,7 +228,6 @@ export type Copy = Readonly<{
   logs: Readonly<{ severity: string; allSeverities: string }>;
   llm: Readonly<{
     calls: string;
-    tokens: (p: Readonly<{ count: string }>) => string;
     reported: string;
     reportedFor: (p: Readonly<{ reported: string; calls: string }>) => string;
     reportedNone: string;
@@ -445,7 +444,6 @@ const en: Copy = {
   logs: { severity: 'Severity', allSeverities: 'All severities' },
   llm: {
     calls: 'Model calls',
-    tokens: ({ count }) => `${count} tokens`,
     reported: 'Reported by the provider',
     reportedFor: ({ reported, calls }) => `for ${reported} of ${calls} calls`,
     reportedNone: 'Your SDK doesn’t report cost',

@@ -1520,8 +1520,6 @@ const enSettingsKeyboard = {
   generalGroupFooter: 'Your shortcuts follow your account to every device.',
   singleKeyTitle: 'Single-key shortcuts',
   singleKeySubtitle: 'Keys such as ? work when you are not typing.',
-  conflictsTitle: ({ count }: { count: number }) =>
-    `${count} shortcut conflict${count === 1 ? '' : 's'} detected`,
   conflictsSubtitle: ({ count }: { count: number }) =>
     `${count} command${count === 1 ? ' needs' : 's need'} review before all shortcuts can be active.`,
   conflictsGroupTitle: 'Conflicts',
@@ -2007,8 +2005,6 @@ const enApprovals = {
   confirmApproveBody: 'This will run the requested action.',
   confirmRejectTitle: 'Deny request?',
   confirmRejectBody: 'This will deny the request.',
-  generation: ({ generation }: { generation: string }) =>
-    `Generation: ${generation}`,
   status: {
     open: 'Pending',
     approved: 'Approved',
@@ -2219,7 +2215,6 @@ const enMemoryContext = {
     offAtSource: 'Off',
     memoryOff: 'Not loaded · memory is off',
     skill: 'Skill instructions',
-    document: 'Document',
     addDocument: 'Add document',
     remove: 'Remove from this session',
     open: 'Open',
@@ -2539,8 +2534,6 @@ const enPromptLibrary = {
   profileStacks: 'Preset additions',
   profileStacksSubtitle: ({ count }: { count: number }) =>
     `${count} preset configuration${count === 1 ? '' : 's'}`,
-  profileStackCount: ({ count }: { count: number }) =>
-    `${count} item${count === 1 ? '' : 's'}`,
   noProfilesTitle: 'No presets',
   noProfilesSubtitle: 'Create a preset to use preset stacks.',
   stackEntries: 'Stack entries',
@@ -2589,7 +2582,6 @@ const enRuns = {
   unknownMachine: 'Unknown machine',
   failedToLoad: 'Failed to load runs',
   noMachinesAvailable: 'No machines available.',
-  serverTitle: ({ serverId }: { serverId: string }) => `Server ${serverId}`,
   machinesSubtitle: 'Machines',
   openMachine: 'Open machine',
   a11y: {
@@ -2598,8 +2590,6 @@ const enRuns = {
   },
   openRun: 'Open run',
   openSession: 'Open Session',
-  sessionTitle: ({ sessionId }: { sessionId: string }) =>
-    `Session ${sessionId}`,
   runLabel: ({ runId }: { runId: string }) => `run ${runId}`,
   detail: {
     pid: ({ pid }: { pid: number }) => `pid ${pid}`,
@@ -2807,14 +2797,6 @@ const enAutomations = {
       minutes: number;
       timezone: string | null;
     }) => `Every ${minutes}m${timezone ? ` (${timezone})` : ''}`,
-    cron: ({
-      expression,
-      timezone,
-    }: {
-      expression: string | null;
-      timezone: string | null;
-    }) =>
-      `Cron${expression ? `: ${expression}` : ''}${timezone ? ` (${timezone})` : ''}`,
     schedule: 'Schedule',
     event: ({ eventId }: { eventId: string }) => `Event: ${eventId}`,
     sessionLifecycleParentTurn: ({ sessionId }: { sessionId: string }) =>
@@ -2840,7 +2822,6 @@ const enAutomations = {
     loadTemplateFailed: 'Failed to load workflow template.',
   },
   form: {
-    groupAutomationTitle: 'Workflow',
     groupScheduleTitle: 'Schedule',
     toggleEnableTitle: 'Enable workflow',
     toggleEnableSubtitle:
@@ -2951,7 +2932,6 @@ const enAutomations = {
         'Happier has not received a verified delivery from this webhook yet, so it is not a working delivery path. Save the webhook in the provider, then recheck. The trigger can be saved either way, but it will not run until a signed delivery arrives.',
       webhookEndpointRecheck: 'Recheck webhook',
       eventFilter: 'Only when',
-      eventFilterPlaceholder: '{"v":1,"all":[…]}',
       eventFilterInvalid: 'Enter a valid Event filter.',
       maximumObservationAge: 'Maximum observation age (ms)',
       maximumObservationAgeInvalid: 'Enter a whole number of milliseconds.',
@@ -3009,16 +2989,9 @@ const enAutomations = {
       observationPlacementTitle: 'Event observation placement',
       endpointObservingSince: ({ time }: { time: string }) =>
         `Receiving deliveries since ${time}`,
-      transportTitle: 'How events arrive',
-      transportCheckpointedPull: 'Polling',
       transportSocket: 'Live connection',
-      transportDurablePush: 'Webhook',
-      disclosureCheckpointedPull:
-        'The source is checked from its saved checkpoint. Delayed or unavailable sources may report gaps.',
       disclosureSocket:
         'Events arrive through the provider’s own live connection. Gaps between sessions are not replayed.',
-      disclosureDurablePush:
-        'Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.',
       sourceStatusUnreported: 'Waiting for the first report',
       webhookTerminated: 'Webhook subscription ended.',
       webhookRenewalMachineNeeded: 'Webhook subscription expiring. Bring its Machine online to renew it.',
@@ -3583,7 +3556,6 @@ const enConnectionStatus = {
     signInAgain: 'Sign in again',
   },
   labels: {
-    server: 'Home',
     socket: 'Socket',
     authenticated: 'Authenticated',
     lastSync: 'Last sync',
@@ -3838,7 +3810,6 @@ const enConnect = {
     runCommandInTerminal: 'Run the following command in your terminal:',
     runCommandInTerminalWithCommand: ({ command }: { command: string }) =>
       `Run the following command in your terminal:\n\n${command}`,
-    command: ({ name }: { name: string }) => `happier connect ${name}`,
   },
 };
 
@@ -4104,8 +4075,6 @@ const enMemorySearchSettings = {
     readyDeep: 'Deep index ready on this machine',
     unavailableLight: 'Light index is not ready on this machine yet',
     unavailableDeep: 'Deep index is not ready on this machine yet',
-    diskUsage: ({ lightMb, deepMb }: { lightMb: number; deepMb: number }) =>
-      `Light ${lightMb} MB · Deep ${deepMb} MB`,
     diskUsageFormatted: ({ light, deep }: { light: string; deep: string }) =>
       `Light ${light} · Deep ${deep}`,
     diskUsageUnavailable: 'Disk usage unavailable',
@@ -4381,7 +4350,6 @@ const enSubAgentGuidance = {
       tapToEdit: 'Tap to edit',
       meta: {
         target: ({ value }: { value: string }) => `Target: ${value}`,
-        model: ({ value }: { value: string }) => `Model: ${value}`,
         intent: ({ value }: { value: string }) => `Intent: ${value}`,
       },
     },
@@ -5263,7 +5231,6 @@ const enConnectedServices = {
   title: 'Connected services',
   authChip: {
     label: 'Auth',
-    labelWithCount: ({ count }: { count: number }) => `Auth: ${count}`,
     nativeLabel: 'Native',
     connectedCountLabel: ({ count }: { count: number }) => `${count} connected`,
     runsThrough: ({ source }: { source: string }) => `Runs through ${source}`,
@@ -5582,7 +5549,6 @@ const enConnectedServices = {
   quota: {
     refreshing: 'Refreshing usage…',
     loading: 'Loading…',
-    error: ({ message }: { message: string }) => `Error: ${message}`,
     lastUpdated: ({ time }: { time: string }) => `Last updated: ${time}`,
     lastUpdatedStale: ({ time }: { time: string }) =>
       `Last updated: ${time} • stale`,
@@ -5894,7 +5860,6 @@ const enConnectedServices = {
       priority: ({ priority }: { priority: string }) => `Priority ${priority}`,
       statusReady: 'Ready',
       statusSwitching: 'Switching',
-      statusError: 'Error',
       statusUnknown: 'Unknown',
       statusExhausted: 'Exhausted',
       statusNeedsMembers: 'Needs enabled members',
@@ -8112,9 +8077,6 @@ const enSettingsAgents = {
     noMachineTitle: 'Choose a machine',
     noMachineDescription: ({ agent }: { agent: string }) =>
       `${agent}'s setup depends on the machine it runs on. Choose one above.`,
-    cliVersion: ({ cli, version }: { cli: string; version: string }) =>
-      `${cli} CLI ${version}`,
-    cliName: ({ cli }: { cli: string }) => `${cli} CLI`,
     checkedAt: ({ time }: { time: string }) => `checked ${time}`,
     signInTitle: 'Sign-in',
     signInGuide: 'Sign-in guide',
@@ -8255,7 +8217,6 @@ const enSettingsAgents = {
     installNotSupported: 'Install not supported on this machine.',
     installFailed: 'Install failed.',
     installed: 'Installed.',
-    logPath: ({ logPath }: { logPath: string }) => `Log: ${logPath}`,
   },
   setupGuideUrlTitle: 'Setup guide URL',
   authentication: {
@@ -9486,7 +9447,6 @@ const enNewSession = {
     model: 'Model',
     permission: 'Permission',
     machine: 'Machine',
-    folder: 'Folder',
     presetsTitle: 'Presets',
     presetsDescription: 'How a session starts: agent, place and rules',
     rolesTitle: 'Roles',
@@ -9498,7 +9458,6 @@ const enNewSession = {
     noMatches: 'No matches',
     fromComposer: 'From your composer',
     sets: 'Sets',
-    instructions: 'Instructions',
     editAll: 'Edit presets, crews and roles',
     default: 'Default',
     showDetails: ({ title }: { title: string }) => `Details for ${title}`,
@@ -9544,7 +9503,6 @@ const enNewSession = {
     paused: "Live updates paused · Check Cursor for status",
     title: "Cursor Cloud",
   },
-  managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
   managedProjectControllerCopy: ({ machine }: { machine: string }) => `On ${machine}, in a copy`,
   devinCloud: {
     inCloud: "In Devin Cloud",
@@ -9728,7 +9686,6 @@ const enNewSession = {
   seededInputPlaceholder: ({ subject }: { subject: string }) => `Ask about “${subject}”, or say what to do…`,
   recipeComposerTitle: "Where should it run?",
   recipeComposerSubmit: "Use this setup",
-  recipeComposerMachine: "Machine",
   recipeComposerMachineNotReady: "Offline or not set up for sessions right now. The recipe keeps this Machine.",
   recipeComposerNoEligibleAgents: "No eligible agents can run on this Machine.",
   recipeComposerFolderRetained: "Kept as saved. This folder can't be loaded here right now.",
@@ -12000,7 +11957,6 @@ const enCommandPalette = {
     connectTerminalTitle: 'Connect a terminal',
     memorySearchTitle: 'Search memory',
     memorySearchSubtitle: 'Search across past conversations',
-    sessionFallbackTitle: ({ id }: { id: string }) => `Session ${id}`,
     sessionFallbackSubtitle: 'Switch to session',
     sessionRequiredTitle: 'Session required',
     sessionRequiredBody: 'Open a session first so this command can target it.',
@@ -12739,7 +12695,6 @@ const enDirectSessions = {
     `${service} connected services`,
   browseSourceClaudeDefault: 'Default Claude config',
   browseSourceOpenCodeDefault: 'Default OpenCode server',
-  browseSourceCursorCli: 'Cursor CLI',
   browseSourceCursorApp: 'Cursor app',
   browseCandidates: 'Available sessions',
   browseNoMachines: 'No machines are available for direct sessions yet.',
@@ -12860,7 +12815,6 @@ const enSessionInfo = {
   removeFromAttention: "Remove from Needs you",
   removeFromAttentionSubtitle: 'Let it move down the list again when read',
   executionRunsSubtitle: 'See Subagents for this session',
-  automationsTitle: 'Workflows',
   automationsSubtitle:
     'Run work in this session on a schedule, an event, or when a turn finishes',
   viewSessionLogTitle: 'View session log',
@@ -13083,7 +13037,6 @@ const enAgentInput = {
   },
   dropToAttach: 'Drop to attach files',
   providerUsage: {
-    title: 'Usage',
     accessibilityLabel: ({ value }: { value: string }) =>
       `Usage: ${value}`,
     remaining: ({ percent }: { percent: string }) => `${percent} left`,
@@ -13290,7 +13243,6 @@ const enAgentInput = {
   },
   mode: {
     sectionTitle: 'Mode',
-    badge: ({ name }: { name: string }) => `Mode: ${name}`,
     badgePending: ({ name }: { name: string }) => `Mode: ${name} (pending)`,
     refreshModesA11y: 'Refresh modes',
     pendingSwitching: ({ from, to }: { from: string; to: string }) =>
@@ -13664,8 +13616,6 @@ const enTools = {
       `Todo List(count: ${count})`,
     webSearchQuery: ({ query }: { query: string }) =>
       `Web Search(query: ${query})`,
-    grepPattern: ({ pattern }: { pattern: string }) =>
-      `grep(pattern: ${pattern})`,
     multiEditEdits: ({ path, count }: { path: string; count: number }) =>
       `${path} (${count} edits)`,
     readingFile: ({ file }: { file: string }) => `Reading ${file}`,
@@ -13948,8 +13898,6 @@ const enFiles = {
     'Checkpoint attribution is shared with other worktree activity.',
   checkpointAttributionUnknown:
     'Checkpoint attribution could not be determined.',
-  otherRepositoryChanges: ({ count }: { count: number }) =>
-    `Other repository changes (${count})`,
   noSessionAttributedChanges:
     'No session-attributed changes currently detected.',
   noLatestTurnChanges: 'No latest-turn changes currently detected.',
@@ -14301,8 +14249,6 @@ const enFiles = {
   sourceControlOperations: {
     title: 'Source control',
     actorThisSession: 'this session',
-    actorSession: ({ sessionIdPrefix }: { sessionIdPrefix: string }) =>
-      `session ${sessionIdPrefix}`,
     running: ({ operation, actor }: { operation: string; actor: string }) =>
       `Running: ${operation} · ${actor}`,
     lockedBy: ({ actor }: { actor: string }) =>
@@ -15000,7 +14946,6 @@ const enBrowserContext = {
     marked: ({ count }: { count: string }) => `${count} marked`,
     elementCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'element' : 'elements'}`,
     removeMark: ({ label }: { label: string }) => `Remove ${label}`,
-    markElement: ({ label }: { label: string }) => `Element ${label}`,
     markRegion: 'Region',
     markStroke: 'Drawing',
   },
@@ -15522,8 +15467,6 @@ const enBrowserDiagnostics = {
       path: string;
       statusCode: string;
     }) => `${method} ${path} - ${statusCode}`,
-    webSocketFlow: ({ subprotocol }: { subprotocol: string }) =>
-      `WebSocket - ${subprotocol}`,
     tunnelFlow: ({ flowId }: { flowId: string }) => `Tunnel ${flowId}`,
     flowBytes: ({ bytesIn, bytesOut }: { bytesIn: string; bytesOut: string }) =>
       `In ${bytesIn} B / out ${bytesOut} B`,
@@ -15758,8 +15701,6 @@ const enBrowserDiagnostics = {
         statusTimedOut: 'Timed out',
         statusBlocked: 'Blocked',
         statusDegraded: 'Collector degraded',
-        error: ({ reasonCode }: { reasonCode: string }) =>
-          `Error: ${reasonCode}`,
         expand: 'Expand',
         collapse: 'Collapse',
         loading: 'Loading properties…',
@@ -15828,10 +15769,6 @@ const enExecutionRuns = {
     labels: {
       status: 'Status',
       statusValue: ({ value }: { value: string }) => `Status: ${value}`,
-      runId: ({ value }: { value: string }) => `Run ID: ${value}`,
-      backend: ({ value }: { value: string }) => `Backend: ${value}`,
-      permissions: ({ value }: { value: string }) => `Permissions: ${value}`,
-      mode: ({ value }: { value: string }) => `Mode: ${value}`,
       intent: 'Intent',
       backendId: 'Backend ID',
       permissionMode: 'Permission mode',
@@ -16600,7 +16537,6 @@ const enSettingsSession = {
     layoutRecentActivitySubtitle: 'One timeline, newest first',
     layoutActiveInactiveTitle: 'Active & inactive',
     attentionPlacementTitle: "Needs you and Working",
-    sectionsTitle: 'Sections',
     placementInPlaceTitle: "In their project only",
     placementAtTopTitle: "At the top only",
     placementBothTitle: "At the top and in their project",
@@ -16612,7 +16548,6 @@ const enSettingsSession = {
     detailCurrentWork: 'Current work',
     detailProgress: 'Progress',
     detailProject: 'Project',
-    detailMachine: 'Machine',
     detailBranch: 'Branch',
     detailPullRequest: 'PR',
     detailChanges: 'Changes',
@@ -17195,7 +17130,6 @@ const enSettingsSession = {
       default: 'Default',
       readOnly: 'Read-only',
       safeYolo: 'Auto',
-      yolo: 'Yolo',
     },
     defaultPermissionModeTitle: 'Default permission mode',
     promptSurface: {
@@ -17444,7 +17378,6 @@ const enSettingsSession = {
     globalSubtitle: ({ label }: { label: string }) =>
       `Global default: ${label}`,
     useGlobalDefault: 'Use global default',
-    currently: ({ label }: { label: string }) => `Currently: ${label}`,
   },
   replayResume: {
     title: 'Replay resume',
@@ -19609,7 +19542,6 @@ const enSettingsAccount = {
     accountService?: string;
   }) =>
     `The account or signing key${accountService ? ` for ${accountService}` : ''} changed. Continue only if you expect this change. Happier will replace the trusted sign-in information saved for this Home.`,
-  server: 'Home',
   backup: 'Backup',
   backupDescription:
     'Your recovery key restores access to this encrypted account. Save it in a secure place, such as a password manager.',
@@ -19752,7 +19684,6 @@ const enUpdateBanner = {
 
 const enChangelog = {
   // Used by the changelog screen
-  version: ({ version }: { version: string }) => `Version ${version}`,
   noEntriesAvailable: 'No changelog entries available.',
 };
 
@@ -20085,7 +20016,6 @@ const enReleaseNotes = {
 };
 
 const enTerminal = {
-  plaintextStorage: 'Home-managed (not end-to-end encrypted)',
   plaintextStorageDescription:
     'This Home can read Account data. The connection response is encrypted for this terminal.',
   // Used by terminal connection screens
@@ -20611,12 +20541,10 @@ const enJourney = {
       body: 'Happier gathers the sessions you already started, so you begin on familiar ground.',
     },
     a3: {
-      eyebrow: 'Terminal',
       title: 'You love the terminal? We do too.',
       body: 'Keep your TUI flow, then move the same session into the app when the work needs more room.',
     },
     a4: {
-      eyebrow: 'Cockpit',
       title: 'Everything you need. One tap away.',
       body: 'Open the session cockpit from your phone and steer the work without hunting through windows.',
     },
@@ -20631,7 +20559,6 @@ const enJourney = {
       body: 'Stack up follow-ups, change direction midstream, or fork a promising path without losing context.',
     },
     a7: {
-      eyebrow: 'Attention',
       title: 'Always know what needs you.',
       body: 'Sessions that need you rise to the top. Choose how they surface here, and it takes effect once setup is done.',
     },
@@ -28258,7 +28185,6 @@ type EnglishNamespaces10 = TranslationOverlay<
     readonly voiceSurface: typeof enVoiceSurface;
     readonly voiceActivity: typeof enVoiceActivity;
     readonly devVoiceQa: typeof enDevVoiceQa;
-    readonly server: typeof enServer;
     readonly sessionTags: typeof enSessionTags;
     readonly sessionsList: typeof enSessionsList;
     readonly directSessions: typeof enDirectSessions;

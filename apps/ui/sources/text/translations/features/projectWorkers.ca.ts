@@ -88,7 +88,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workersSection: 'Workers',
     offlineWorkers: ({ count }: { count: number }) => `${count} fora de línia`,
     offlineWorkersDetail: 'No s’hi pot arribar ara mateix',
-    poolsSection: 'Pools',
+    poolsSection: "Grups",
     workerSettings: 'Configuració dels workers…',
     workerSettingsDetail: 'Els teus valors predeterminats per a aquest checkout',
     oneWayCopy: 'Els workers s’executen des d’una còpia nova i unidireccional d’aquest checkout. No es copia res de tornada.',

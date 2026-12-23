@@ -358,7 +358,6 @@ describe('MachineStorageTab', () => {
             label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }),
         })));
         expect(screen.getTextContent()).toContain(inventoryLabel);
-        expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
     it('lengthens Claude retention at once and shortens it only after the person confirms how many logs go', async () => {

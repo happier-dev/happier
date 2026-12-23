@@ -30,7 +30,6 @@ export const english = {
         },
         detail: {
             description: 'Starts work on its own whenever one of its triggers fires.',
-            triggerCount: ({ count }: { count: number }) => (count === 1 ? '1 trigger' : `${count} triggers`),
             overviewDescription: 'What it runs, and how to start or change it.',
             runNowSubtitle: 'Start a run now, without waiting for a trigger.',
             editSubtitle: 'Change its name, what it runs and its triggers.',

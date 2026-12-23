@@ -169,4 +169,5 @@ export const zhHansCrews = {
     notConnected: '未连接',
     included: '包含内容',
     version: ({ version }) => `版本 ${version}`,
+    sessionEditUnavailable: "无法更改此会话的小队。",
 } satisfies TranslationStructure['crews'];

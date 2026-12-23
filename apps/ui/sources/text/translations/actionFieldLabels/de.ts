@@ -47,7 +47,7 @@ export const actionFieldLabelsDe = {
     "Directory intent": "Verzeichniswahl",
     "Discussion participant": "Diskussionsteilnehmer",
     "Eligible session ids": "Zulässige Session-IDs",
-    "Engines": "Engines",
+    "Engines": "Agenten",
     "Exact Voice conversation": "Genaues Sprachgespräch",
     "Expected attempt": "Erwarteter Versuch",
     "Expected revision": "Erwarteter Versionsstand",

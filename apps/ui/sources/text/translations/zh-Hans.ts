@@ -836,7 +836,7 @@ const settingsAppearanceTranslationExtension = {
     themeActionsFor: ({ name }: { name: string }) => `${name}，更多操作`,
     moreInStore: "在 Store 中查看更多主题",
     moreInStoreDescription: "来自 Happier 目录、Open VSX 和你的插件。",
-    sourceStore: "Store",
+    sourceStore: "商店",
     sourceYours: "由你创建",
     sourcePlugin: "插件",
     editTheme: "编辑",
@@ -997,7 +997,7 @@ const settingsAppearanceTranslationExtension = {
     tokenSubtitle: '公共颜色令牌覆盖',
     recentColors: '最近的颜色',
     colorPickerFallback: '输入颜色值或重复使用最近的颜色。',
-    invalidColor: 'Use hex, rgb(...), rgba(...), or transparent.',
+    invalidColor: "请使用十六进制、rgb(...)、rgba(...) 或 transparent。",
     invalidProfileName: '个人资料名称无效。',
     profileLimitReached: '已达到主题限制。',
     contrastWarning: ({ pair }: { pair: string }) => `与${pair}的对比度较低。`,
@@ -2445,8 +2445,7 @@ export const zhHans: TranslationStructure = {
         generalGroupFooter: '你的快捷键会随账户同步到每台设备。',
         singleKeyTitle: '单键快捷键',
         singleKeySubtitle: '未在输入时，? 等单键可用。',
-        conflictsTitle: ({ count }: { count: number }) => `${count} shortcut conflict${count === 1 ? '' : 's'} detected`,
-        conflictsSubtitle: ({ count }: { count: number }) => `${count} command${count === 1 ? '' : 's'} need review before all shortcuts can be active.`,
+        conflictsSubtitle: ({ count }: { count: number }) => `有 ${count} 个命令需要检查，所有快捷键才能生效。`,
         conflictsGroupTitle: '冲突',
         conflictBrowserReserved: '浏览器保留了这些按键。请选择其他按键。',
         conflictDuplicate: '这些命令使用相同的按键。请更改其中一个。',
@@ -2470,13 +2469,13 @@ export const zhHans: TranslationStructure = {
   shortcutHostDesktop: paneKeyboardTranslations['zh-Hans'].desktop,
   shortcutHostBrowser: paneKeyboardTranslations['zh-Hans'].browser,
         setCommandButton: '更改',
-        setCommandAccessibility: ({ command }: { command: string }) => `Set ${command} shortcut`,
-        setShortcutPromptTitle: ({ command }: { command: string }) => `Set shortcut for ${command}`,
+        setCommandAccessibility: ({ command }: { command: string }) => `设置 ${command} 的快捷键`,
+        setShortcutPromptTitle: ({ command }: { command: string }) => `为 ${command} 设置快捷键`,
         setShortcutPromptMessage: '按下要使用的按键，例如 Alt+K。',
         setShortcutPromptPlaceholder: 'Alt+K',
         setShortcutInvalidTitle: '无效的快捷方式',
         setShortcutInvalidMessage: '输入至少一个非修饰键，可以选择使用 Mod、Ctrl、Shift 或 Alt。',
-        resetCommandAccessibility: ({ command }: { command: string }) => `Reset ${command} shortcut`,
+        resetCommandAccessibility: ({ command }: { command: string }) => `重置 ${command} 的快捷键`,
         commands: {
             findOpen: transcriptFindTranslations['zh-Hans'].findOpen,
             findNext: transcriptFindTranslations['zh-Hans'].findNext,
@@ -2569,6 +2568,27 @@ export const zhHans: TranslationStructure = {
             splitCanvasSplitDown: "向下拆分",
             splitCanvasSplitRight: "向右拆分",
             splitCanvasToggleMaximize: "切换分屏最大化",
+            workspaceHistoryBack: "在应用中后退",
+            workspaceHistoryForward: "在应用中前进",
+            workspaceTabNext: "下一个工作区标签页",
+            workspaceTabPrevious: "上一个工作区标签页",
+            workspaceTabNew: "新建工作区标签页",
+            workspaceTabClose: "关闭工作区标签页",
+            workspaceTabCloseAll: "关闭所有工作区标签页",
+            workspaceTabReopen: "重新打开已关闭的工作区标签页",
+            workspaceTabSelect1: "选择工作区标签页 1",
+            workspaceTabSelect2: "选择工作区标签页 2",
+            workspaceTabSelect3: "选择工作区标签页 3",
+            workspaceTabSelect4: "选择工作区标签页 4",
+            workspaceTabSelect5: "选择工作区标签页 5",
+            workspaceTabSelect6: "选择工作区标签页 6",
+            workspaceTabSelect7: "选择工作区标签页 7",
+            workspaceTabSelect8: "选择工作区标签页 8",
+            workspaceTabSelect9: "选择最后一个工作区标签页",
+            terminalJump: "跳转到终端",
+            terminalToggle: "显示或隐藏终端",
+            terminalNewShell: "新建终端",
+            terminalSplit: "拆分终端",
         },
     },
 
@@ -2613,7 +2633,7 @@ export const zhHans: TranslationStructure = {
 
       rowA11y: ({ role, preview }: { role: string; preview: string }) => `${role}: ${preview}`,
 
-      selectedCount: ({ count }: { count: number }) => count === 1 ? '1 message selected' : `${count} messages selected`,
+      selectedCount: ({ count }: { count: number }) => `已选择 ${count} 条消息`,
 
       selectAll: '全选',
 
@@ -2623,11 +2643,11 @@ export const zhHans: TranslationStructure = {
 
       copy: '复制',
 
-      copyA11y: ({ count }: { count: number }) => count === 1 ? 'Copy 1 message' : `Copy ${count} messages`,
+      copyA11y: ({ count }: { count: number }) => `复制 ${count} 条消息`,
 
       send: '发送',
 
-      sendA11y: ({ count }: { count: number }) => count === 1 ? 'Send 1 message to another session' : `Send ${count} messages to another session`,
+      sendA11y: ({ count }: { count: number }) => `将 ${count} 条消息发送到其他会话`,
 
       copySuccess: '已复制',
 
@@ -2645,7 +2665,7 @@ export const zhHans: TranslationStructure = {
 
         newSessionSubtitle: '追加到新会话草稿',
 
-        searchPlaceholder: 'Search sessions...',
+        searchPlaceholder: "搜索会话…",
 
         noResults: '没有匹配的会话',
 
@@ -2657,7 +2677,7 @@ export const zhHans: TranslationStructure = {
 
         addNote: '添加备注（可选）',
 
-        addNotePlaceholder: 'Type a note to prepend...',
+        addNotePlaceholder: "输入要添加到开头的备注…",
 
         send: '发送',
 
@@ -2696,7 +2716,12 @@ export const zhHans: TranslationStructure = {
             openBackups: '打开备份',
             status: { ...actionOperationInboxTranslations.actionOperations.status,
                 outcomeUncertain: '结果尚未确认。请检查机器。',
-                failedTimes: ({ count }: { count: number }) => `失败 ${count}×` },
+                failedTimes: ({ count }: { count: number }) => `失败 ${count}×`,
+                accepted: "正在开始",
+                running: "进行中",
+                succeeded: "已完成",
+                failed: "失败",
+                cancelled: "已取消", },
             attempts: '尝试记录',
             failureGeneric: '操作未完成。',
             isolationReview: {
@@ -2766,6 +2791,75 @@ export const zhHans: TranslationStructure = {
                 expired: '这个问题已关闭。如果机器仍需要密码，会在这里再次询问。',
                 failed: '无法发送密码。请确认机器在线，然后重试。',
             },
+            sections: {
+                inProgress: "进行中",
+                needsAttention: "需要处理",
+                recent: "最近",
+            },
+            clearRecent: "清除最近记录",
+            dismiss: "关闭",
+            followUpNeedsAttention: "会话已创建，但设置需要处理",
+            observation: {
+                reconnecting: "正在重新连接",
+                unavailable: "状态不可用",
+            },
+            details: "详情",
+            resultSummary: "结果",
+            pluginAction: "插件操作",
+            machine: "机器",
+            session: "会话",
+            elapsed: "已用时间",
+            settled: "结束时间",
+            reference: "参考编号",
+            detailFields: {
+                strategy: "策略",
+                result: "结果",
+                createdSession: "创建的会话",
+                phase: "阶段",
+            },
+            forkStrategies: {
+                native: "原生分叉",
+                providerNative: "提供商原生分叉",
+                acpNative: "代理原生分叉",
+                replay: "Happier 回放",
+                auto: "自动",
+            },
+            spawnResults: {
+                created: "已创建新会话",
+                rejoined: "已重新加入现有会话",
+            },
+            handoffResults: {
+                completed: "会话已移至目标机器",
+            },
+            warning: {
+                cleanupTitle: "源机器清理需要处理",
+                cleanupDescription: "会话已成功移动，但源机器上的清理未完成。",
+                tailnetLogoutTitle: "未能确认 Tailscale 已退出登录",
+                tailnetLogoutDescription: ({ node }: { node: string }) => `机器已删除。${node} 可能仍在你的 tailnet 中。`,
+            },
+            recovery: {
+                title: "恢复",
+                forkLineage: "打开源会话，查看此分叉请求是否已创建子会话。请勿再次开始分叉。",
+                spawnCustody: "请在会话列表中查看是否已创建会话。在结果未知期间，请勿再次开始创建。",
+                handoff: ({ actions }: { actions: string }) => `移交的负责方报告了以下恢复操作：${actions}`,
+                resumeAction: "继续移交",
+                resumeRequested: "已请求继续移交。",
+                resumeNoLongerAvailable: "此移交不再需要手动继续。",
+                resumeFailed: "无法继续移交。请检查其当前状态后重试。",
+            },
+            cancel: {
+                stop: "停止",
+                requested: "已请求取消。",
+                alreadySettled: "此操作已经结束。",
+                unsupported: "此操作不支持取消。",
+                notFound: "此操作已无法取消。",
+                failed: "无法请求取消。该操作可能仍在进行。",
+            },
+            unavailableTitle: "状态不可用",
+            unavailableDescription: "当前活动历史记录中已没有此操作。",
+            detailAccessibilityLabel: "操作详情",
+            expectedDuring: ({ operation }) => `属于预期情况（${{ stop: '停止', restart: '重启', deploy: '部署', reboot: '机器重启', backup: '备份' }[operation]}）`,
+            progress: ({ current,total }: { current: number; total: number }) => `${current} / ${total}`,
         },
     openSession: ({ session }: { session: string }) => `打开会话：${session}`,
     pluginDisabled: ({ name }: { name: string }) => `${name} 已关闭。其项目会保留；重新开启后即可再次打开相应页面。`,
@@ -2795,7 +2889,7 @@ export const zhHans: TranslationStructure = {
     publicLinkFields: { document: "文档", audience: "访问对象", anonymous: "拥有链接的任何人", signedIn: "已登录的访问者", consent: "要求同意", networkOff: "禁用网络访问", preserveExisting: "保留现有发布" },
     deploymentDefaults: { content: "部署默认值", summary: "新的默认值在这份准备好的文档中。现有环境保留其值。" },
     teamFields: { group: "群组" },
-    projectFields: { project: "项目", checkout: "Worktree", yourDefaults: "你的默认设置", sharedDefaults: "共享默认设置", profileNotSet: "此处未设置。如果之前在此设置过配置文件，它将被移除。", profileEachAccount: "每个人自己的账户设置" },
+    projectFields: { project: "项目", checkout: "工作树", yourDefaults: "你的默认设置", sharedDefaults: "共享默认设置", profileNotSet: "此处未设置。如果之前在此设置过配置文件，它将被移除。", profileEachAccount: "每个人自己的账户设置" },
     defaultsFields: { thenAccount: "之后将应用每个人自己的账户设置。", thenHome: "之后将应用 Home 默认值；如果没有，则应用每个人自己的账户设置。", thenTeam: "之后将应用其他群组、团队或 Home 的默认值；如果没有，则应用每个人自己的账户设置。", otherGroups: "其他群组", unlistedGroups: "未在此列出的群组将失去其所有默认值，包括审批配置。", others: "其他默认值", othersRemoved: "未在此列出的默认值都将被移除，例如权限模式或机器。" },
     requesterRunsAs: "运行身份",
     requesterWritesWith: "写入凭据",
@@ -3002,7 +3096,6 @@ export const zhHans: TranslationStructure = {
     confirmApproveBody: "这将执行所请求的动作。",
     confirmRejectTitle: "拒绝请求？",
     confirmRejectBody: "这将拒绝该请求。",
-    generation: ({ generation }: { generation: string }) => `世代：${generation}`,
     status: {
       open: "待处理",
       approved: "已批准",
@@ -3150,7 +3243,6 @@ export const zhHans: TranslationStructure = {
     voiceStackSubtitle: "应用于 Happier Voice",
     profileStacks: "个人资料堆栈",
     profileStacksSubtitle: ({ count }: { count: number }) => `${count} 个个人资料`,
-    profileStackCount: ({ count }: { count: number }) => `${count} 项`,
     noProfilesTitle: "没有个人资料",
     noProfilesSubtitle: "创建个人资料以使用个人资料堆栈。",
     stackEntries: "堆栈条目",
@@ -3187,7 +3279,6 @@ export const zhHans: TranslationStructure = {
     unknownMachine: "未知机器",
     failedToLoad: "加载运行失败",
     noMachinesAvailable: "没有可用的机器。",
-    serverTitle: ({ serverId }: { serverId: string }) => `服务器 ${serverId}`,
     machinesSubtitle: "机器",
     openMachine: "打开机器",
     a11y: {
@@ -3196,7 +3287,6 @@ export const zhHans: TranslationStructure = {
     },
     openRun: "打开运行",
     openSession: "打开会话",
-    sessionTitle: ({ sessionId }: { sessionId: string }) => `会话 ${sessionId}`,
     runLabel: ({ runId }: { runId: string }) => `运行 ${runId}`,
     detail: {
       pid: ({ pid }: { pid: number }) => `PID ${pid}`,
@@ -3275,7 +3365,6 @@ export const zhHans: TranslationStructure = {
         `工作流只会保存消息正文，因此 ${reference} 将不再指向你选择的对象。请从消息中删除它，或改为提及文件路径。`,
     list: {
       interval: ({ minutes, timezone }: { minutes: number; timezone: string | null }) => `每 ${minutes} 分钟${timezone ? `（${timezone}）` : ""}`,
-      cron: ({ expression, timezone }: { expression: string | null; timezone: string | null }) => `Cron${expression ? `：${expression}` : ""}${timezone ? `（${timezone}）` : ""}`,
       schedule: "计划",
       event: ({ eventId }: { eventId: string }) => `事件：${eventId}`,
       sessionLifecycleParentTurn: ({ sessionId }: { sessionId: string }) => `当轮次结束时 · ${sessionId}`,
@@ -3362,12 +3451,10 @@ export const zhHans: TranslationStructure = {
         webhookEndpointAwaitingConfirmation: 'Happier 尚未收到此 Webhook 的已验证投递，因此此投递路径还未确认可用。请在提供商中保存 Webhook，然后重新检查。无论检查结果如何，都可以保存触发器，但只有收到带签名的投递后，它才会运行。',
         webhookEndpointRecheck: '重新检查 Webhook',
         eventFilter: '仅当',
-        eventFilterPlaceholder: '{"v":1,"all":[…]}',
         eventFilterInvalid: '请输入有效的事件筛选器。',
         maximumObservationAge: '最长观察时效（毫秒）',
         maximumObservationAgeInvalid: '请输入整数毫秒数。',
       },
-      groupAutomationTitle: "工作流",
       groupScheduleTitle: "计划",
       toggleEnableTitle: "启用工作流",
       toggleEnableSubtitle:
@@ -3441,13 +3528,8 @@ export const zhHans: TranslationStructure = {
         endpointTitle: "Webhook 端点",
         observationPlacementTitle: "事件观察位置",
         endpointObservingSince: ({ time }: { time: string }) => `自 ${time} 起接收投递`,
-        transportTitle: '事件如何到达',
-        transportCheckpointedPull: '轮询',
         transportSocket: '实时连接',
-        transportDurablePush: "Webhook",
-        disclosureCheckpointedPull: '从已保存的检查点开始检查来源。来源延迟或不可用时，可能会报告缺失事件。',
         disclosureSocket: '事件通过提供商自己的实时连接到达。连接间的缺失事件不会重放。',
-        disclosureDurablePush: '提供商将事件持久保存之前，Webhook 投递只能尽力而为。如果需要检测缺失事件，请使用轮询。',
         sourceStatusUnreported: "等待首次上报",
         webhookTerminated: "Webhook 订阅已结束。",
         webhookRenewalMachineNeeded: "Webhook 订阅即将到期。请让其机器上线以续订。",
@@ -3574,7 +3656,7 @@ export const zhHans: TranslationStructure = {
         replyHandoffUnrecoverableSubtitle: '此运行开始时保存的回复详情无法读取，因此重试也无法投递。请在对话中发送新消息以获取新的回复。',
         nativeExecutionTitle: "原生执行",
         nativeExecutionCall: ({ callId }: { callId: string }) => `调用 ${callId}`,
-        nativeExecutionSidechain: ({ sidechainId }: { sidechainId: string }) => `Sidechain ${sidechainId}`,
+        nativeExecutionSidechain: ({ sidechainId }: { sidechainId: string }) => `侧链 ${sidechainId}`,
         historyTitle: "发生了什么",
         historyEvent: {
             run_started: "已开始",
@@ -3830,7 +3912,7 @@ export const zhHans: TranslationStructure = {
   ui: {
     resizableDockedPane: {
       resizeA11y: "调整面板大小",
-      resizeValue: ({ px }: { px: number }) => `${px} px`,
+      resizeValue: ({ px }: { px: number }) => `${px} 像素`,
       resizeHint: "使用方向键或调整操作来调整大小",
     },
     modalPane: {
@@ -3964,7 +4046,6 @@ export const zhHans: TranslationStructure = {
       signInAgain: "重新登录",
     },
     labels: {
-      server: "Home",
       socket: "套接字",
       authenticated: "已认证",
       lastSync: "上次同步",
@@ -4185,7 +4266,6 @@ export const zhHans: TranslationStructure = {
       runCommandInTerminal: "在终端中运行以下命令：",
       runCommandInTerminalWithCommand: ({ command }: { command: string }) =>
         `在终端中运行以下命令：\n\n${command}`,
-      command: ({ name }: { name: string }) => `happier connect ${name}`,
     },
   },
 
@@ -4246,7 +4326,7 @@ export const zhHans: TranslationStructure = {
         disabledByServerSuffix: "（Home已禁用）",
         chooseIncluded: '选择包含的内容',
         pasteDoctorJson: {
-          title: "CLI doctor JSON",
+          title: "CLI doctor 的 JSON",
           subtitle:
             "如果 UI 无法访问你的机器，请在机器上运行 happier doctor --json 并粘贴到这里。",
           placeholder: '{ "capturedAt": "...", ... }',
@@ -4340,7 +4420,7 @@ export const zhHans: TranslationStructure = {
         platformLabel: "平台",
         osVersionLabel: "系统版本",
         deviceModelLabel: "设备型号",
-        serverUrlLabel: "Home URL",
+        serverUrlLabel: "Home 网址",
         serverVersionLabel: "Home版本",
         deploymentTypeLabel: "部署类型",
         deploymentType: {
@@ -4425,8 +4505,6 @@ export const zhHans: TranslationStructure = {
       readyDeep: "此机器上的深度索引已就绪",
       unavailableLight: "此机器上的轻量索引尚未就绪",
       unavailableDeep: "此机器上的深度索引尚未就绪",
-      diskUsage: ({ lightMb, deepMb }: { lightMb: number; deepMb: number }) =>
-        `轻量 ${lightMb} MB · 深度 ${deepMb} MB`,
       diskUsageFormatted: ({ light, deep }: { light: string; deep: string }) =>
         `轻量 ${light} · 深度 ${deep}`,
       diskUsageUnavailable: "磁盘使用情况不可用",
@@ -4651,7 +4729,6 @@ export const zhHans: TranslationStructure = {
         tapToEdit: "点击编辑",
         meta: {
           target: ({ value }: { value: string }) => `目标：${value}`,
-          model: ({ value }: { value: string }) => `模型：${value}`,
           intent: ({ value }: { value: string }) => `意图：${value}`,
         },
       },
@@ -5453,7 +5530,6 @@ export const zhHans: TranslationStructure = {
     title: "已连接服务",
     authChip: {
       label: "认证",
-      labelWithCount: ({ count }: { count: number }) => `认证：${count}`,
       nativeLabel: "本机",
       connectedCountLabel: ({ count }: { count: number }) => `${count} 个已连接`,
       runsThrough: ({ source }: { source: string }) => `通过 ${source} 运行`,
@@ -5509,15 +5585,13 @@ export const zhHans: TranslationStructure = {
     },
     errors: {
       credentialReferencedByGroup: '此连接账号正在被账号组使用。断开后会将它从这些组中移除，并在需要时清除其活动状态。',
-      runtimeCooldown: ({ time }: { time: string }) => `This account is cooling down until ${time}.`,
+      runtimeCooldown: ({ time }: { time: string }) => `此账号正在冷却，直到 ${time}。`,
       runtimeCooldownOverrideTitle: '切换到冷却中的账号？',
-      runtimeCooldownOverrideBody: ({ time }: { time: string }) =>
-        `This account is cooling down until ${time}. Switch manually anyway?`,
+      runtimeCooldownOverrideBody: ({ time }: { time: string }) => `此账号正在冷却，直到 ${time}。仍要手动切换吗？`,
       runtimeCooldownOverrideConfirm: '仍然切换',
       unknownResetTime: '未知时间',
       generationConflict: '此账号组在操作完成前已更改。请刷新账号列表后重试。',
-      generationConflictWithGeneration: ({ generation }: { generation: number }) =>
-        `This account group changed before the action completed. Refresh the account list and try again. Current generation: ${generation}.`,
+      generationConflictWithGeneration: ({ generation }: { generation: number }) => `此账号组在操作完成前已更改。请刷新账号列表后重试。当前版本：${generation}。`,
       generationRequired: '此操作需要最新的账号组版本。请刷新账号列表后重试。',
       groupNotFound: '此账号组已不存在。请刷新账号列表后重试。',
       groupMemberNotFound: '此账号已不再是该组成员。请刷新账号列表后重试。',
@@ -5543,34 +5617,34 @@ export const zhHans: TranslationStructure = {
       httpQuotaHttpFailure: "配额端点返回了 HTTP 错误。",
       quotaOwnershipUnproven: ({ accounts }: { accounts?: string }) => accounts ? `无法验证 ${accounts} 的归属，因此暂不显示限额和切换顺序。` : '无法验证账号归属，因此暂不显示限额和切换顺序。',
       quotaRefreshRetryAt: ({ error, time }: { error: string; time: string }) => `${error} 请在 ${time} 之后重试。`,
-      requestFailedWithStatus: ({ status }: { status: number }) => `The connected-service request failed (${status}). Refresh and try again.`,
+      requestFailedWithStatus: ({ status }: { status: number }) => `已连接账号的请求失败（${status}）。请刷新后重试。`,
       generic: '连接服务操作失败。请刷新后重试。',
-      accountRuntimeChanged: 'The connection service changed while this action was running. Refresh this page to load the current service before continuing.',
+      accountRuntimeChanged: "操作进行时连接服务发生了变化。请刷新此页面以加载当前服务，然后再继续。",
       accountSharedMachineUnavailable: "暂不支持在共享机器上连接账号。请在你自己的机器上连接，或在服务支持的情况下选择无需机器的账户登录方式。",
       oauthCompletionNotSent: "Happier 无法发送登录请求。请检查网络连接后重试。",
-      accountMachineUnavailable: 'The selected machine cannot handle this connection right now. Check that it is online and Happier is running, then refresh this page.',
+      accountMachineUnavailable: "所选机器目前无法处理此连接。请检查它是否在线且 Happier 正在运行，然后刷新此页面。",
       browserSignInMachineUnavailable: "在浏览器中进行此登录时，你的一台机器需要在线。请将机器连接到网络，或使用 Happier 手机或桌面应用登录。",
       browserSignInMachineUpdateRequired: "请更新要用于此次登录的机器上的 Happier，或使用 Happier 手机或桌面应用登录。",
       browserSignInMachineCustodianRequired: "只有机器的所有者才能在这台机器上登录",
       accountAuthenticationUnavailable: "登录服务暂时不可用。请稍后重试。",
       accountAppServiceUnavailable: "应用中暂时无法使用此登录服务。请检查插件设置，然后刷新此页面。",
-      accountServiceUnavailable: 'This connection action is unavailable on the selected machine. Check the service and plugin settings there, then refresh this page.',
-      accountOperationUnsupported: 'Happier could not verify support for this connection action. Check that the Home, machine and service plugin are up to date, then refresh this page.',
-      accountConfigurationRequired: 'This service needs more account settings before it can connect. Complete the required fields and continue.',
+      accountServiceUnavailable: "所选机器上无法使用此连接操作。请检查那里的服务和插件设置，然后刷新此页面。",
+      accountOperationUnsupported: "Happier 无法确认是否支持此连接操作。请检查 Home、机器和服务插件是否为最新版本，然后刷新此页面。",
+      accountConfigurationRequired: "此服务还需要更多账号设置才能连接。请填写必填字段后继续。",
       accountConfigurationChanged: "此账户的设置已更改。请刷新以查看当前设置。",
-      accountStateUncertain: 'Happier could not confirm how this action finished. Refresh this page and check the current account and connection state before starting another attempt.',
-      accountAuthenticationRestartRequired: 'This connection step is no longer active. Start it again and use the new sign-in link or code when prompted.',
-      accountOperationBusy: 'Another connected-account operation is still finishing. Wait for it to finish, then refresh this page before continuing.',
-      accountAuthenticationRejected: 'The service could not accept this sign-in. Check the account details and try again.',
-      accountIdentityMismatch: 'This sign-in or action refers to a different account or service. Return to the intended account and connect it again.',
-      accountAccessUnavailable: 'This account cannot be used in the current context. Check the selected account, service and access permissions before continuing.',
+      accountStateUncertain: "Happier 无法确认此操作的结果。再次尝试之前，请刷新此页面并检查当前的账号和连接状态。",
+      accountAuthenticationRestartRequired: "此连接步骤已失效。请重新开始，并在出现提示时使用新的登录链接或代码。",
+      accountOperationBusy: "另一项已连接账号的操作仍在收尾。请等它完成，刷新此页面后再继续。",
+      accountAuthenticationRejected: "该服务无法接受此次登录。请检查账号信息后重试。",
+      accountIdentityMismatch: "此登录或操作对应的是另一个账号或服务。请回到你要用的账号并重新连接。",
+      accountAccessUnavailable: "此处无法使用此账号。请先检查所选账号、服务和访问权限，然后再继续。",
       catalogSignInRequired: "请重新登录此 Home，然后重试更改已连接账户。",
       catalogEncryptionUnavailable: "Happier 无法验证此账户的加密状态。请刷新后重试。如果问题仍然存在，请将此设备重新连接到账户。",
       catalogContentUnreadable: "Happier 无法读取已保存的已连接账户目录。请刷新后重试。如果问题仍然存在，请让 Home 管理员检查已保存的账户数据。",
       catalogSecretUnavailable: "此更改所需的已保存凭据已不可用。请选择可用的凭据后重试。",
       catalogCancelled: "已取消更改已连接账户。准备好后可重试。",
       catalogDefaultsUnavailable: "Happier 无法加载默认的已连接账户。请刷新已连接账户，然后重试此操作。",
-      accountSaveUnavailable: 'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
+      accountSaveUnavailable: "Happier 无法保存或读取账号状态。请检查 Home 连接，刷新此页面并查看账号后再继续。",
       signInLoadFailed: ({ service }: { service: string }) => `无法加载 ${service} 的登录。请重试。`,
     },
     diagnostics: {
@@ -5688,7 +5762,6 @@ export const zhHans: TranslationStructure = {
     quota: {
       refreshing: "正在刷新用量…",
       loading: "加载中…",
-      error: ({ message }: { message: string }) => `错误：${message}`,
       lastUpdated: ({ time }: { time: string }) => `最后更新：${time}`,
       lastUpdatedStale: ({ time }: { time: string }) =>
         `最后更新：${time} • 过期`,
@@ -5934,7 +6007,6 @@ export const zhHans: TranslationStructure = {
         statusReady: "就绪",
         statusSwitching: "切换中",
         statusExhausted: "已耗尽",
-        statusError: "错误",
         statusUnknown: "未知",
         statusNeedsMembers: "需要启用的成员",
         activeMember: ({ profileId }: { profileId: string }) => `当前活动：${profileId}`,
@@ -7388,8 +7460,6 @@ export const zhHans: TranslationStructure = {
       sessionDefaultsAccountDescription: ({ agent }: { agent: string }) => `保存到你的账户，在任何机器上使用 ${agent} 开始新会话时生效。`,
       noMachineTitle: '选择机器',
       noMachineDescription: ({ agent }: { agent: string }) => `${agent} 的设置取决于它运行的机器。请在上方选择。`,
-      cliVersion: ({ cli, version }: { cli: string; version: string }) => `${cli} CLI ${version}`,
-      cliName: ({ cli }: { cli: string }) => `${cli} CLI`,
       checkedAt: ({ time }: { time: string }) => `检查于 ${time}`,
       signInTitle: '登录',
       signInGuide: '登录指南',
@@ -7514,7 +7584,6 @@ export const zhHans: TranslationStructure = {
       installNotSupported: "此机器不支持安装。",
       installFailed: "安装失败。",
       installed: "已安装。",
-      logPath: ({ logPath }: { logPath: string }) => `日志：${logPath}`,
     },
     setupGuideUrlTitle: "设置指南 URL",
     authentication: {
@@ -8744,7 +8813,6 @@ export const zhHans: TranslationStructure = {
     paused: "实时更新已暂停 · 请在 Cursor 中查看状态",
     title: "Cursor Cloud",
   },
-    managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
     devinCloud: {
       title: "Devin Cloud",
@@ -8831,7 +8899,6 @@ export const zhHans: TranslationStructure = {
       model: '模型',
       permission: '权限',
       machine: '机器',
-      folder: '文件夹',
       presetsTitle: '预设',
       presetsDescription: '会话如何开始：代理、位置和规则',
       rolesTitle: '角色',
@@ -8843,7 +8910,6 @@ export const zhHans: TranslationStructure = {
       noMatches: '没有匹配项',
       fromComposer: '来自你的编辑器',
       sets: '设置',
-      instructions: '指令',
       editAll: '编辑预设、团队和角色',
       default: '默认',
       showDetails: ({ title }: { title: string }) => `详情： ${title}`,
@@ -8881,7 +8947,6 @@ export const zhHans: TranslationStructure = {
     seededInputPlaceholder: ({ subject }: { subject: string }) => `询问“${subject}”，或说明要做什么…`,
     recipeComposerTitle: "在哪里运行？",
     recipeComposerSubmit: "使用此设置",
-    recipeComposerMachine: "机器",
     recipeComposerMachineNotReady: "当前离线或尚未设置用于会话。配方会保留这台机器。",
     recipeComposerNoEligibleAgents: "没有符合条件的代理可在这台机器上运行。",
     recipeComposerFolderRetained: "按已保存的内容保留。此文件夹当前无法在这里加载。",
@@ -10210,7 +10275,7 @@ export const zhHans: TranslationStructure = {
       },
       subagents: {
         messages: {
-          teamLabel: ({ teamId }: { teamId: string }) => `Team: ${teamId}`,
+          teamLabel: ({ teamId }: { teamId: string }) => `团队：${teamId}`,
           memberLabel: ({ memberLabel, teamId }: { memberLabel: string; teamId: string }) =>
             `${memberLabel} · ${teamId}`,
           launch: {
@@ -10720,7 +10785,6 @@ export const zhHans: TranslationStructure = {
             connectTerminalTitle: '扫描二维码连接终端',
             memorySearchTitle: '搜索内存',
             memorySearchSubtitle: '搜索过去的对话',
-            sessionFallbackTitle: ({ id }: { id: string }) => `Session ${id}`,
             sessionFallbackSubtitle: '切换到会话',
             sessionRequiredTitle: '需要会话',
             sessionRequiredBody: '首先打开一个会话，以便此命令可以定位它。',
@@ -11166,7 +11230,7 @@ export const zhHans: TranslationStructure = {
     otherSessions: "其他会话",
     viewOptions: '视图选项',
     searchSessions: '搜索会话',
-    searchSessionsPlaceholder: '搜索会话...',
+    searchSessionsPlaceholder: "搜索会话…",
     closeSearch: '关闭搜索',
     searchEverythingFor: ({ query }: { query: string }) => `全局搜索“${query}”`,
     searchGroupInThisView: '当前视图',
@@ -11294,12 +11358,12 @@ export const zhHans: TranslationStructure = {
     moveSheetDisabledMaxDepth: '这将超出文件夹深度限制。',
     moveSheetDisabledUnavailable: '该目的地不可用。',
     dragHandleA11yLabel: '拖动手柄',
-    dragA11yPickedUp: ({ item }: { item: string }) => 'Picked up ' + item + '.',
-    dragA11yDroppedReorder: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' near ' + destination + '.',
-    dragA11yDroppedNest: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' into ' + destination + '.',
-    dragA11yDroppedRoot: ({ item, destination }: { item: string; destination: string }) => 'Moved ' + item + ' to ' + destination + '.',
-    dragA11yCancelled: ({ item }: { item: string }) => 'Move cancelled for ' + item + '.',
-    dragA11yBlocked: ({ item, reason }: { item: string; reason: string }) => 'Could not move ' + item + ': ' + reason,
+    dragA11yPickedUp: ({ item }: { item: string }) => `已拿起 ${item}。`,
+    dragA11yDroppedReorder: ({ item,destination }: { item: string; destination: string }) => `已将 ${item} 移到 ${destination} 附近。`,
+    dragA11yDroppedNest: ({ item,destination }: { item: string; destination: string }) => `已将 ${item} 移入 ${destination}。`,
+    dragA11yDroppedRoot: ({ item,destination }: { item: string; destination: string }) => `已将 ${item} 移到 ${destination}。`,
+    dragA11yCancelled: ({ item }: { item: string }) => `已取消移动 ${item}。`,
+    dragA11yBlocked: ({ item,reason }: { item: string; reason: string }) => `无法移动 ${item}：${reason}`,
     dragA11yBlockedDescendantCycle: '目的地位于移动的文件夹内',
     dragA11yBlockedLeafCannotBeParent: '会话不能包含其他项目',
     dragA11yBlockedMaxDepth: '已达到文件夹深度限制',
@@ -11316,12 +11380,12 @@ export const zhHans: TranslationStructure = {
     selectionSelectedCount: ({ count }: { count: number }) => `已选择 ${count} 个`,
     selectionSelect: '选择',
     selectionCompose: '撰写',
-    selectionA11ySelectedCount: ({ count }: { count: number }) => count === 1 ? '1 session selected' : `${count} sessions selected`,
+    selectionA11ySelectedCount: ({ count }: { count: number }) => `已选择 ${count} 个会话`,
     selectionCheckboxA11yLabel: '选择会话',
     selectionSelectAction: '选择',
     selectionSelectAllVisible: '选择全部',
     selectionSelectAllVisibleA11yLabel: '选择所有可见会话',
-    selectionMoveSheetSourceLabel: ({ count }: { count: number }) => count === 1 ? '1 selected session' : `${count} selected sessions`,
+    selectionMoveSheetSourceLabel: ({ count }: { count: number }) => `${count} 个所选会话`,
     selectionAddTags: '添加标签',
     selectionRemoveTags: '移除标签',
     selectionSetTags: '设置标签',
@@ -11337,8 +11401,8 @@ export const zhHans: TranslationStructure = {
         [action, ...[succeeded > 0 ? `完成 ${succeeded}` : null, failed > 0 ? `失败 ${failed}` : null, skipped > 0 ? `跳过 ${skipped}` : null, cancelled > 0 ? `已取消 ${cancelled}` : null].filter(Boolean)].join(' · '),
     selectionStop: '停止',
     selectionSelectFailed: '选择失败项',
-    selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
-    selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
+    selectionConfirm: ({ action,count }: { action: string; count: number }) => `要对所选的 ${count} 个会话执行“${action}”吗？`,
+    selectionConfirmA11yLabel: ({ action }: { action: string }) => `确认${action}`,
 
     emptyState: {
       title: "还没有会话",
@@ -11366,7 +11430,6 @@ export const zhHans: TranslationStructure = {
     browseSourceCodexConnectedServices: ({ service }: { service: string }) => `${service} 已连接的服务`,
     browseSourceClaudeDefault: "默认 Claude 配置",
     browseSourceOpenCodeDefault: "默认 OpenCode 服务器",
-    browseSourceCursorCli: "Cursor CLI",
     browseSourceCursorApp: "Cursor 应用",
     browseCandidates: "可用会话",
     browseNoMachines: "尚无可用于直连会话的机器。",
@@ -11491,7 +11554,6 @@ export const zhHans: TranslationStructure = {
     removeFromAttention: "从需要你中移除",
     removeFromAttentionSubtitle: "已读后可以重新排回列表下方",
     executionRunsSubtitle: "查看此会话的运行",
-    automationsTitle: "工作流",
     automationsSubtitle: "管理此会话的计划消息",
     viewSessionLogTitle: "查看会话日志",
     viewSessionLogSubtitle: "打开此会话的实时日志尾部",
@@ -11673,7 +11735,6 @@ export const zhHans: TranslationStructure = {
       },
     dropToAttach: "拖放以附加文件",
     providerUsage: {
-      title: "使用量",
       accessibilityLabel: ({ value }: { value: string }) =>
         `使用量：${value}`,
       remaining: ({ percent }: { percent: string }) => `剩余 ${percent}`,
@@ -11872,7 +11933,6 @@ export const zhHans: TranslationStructure = {
     },
     mode: {
       sectionTitle: "模式",
-      badge: ({ name }: { name: string }) => `模式：${name}`,
       badgePending: ({ name }: { name: string }) => `模式：${name}（待处理）`,
       refreshModesA11y: "刷新模式",
       pendingSwitching: ({ from, to }: { from: string; to: string }) =>
@@ -12180,8 +12240,6 @@ export const zhHans: TranslationStructure = {
         `待办列表(数量: ${count})`,
       webSearchQuery: ({ query }: { query: string }) =>
         `Web 搜索(查询: ${query})`,
-      grepPattern: ({ pattern }: { pattern: string }) =>
-        `grep(模式: ${pattern})`,
       multiEditEdits: ({ path, count }: { path: string; count: number }) =>
         `${path} (${count} 处编辑)`,
       readingFile: ({ file }: { file: string }) => `正在读取 ${file}`,
@@ -12499,8 +12557,6 @@ export const zhHans: TranslationStructure = {
       '检查点归因与其他 worktree 活动共享。',
     checkpointAttributionUnknown:
       '无法确定检查点归因。',
-    otherRepositoryChanges: ({ count }: { count: number }) =>
-      `其他仓库变更（${count}）`,
     noSessionAttributedChanges:
       "当前未检测到会话归因的变更。",
     noLatestTurnChanges:
@@ -12647,6 +12703,9 @@ export const zhHans: TranslationStructure = {
             directWriteGrant: {
               revoke: "撤销",
             },
+            delegationOutcomeUnknown: "无法确认委派",
+            delegationCheckSession: "重试前请先查看会话中的对话。",
+            delegationCommentNotUpdated: "已发送委派。刷新即可查看最新评论。",
           },
           errors: {
             empty: "评论不能为空",
@@ -12701,7 +12760,7 @@ export const zhHans: TranslationStructure = {
           previewUnavailableA11y: "媒体预览不可用",
           noPreview: "此处无法预览",
           browserRecording: "浏览器录制",
-          unavailableImageA11y: ({ name }: { name: string }) => `${name} unavailable`,},
+          unavailableImageA11y: ({ name }: { name: string }) => `${name} 不可用`,},
         cannotDisplayBinary: "无法显示二进制文件内容",
         diff: "差异",
       file: "文件",
@@ -12821,8 +12880,6 @@ export const zhHans: TranslationStructure = {
     sourceControlOperations: {
       title: "版本控制",
       actorThisSession: "本会话",
-      actorSession: ({ sessionIdPrefix }: { sessionIdPrefix: string }) =>
-        `会话 ${sessionIdPrefix}`,
       running: ({ operation, actor }: { operation: string; actor: string }) =>
         `运行中：${operation} · ${actor}`,
       lockedBy: ({ actor }: { actor: string }) =>
@@ -13065,19 +13122,19 @@ export const zhHans: TranslationStructure = {
         gone: '不可用',
         unknown: '未知',
       },
-      address: ({ value }: { value: string }) => `Address: ${value}`,
-      folder: ({ value }: { value: string }) => `Folder: ${value}`,
-      label: ({ value }: { value: string }) => `Label: ${value}`,
-      process: ({ value }: { value: string }) => `Process: ${value}`,
-      workspace: ({ value }: { value: string }) => `Workspace: ${value}`,
-      confidence: ({ value }: { value: string }) => `Confidence: ${value}`,
+      address: ({ value }: { value: string }) => `地址：${value}`,
+      folder: ({ value }: { value: string }) => `文件夹：${value}`,
+      label: ({ value }: { value: string }) => `标签：${value}`,
+      process: ({ value }: { value: string }) => `进程：${value}`,
+      workspace: ({ value }: { value: string }) => `工作区：${value}`,
+      confidence: ({ value }: { value: string }) => `可信度：${value}`,
             confidenceLabel: {
                 strong: '高可信度匹配',
                 moderate: '可能匹配',
                 tentative: '暂定匹配',
             },
-      diagnostic: ({ value }: { value: string }) => `Diagnostic: ${value}`,
-      countBadge: ({ total, running }: { total: string; running: string }) => `${total} services · ${running} running`,
+      diagnostic: ({ value }: { value: string }) => `诊断：${value}`,
+      countBadge: ({ total,running }: { total: string; running: string }) => `${total} 个服务 · ${running} 个运行中`,
     },
     pane: {
       runningOn: ({ count, machine }: { count: number; machine: string }) => `${machine} 上有 ${count} 个正在运行`,
@@ -13208,17 +13265,17 @@ export const zhHans: TranslationStructure = {
     managed: {
       title: '托管服务',
       emptyTitle: '没有托管服务',
-      owner: ({ value }: { value: string }) => `Owner: ${value}`,
-      route: ({ value }: { value: string }) => `Route: ${value}`,
-      launchMode: ({ value }: { value: string }) => `Mode: ${value}`,
+      owner: ({ value }: { value: string }) => `所有者：${value}`,
+      route: ({ value }: { value: string }) => `路由：${value}`,
+      launchMode: ({ value }: { value: string }) => `模式：${value}`,
             launchModeLabel: {
                 detectedAfterStart: '启动后检测到',
                 assignedAtStart: '启动时分配端口',
                 registeredByTool: '由工具注册',
             },
-      url: ({ value }: { value: string }) => `URL: ${value}`,
-      inventory: ({ value }: { value: string }) => `Inventory: ${value}`,
-      diagnostic: ({ value }: { value: string }) => `Diagnostic: ${value}`,
+      url: ({ value }: { value: string }) => `URL：${value}`,
+      inventory: ({ value }: { value: string }) => `清单：${value}`,
+      diagnostic: ({ value }: { value: string }) => `诊断：${value}`,
       stopActionA11y: '停止本地服务',
       restartActionA11y: '重启本地服务',
       status: {
@@ -13470,7 +13527,6 @@ export const zhHans: TranslationStructure = {
       marked: ({ count }: { count: string }) => `已标记 ${count} 处`,
       elementCount: ({ count }: { count: number }) => `${count} 个元素`,
       removeMark: ({ label }: { label: string }) => `移除${label}`,
-      markElement: ({ label }: { label: string }) => `元素 ${label}`,
       markRegion: '区域',
       markStroke: '绘图',
     },
@@ -13965,7 +14021,6 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
       familyAvailable: ({ family }: { family: string }) => `${family}：可用`,
       familyUnavailable: ({ family }: { family: string }) => `${family}：不可用`,
       httpFlow: ({ method, path, statusCode }: { method: string; path: string; statusCode: string }) => `${method} ${path} - ${statusCode}`,
-      webSocketFlow: ({ subprotocol }: { subprotocol: string }) => `WebSocket - ${subprotocol}`,
       tunnelFlow: ({ flowId }: { flowId: string }) => `通道 ${flowId}`,
       flowBytes: ({ bytesIn, bytesOut }: { bytesIn: string; bytesOut: string }) => `入 ${bytesIn} B / 出 ${bytesOut} B`,
       flowMessages: ({ messagesIn, messagesOut }: { messagesIn: string; messagesOut: string }) => `消息 ${messagesIn}/${messagesOut}`,
@@ -14191,7 +14246,6 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
             statusTimedOut: '已超时',
             statusBlocked: '已阻止',
             statusDegraded: '收集器已降级',
-            error: ({ reasonCode }: { reasonCode: string }) => `错误：${reasonCode}`,
             expand: '展开',
             collapse: '折叠',
             loading: '正在加载属性…',
@@ -14251,11 +14305,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
       },
       labels: {
         status: "状态",
-        statusValue: ({ value }: { value: string }) => `Status: ${value}`,
-        runId: ({ value }: { value: string }) => `Run ID: ${value}`,
-        backend: ({ value }: { value: string }) => `Backend: ${value}`,
-        permissions: ({ value }: { value: string }) => `Permissions: ${value}`,
-        mode: ({ value }: { value: string }) => `Mode: ${value}`,
+        statusValue: ({ value }: { value: string }) => `状态：${value}`,
         intent: "意图",
         backendId: "后端 ID",
         permissionMode: "权限模式",
@@ -14674,7 +14724,6 @@ settingsSession: {
 	        layoutRecentActivitySubtitle: '一条时间线，最新的在前',
 	        layoutActiveInactiveTitle: '活跃与非活跃',
 	        attentionPlacementTitle: "需要你和进行中",
-	        sectionsTitle: '分区',
 	        placementInPlaceTitle: "仅在项目中",
 	        placementAtTopTitle: "仅置顶",
 	        placementBothTitle: "置顶并保留在项目中",
@@ -14686,7 +14735,6 @@ settingsSession: {
 	        detailCurrentWork: '当前工作',
 	        detailProgress: '进度',
 	        detailProject: '项目',
-	        detailMachine: '机器',
 	        detailBranch: '分支',
 	        detailPullRequest: '拉取请求',
 	        detailChanges: '变更',
@@ -15173,7 +15221,7 @@ settingsSession: {
       promptSurfaceFooter: "选择会话中权限审批提示出现的位置。",
       applyChangesFooter:
         "选择权限更改何时对正在运行的会话生效。",
-      modeLabels: { default: '默认', readOnly: '只读', safeYolo: '自动', yolo: 'Yolo' },
+      modeLabels: { default: '默认', readOnly: '只读', safeYolo: '自动', },
       defaultPermissionModeTitle: "默认权限模式",
       promptSurface: {
         composerTitle: "靠近输入框（推荐）",
@@ -15291,7 +15339,6 @@ settingsSession: {
               directSubtitle: '在提供方支持时启动绑定机器的直连会话。',
               globalSubtitle: ({ label }: { label: string }) => `全局默认：${label}`,
               useGlobalDefault: '使用全局默认值',
-              currently: ({ label }: { label: string }) => `当前：${label}`,
           },
     replayResume: {
       title: "回放恢复",
@@ -16764,7 +16811,6 @@ settingsSession: {
     accountServiceUnlinkHomeConfirmAction: '停止登录',
     accountServiceRelinkConfirmTitle: ({ accountService }: { accountService?: string }) => accountService ? `重新连接 ${accountService}？` : '重新连接你的账户？',
     accountServiceRelinkConfirmBody: ({ accountService }: { accountService?: string }) => `${accountService ? `${accountService} 的` : ''}账户或签名密钥已更改。仅在你预期此更改时继续。Happier 将替换为此 Home 保存的可信登录信息。`,
-    server: "Home",
     backup: "备份",
     backupDescription: "恢复密钥可恢复对此加密账户的访问。请将其保存在密码管理器等安全位置。",
     recoveryKeyRowDescription: "丢失所有设备时可恢复访问。",
@@ -16869,7 +16915,6 @@ settingsSession: {
 
   changelog: {
     // Used by the changelog screen
-    version: ({ version }: { version: string }) => `版本 ${version}`,
     noEntriesAvailable: "没有可用的更新日志条目。",
   },
 
@@ -16886,7 +16931,7 @@ settingsSession: {
     onboardingShowcase: {
         details: {
             ...PRODUCT_STORY_DETAILS_ENGLISH,
-            voice: { ...PRODUCT_STORY_DETAILS_ENGLISH.voice, body: "询问会话情况并通过语音发送消息。让语音代理代你批准请求，或在语音设置中关闭此选项。" },
+            voice: { ...PRODUCT_STORY_DETAILS_ENGLISH.voice, body: "询问会话情况并通过语音发送消息。让语音代理代你批准请求，或在语音设置中关闭此选项。", wideTitle: "一位可以\n与你对话的同事。" },
             handoff: {
                 wideTitle: "把运行中的会话\n移到另一台机器。",
                 body: "将运行中的会话交接到桌面电脑、VPS 或开发机器，从停下的地方继续。工作树也可以一起转移，可以是完整快照，也可以只带上更改。Happier 会创建同级副本而不覆盖现有内容；除非你明确指定，否则不会转移被忽略的文件。",
@@ -16894,6 +16939,86 @@ settingsSession: {
             worktrees: {
                 wideTitle: "每个会话一个工作树。\n也可以不用。",
                 body: "在独立的 Git 工作树中启动会话。这是真正的检出，拥有自己的分支，让多个智能体可以在同一仓库中工作而互不干扰。选择分支后，Happier 会创建工作树、建议名称，并复用现有工作树，避免重复创建。也可以轻点一下，直接在当前文件夹中开始。",
+            },
+            anywhere: {
+                wideTitle: "随处开始编程。\n到处继续。",
+                body: "在终端、桌面、网页、平板和手机之间切换时，会话始终保留上下文。人可以离开机器，工作不必停下。",
+            },
+            existingSessions: {
+                wideTitle: "你的会话？\n已经在这里了。",
+                body: "Happier 会发现你电脑上已经在运行的会话，并把它们汇集到一个熟悉的地方。无需导入项目，也不用适应新的工作流。",
+            },
+            terminalTuis: {
+                wideTitle: "喜欢终端？\n我们也是。",
+                body: "继续以 Claude Code、Codex 或 OpenCode 的原生 TUI 为主场。当更大的屏幕或手机更顺手时，Happier 会同步呈现同一个实时会话。",
+            },
+            cockpit: {
+                wideTitle: "你的编程驾驶舱。\n一点即达。",
+                body: "无需离开会话，就能从对话切换到文件、diff、分支或实时 Shell。每个工具都有专注的界面，大小适配你手中的设备。",
+            },
+            sessionTeam: {
+                wideTitle: "像团队一样\n协作的会话。",
+                body: "一个会话可以启动另一个会话，给它分配明确的任务并读取结果。把工作拆分给 Claude、Codex 和兼容的代理，每个会话仍保留清晰的对话记录。",
+            },
+            queue: {
+                wideTitle: "排队。引导。\n分叉。",
+                body: "代理工作时，把后续消息排好队，随时调整顺序或编辑；方向有变时，引导当前轮次。想尝试另一条路，就分叉或回滚。",
+            },
+            attention: {
+                wideTitle: "随时知道\n什么需要你。",
+                body: "等待批准的请求和问题会浮到最前，正在工作的会话则归在一起。同时运行许多代理，也不用反复打开每个对话记录查看状态。",
+            },
+            review: {
+                wideTitle: "审查 diff。\n发送精准意见。",
+                body: "在具体的更改行上附加反馈，选择要包含的评论，再把结构化的审查内容发回当前代理，或用它开启一个有针对性的后续会话。",
+            },
+            agentSwitching: {
+                wideTitle: "用 Codex 开始。\n用 Claude 完成。",
+                body: "当另一个模型更合适时，可以更换继续会话的代理。Happier 会带上有用的上下文，让会话始终是一个连贯的工作空间。",
+            },
+            navigation: {
+                wideTitle: "在工作中穿梭，\n而不是在窗口间打转。",
+                body: "在会话、文件、更改、终端标签页和需要关注的地方之间直接跳转。导航始终贴近工作，不必穿过层层设置界面。",
+            },
+            machines: {
+                wideTitle: "在你拥有的\n每台电脑上。",
+                body: "连接由你掌控的笔记本、台式机、VPS 和开发机。选择每个会话在哪里执行，让代码和工具留在它们该在的机器上。",
+            },
+            surfaces: {
+                wideTitle: "应用、语音、CLI，\n还有 MCP。",
+                body: "用最适合当下的方式开始并引导工作。这些入口通往同一批 Happier 会话，进度和待处理事项一目了然。",
+            },
+            mcp: {
+                wideTitle: "一份 MCP 配置。\n所有代理通用。",
+                body: "服务器只需定义一次，就能在支持的编程代理中复用，包括原生 MCP 设置方式不同的代理。Happier 也可以通过 MCP 开放自己的会话操作。",
+            },
+            subscriptions: {
+                wideTitle: "使用你\n已有的订阅。",
+                body: "连接你已经付费的 Claude 和 OpenAI 账号，不用再买一份模型套餐。在应用中查看用量，为下一个会话选择合适的账号。",
+            },
+            accounts: {
+                wideTitle: "更多账号。\n更少中断。",
+                body: "把个人、工作和团队账号放在一起使用，在长任务停滞之前就了解各自的限额。提前选好，而不是在会话中途才发现配额不够。",
+            },
+            customization: {
+                wideTitle: "让 Happier\n更像你的。",
+                body: "按照你真正的工作方式调整主题、配置文件、提示词和偏好。产品会适应你，但不会把底层的代理或机器藏起来。",
+            },
+            privacy: {
+                wideTitle: "开源。\n为隐私而设计。",
+                body: "选择端到端加密，Relay 就只会存储加密后的会话数据；你也可以在自己掌控的基础设施上自托管 Relay。源代码开放，欢迎查看和贡献。",
+            },
+            automations: {
+                wideTitle: "你的代理，\n按计划工作。",
+                body: "把重复的任务变成定时会话：监控拉取请求、检查 Issue 队列，或运行维护提示词。结果会和你的其他工作一起显示。",
+            },
+            prompts: {
+                wideTitle: "留住\n好用的提示词。",
+                body: "保存可复用的指令、技能和代理配置，不必每个会话都重新拼凑。无论在哪台设备上开始下一项任务，都能用上行之有效的做法。",
+            },
+            pets: {
+                wideTitle: "别再一个人工作。\n认识 Pets。",
+                body: "一个小伙伴会在 Happier 各处跟随会话活动，为漫长的工作添一点温暖。它完全可选，活泼俏皮，可爱得有点过分。",
             },
         },
                 "title": "欢迎使用 Happier",
@@ -17094,8 +17219,7 @@ settingsSession: {
   },
 
     terminal: {
-        plaintextStorage: 'Home-managed (not end-to-end encrypted)',
-        plaintextStorageDescription: 'This Home can read Account data. The connection response is encrypted for this terminal.',
+        plaintextStorageDescription: "此 Home 可以读取账户数据。连接响应会为此终端加密。",
     // Used by terminal connection screens
     webBrowserRequired: "需要 Web 浏览器",
     webBrowserRequiredDescription:
@@ -17645,12 +17769,10 @@ settingsSession: {
         body: 'Happier 汇集你已经启动的会话，让你从熟悉的地方开始。',
       },
       a3: {
-        eyebrow: '终端',
         title: '你喜欢终端？我们也是。',
         body: '保留终端界面的工作方式。需要更大空间时，将同一个会话移到应用中。',
       },
       a4: {
-        eyebrow: '驾驶舱',
         title: '所需工具，轻点即达。',
         body: '从手机打开会话驾驶舱，掌握工作方向，无须在窗口间寻找。',
       },
@@ -17665,7 +17787,6 @@ settingsSession: {
         body: '安排后续任务，在执行中调整方向，或分支探索有希望的路径，同时保留上下文。',
       },
       a7: {
-        eyebrow: '待处理',
         title: '随时知道哪里需要你。',
         body: '需要你处理的会话会排在前面。在这里选择它们的显示方式，完成设置后即可生效。',
       },
@@ -18183,14 +18304,7 @@ settingsSession: {
         actionable: number;
     }) => `${total} 个发现 • ${warning} 个警告 • ${error} 个错误 • ${actionable} 个可处理`,
     localRelays: '本地 Relay',
-    runtimeSummary: ({ cliVersion, daemonVersion, daemonRing, installationCount, serviceCount, warningCount }: {
-        cliVersion: string;
-        daemonVersion: string;
-        daemonRing: string;
-        installationCount: number;
-        serviceCount: number;
-        warningCount: number;
-    }) => `CLI ${cliVersion} • daemon ${daemonVersion} (${daemonRing}) • ${installationCount} installations • ${serviceCount} services • ${warningCount} warnings`,
+    runtimeSummary: ({ cliVersion,daemonVersion,daemonRing,installationCount,serviceCount,warningCount }: { cliVersion: string; daemonVersion: string; daemonRing: string; installationCount: number; serviceCount: number; warningCount: number; }) => `CLI ${cliVersion} • 守护进程 ${daemonVersion}（${daemonRing}）• ${installationCount} 个安装项 • ${serviceCount} 个服务 • ${warningCount} 个警告`,
     transferExposure: {
       title: "传输暴露",
       status: "传输暴露",
@@ -18478,6 +18592,7 @@ settingsSession: {
     bodyLabel: "内容",
     emptyFieldsError: "请输入标题或内容",
     createError: "创建工件失败。请重试。",
+    contentUnavailable: "此内容不可用。如果刚刚与你共享，请等共享完成后再试。",
   },
 
   friends: {
@@ -19707,8 +19822,8 @@ settingsSession: {
           },
           recap: {
             // usage-board:recap
-            tokensUnit: "tokens",
-            tokensValue: ({ value }: { value: string | number }) => `${value} tokens`,
+            tokensUnit: "token",
+            tokensValue: ({ value }: { value: string | number }) => `${value} token`,
             daysValue: ({ count }: { count: string | number }) => `${count} 天`,
             statActiveDays: "活跃天数",
             statActiveDay: "活跃天数",
@@ -19744,7 +19859,7 @@ settingsSession: {
             fieldsSummary: ({ total, shown, state }: { total: string | number; shown: string | number; state: string | number }) => `${total} 项中的 ${shown} 项 · 名称和金额${state}`,
             fieldsStateOff: "关闭",
             fieldsStateOn: "开启",
-            field_tokens: "Tokens",
+            field_tokens: "Token",
             field_activeDays: "活跃天数",
             field_streak: "连续天数",
             field_modelMix: "模型构成",
@@ -19803,7 +19918,7 @@ settingsSession: {
             saved: "已保存",
             cardFooter: "私人回顾 · Happier",
             incompleteBadge: "部分历史",
-            periodTokens: ({ value, period }: { value: string | number; period: string | number }) => `${value} tokens · ${period}`,
+            periodTokens: ({ value,period }: { value: string | number; period: string | number }) => `${value} token · ${period}`,
             noRecapReason: "此期间有智能体运行后，回顾会自动生成。",
             costNotPriced: "成本未定价",
             captionPeriod: "私密",
@@ -23414,7 +23529,6 @@ settingsSession: {
         offAtSource: '关闭',
         memoryOff: '未加载 · 记忆已关闭',
         skill: '技能指令',
-        document: '文档',
         addDocument: '添加文档',
         remove: '从此会话移除',
         open: '打开',

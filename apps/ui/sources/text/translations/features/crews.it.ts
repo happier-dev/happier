@@ -169,4 +169,5 @@ export const itCrews = {
     notConnected: 'Non collegato',
     included: 'Incluso',
     version: ({ version }) => `Versione ${version}`,
+    sessionEditUnavailable: "Impossibile modificare la squadra di questa sessione.",
 } satisfies TranslationStructure['crews'];
