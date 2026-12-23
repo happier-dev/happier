@@ -79,6 +79,8 @@ export type SessionMetadataOwnerTupleMutationSnapshotV1<M, A> = Readonly<{
   metadataVersion: number;
   sharedMetadataCiphertext: string;
   ownerMetadataEnvelope: SessionOwnerMetadataEnvelopeV1;
+  /** The owner envelope opened only with the Account's previous recovery key. */
+  ownerMetadataEnvelopeRetired?: true;
   agentStateVersion: number;
   agentStateCiphertext: string | null;
   displayProjectionV1?: SessionDisplayProjectionV1 | null;
@@ -127,6 +129,10 @@ export type SessionMetadataTupleMutationV1<M, A> =
   /** Repair retained display through the same owner tuple CAS, without a value edit. */
   | Readonly<{
       kind: 'ensureDisplayProjection';
+    }>
+  /** Seal a retired owner envelope and its display again with the current key, without a value edit. */
+  | Readonly<{
+      kind: 'ownerReseal';
     }>;
 
 export type SessionMetadataTupleMutationCryptoV1 = Readonly<{
@@ -615,6 +621,20 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       ownerMetadataEnvelope: current.ownerMetadataEnvelope, agentStateCiphertext: current.agentStateCiphertext };
   }
 
+  if (mutation.kind === 'ownerReseal') {
+    if (current.mode !== 'owner' || !current.value.ownerMetadata) {
+      throw createTupleMutationError('Owner metadata reseal requires the full owner tuple', 'metadata_privacy_upgrade_required');
+    }
+    if (!current.ownerMetadataEnvelopeRetired) return null;
+    const { sharedMetadata, ownerMetadata } = current.value;
+    return { mode: 'owner', value: current.value,
+      displayProjectionV1: await prepareDisplayProjection({ current: { ...current, displayProjectionV1: null },
+        sharedMetadata, ownerMetadata, sourceMetadataVersion: current.metadataVersion + 1, crypto }),
+      sharedMetadataCiphertext: current.sharedMetadataCiphertext,
+      ownerMetadataEnvelope: await crypto.encodeOwnerMetadata(ownerMetadata),
+      agentStateCiphertext: current.agentStateCiphertext };
+  }
+
   if (current.mode === 'shared_editor') {
     if (mutation.kind !== 'metadata') {
       throw createTupleMutationError(
@@ -1064,7 +1084,8 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
     params.assertCurrent?.();
     if (current.mode === 'legacy_owner') {
       assertReviewedMetadataRevision(current, mutation);
-      if (params.botPausedAt !== undefined || params.mutation.kind === 'ownerMigration' || params.mutation.kind === 'ensureDisplayProjection') {
+      if (params.botPausedAt !== undefined || params.mutation.kind === 'ownerMigration' || params.mutation.kind === 'ensureDisplayProjection'
+        || params.mutation.kind === 'ownerReseal') {
         throw createTupleMutationError(
           'Session metadata owner migration currentness is unavailable',
           'metadata_privacy_upgrade_required',

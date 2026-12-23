@@ -34,6 +34,7 @@ import {
     resolveSessionStoredContentEncryptionMode,
     tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
+import { refreshOwnSessionOwnerMetadata } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
@@ -396,6 +397,18 @@ export async function resolveSessionTransportContext(
             if (dataEncryptionKey) {
                 servedSession = { ...rawSession, dataEncryptionKey };
                 ctx = await openSessionEncryptionContextFromCredentials(params.credentials, servedSession);
+            }
+        }
+        if (ctx && !readOnly && history && accountEncryptionCurrentness && isOwnServedSession(servedSession)) {
+            try {
+                const ownerFields = await refreshOwnSessionOwnerMetadata({ credentials: params.credentials, sessionId: resolved.sessionId,
+                    accountEncryptionCurrentness, rawSession: servedSession, ctx, history, ...(params.signal ? { signal: params.signal } : {}) });
+                if (ownerFields) servedSession = { ...servedSession, ...ownerFields };
+            } catch (error) {
+                params.signal?.throwIfAborted();
+                // Many writes need only the Session key; one that needs the owner's metadata still refuses.
+                logger.infoFile('[SessionTransport] owner_metadata_refresh_failed', { sessionId: resolved.sessionId,
+                    code: error instanceof Error && 'code' in error ? error.code : undefined });
             }
         }
         if (ctx && readHistoryView) {

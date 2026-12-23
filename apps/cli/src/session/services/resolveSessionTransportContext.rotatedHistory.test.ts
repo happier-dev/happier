@@ -1,6 +1,11 @@
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { getRandomBytes } from '@/api/encryption';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
@@ -68,7 +73,7 @@ async function pairedTerminal(dir: string) {
   /** A served row whose key-bound metadata proves the key, as the share paths require. */
   const sharedRow = (id: string, key: typeof appStarted, content: object = { v: 1 }) => ({ id, dataEncryptionKey: key.dataEncryptionKey!,
     metadataLayoutVersion: 1, metadata: encodeBase64(encrypt(key.dataKey!, 'dataKey', content)) });
-  return { home, appStarted, machineStarted, current, resolve, counted, openForReseal, sharedRow };
+  return { account, credentials, home, appStarted, machineStarted, current, resolve, counted, openForReseal, sharedRow };
 }
 
 describe('a re-paired terminal reading Sessions written before two recovery-key replacements', () => {
@@ -134,6 +139,45 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         ok: true, ctx: { encryptionKey: f.appStarted.dataKey } });
       expect(f.home.state.sessionKeyRefreshes).toHaveLength(4);
 
+    });
+  });
+
+  it('seals its own retired owner metadata again before a write, so the Session still names its computer', async () => {
+    await withTempDir('rotated-session-owner-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { hasRetiredSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const readOwner = (rawSession: object) => tryDecryptSessionOwnerMetadataView({ credentials: f.credentials,
+        accountEncryptionMode: 'e2ee', rawSession });
+      const created = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'computer', machineId: 'machine-1' } });
+      if (!created.ok) throw new Error('Expected owner metadata');
+      const row = (id: string) => ({ ...f.sharedRow(id, f.current), metadataVersion: 3, agentState: null, agentStateVersion: 2,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: created.ownerMetadata, randomBytes: getRandomBytes,
+          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }) });
+      const send = (served: ReturnType<typeof row>) => {
+        f.home.state.sessions.set(served.id, createSessionRecordFixture({ ...served, encryptionMode: 'e2ee' }));
+        return f.counted(() => f.resolve(served.id, served.dataEncryptionKey, undefined, {}, served));
+      };
+
+      const retired = row('own');
+      expect(readOwner(retired)).toBeNull();
+      const { result, historyReads } = await send(retired);
+      expect(historyReads).toBe(1);
+      const { rawSession } = result as { rawSession: object };
+      expect(readOwner(rawSession)).toMatchObject({ machineId: 'machine-1', path: '/work' });
+      const stored = f.home.state.sessions.get('own')!;
+      expect(rawSession).toMatchObject({ ownerMetadata: stored.ownerMetadata, metadataVersion: 4, agentStateVersion: 2 });
+      expect(hasRetiredSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee', rawSession: stored })).toBe(false);
+
+      // The next write needs no history, and a person's shared-in Session is never sealed by its reader.
+      expect(await f.counted(() => f.resolve('own', retired.dataEncryptionKey, undefined, {}, rawSession))).toMatchObject({
+        result: { ok: true }, historyReads: 0 });
+      const guest = { ...row('guest'), effectiveAccess: { level: 'admin' } };
+      expect(await send(guest)).toMatchObject({ result: { ok: true, rawSession: { ownerMetadata: guest.ownerMetadata } }, historyReads: 0 });
+
+      // A Home that can't answer the history doesn't stop a write that only needs the Session key.
+      f.home.state.historyStatus = 503;
+      expect(await send(row('later'))).toMatchObject({ result: { ok: true, ctx: { encryptionKey: f.current.dataKey } }, historyReads: 1 });
     });
   });
 });

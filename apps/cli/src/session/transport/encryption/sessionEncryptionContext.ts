@@ -672,6 +672,12 @@ function sessionRowNeedsPredecessorHistory(params: SessionPresentationContentInp
     && ownsSealedOwnerMetadata(params);
 }
 
+/** Whether the owner's own sealed owner metadata is there but current custody can't open it. */
+export function hasRetiredSessionOwnerMetadata(params: SessionPresentationContentInput): boolean {
+  const envelope = parseSessionOwnerEnvelope(params.rawSession);
+  return envelope !== null && ownsSealedOwnerMetadata(params) && !openParsedSessionOwnerMetadata(params, envelope);
+}
+
 /** A shared-in Session has no owner view for this Account; only its owner's own sealed owner metadata has a history. */
 function ownsSealedOwnerMetadata(params: SessionPresentationContentInput): boolean {
   const envelope = params.rawSession.ownerMetadata;

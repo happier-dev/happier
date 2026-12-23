@@ -43,13 +43,18 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import {
   decryptStoredSessionPayload,
   encryptStoredSessionPayload,
+  hasRetiredSessionOwnerMetadata,
   openSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   tryDecryptSessionOwnerMetadata,
   tryOpenSessionOwnerMetadata,
+  type SessionEncryptionContext,
+  type SessionPresentationContentInput,
   type SessionStoredContentCryptoContext,
   type SessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import {
   fetchSessionByIdCompat,
   patchSessionMetadataEnvelopeTuple,
@@ -423,6 +428,7 @@ function readLayout1TupleSnapshot(params: Readonly<{
     admittedSessionDataKey?: AdmittedSessionDataKey;
     credentials: StoredCredentials;
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+    predecessorHistory?: RecoverySelectedResealHistory;
   }> | null;
   rawSession: LayoutAwareRawSession;
 }> & SessionStoredContentCryptoContext): SessionMetadataEnvelopeTupleSnapshot {
@@ -451,15 +457,18 @@ function readLayout1TupleSnapshot(params: Readonly<{
     value: String(params.rawSession.metadata ?? '').trim(),
   });
   const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(sharedPlaintext);
-  const owner = ownerRead === null
+  const openOwner = (predecessorHistory?: RecoverySelectedResealHistory) => ownerRead && tryOpenSessionOwnerMetadata({
+    credentials: ownerRead.credentials,
+    accountEncryptionMode: ownerRead.accountEncryptionCurrentness.mode,
+    rawSession: params.rawSession,
+    ...(predecessorHistory ? { predecessorHistory } : {}),
+  });
+  const currentOwner = ownerRead === null
     ? readUnopenedOwnerMetadataEnvelope(params.rawSession.ownerMetadata, null)
     : ownerRead.admittedSessionDataKey
       ? readUnopenedOwnerMetadataEnvelope(params.rawSession.ownerMetadata, ownerRead.accountEncryptionCurrentness.mode)
-      : tryOpenSessionOwnerMetadata({
-          credentials: ownerRead.credentials,
-          accountEncryptionMode: ownerRead.accountEncryptionCurrentness.mode,
-          rawSession: params.rawSession,
-        });
+      : openOwner();
+  const owner = currentOwner ?? (ownerRead?.predecessorHistory ? openOwner(ownerRead.predecessorHistory) : null);
   if (
     !sharedMetadata.success
     || !owner
@@ -506,6 +515,7 @@ function readLayout1TupleSnapshot(params: Readonly<{
       String(params.rawSession.metadata ?? '').trim(),
     ...readDisplayProjectionField(params.rawSession),
     ownerMetadataEnvelope,
+    ...(currentOwner ? {} : { ownerMetadataEnvelopeRetired: true as const }),
     agentStateVersion,
     agentStateCiphertext: rawAgentState || null,
     value: {
@@ -613,6 +623,7 @@ type SessionMetadataTupleRead = Readonly<{
   admittedSessionDataKey?: AdmittedSessionDataKey;
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  predecessorHistory?: RecoverySelectedResealHistory;
   rawSession: LayoutAwareRawSession;
 }>;
 
@@ -643,6 +654,7 @@ function readOpenedSessionMetadataTupleWriterSnapshot(
         admittedSessionDataKey: params.admittedSessionDataKey,
         credentials: params.credentials,
         accountEncryptionCurrentness: params.accountEncryptionCurrentness,
+        predecessorHistory: params.predecessorHistory,
       },
       rawSession: params.rawSession,
       ...cryptoContext,
@@ -716,6 +728,36 @@ export async function ensureSessionDisplayProjectionAfterOwnerRead(params: Reado
   }
 }
 
+/**
+ * Before a write: when the owner's own metadata only opens through recovery history, seal it again with the current
+ * key, beside the refreshed Session key copy. Returns the row's new owner fields, or null when nothing was retired.
+ */
+export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+  rawSession: LayoutAwareRawSession & Pick<SessionPresentationContentInput['rawSession'], 'effectiveAccess' | 'share'>;
+  ctx: SessionEncryptionContext;
+  history: ResourceDataKeyHistory;
+  signal?: AbortSignal;
+}>): Promise<Pick<LayoutAwareRawSession, 'ownerMetadata' | 'metadataVersion' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
+  const { credentials, rawSession, accountEncryptionCurrentness, history } = params;
+  if (!hasRetiredSessionOwnerMetadata({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode })) return null;
+  const predecessorHistory = await history.read();
+  if (!predecessorHistory) return null;
+  const cryptoContext: SessionStoredContentCryptoContext = { mode: 'e2ee', ctx: params.ctx };
+  const updated = await updateSessionMetadataEnvelopeTupleWithRetry({
+    token: credentials.token, sessionId: params.sessionId, predecessorHistory,
+    authority: { kind: 'owner', credentials, accountEncryptionCurrentness },
+    initialSnapshot: readOpenedSessionMetadataTupleWriterSnapshot({ credentials, accountEncryptionCurrentness, predecessorHistory,
+      rawSession }, cryptoContext),
+    mutation: { kind: 'ownerReseal' }, ...cryptoContext,
+    ...(params.signal ? { currentness: { signal: params.signal } } : {}),
+  });
+  return updated.mode === 'owner' ? { ownerMetadata: updated.ownerMetadataEnvelope, metadataVersion: updated.metadataVersion,
+    agentStateVersion: updated.agentStateVersion, displayProjectionV1: updated.displayProjectionV1 } : null;
+}
+
 export async function prepareSessionMetadataTuplePatchForTransaction(
   params: Readonly<{
     credentials: StoredCredentials;
@@ -777,6 +819,8 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
     sessionId: string;
     initialSnapshot: SessionMetadataWriterSnapshot;
     mutation: SessionMetadataEnvelopeTupleMutation;
+    /** Opens an owner envelope the previous recovery key sealed when a conflict reads the row again. */
+    predecessorHistory?: RecoverySelectedResealHistory;
     projectKey?: string | null;
     workspaceId?: string | null;
     botPausedAt?: number | null;
@@ -1148,6 +1192,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             credentials: owner.credentials,
             accountEncryptionCurrentness: refreshedAccountCurrentness,
             rawSession: authoritativeRaw,
+            predecessorHistory: params.predecessorHistory,
           }, authoritativeContext);
         params.onOwnerSnapshotContextChanged?.({ accountEncryptionCurrentness: refreshedAccountCurrentness,
           acceptedTeamCredentialBinding: authoritativeRaw.acceptedTeamCredentialBinding, rawSession: authoritativeRaw });
