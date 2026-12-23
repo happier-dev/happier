@@ -26,7 +26,7 @@ export function useSessionRetentionSummary(serverId: string | null): string | nu
     const sessionsPolicy = policy
         ? normalizeServerRetentionPolicy(policy).domains.find((domain) => domain.id === 'sessions')?.policy
         : null;
-    if (!serverId || !policy || sessionsPolicy?.mode !== 'delete_inactive') return null;
+    if (!serverId || !policy || !sessionsPolicy || !('inactivityDays' in sessionsPolicy)) return null;
     return formatSessionRetentionSummary(policy) ?? null;
 }
 
