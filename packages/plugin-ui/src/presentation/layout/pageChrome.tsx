@@ -69,8 +69,9 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    * The host's controls for this page's header row (its route controls, its pane's Hide) joined to the page's
    * own actions. `navigation` (the default) lets the host hoist them into navigation chrome that shows the title;
    * `page` keeps them in the page header row, as an entity header keeps its actions by its identity.
+   * `yieldsRouteActions`: a header inside a list leaves the route controls to that list's toolbar or title line.
    */
-  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit) => ReactNode;
+  renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit, yieldsRouteActions?: boolean) => ReactNode;
   /**
    * The navigation's own Back is showing and would return the page to a step it declared rather than leave it,
    * so a pushed detail draws no Back of its own beside it.

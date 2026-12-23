@@ -46,8 +46,9 @@ function lentRows(items: readonly PluginPageLentItem[], onSelect: (id: string) =
 
 /** The host's `renderNavigationActions` for a plugin page header or Collection toolbar. */
 export function renderPluginNavigationActions(actions: React.ReactNode, placement: PageActionsPlacement = 'navigation',
-  more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit) {
-  return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit} />;
+  more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit, yieldsRouteActions?: boolean) {
+  return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit}
+    yieldsRouteActions={yieldsRouteActions === true} />;
 }
 
 /**
@@ -150,12 +151,13 @@ function PluginArtifactHostingChip(
  * machine is the way out of an offline one and must stay usable.
  */
 function PluginPageHeaderActions(
-  props: Readonly<{ actions: React.ReactNode; placement: PageActionsPlacement; more: PluginPageLentMenu | null; routeActionFit?: PluginMachineExecutionChipFit }>,
+  props: Readonly<{ actions: React.ReactNode; placement: PageActionsPlacement; more: PluginPageLentMenu | null; routeActionFit?: PluginMachineExecutionChipFit;
+    yieldsRouteActions: boolean }>,
 ) {
   const chromeShowsTitle = useNavigationTitleChromeShowsTitle() && props.placement === 'navigation';
   const live = usePluginSurfaceInteractionAvailable();
   const foldRoute = props.more?.foldedMenu !== undefined && !chromeShowsTitle;
-  const routeActions = useClaimedStackHeaderActions({ release: !live && !foldRoute });
+  const routeActions = useClaimedStackHeaderActions({ release: !live && !foldRoute, yields: props.yieldsRouteActions });
   // A header above this page that claims its actions (a Project's header over its plugin tab) draws the page's
   // primary as its + and the page's ⋯ rows in its own ⋯; this row then draws neither (D11). A read-only snapshot
   // and an entity header's row keep theirs here.

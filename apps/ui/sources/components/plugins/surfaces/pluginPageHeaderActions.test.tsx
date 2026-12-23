@@ -100,6 +100,54 @@ describe('plugin page header actions', () => {
     expect(isInside(again[0]!, 'plugin-surface-snapshot:acme-page')).toBe(true);
   });
 
+  it('keeps the Machine chip in a list\'s toolbar when the toolbar remounts beside the first-run header', async () => {
+    const { Collection, CollectionToolbar, PageHeader, Icon, useHappierCollection } = await import('@happier-dev/plugin-ui');
+    const { HappierPageChromeProvider } = await import('@happier-dev/plugin-ui/presentation');
+    const { PluginHostApiProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { CoreCollectionScope } = await import('@/components/ui/lists/collection/CoreCollectionScope');
+    const { HeaderActionsScope, useStackHeaderActionsPublisher } = await import('@/components/navigation/stackHeaderActions');
+    const renderChip = () => <button data-testid="run-on-chip">Run on</button>;
+    const chrome = { showsTitle: false, renderNavigationActions: renderPluginNavigationActions };
+    // The page's transport to the host; this layout case never calls it.
+    const unused = () => { throw new Error('Unexpected Host API call'); };
+    const hostApi = { readResource: unused, writeClipboard: unused } as unknown as React.ComponentProps<typeof PluginHostApiProvider>['hostApi'];
+    function ListPage(props: Readonly<{ toolbar: string | null }>) {
+      useStackHeaderActionsPublisher('first-run-list', renderChip);
+      const model = useHappierCollection<{ id: string }>({ items: [], keyOf: row => row.id, openKey: null, onOpenChange: () => {} });
+      return (
+        <HeaderActionsScope scopeKey="first-run-list">
+          <CoreCollectionScope>
+            <PluginHostApiProvider hostApi={hostApi}>
+            <HappierPageChromeProvider chrome={chrome}>
+              <Collection model={model} presentation="list" detail="none" minListWidth={300} minDetailWidth={300}
+                preferredListRatio={0.5} accessibilityLabel="Entries"
+                anatomy={{ title: () => 'Entry', accessibilityLabel: () => 'Entry', columnTitles: { title: 'Entry' } }}
+                header={slots => props.toolbar === null ? null : <CollectionToolbar key={props.toolbar} testID="list-toolbar" slots={slots}
+                  more={{ label: 'More', items: [{ id: 'organize', label: 'Organize' }], onSelect: () => {} }} />}
+                empty={<PageHeader testID="first-run" title="Connect a source" leading={<Icon name="list" />} />} />
+            </HappierPageChromeProvider>
+            </PluginHostApiProvider>
+          </CoreCollectionScope>
+        </HeaderActionsScope>
+      );
+    }
+    const chips = () => screen.root.findAllByProps({ 'data-testid': 'run-on-chip' });
+    const screen = await renderScreen(<ListPage toolbar="wide" />);
+    expect(chips()).toHaveLength(1);
+    expect(isInside(chips()[0]!, 'list-toolbar')).toBe(true);
+
+    // Crossing a layout width remounts the toolbar after the header: the chip stays where it was.
+    await screen.update(<ListPage toolbar="wide-again" />);
+    expect(chips()).toHaveLength(1);
+    expect(isInside(chips()[0]!, 'list-toolbar')).toBe(true);
+
+    // Without a toolbar the header has it.
+    await screen.update(<ListPage toolbar={null} />);
+    expect(chips()).toHaveLength(1);
+    expect(isInside(chips()[0]!, 'first-run')).toBe(true);
+    await screen.unmount();
+  });
+
   /**
    * D3: the page's UI could not be hosted on the Account. It still works here, so the outcome is one
    * quiet chip in the page's own header row, never a strip above the page; a surface that draws no
