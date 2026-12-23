@@ -74,6 +74,7 @@ export type ComputerControlActionInputById = {
         provider?: 'agent-desktop' | 'cua' | undefined;
         target?: ActionDtoShape_a6d56f9a5d8c9b4c;
         sourceId?: string | undefined;
+        coordinateSpace?: 'normalized_1000' | undefined;
     };
     readonly "computer.clipboard.read": ActionDtoShape_9372d2aaf5e56dd8;
     readonly "computer.clipboard.write": {

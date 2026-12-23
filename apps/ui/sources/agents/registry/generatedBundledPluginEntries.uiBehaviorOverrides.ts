@@ -1205,6 +1205,7 @@ const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = {
   "claudeLocalPermissionBridgeTimeoutSeconds": 600,
   "claudeLocalPermissionBridgeWaitIndefinitely": true,
   "claudeRemoteAdvancedOptionsJson": "",
+  "claudeRemoteAgentSdkEnabled": true,
   "claudeRemoteDebugCategories": [],
   "claudeRemoteDebugEnabled": false,
   "claudeRemoteDisableTodos": false,
