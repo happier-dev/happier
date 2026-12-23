@@ -15,7 +15,12 @@ execution_target_accepts_resource_class() {
   if [ -n "${focused_primary_name-}" ] && [ "$candidate_role_name" = "$focused_primary_name" ]; then
     case "${3-}:${HSTACK_EXEC_FOCUSED_WORKTREE-}:$2" in
       3:1:focused-validation-ui|3:1:focused-validation-cli) ;;
-      *) return 1 ;;
+      *)
+        # The rolling type check compares one HEAD at a time, at low CPU priority.
+        # It may use a class that this host lists beside its quick tests.
+        [ "${HSTACK_EXEC_ROLLING_TYPES-}" = 1 ] || return 1
+        eval 'primary_classes=${target_'"$1"'_auto_resource_classes-}'
+        case " $primary_classes " in *" $2 "*) ;; *) return 1 ;; esac ;;
     esac
   fi
   [ "${command_mode-}" = auto ] || return 0

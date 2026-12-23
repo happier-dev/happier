@@ -533,15 +533,29 @@ test('generated copies land on a branch whose inputs moved during the render', a
   git('push', '-q', 'origin', 'HEAD');
   commit(source, result('moved'));
   const moved = commit(other, result('landed with its source'));
+  commit(source, result('moved again'));
+  const later = git('commit-tree', git('write-tree'), '-p', moved, '-m', 'fix: input during the landing\n\nLane: FIXTURE');
   git('read-tree', base);
+  // The first check of the refresh packet is when another input change lands.
+  const report = console.error;
+  let raced = false;
+  t.mock.method(console, 'error', (...line) => {
+    if (!raced && String(line[0]).includes('"segment":"replay-check"')) {
+      raced = true;
+      git('update-ref', 'refs/heads/v0.3', later, moved);
+      git('push', '-q', 'origin', 'v0.3');
+    }
+    report(...line);
+  });
   writeFileSync(move, JSON.stringify({ repo, from: base, to: moved }));
   const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
   const log = [];
   await rollingGenerated(repo, { post: () => {}, log: entry => log.push(entry) });
-  const refresh = git('rev-list', '--reverse', '--first-parent', `${moved}..refs/heads/v0.3`).split('\n')[0];
+  const refresh = git('rev-list', '--reverse', '--first-parent', `${later}..refs/heads/v0.3`).split('\n')[0];
   assert.ok(refresh, 'the finished render must land although its input moved\n' + log.join('\n'));
-  assert.equal(git('rev-parse', refresh + '^'), moved);
-  assert.deepEqual(git('diff', '--name-only', moved, refresh).split('\n').sort(), [output, lazy].sort());
+  assert.ok(raced);
+  assert.equal(git('rev-parse', refresh + '^'), later);
+  assert.deepEqual(git('diff', '--name-only', later, refresh).split('\n').sort(), [output, lazy].sort());
   assert.equal(git('show', `${refresh}:${output}`), result('captured').trim());
 });
 

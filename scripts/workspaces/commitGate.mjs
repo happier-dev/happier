@@ -446,7 +446,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
 
 async function publishFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication, queueFirst, proofOnly,
+  rollingGeneratedOutputs = false, rollingGeneratedInputs, provenGeneratedOutputs = false, publication, queueFirst, proofOnly,
 }, beforePublish, withPublicationLock = withCommitLock) {
   const runGit = gitIn(repo);
   let replayDeadline;
@@ -656,6 +656,9 @@ async function publishFrozenCommit({
     }
     return { head, tree };
   };
+  // A published proof already covers these copies for their capture, and the next render picks up newer inputs.
+  // Only an edit to the same outputs, or to what a generator can read, still blocks them.
+  const provenOutputsMoved = moved => moved.some(path => packetPaths.has(path) || /(?:^|\/)\.gitattributes$/u.test(path));
   let preflight;
   const packetMoved = (from, to) => from !== to && commitChangedPaths({ repo, base: from, tree: to, git })
     .some(({ path }) => packetPaths.has(path));
@@ -691,8 +694,9 @@ async function publishFrozenCommit({
   const prepare = async (head, intervening, preparedRuntime, preparedBundle, previousRuntime) => {
     if (rollingGeneratedOutputs && head !== base && !intervening) {
       const moved = commitChangedPaths({ repo, base, tree: head }).map(({ path }) => path);
-      if (!rollingGeneratedInputs || await rollingGeneratedInputsChanged({ repo, base, tree: head, paths: moved,
-        inputs: rollingGeneratedInputs, publishFirst: true })) return stale('HEAD changed inputs since the generated files were rendered.');
+      if (provenGeneratedOutputs ? provenOutputsMoved(moved) : !rollingGeneratedInputs
+        || await rollingGeneratedInputsChanged({ repo, base, tree: head, paths: moved,
+          inputs: rollingGeneratedInputs, publishFirst: true })) return stale('HEAD changed inputs since the generated files were rendered.');
     }
     const staleTooling = checkTooling(head, 'prepare');
     if (staleTooling) return staleTooling;
@@ -910,9 +914,9 @@ async function publishFrozenCommit({
     if (sourcePaths.some(path => DEPENDENCY_INPUT.test(path))
       && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
     const movedPaths = intervening.map(({ path }) => path);
-    if (rollingGeneratedOutputs && await rollingGeneratedInputsChanged({
+    if (rollingGeneratedOutputs && (provenGeneratedOutputs ? provenOutputsMoved(movedPaths) : await rollingGeneratedInputsChanged({
       repo, base: head, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, publishFirst: true, conservative: true, git,
-    })) return;
+    }))) return;
     if (await protocolProjectionChanged({ repo }, runtime?.projections, movedPaths)) return;
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
     // Only compare repeated refusals when their captured sources stayed unchanged.

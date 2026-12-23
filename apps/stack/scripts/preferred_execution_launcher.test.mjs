@@ -3184,6 +3184,26 @@ test('quick-test slots name their hosts and leave each host its other work', asy
   assert.deepEqual(await names('focused-validation-ui'), []);
 });
 
+test('a focused primary admits a class it lists only for the rolling type check', async t => {
+  const { exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.commandExecution.targets = ['nl2', 'nl3'];
+  config.targets.forEach((target, index) => {
+    target.sshConfigFile = '/dev/null';
+    target.name = config.commandExecution.targets[index];
+  });
+  config.targets[0].focusedPrimary = true;
+  config.targets[0].autoResourceClasses = ['gate-type-coherence'];
+  config.targets[1].autoResourceClasses = ['gate-type-coherence', 'runtime-build'];
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const names = async (resource, env) => (await exactConnections(repoRoot, { ...invocation.env, ...env }, resource)).workers.map(({ name }) => name);
+  const rolling = { HSTACK_EXEC_ROLLING_TYPES: '1' };
+  assert.deepEqual(await names('gate-type-coherence', rolling), ['nl2', 'nl3']);
+  assert.deepEqual(await names('runtime-build', rolling), ['nl3']);
+  assert.deepEqual(await names('gate-type-coherence'), ['nl3']);
+});
+
 test('a focused primary is visible only to ordinary UI and CLI worktree endpoints', async t => {
   const { exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
   const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);

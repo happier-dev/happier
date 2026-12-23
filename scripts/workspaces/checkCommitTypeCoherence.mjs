@@ -38,7 +38,7 @@ import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable
 import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
 import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn, rootsDependingOnSources } from './commitProducerClosure.mjs';
-import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
+import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, commitTypeCoherenceDiagnostics, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
 import { bundledPluginCompilerRoots, isCommitRegenerableOutput, readCommitTreeWorkspacePackages, registeredPackageCoherenceOutputs, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { collectInternalWorkspaceDependencyNames, collectAdmittedInternalWorkspacePeerDependencyNames } from './workspacePackageDependencies.mjs';
@@ -46,7 +46,6 @@ import { packageNameOfSpecifier, resolveWorkspaceSource } from '../../packages/c
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES, coherenceAdmissionProjects } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
-import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { createDistTypeScriptProjectConfig } from './distTypeScriptProjectConfig.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 
@@ -790,26 +789,6 @@ function compileCoherence({ git, result, started, slice, treeIndex, present, dis
 
 function typeDiagnosticHunks(git, base, tree, path) {
   return diagnosticHunks(git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', base, tree, '--', path]));
-}
-
-export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bundledPluginSources = false, queueFirst = false }) {
-  const checker = fileURLToPath(import.meta.url);
-  return await new Promise((resolve, reject) => {
-    const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
-      '--diagnostics', '--follow-head', ...(queueFirst ? ['--queue-first'] : []), ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
-      stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
-    let output = '';
-    child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
-    child.once('error', reject);
-    child.once('close', (nativeCode, nativeSignal) => {
-      try {
-        const { status, signal } = getForegroundCommandResult(child, nativeCode, nativeSignal);
-        if (status !== 0) throw Object.assign(new Error(`compiler comparison exited (${signal ?? status})`),
-          { exitCode: status });
-        resolve(JSON.parse(output));
-      } catch (error) { reject(error); }
-    });
-  });
 }
 
 /** Compare TypeScript diagnostics in the landed range, with compiler admission. */

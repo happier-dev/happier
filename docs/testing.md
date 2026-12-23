@@ -2911,6 +2911,8 @@ claims a returned checkout. If all are in use, the worker reports
 when completed command custody returns a checkout. Explicit native
 commands, other resource classes, exact requests and
 queue-first work use other eligible hosts. A pin cannot override the reservation.
+The rolling type check, which compares one HEAD at a time, may also use a class
+named in that worker's `autoResourceClasses`.
 Before activating this reservation, load the matching admission client
 and broker on that worker and let older requests pinned only to that worker drain.
 Use `hstack dev-targets placement clear focused-primary` to remove it.

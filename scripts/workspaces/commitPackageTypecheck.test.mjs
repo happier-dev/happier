@@ -4515,6 +4515,22 @@ test('rolling types reports a landed type error to its lane and never passes an 
   assert.equal(posts.length, 2);
 });
 
+test('the rolling types command records a verdict line for its exact HEAD', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  const head = await commit('packages/leaf/src/index.ts', 'export const value: string = 1;');
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const run = childProcess.spawnSync(process.execPath, [entry, '--rolling-types'], { cwd: repo, encoding: 'utf8',
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state } });
+  // The fixture has no board, so the error cannot be delivered and its range must stay open. A host
+  // without compiler capacity reports an unfinished comparison. Neither may pass.
+  assert.equal(run.status, 75, run.stderr);
+  assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-TYPES status=(?:RED|INCOMPLETE) .*head=${head} `, 'u'));
+  assert.notEqual(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
+});
+
 test('rolling types starts a new process for commits that landed during its comparison', async t => {
   const { rollingTypes } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);

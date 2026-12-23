@@ -45,7 +45,7 @@ import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_S
 import { claimFocusedWorktree } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
 import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPreparation.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
-import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { getForegroundCommandResult, redactFailureDiagnostic, runCaptureResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveReleasedSpawn } from '../../apps/stack/scripts/utils/proc/released_spawn.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
@@ -3133,7 +3133,6 @@ async function withControllerDeclarationScratch(env, run) {
 /** The scoped gate can judge locally with the controller's published install. */
 function controllerDeclarationRows({ repo, env, log, requireInherited }) {
   return async (trees, packages, sides) => {
-    const { getForegroundCommandResult, spawnForegroundCommand } = await import('../../apps/stack/scripts/utils/proc/proc.mjs');
     const { result: run, cancelled } = await withControllerDeclarationScratch(env, async (scratch, stop) => {
       const request = { repo, trees, packages, sides, scratch };
       log(`[commit-package-typecheck] controller declaration comparison for ${sides.join('+')} (${trees.join(', ')}) scratch=${scratch}`);
@@ -4439,6 +4438,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
               if (!loaded.supportsRollingGeneratedOutputs || (publishFirst && !loaded.supportsPublishFirstGeneratedOutputs)) return;
               return loaded.finalizeFrozenCommit({
                 repo, candidate, ref, verifyTooling, publication, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
+                provenGeneratedOutputs: Boolean(proven),
                 label: 'rolling-generated',
               });
             });
@@ -4699,12 +4699,33 @@ async function rollingAttribution(repo) {
   });
 }
 
+/** Run the comparison in its own process. Importing the checker here would deadlock: it imports this entry. */
+export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bundledPluginSources = false, queueFirst = false }) {
+  const checker = fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url));
+  return await new Promise((resolve, reject) => {
+    const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
+      '--diagnostics', '--follow-head', ...(queueFirst ? ['--queue-first'] : []), ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
+      stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
+    let output = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+    child.once('error', reject);
+    child.once('close', (nativeCode, nativeSignal) => {
+      try {
+        const { status, signal } = getForegroundCommandResult(child, nativeCode, nativeSignal);
+        if (status !== 0) throw Object.assign(new Error(`compiler comparison exited (${signal ?? status})`),
+          { exitCode: status });
+        resolve(JSON.parse(output));
+      } catch (error) { reject(error); }
+    });
+  });
+}
+
 /**
  * Compare the TypeScript changed since the last completed verdict, and its direct importers, at one exact HEAD.
  * Commits that land meanwhile are covered by the next comparison, never by one of their own. The full package and
  * app sweep takes hours and still covers importers reached only through barrels.
  */
-export async function rollingTypesPass({ repo, env = process.env, head, compare,
+export async function rollingTypesPass({ repo, env = process.env, head, compare = commitTypeCoherenceDiagnostics,
   post = entry => postBoardEntry(repo, entry), log = console.error }) {
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
@@ -4726,12 +4747,11 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare,
   log(`[rolling-types] comparing base=${base} head=${head}`);
   let result;
   try {
-    compare ??= (await import('./checkCommitTypeCoherence.mjs')).commitTypeCoherenceDiagnostics;
     // Each comparison arrives now. An inherited packet arrival would age across every later pass.
     // A tooling-only comparison compiles on this host, where priority admission does not apply.
     const tooling = nulList(git(['diff', '--name-only', '--no-renames', '-z', base, head])).every(path => path.startsWith('scripts/'));
     result = await compare({ repo, base, tree: head, queueFirst: !tooling,
-      env: { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(started) } });
+      env: { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(started), HSTACK_EXEC_ROLLING_TYPES: '1' } });
   } catch (error) {
     return incomplete(error.message);
   }
