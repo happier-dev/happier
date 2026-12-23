@@ -71,7 +71,8 @@ import {
   waitForTranscriptEncryptedMessageByLocalId,
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
-import type { StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -383,6 +384,12 @@ function resolveSignedStartTarget(session: NonNullable<SendSessionMessageParams[
   const crypto = resolveSessionTransportContextFromMaterial(session);
   return crypto.ok ? { ...crypto, sessionId: session.rawSession.id, rawSession: session.rawSession, accountEncryptionCurrentness: null }
     : { ...crypto, sessionId: session.rawSession.id };
+}
+
+/** The person's own CLI sign-in, as a paired terminal or as the Account: Home admits what they type themselves. */
+function isPersonCliSignIn(credentials: StoredCredentials): boolean {
+  const kind = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
+  return kind === 'terminal' || kind === 'account' && hasStoredSessionCredentialProvenance(credentials);
 }
 
 function rejectedProtectedInputBeforeAdmission(
@@ -1719,8 +1726,7 @@ export async function sendSessionMessage(
     && params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization && !params.targetMachineId
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
-      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner'
-        && readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true })?.provenance.kind === 'terminal' },
+      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isPersonCliSignIn(params.credentials) },
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
@@ -2130,6 +2136,7 @@ export async function sendSessionMessage(
           serverHttpBaseUrl: resolveServerHttpBaseUrl(),
           serverIdentityId: params.serverIdentityId ?? readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) ?? undefined,
           personStopHeld: crossesStopHold,
+          ...(params.executionAuthority ? { authority: params.executionAuthority } : {}),
           ...(params.signal ? { signal: params.signal } : {}),
         }).catch(() => ({ ok: false as const }));
         const cancelled = cancelledBeforeAdmission(params.signal, true);
@@ -2138,7 +2145,9 @@ export async function sendSessionMessage(
           resumeThroughPendingActivation = true;
         } else if (resume) {
           if (!('deliver' in resume)) return { ok: false, code: 'admission_rejected',
-            admissionResult: rejectedProtectedInputBeforeAdmission('admission_rejected', 'session.message.requester_resume') };
+            // Nothing was accepted: the sender hears why the Session can't start.
+            admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume',
+              'errorCode' in resume ? resume : { ok: false, errorCode: 'admission_rejected', error: 'admission_rejected' }) };
           resumeOnRequesterMachine = resume;
         }
       }
@@ -2314,7 +2323,9 @@ export async function sendSessionMessage(
     && (crossesStopHold || enqueueResult.managedActivationLocalId === undefined)) {
     const resumeResult: InactiveSessionResumeResult = resumeOnRequesterMachine
       ? await resumeOnRequesterMachine.deliver().then(result => result.ok ? { ok: true } : {
-        ok: false, code: result.errorCode, message: result.error,
+        // The Session's Machine refused the start: this settles the accepted message and tells the sender why.
+        ok: false, code: result.errorCode, message: result.error, spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+        errorDetail: { kind: 'launch_error', code: result.errorCode, message: result.error },
         ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       })
       : await requestInactiveSessionResume({

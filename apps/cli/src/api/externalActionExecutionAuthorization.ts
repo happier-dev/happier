@@ -1343,6 +1343,8 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
   sessionId: string;
   requestId: string;
   personStopHeld: boolean;
+  /** The sender's own authority. Only an Account sign-in can carry it to another installation. */
+  authority?: ActionExecutorContext['authority'];
   signal?: AbortSignal;
   isCurrent?: () => boolean | Promise<boolean>;
 }>): Promise<PendingSessionResumePreparation> {
@@ -1355,6 +1357,7 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     serverIdentityId: input.serverIdentityId,
     foreignTargetOnly: true,
+    ...(input.authority ? { authority: input.authority } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
     ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
   }, { personStopHeld: input.personStopHeld });
@@ -1607,10 +1610,11 @@ async function prepareOriginalAccountAction(
     if (pendingSessionResume) {
       if (!own?.access || !accountId) return fail('target_unavailable', 'dispatch.machine_inventory');
       const foreign = own.access.custodian.accountId !== accountId;
-      const pairedTerminal = hasStoredSessionCredentialProvenance(input.credentials) && ordinary?.provenance.kind === 'terminal';
+      const storedSignIn = hasStoredSessionCredentialProvenance(input.credentials) ? ordinary?.provenance.kind : undefined;
+      const pairedTerminal = storedSignIn === 'terminal';
       // A terminal's Home-issued root has the automation floor. It cannot
-      // clear a person's Stop on another installation.
-      if (foreign && (!pairedTerminal || pendingSessionResume.personStopHeld)) {
+      // clear a person's Stop on another installation. The person's Account sign-in can.
+      if (foreign && storedSignIn !== 'account' && (!pairedTerminal || pendingSessionResume.personStopHeld)) {
         return fail('target_unavailable', 'dispatch.pending_session_resume');
       }
       // Home's native observation and the installed guest's presence must agree
@@ -1621,8 +1625,8 @@ async function prepareOriginalAccountAction(
         return 'pending-activation';
       }
       if (!foreign) {
-        if (!own.managedMachineRef || !pairedTerminal || pendingSessionResume.personStopHeld) return null;
-        // A paired terminal uses the installed Resume for its own reachable guest too.
+        if (!own.managedMachineRef || !storedSignIn || pendingSessionResume.personStopHeld) return null;
+        // The person's CLI sign-in uses the installed Resume for its own reachable guest too.
         requiresMachineProof = true;
       }
     }
@@ -1864,7 +1868,8 @@ async function prepareOriginalAccountAction(
         context: input.installedWorkflow?.context ?? {
           actionCaller: input.invocation?.caller ?? { kind: 'host' },
           surface: input.invocation?.surface ?? 'cli',
-          authority: input.invocation?.authority ?? (pendingSessionResume ? 'account_automation' : 'present_user'),
+          authority: input.invocation?.authority ?? (pendingSessionResume && (kind !== 'account' || input.authority !== 'present_user')
+            ? 'account_automation' : 'present_user'),
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
           settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,

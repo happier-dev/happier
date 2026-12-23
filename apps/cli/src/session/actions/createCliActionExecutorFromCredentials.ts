@@ -2011,7 +2011,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           && !params.machineId && context.externalActionTarget?.kind !== 'machine') {
           const send = SessionSendMessageInputSchema.safeParse(admittedInput);
           if (send.success && 'message' in send.data && supportsAccountPendingForCliSessionInput({
-            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal },
+            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal: pairedTerminal || ordinary },
           })) {
             // Home Pending admits the Account and exact Session placement before accepting input.
             return { context: { ...context, accountPendingSessionId: transport.sessionId } };

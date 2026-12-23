@@ -23,6 +23,7 @@ import { handleActionsCommand } from '@/cli/commands/actions';
 import { handleSessionCommand } from '@/cli/commands/session/handleSessionCommand';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import tweetnacl from 'tweetnacl';
@@ -160,9 +161,13 @@ describe('a message send after Stop', () => {
       admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' } });
   });
 
-  it.each(['physical Stop', 'person Stop', 'denied Resume', 'managed guest after Start', 'managed guest while stopped', 'owned managed guest after Start'] as const)(
-    'routes a paired terminal Send through Home and the Session Resume Action after %s', async scenario => {
-      if (scenario === 'person Stop') heldStop();
+  // A paired terminal acts as automation on someone else's Machine, so a person's Stop holds. Their Account sign-in lifts it.
+  it.each([
+    ...(['physical Stop', 'person Stop', 'denied Resume', 'managed guest after Start', 'managed guest while stopped', 'owned managed guest after Start'] as const)
+      .map(scenario => ({ signIn: 'terminal' as const, scenario })),
+    ...(['physical Stop', 'person Stop', 'denied Resume', 'refused start'] as const).map(scenario => ({ signIn: 'account' as const, scenario })),
+  ])('routes a $signIn sign-in Send through Home and the Session Resume Action after $scenario', async ({ signIn, scenario }) => {
+      if (scenario === 'person Stop' || scenario === 'refused start') heldStop();
       const own = scenario === 'owned managed guest after Start';
       const managed = own || scenario === 'managed guest after Start' || scenario === 'managed guest while stopped';
       const reachable = scenario !== 'managed guest while stopped';
@@ -170,7 +175,7 @@ describe('a message send after Stop', () => {
       const role = own ? 'manage' : 'use';
       receiverMetadata.lifecycleState = 'stopped';
       const account = Buffer.from(JSON.stringify({ sub: 'member', tokenEpoch: 0,
-        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+        provenance: { v: 1, kind: signIn, authority: signIn === 'account' ? 'present_user' : 'account_automation' },
       })).toString('base64url');
       const credentials = { token: `header.${account}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
       const serverIdentityId = 'srv_member_home';
@@ -204,10 +209,13 @@ describe('a message send after Stop', () => {
         if (url.endsWith('/session.open/execution-authorization')) {
           effects.push('resume admission');
           const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-          if (scenario === 'denied Resume') return { status: 403, data: { error: 'target_unavailable' } };
+          if (scenario === 'denied Resume') {
+            const refusal = projectExternalActionHttpError('target_unavailable');
+            return { status: refusal.statusCode, data: refusal.payload };
+          }
           return { status: 200, data: { v: 1, token: 'signed-resume',
             binding: { accountId: 'member', custodianAccountId, accountEncryptionMode: 'plain', admittedMachineRole: role,
-              authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId, machineId: 'machine-1',
+              authentication: { kind: signIn, tokenEpoch: 0 }, serverIdentityId, machineId: 'machine-1',
               installationId: 'installation-1', actionId: 'session.open', requestId: envelope.requestId, target: envelope.target,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
           } };
@@ -223,6 +231,8 @@ describe('a message send after Stop', () => {
               });
           }
           effects.push('resume dispatch');
+          if (scenario === 'refused start') return { status: 200, data: { v: 1, actionId: 'session.open', requestId: envelope.requestId,
+            execution: { ok: false, errorCode: 'agent_signed_out', error: 'Sign in to the Agent on that computer.' } } };
           return { status: 200, data: { v: 1, actionId: 'session.open', requestId: envelope.requestId,
             execution: { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
         }
@@ -230,8 +240,8 @@ describe('a message send after Stop', () => {
           effects.push('pending');
           pendingInput = body;
         }
-        if (url.endsWith('/delivery/block')) {
-          effects.push('blocked');
+        if (url.endsWith('/discard')) {
+          effects.push('withdrawn');
           return { status: 200, data: { ok: true } };
         }
         return pending?.(url);
@@ -269,11 +279,17 @@ describe('a message send after Stop', () => {
             actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
           }),
         });
-        expect(effects).toEqual(scenario === 'person Stop' ? []
-          : scenario === 'denied Resume' ? ['resume admission'] : ['resume admission', 'pending', 'resume dispatch']);
-        expect(stdout.json()).toMatchObject({ ok: true, data: scenario !== 'physical Stop'
-          ? { status: 'rejected', code: 'session_input_target_unavailable' }
-          : { status: 'accepted' } });
+        const held = signIn === 'terminal' && scenario === 'person Stop';
+        expect(effects).toEqual(held ? [] : scenario === 'denied Resume' ? ['resume admission']
+          : ['resume admission', 'pending', 'resume dispatch', ...(scenario === 'refused start' ? ['withdrawn'] : [])]);
+        // The sender always hears when the Session can't start, and why.
+        expect(stdout.json()).toMatchObject(held
+          ? { ok: false, error: { code: 'session_input_target_unavailable', details: { status: 'rejected' } } }
+          : scenario === 'denied Resume' ? { ok: false, error: { code: 'session_input_target_unavailable',
+            details: { status: 'rejected', failureCause: { errorCode: 'target_unavailable' } } } }
+          : scenario === 'refused start' ? { ok: false, error: { code: 'resume_failed',
+            details: { status: 'failed', errorDetail: { code: 'agent_signed_out' } } } }
+          : { ok: true, data: { status: 'accepted' } });
       } finally {
         fetchFeatures.mockRestore();
         stdout.restore();
