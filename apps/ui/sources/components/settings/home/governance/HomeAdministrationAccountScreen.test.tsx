@@ -589,6 +589,9 @@ describe('HomeAdministrationAccountScreen', () => {
         const retiredScreen = await renderAccount(retired);
         expect(collectRenderedTestIds(retiredScreen.tree.toJSON())).not.toContain('home-account-enable');
         expect(collectRenderedTestIds(retiredScreen.tree.toJSON())).toContain('home-account-delete');
+        // The Home finishes by itself, so the page says that rather than what a first deletion would do.
+        expect(retiredScreen.getTextContent()).toContain('homeGovernance.deleteIncompleteBody');
+        expect(retiredScreen.getTextContent()).not.toContain('homeGovernance.person.dangerFootnote');
     });
 
     it('reports an unfinished deletion as unfinished and keeps the page open', async () => {
