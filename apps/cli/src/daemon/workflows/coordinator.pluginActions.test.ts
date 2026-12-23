@@ -22,6 +22,14 @@ import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
 import type { JsonValue } from '@happier-dev/protocol';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { PLUGIN_MANIFEST as machineServices } from '../../../../../packages/plugins/machine-services/src/manifest.js';
+import { httpRequestActions } from '../../../../../packages/plugins/machine-services/src/httpRequest.js';
 
 const pluginId = 'happier.channels';
 const localId = 'conversation/start-v1';
@@ -214,40 +222,61 @@ describe('workflow contributed Action leaves', () => {
   });
 
   describe('a step that sends one of the owner\'s Saved Secrets, in a Run another person started', () => {
-    const secretActionId = 'acme.sharing/actions/inspect';
+    const httpAction = PluginActionContributionV2Schema.parse(machineServices.contributes!.actions!.find(action => action.id === 'http/request'));
+    const secretActionId = `${machineServices.id}/actions/http/request`;
     const ref = 'happier:shared-secret:v1:key';
-    const headersOf = (secretRef: string) => [{ name: 'Authorization', secret: { ref: secretRef, resourceRevision: 1 } }];
+    const headers = [{ name: 'Authorization', secret: { ref, resourceRevision: 1 } }];
+    const literal = (value: JsonValue): WorkflowActionFieldBindingV1 => ({ kind: 'literal', value });
+    const fromRun = (name: string): WorkflowActionFieldBindingV1 => ({ kind: 'input', name });
+    const text = (before: string, after = ''): WorkflowActionFieldBindingV1 => {
+      const mention = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+      const token = formatInlineReferenceTokenV1({ label: 'value', ref: mention });
+      return { kind: 'text', document: { text: `${before}${token}${after}`,
+        references: [{ kind: MENTION_KIND_V1.workflowInput, ref: mention, label: 'value', token }] }, input: [{ kind: 'input', name: 'value' }] };
+    };
     const saved = (accountId: string) => ({ kind: 'saved' as const, definitionId: 'definition',
       revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'agent' as const, accountId } });
-    const headersSchema = { type: 'object', properties: { headers: { type: 'array' }, destination: { type: 'string' } }, additionalProperties: false } satisfies PluginJsonSchemaV2;
+    const own = { source: saved('owner'), destination: literal('https://api.example.test/items'), value: 'unused' };
 
-    async function runStep(source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'], fromRunInput = false) {
-      const effects: unknown[] = [];
+    /** The owner set this Action not to ask, so only the rule about their Saved Secret stands between the Run and the send. */
+    async function runStep(step: Readonly<{ source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
+      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1; headers?: WorkflowActionFieldBindingV1 }>) {
+      const sent: Array<Readonly<{ url: string; authorization?: string }>> = [];
       const refusals: unknown[] = [];
-      const runtimeRegistry = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined,
-        'safe', undefined, { surfaces: ['agent', 'plugin'], onInput: value => { effects.push(value); },
-          changesAccount: { op: 'truthy', path: 'headers.0' } });
+      const runtimeRegistry = createExternalActionRuntime('global', machineServices.id, undefined, undefined, undefined, undefined, {
+        resolveHostBinding: createTargetActionHostBindingResolver(),
+        createServices: () => {
+          const services = createUnavailablePluginServices();
+          return { ...services, secrets: { ...services.secrets, readSavedSecret: async () => 'owner-key' },
+            http: { ...services.http, request: async request => {
+              sent.push({ url: String(request.url), authorization: new Headers(request.headers).get('authorization') ?? undefined });
+              return { status: 200, headers: {}, body: new Uint8Array() };
+            } } };
+        },
+      }, 'writesRemote', undefined, { localId: httpAction.id, surfaces: ['agent', 'plugin'], changesAccount: httpAction.changesAccount,
+        inputSchema: httpAction.inputSchema, resultSchema: httpAction.resultSchema, confirmation: httpAction.confirmation,
+        run: (input, context) => httpRequestActions['http/request'].run(input, context) });
       const accepted = await materializeWorkflowAcceptedSnapshotV1({
-        definition: { version: 1, defaults: {},
-          inputs: [{ name: 'address', valueType: 'string', required: true }, ...(fromRunInput ? [{ name: 'headers', valueType: 'json', required: true }] : [])],
-          blocks: [{ kind: 'action', id: 'send', actionId: secretActionId, input: {
-            destination: { kind: 'input', name: 'address' },
-            headers: fromRunInput ? { kind: 'input', name: 'headers' } : { kind: 'literal', value: headersOf(ref) } } }] },
-        context: { source, inputs: { address: 'https://example.test', ...(fromRunInput ? { headers: headersOf(ref) } : {}) },
+        definition: { version: 1, defaults: {}, inputs: [{ name: 'value', valueType: 'string', required: true },
+          { name: 'headers', valueType: 'json', required: true }],
+          blocks: [{ kind: 'action', id: 'send', actionId: secretActionId, input: { method: literal('POST'),
+            destination: step.destination, headers: step.headers ?? literal(headers), ...(step.body ? { body: step.body } : {}) } }] },
+        context: { source: step.source, inputs: { value: step.value, headers },
           machineId: workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
           origin: { kind: 'direct', originSessionId: 'shared', actionRequestAttributionV1: { requestRef: 'turn',
             requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null } }, authorization },
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
-          readActionContract: async () => ({ inputSchema: headersSchema, outputSchema: {} }) },
+          readActionContract: async () => ({ inputSchema: httpAction.inputSchema!, outputSchema: httpAction.resultSchema! }) },
       });
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
       const listDefinitions = () => [ActionDefinitionV1Schema.parse({ kindVersion: 1, id: secretActionId, title: 'Send', description: null,
-        safety: 'safe', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
-        inputSchema: headersSchema, outputSchema: {} })];
+        safety: 'danger', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+        inputSchema: httpAction.inputSchema, outputSchema: httpAction.resultSchema })];
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), listContributedActionDefinitions: listDefinitions,
         readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
         invokeContributedAction: async request => {
-          const attempt = await executeContributedAction({ runtimeRegistry, actionId: 'acme.sharing/inspect', input: request.input as JsonValue,
+          const attempt = await executeContributedAction({ runtimeRegistry, actionId: `${machineServices.id}/http/request`, input: request.input as JsonValue,
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [secretActionId]: ['agent'] } }),
             context: { surface: 'agent' }, approvalContext: { ...request.context, runtimeAccountId: 'owner' } });
           if (!attempt.matched) throw new Error('Expected the contributed Action');
           if (!attempt.result.ok) refusals.push(attempt.result.errorCode);
@@ -257,23 +286,30 @@ describe('workflow contributed Action leaves', () => {
         resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async () => { throw new Error('No Session step'); },
         action: { executor, buildContext: async params => buildWorkflowActionContext(params), observeRun: async () => { throw new Error('No child Run'); } } });
       const { state } = await coordinator.run({ ...accepted.snapshot, runId: 'guest-run', originSessionId: 'shared' });
-      return { state, effects: effects.length, refusals };
+      await runtimeRegistry.dispose();
+      return { state, sent, refusals };
     }
 
     it.each([
-      ['a Workflow the owner saved', saved('owner')],
+      ['a Workflow the owner saved', own, 'https://api.example.test/items'],
       ['a Project file, which the start only accepts from another person once the owner approved it',
-        { kind: 'repo' as const, workflow: 'repo:.happier/workflows/notify.yaml', digest: 'a'.repeat(64) }],
-    ])('works in %s', async (_name, source) => {
-      expect(await runStep(source)).toEqual({ state: 'succeeded', effects: 1, refusals: [] });
+        { ...own, source: { kind: 'repo' as const, workflow: 'repo:.happier/workflows/notify.yaml', digest: 'a'.repeat(64) } }, 'https://api.example.test/items'],
+      ['a step that takes the path from the Run', { ...own, destination: text('https://api.example.test/items/'), value: '42' }, 'https://api.example.test/items/42'],
+      ['a step that takes the body from the Run', { ...own, body: fromRun('value'), value: '{"note":"see https://elsewhere.test"}' }, 'https://api.example.test/items'],
+    ])('works in %s', async (_name, step, url) => {
+      expect(await runStep(step)).toEqual({ state: 'succeeded', sent: [{ url, authorization: 'owner-key' }], refusals: [] });
     });
 
     it.each([
-      ['an inline Workflow', { kind: 'inline' as const }, false],
-      ['a Workflow somebody else saved last', saved('guest'), false],
-      ['a saved Workflow that takes the Saved Secret from the Run', saved('owner'), true],
-    ])('is refused as the starter\'s own request in %s', async (_name, source, fromRunInput) => {
-      expect(await runStep(source, fromRunInput)).toMatchObject({ effects: 0, refusals: ['permission_denied'] });
+      ['an inline Workflow', { ...own, source: { kind: 'inline' as const } }],
+      ['a Workflow somebody else saved last', { ...own, source: saved('guest') }],
+      ['a step that takes the Saved Secret from the Run', { ...own, headers: fromRun('headers') }],
+      ['a step that takes the address from the Run', { ...own, destination: fromRun('value'), value: 'https://elsewhere.test/items' }],
+      ['a step whose host the Run completes', { ...own, destination: text('https://api.example.test'), value: '.elsewhere.test/items' }],
+      ['a step whose host the Run replaces', { ...own, destination: text('https://api.example.test'), value: '@elsewhere.test/items' }],
+      ['a step whose scheme the Run chooses', { ...own, destination: text('', '://api.example.test/items'), value: 'http' }],
+    ])('is refused as the starter\'s own request in %s', async (_name, step) => {
+      expect(await runStep(step)).toMatchObject({ sent: [], refusals: ['permission_denied'] });
     });
   });
 });

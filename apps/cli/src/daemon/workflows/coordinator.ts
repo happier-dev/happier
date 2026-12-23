@@ -558,24 +558,36 @@ function readAuthoredActionLeaf(definition: WorkflowDefinitionV1, blockId: strin
   return undefined;
 }
 
-/** Says that this plugin step's Saved Secrets were written into its Workflow, so whoever ran it didn't choose them. */
+/** Says that this plugin step's Saved Secrets and where they go were written into its Workflow, so whoever ran it chose neither. */
 function readWorkflowStepSecretsFact(context: ExecutionContext, blockId: string, input: WorkflowJsonValue,
   target: Readonly<{ pluginId: string; localId: string }> | undefined): Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'> {
   const { source } = context;
   // Children keep no authorship here, and an inline Workflow is its starter's own request. Another person can't start
   // an unapproved Project file or save a definition with a Saved Secret in it (`workflowChangesAccount`).
   if (!target || context.sourceKey !== '$root' || source?.kind !== 'repo' && !(source && 'savedBy' in source && source.savedBy)) return {};
-  const sent = new Set(listSharedSavedSecretRefs(input));
-  if (sent.size === 0) return {};
-  const authored = new Set(listSharedSavedSecretRefs(readAuthoredActionLeaf(context.authoredDefinition, blockId)?.input));
-  if ([...sent].some(ref => !authored.has(ref))) return {};
+  const sent = listStrings(input);
+  if (!sent.some(isSharedSavedSecretRef)) return {};
+  const written = listStrings(readAuthoredActionLeaf(context.authoredDefinition, blockId)?.input);
+  const writtenSites = new Set([null, ...written.map(readWebSite)]);
+  // A path or body may come from the Run or an earlier step; the scheme and host of every address may not.
+  if (sent.some(value => isSharedSavedSecretRef(value) ? !written.includes(value) : !writtenSites.has(readWebSite(value)))) return {};
   return { admittedWorkflowStepSecrets: { actionId: formatQualifiedPluginActionId(target),
     savedByAccountId: source.kind === 'repo' ? null : source.savedBy!.accountId } };
 }
 
-function listSharedSavedSecretRefs(value: unknown): readonly string[] {
-  if (typeof value === 'string') return value.startsWith(SHARED_SAVED_SECRET_REF_V1_PREFIX) ? [value] : [];
-  return value !== null && typeof value === 'object' ? Object.values(value).flatMap(listSharedSavedSecretRefs) : [];
+function isSharedSavedSecretRef(value: string): boolean {
+  return value.startsWith(SHARED_SAVED_SECRET_REF_V1_PREFIX);
+}
+
+/** The scheme and host a text addresses, or null when it isn't a web address. */
+function readWebSite(value: string): string | null {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  return url?.host ? `${url.protocol}//${url.host}` : null;
+}
+
+function listStrings(value: unknown): readonly string[] {
+  if (typeof value === 'string') return [value];
+  return value !== null && typeof value === 'object' ? Object.values(value).flatMap(listStrings) : [];
 }
 
 /** Frozen sidecars own runtime selection/placement; authored fields retain lexical intent. */

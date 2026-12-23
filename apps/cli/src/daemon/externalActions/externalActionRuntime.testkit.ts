@@ -45,6 +45,8 @@ export function createExternalActionRuntime(
     resolveEnvironmentApprovalScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['resolveEnvironmentApprovalScope'];
     secretInputPaths?: readonly string[];
     onInput?: (input: JsonValue) => void;
+    /** The plugin's own handler, instead of the observing stand-in. */
+    run?: (input: JsonValue, context: PluginInvocationContext) => Promise<JsonValue>;
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
     confirmation?: PluginActionContributionV2['confirmation'];
     sessionTarget?: PluginActionContributionV2['sessionTarget'];
@@ -161,6 +163,7 @@ export function createExternalActionRuntime(
         value: async (_input: JsonValue, context: PluginInvocationContext) => {
           actionOptions.onInput?.(_input);
           await onActionInvocation?.(context);
+          if (actionOptions.run) return await actionOptions.run(_input, context);
           return {
             surface: context.surface,
             caller: context.caller?.kind ?? null,
