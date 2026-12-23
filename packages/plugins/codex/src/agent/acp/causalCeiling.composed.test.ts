@@ -11,7 +11,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import type { UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
-import { createExternalContributionFixtures } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.testkit';
+import { createExternalContributionFixtures } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { createNativeAgentHostSessionRuntimePlan } from '@/plugins/runtime/runtimeCore/plugin/session';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -25,7 +25,8 @@ it.each([
   { initialMode: 'default', cold: false, configurationSupported: true },
   { initialMode: 'yolo', cold: false, configurationSupported: true },
   { initialMode: 'yolo', cold: true, configurationSupported: true },
-  { initialMode: 'default', cold: false, configurationSupported: false },
+  // An Agent without live configuration is relaunched with the admitted mode.
+  { initialMode: 'yolo', cold: false, configurationSupported: false },
 ] as const)('enforces an admitted read-only ceiling ($initialMode, cold=$cold, configuration=$configurationSupported)', async ({ initialMode, cold, configurationSupported }) => {
   await withTempDir('codex-acp-causal-ceiling-', async directory => {
     const capturePath = join(directory, 'turns.json');
@@ -134,16 +135,9 @@ it.each([
         expect(captures[0].prompts.some(prompt => prompt.includes('FIRST_WRITABLE_TURN'))).toBe(true);
       }
       const lowerTurns = captures.filter(capture => capture.prompts.some(prompt => prompt.includes('LATER_READ_ONLY_CEILING')));
-      if (configurationSupported) {
-        expect(lowerTurns).toHaveLength(1);
-        expect(lowerTurns[0].args).toContain('approval_policy="untrusted"');
-        expect(settlements).not.toHaveBeenCalledWith(expect.objectContaining({ localId: 'lower', kind: 'rejected_before_effect' }));
-      } else {
-        expect(lowerTurns).toHaveLength(0);
-        expect(settlements).toHaveBeenCalledWith(expect.objectContaining({ localId: 'lower', kind: 'rejected_before_effect',
-          reason: 'runtime_config_blocked', retryable: false,
-          diagnostic: expect.objectContaining({ code: 'permission_mode_not_granted' }) }));
-      }
+      expect(lowerTurns).toHaveLength(1);
+      expect(lowerTurns[0].args).toContain('approval_policy="untrusted"');
+      expect(settlements).not.toHaveBeenCalledWith(expect.objectContaining({ localId: 'lower', kind: 'rejected_before_effect' }));
     } finally { await created.operations.resetOrDisposeRuntime(); }
   });
 });
