@@ -5,7 +5,6 @@ import { z } from 'zod/mini';
 import tweetnacl from 'tweetnacl';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { buildProviderAccountUsageRefreshChangeV1, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
@@ -18,6 +17,10 @@ import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client'
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { readMachineFinitePolicyV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from './encryption';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { bindApiSessionSocketMock, bindApiSessionSocketSequenceMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -62,6 +65,20 @@ type ServedSessionRow = Readonly<{ transferredKey: Uint8Array; metadata: string;
 function noPublishedMachines(body: unknown) {
   const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
   return { status: 200, data: { results: machineIds.map(machineId => ({ machineId, status: 'not_found' })) } };
+}
+
+const UPDATES_HOME_ID = 'srv_updates_fixture';
+
+/** An enrolled recipient as the current Home serves it: a signed X-Wing current key, opened by its own Account. */
+async function enrolledRecipient(accountId: string, secretByte: number) {
+  const accountSecret = new Uint8Array(32).fill(secretByte);
+  const signed = await createArtifactOwnerRecipientFixture({ homeId: UPDATES_HOME_ID, accountId, accountSecret });
+  const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
+  const kem = await loadXWingDraft11();
+  const verified = await resolveVerifiedResourceRecipientV1({ ...signed, homeId: UPDATES_HOME_ID, accountId });
+  if (!verified) throw new Error('Expected a verified recipient fixture');
+  return { signed, fingerprint: verified.bindingFingerprint, open: (encryptedDataKey: string, purpose: 'session' | 'machine') =>
+    openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(encryptedDataKey), recipient: xWing, kem, purpose }) };
 }
 
 describe('ApiMachineClient updates', () => {
@@ -269,16 +286,16 @@ describe('ApiMachineClient updates', () => {
     const holder = tweetnacl.box.keyPair();
     const recipient = tweetnacl.box.keyPair();
     const signing = tweetnacl.sign.keyPair();
+    const enrolled = await enrolledRecipient('later-team-member', 43);
     const key = new Uint8Array(32).fill(41);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
     const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
-    const fingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
     let delivered: Uint8Array | null = null;
     let teamJoined = false;
     const quietMachineIds = ['bob-desktop', 'bob-laptop', 'bob-workstation'];
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
-      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fixture-home' } },
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: UPDATES_HOME_ID } },
     })));
     vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credential);
     let savedCursor = 0;
@@ -337,14 +354,15 @@ describe('ApiMachineClient updates', () => {
         recipients: !teamJoined || delivered ? [] : [{ recipientAccountId: 'later-team-member', contentKey: { status: 'available',
           accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.publicKey),
           contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })) },
-          contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+          contentPublicKeyFingerprint: enrolled.fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+          ...enrolled.signed }],
       } };
       return { status: 404, data: {} };
     });
     vi.spyOn(axios, 'patch').mockImplementation(async (url: string, body: unknown) => {
       expect(url).toBe('https://holder-home.test/v1/machines/alice-machine/data-key-envelopes');
       const input = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse({ machineId: 'alice-machine', ...z.omit(MachineRecipientKeyEnvelopeCommitInputV1Schema, { machineId: true }).parse(body) });
-      delivered = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey });
+      delivered = enrolled.open(input.recipientKeyEnvelopes[0]!.encryptedDataKey, 'machine');
       return { status: 200, data: { appliedRecipientAccountIds: ['later-team-member'], skippedRecipientAccountIds: [] } };
     });
     const policyPath = 'https://holder-home.test/v1/machines/managed/controller/policies';
@@ -363,16 +381,17 @@ describe('ApiMachineClient updates', () => {
     const socket = createApiSessionSocketStub();
     bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
     const { ApiMachineClient } = await import('./apiMachine');
+    // The daemon supplies its current Home identity, which binds the recipient's signed key.
     const client = runWithServerHttpBaseUrl('https://holder-home.test', () => new ApiMachineClient(token, {
       id: 'bob-executor', encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: caller,
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-    }));
+    }, undefined, { resolveCurrentServerIdentityId: () => UPDATES_HOME_ID }));
     const refreshedRecords: string[] = [];
     client.onConnectedServicesProjection(async change => { refreshedRecords.push(...(change.quotaRefreshRecordIds ?? [])); });
     const policy = createDaemonManagedMachinePolicyRuntime({
       apiMachine: client,
       readCensus: signal => readManagedMachinePolicyCensus({
-        homeId: 'fixture-home', controller: { machineId: 'bob-executor', installationId: 'installation' },
+        homeId: UPDATES_HOME_ID, controller: { machineId: 'bob-executor', installationId: 'installation' },
         custodianAccountId: 'bob', privateKey: signing.secretKey, token, serverUrl: 'https://holder-home.test', signal,
       }),
       executePolicy: async () => { throw new Error('No managed policy expected'); },
@@ -745,7 +764,8 @@ describe('ApiMachineClient updates', () => {
   });
 
   /** One pushed `share` pass over real preparation modules; the Home serves the row the case names. */
-  const runShareWakePass = async (serveSessionRow: (sessionKey: Uint8Array) => ServedSessionRow) => {
+  const runShareWakePass = async (serveSessionRow: (sessionKey: Uint8Array) => ServedSessionRow,
+    options?: Readonly<{ unreadyRecipient?: true }>) => {
     const persistence = await import('@/persistence');
     const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
     await Promise.all([
@@ -765,14 +785,19 @@ describe('ApiMachineClient updates', () => {
     if (!openedOwnerMetadata.ok) throw new Error('Expected owner metadata fixture');
     const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: owner.secretKey },
       ownerMetadata: openedOwnerMetadata.ownerMetadata, randomBytes: getRandomBytes });
-    const owedItem = { recipientAccountId: 'later-team-member', envelopeState: 'missing', contentKey: { status: 'available',
+    const classicalContentKey = { status: 'available',
       accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.publicKey),
-      contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })) } };
+      contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })) };
+    const enrolled = await enrolledRecipient('later-team-member', 57);
+    const owedItem = { recipientAccountId: 'later-team-member', envelopeState: 'missing', contentKey: classicalContentKey,
+      currentRecipient: enrolled.signed };
+    // A member whose Account has no signed current key yet stays owed; it must not hold the others.
+    const unreadyItem = { recipientAccountId: 'unready-team-member', envelopeState: 'missing', contentKey: classicalContentKey };
     const summary = { prepared: 1, pending: 0, invalid: 0, recipientKeyUnavailable: 0 };
     let delivered: Uint8Array | null = null;
     let memberJoined = false;
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
-      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fixture-home' } },
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: UPDATES_HOME_ID } },
     })));
     vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credential);
     vi.spyOn(persistence, 'readAccountChangesCursor').mockResolvedValue(0);
@@ -785,7 +810,9 @@ describe('ApiMachineClient updates', () => {
     const envelopePage = (sessionId: string) => {
       if (sessionId === 'foreign-session') return { status: 403, data: { error: 'forbidden' } };
       if (sessionId === 'plain-session') return { status: 200, data: { status: 'not_required' } };
-      const items = sessionId === 'owed-session' && !delivered ? [owedItem] : [];
+      const items = sessionId !== 'owed-session' ? [] : [
+        ...(delivered ? [] : [owedItem]), ...(options?.unreadyRecipient ? [unreadyItem] : []),
+      ];
       return { status: 200, data: { status: 'required', summary, items, nextCursor: null } };
     };
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
@@ -816,7 +843,7 @@ describe('ApiMachineClient updates', () => {
       expect(JSON.stringify(body)).not.toContain(encodeBase64(key));
       const { entries } = body as { entries: Array<{ recipientAccountId: string; encryptedDataKey: string }> };
       expect(entries.map(entry => entry.recipientAccountId)).toEqual(['later-team-member']);
-      delivered = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(entries[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey });
+      delivered = enrolled.open(entries[0]!.encryptedDataKey, 'session');
       return { status: 200, data: { appliedCount: 1 } };
     });
     const socket = createApiSessionSocketStub();
@@ -851,6 +878,18 @@ describe('ApiMachineClient updates', () => {
     expect(sessionPosts).toEqual([]);
     // Nothing owed, nothing opened: the key is read only for real work.
     expect(axios.get).not.toHaveBeenCalledWith('https://owner-home.test/v2/sessions/settled-session', expect.anything());
+  });
+
+  it('delivers to an enrolled member and leaves a member without a signed current key owed, without either blocking the other', async () => {
+    const { key, delivered, patch } = await runShareWakePass(sessionKey => ({
+      transferredKey: sessionKey, metadataLayoutVersion: 1,
+      metadata: encodeBase64(encrypt(sessionKey, 'dataKey', projectSessionSharedMetadataV1({ metadata: {
+        summary: { text: 'Shared work', updatedAt: 1 }, teamShareStatementV1: { v: 1, teamIds: ['session-team'] },
+      } }))),
+    }), { unreadyRecipient: true });
+    // The PATCH carries only the enrolled member (asserted inside the boundary); the unready one stays owed at the Home.
+    expect(delivered).toEqual(key);
+    expect(patch).toHaveBeenCalledTimes(1);
   });
 
   const otherResourceKey = new Uint8Array(32).fill(67);

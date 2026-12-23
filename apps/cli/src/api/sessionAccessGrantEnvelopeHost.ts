@@ -122,7 +122,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
   signal: AbortSignal;
   isScopeCurrent: () => boolean;
 }>): Promise<void> {
-  await runSessionRecipientEnvelopePass({
+  const result = await runSessionRecipientEnvelopePass({
     sessionId: params.sessionId,
     state: 'owed',
     token: params.credentials.token,
@@ -142,6 +142,11 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
       return opened?.sharedMetadata.teamShareStatementV1 ? opened.dataKey : null;
     },
   });
+  // A recipient without a signed current key stays owed at the Home; record only the count.
+  if (result.skippedCount > 0) {
+    logger.debug('[SESSION ACCESS] Owed Session keys left for recipients not ready to receive them', {
+      status: result.status, preparedCount: result.preparedCount, skippedCount: result.skippedCount });
+  }
 }
 
 /**
