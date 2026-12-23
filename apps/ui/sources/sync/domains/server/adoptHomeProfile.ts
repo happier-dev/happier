@@ -135,7 +135,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
     const credentialWrite = await setHomeCredentialsWithRollbackUnderMutationAuthority(
         authority,
         fromCanonicalServerUrl,
-        { serverId: identity, expectedCredentials: input.expectedCredentials },
+        { serverId: identity, expectedCredentials: input.expectedCredentials, preserveHistoricalEncryption: true },
         input.credentials,
         'after_profile_commit',
     );
@@ -202,7 +202,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
         toCanonicalServerUrl,
         { serverId: identity },
     );
-    if (JSON.stringify(destinationCredentials) !== JSON.stringify(input.credentials)) {
+    if (JSON.stringify(destinationCredentials) !== JSON.stringify(credentialWrite.credentials)) {
         throw new HomeProfileCanonicalUrlMigrationPartialCommitError(
             'destination_credential_verification',
             identity,
@@ -319,7 +319,7 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
     const credentialWrite = await setHomeCredentialsWithRollbackUnderMutationAuthority(
         authority,
         target.canonicalServerUrl,
-        { serverId: target.serverIdentityId, expectedCredentials: input.expectedCredentials },
+        { serverId: target.serverIdentityId, expectedCredentials: input.expectedCredentials, preserveHistoricalEncryption: true },
         input.credentials,
         'after_profile_commit',
     );

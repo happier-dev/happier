@@ -154,6 +154,8 @@ export type ServerCredentialReadOptions = ServerCredentialLookupOptions & Readon
 export type HomeCredentialWriteRollback = Readonly<{
     serverUrl: string;
     serverId: string | null;
+    /** What the writer stored, with any key it kept for the same Account. */
+    credentials: AuthCredentials;
     /** Captured by the canonical writer before this replacement. */
     previousToken?: string;
     complete?(committedServerUrl: string): Promise<void>;
@@ -3185,6 +3187,7 @@ export const accountDirectoryAuthCredentials: AccountDirectoryAuthCredentialsFac
 type HomeCredentialWriteOutcome = Readonly<{
     stored: boolean;
     serverId: string | null;
+    credentials?: AuthCredentials;
     previousToken?: string;
     /** Exact-scope rollback for the attempted write; null when nothing was written. */
     rollback: (() => Promise<boolean>) | null;
@@ -3192,6 +3195,20 @@ type HomeCredentialWriteOutcome = Readonly<{
 }>;
 
 /** Select custody during refresh without giving credential shape authority over Account mode. */
+/**
+ * The same Account's saved material under a new sign-in. A refresh credential belongs to the sign-in it was
+ * issued for, so the previous one is kept only when the bearer is the same sign-in.
+ */
+export function moveCredentialMaterialToSignIn(
+    previous: AuthCredentials,
+    signIn: Pick<AuthCredentials, 'token' | 'refreshCredential'>,
+): AuthCredentials {
+    const { refreshCredential: previousRefresh, ...material } = previous;
+    const refreshCredential = signIn.refreshCredential
+        ?? (isSameAuthBearerSignIn(previous.token, signIn.token) ? previousRefresh : undefined);
+    return { ...material, token: signIn.token, ...(refreshCredential ? { refreshCredential } : {}) };
+}
+
 function credentialsForAuthenticationRefresh(
     previous: AuthCredentials | null,
     incoming: AuthCredentials,
@@ -3232,11 +3249,7 @@ function credentialsForAuthenticationRefresh(
     if (!retainPrevious && retainedRoot && isDataKeyAuthCredentials(incoming)) {
         return { ...incoming, encryption: { ...incoming.encryption, contentRoot: retainedRoot } };
     }
-    // The key moves to the new sign-in. A refresh credential belongs to the sign-in it was issued for.
-    const { refreshCredential: previousRefresh, ...material } = previous;
-    const refreshCredential = incoming.refreshCredential
-        ?? (isSameAuthBearerSignIn(previous.token, incoming.token) ? previousRefresh : undefined);
-    const retained = { ...material, token: incoming.token, ...(refreshCredential ? { refreshCredential } : {}) };
+    const retained = moveCredentialMaterialToSignIn(previous, incoming);
     return verifiedPlainAccount && retainPrevious && holdsAccountE2eeMaterial(retained)
         ? withAccountE2eeCustody(retained, 'historical') : retained;
 }
@@ -3303,7 +3316,11 @@ async function writeHomeCredentialsForServerScope(
     const json = JSON.stringify(effectiveCredentials);
     const written = await writeCredentialRawByKey(keys.primary, json);
     if (!written) return { stored: false, serverId: identity.serverId, rollback: null };
-    for (const legacyKey of keys.legacy) {
+    for (const [index, legacyKey] of keys.legacy.entries()) {
+        // An older copy can hold this Account's only key: it stays while the record just written has none.
+        const older = parseCredentialsRaw(previousLegacyRaws[index] ?? null);
+        if (options.preserveHistoricalEncryption && older && !holdsAccountE2eeMaterial(effectiveCredentials)
+            && credentialsForAuthenticationRefresh(older, effectiveCredentials) !== effectiveCredentials) continue;
         await removeCredentialByKey(legacyKey);
     }
     const publish = (committedServerUrl: string) => {
@@ -3360,7 +3377,7 @@ async function writeHomeCredentialsForServerScope(
         publish(committedServerUrl);
         await completeHomeCredentialReplacement(committedServerUrl, identity.serverId, previousToken, effectiveCredentials.token);
     } : undefined;
-    return { stored: true, serverId: identity.serverId, rollback, previousToken, complete };
+    return { stored: true, serverId: identity.serverId, credentials: effectiveCredentials, rollback, previousToken, complete };
     }, authority);
 }
 
@@ -3395,10 +3412,11 @@ export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
             owned,
             publication === 'after_profile_commit',
         );
-        if (!outcome.stored || !outcome.rollback) return null;
+        if (!outcome.stored || !outcome.credentials || !outcome.rollback) return null;
         return {
             serverUrl: normalizeUrl(serverUrl),
             serverId: outcome.serverId,
+            credentials: outcome.credentials,
             previousToken: outcome.previousToken,
             rollback: outcome.rollback,
             ...(outcome.complete ? { complete: outcome.complete } : {}),

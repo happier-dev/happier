@@ -987,6 +987,28 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         expect(localStorageHandle.store.get(legacyKey)).toBeUndefined();
     });
 
+    it.each([['alice', true], ['bob', false]] as const)('clears an older copy on sign-in unless it holds the only key of the same Account (%s)', async (account, stays) => {
+        const localStorageHandle = installLocalStorageMock();
+        restoreLocalStorage = localStorageHandle.restore;
+        const token = (sub: string, nonce: string) => `e30.${Buffer.from(JSON.stringify({ sub, nonce })).toString('base64url')}.sig`;
+        const endpoint = 'http://localhost:3010';
+        const older = scopedStorageId(`auth_credentials__srv_${encodeBase64(
+            await digest('SHA-256', new TextEncoder().encode('http://127.0.0.1:3010')), 'base64url')}`, readStorageScopeFromEnv());
+        await seedPersistedHomeProfilesForTests({
+            profiles: [homeProfileForTests('focused', 'https://focused.example.test'), homeProfileForTests('server-a', endpoint, { name: 'Home A', serverIdentityId: 'srv_home_a' })],
+            activeServerId: 'focused',
+        });
+        const target = { serverId: 'srv_home_a', preserveHistoricalEncryption: true } as const;
+        await TokenStorage.setCredentialsForServerUrl(endpoint, target, { token: token('alice', 'current') });
+        const keyed = JSON.stringify({ token: token(account, 'older'), secret: encodeBase64(new Uint8Array(32).fill(8), 'base64url') });
+        localStorageHandle.store.set(older, keyed);
+
+        const next = { token: token('alice', 'next') };
+        await expect(TokenStorage.setCredentialsForServerUrl(endpoint, target, next)).resolves.toBe(true);
+        await expect(TokenStorage.getCredentialsForServerUrl(endpoint, target)).resolves.toEqual(next);
+        expect(localStorageHandle.store.get(older)).toBe(stays ? keyed : undefined);
+    });
+
     it('never restores seeded aliases after a newer same-identity writer owns primary', async () => {
         const localStorageHandle = installLocalStorageMock();
         restoreLocalStorage = localStorageHandle.restore;

@@ -406,6 +406,26 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
 
     });
 
+    it.each(['https://repaired-home.test', 'https://repaired-home-moved.test'])('keeps the Account key when the same Account pairs again at %s', async (canonicalServerUrl) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `adopt_pair_again_${Date.now()}_${Math.random()}`;
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { adoptHomeProfileWithCredentials } = await import('./adoptHomeProfile');
+        const token = (account: string, signIn: string) => `e30.${Buffer.from(JSON.stringify({ sub: account, signIn })).toString('base64url')}.sig`;
+        const pair = async (url: string, revision: number, credentials: Parameters<typeof adoptHomeProfileWithCredentials>[0]['credentials']) => {
+            await adoptHomeProfileWithCredentials({ source: 'qr', credentials, descriptor: { v: 1, homeServerIdentityId: 'srv_pair_again',
+                canonicalServerUrl: url, revision, endpoints: [{ kind: 'https', url }] } });
+            return await TokenStorage.getCredentialsForServerUrl(url, { serverId: 'srv_pair_again' });
+        };
+        const secret = Buffer.alloc(32, 7).toString('base64url');
+        const refused = { token: token('alice', 'refused'), refreshCredential: 'hpr1.refused.secret', secret };
+        await expect(pair('https://repaired-home.test', 1, refused)).resolves.toEqual(refused);
+
+        // The new sign-in carries no key: the one on this device may be the only copy.
+        const again = { token: token('alice', 'again'), refreshCredential: 'hpr1.again.secret' };
+        await expect(pair(canonicalServerUrl, 2, again)).resolves.toEqual({ ...again, secret });
+    });
+
     it('reads a pre-adoption loopback credential through the adopted stable identity', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `adopt_loopback_storage_${Date.now()}_${Math.random()}`;
         const localStorageMock = installLocalStorageMock();

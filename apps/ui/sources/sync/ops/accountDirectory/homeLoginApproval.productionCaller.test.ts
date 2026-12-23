@@ -356,6 +356,9 @@ describe('Directory enrollment production composition', () => {
             token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
                 sub: custody === 'same-account' ? 'account-directory' : 'incumbent-account', refresh: 1,
             })), 'base64url')}.signature`,
+            // The key belongs to the Account; the refresh credential belongs to the sign-in being replaced.
+            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), refreshCredential: 'hpr1.previous-sign-in.secret',
+            custody: 'historical' as const,
         };
         if (custody !== 'fresh') {
             await TokenStorage.setCredentialsForServerUrl(fixture.home.canonicalServerUrl,
@@ -385,7 +388,8 @@ describe('Directory enrollment production composition', () => {
         expect(fixture.state.calls.map(({ path }) => path)).toContain('/v1/features/authenticated');
         await expect(TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
             { serverId: fixture.home.homeServerIdentityId })).resolves.toEqual(
-                custody === 'different-account' ? incumbent : { token: fixture.token },
+                custody === 'different-account' ? incumbent
+                    : { token: fixture.token, ...(custody === 'same-account' ? { secret: incumbent.secret, custody: incumbent.custody } : {}) },
             );
     });
 
