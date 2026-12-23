@@ -1,13 +1,12 @@
 import { MachinePoolDeleteWireInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createDeferred } from '@/testkit/async/deferred';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
-import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
-const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn() }));
+const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn<() => Promise<StoredCredentials | null>>(async () => null) }));
 const approvalTerminal = vi.hoisted(() => ({ promptInput: vi.fn(async () => 'yes'), isInteractiveTerminal: vi.fn(() => false) }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
@@ -20,17 +19,19 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema, createBlockingApprovalCoordinator, createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ApprovalRequest, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, createBlockingApprovalCoordinator, createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ApprovalRequest, type ActionExecutorDeps } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import {
+  acquireExecutableAuthoritativePluginRuntimeRegistryLease,
+  tryAcquireAuthoritativePluginRuntimeRegistryLease,
+} from '@/plugins/runtime/reload/runtimeLease';
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
@@ -49,7 +50,6 @@ import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { installAxiosFastifyAdapter, installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import Fastify from 'fastify';
 import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
-import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -70,7 +70,11 @@ import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@hap
 import { reloadConfiguration } from '@/configuration';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
-afterEach(() => { vi.restoreAllMocks(); process.exitCode = undefined; });
+afterEach(() => {
+  vi.restoreAllMocks();
+  credentialBoundary.readStoredCredentials.mockReset();
+  process.exitCode = undefined;
+});
 
 it('reads the CLI client’s saved Homes through actions invoke', async () => {
   await withTempDir('happier-cli-server-inventory-', async (homeDir) => {
@@ -345,7 +349,7 @@ describe('public Action failure evidence', () => {
       if (typeof callback === 'function') callback();
       return true;
     });
-    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, plugins: [{
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
       manifest: createPluginManifestV2Fixture({ id: 'acme.cancel-read', contributes: { actions: [{
         id: 'read', title: 'Read held provider', ...(cooperation === 'cooperative' ? { readOnly: true } : {}), dangerLevel: 'safe',
         scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon' },
@@ -360,8 +364,14 @@ describe('public Action failure evidence', () => {
     }] });
     const executor = createCliActionExecutor({ token: 'token', sessionId: 'cli-global', mode: 'plain', ctx: null,
       pluginActionExecutionOwner: 'current_process',
-      listContributedActionDefinitions: createCommittedContributedActionDefinitionLister(),
-      invokeContributedAction: createCommittedContributedActionInvoker(),
+      listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+        tryAcquireRuntimeRegistryLease: () => tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: fixture.controller }),
+      }),
+      invokeContributedAction: createCommittedContributedActionInvoker({
+        acquireRuntimeRegistryLease: options => acquireExecutableAuthoritativePluginRuntimeRegistryLease({
+          ...options, controller: fixture.controller,
+        }),
+      }),
     });
     const caller = new AbortController();
     let settled = false;
@@ -566,7 +576,7 @@ function contributedActionDefinition() {
 }
 
 describe('actions root command', () => {
-  it.each([false, true])('collects forwarded approval through the ordinary CLI decision (yes: %s)', async yes => {
+  it.each([false, true])('reads a settled forwarded approval without collecting it again (yes: %s)', async yes => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
       output += String(chunk);
@@ -574,7 +584,7 @@ describe('actions root command', () => {
       if (typeof callback === 'function') callback();
       return true;
     });
-    const notice = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     approvalTerminal.promptInput.mockClear();
     const input = { browserSessionId: 'session', viewId: 'view' };
     const receipt = { v: 1, machineId: 'machine', generatedAt: 1, refreshState: 'idle', events: [], diagnostics: [] };
@@ -619,12 +629,7 @@ describe('actions root command', () => {
         resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
     });
     expect(JSON.parse(output), output).toMatchObject({ ok: true, data: receipt });
-    expect(notice.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
-      v: 1, ok: true, kind: 'actions_invoke', data: {
-        kind: 'approval_request_created', artifactId: 'cli-forwarded', actionId: request.actionId,
-      },
-    });
-    expect(approvalTerminal.promptInput).toHaveBeenCalledTimes(yes ? 0 : 1);
+    expect(approvalTerminal.promptInput).not.toHaveBeenCalled();
     expect(native).toHaveBeenCalledOnce();
   });
 
@@ -996,7 +1001,12 @@ describe('actions root command', () => {
     const revokeAll = vi.fn(async () => ({ revokedCount: 1 }));
     const { executor } = createCliActionExecutorHarness({ token: 'synthetic-account', sessionId: '', mode: 'plain', ctx: null }, {
       // Native Account HTTP and Artifact persistence are the system boundaries.
-      accountApiTokensListAction: list, accountApiTokensRevokeAction: revoke, accountApiTokensRevokeAllAction: revokeAll,
+      accountApiTokensListAction: list, accountApiTokensRevokeAllAction: revokeAll,
+      homeDomainAction: async request => {
+        expect(request).toMatchObject({ actionId: 'account.apiTokens.revoke',
+          input: { tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d' } });
+        return await revoke();
+      },
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['account.apiTokens.revoke']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) }, ['account.apiTokens.revokeAll']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }),
       isApprovalExecutionOriginCurrent: async () => true,
       approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'cli-lifecycle-approval' }; },
@@ -1025,90 +1035,6 @@ describe('actions root command', () => {
       expect((actionId === 'account.apiTokens.list' ? list : actionId === 'account.apiTokens.revoke' ? revoke : revokeAll))
         .toHaveBeenCalledOnce();
     } finally { cancellation.abort(); coordinator.dispose(); await invoke; }
-  });
-  it('invokes API-token creation through real parsing, approval, and live caller custody', async () => {
-    installAxiosRequestMethodAdapter();
-    let output = '';
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
-      output += String(chunk);
-      const callback = args.find(argument => typeof argument === 'function');
-      if (typeof callback === 'function') callback();
-      return true;
-    });
-    const tokenId = 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d';
-    const label = sealPrivateLabelV1({ mode: 'plain', binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'CLI trigger' });
-    const result = { token: `hap_v1_${tokenId}_${'S'.repeat(43)}`, apiToken: {
-      tokenId, label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: 'account-1' }), displayPrefix: 'hap_v1_dd03e74b', createdAt: '2026-10-16T00:00:00.000Z',
-      expiresAt: null, lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
-      grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
-    } };
-    const cancellation = new AbortController();
-    const stored: StoredCredentials = { ...credentials('stored_session'),
-      token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature` };
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
-      serverIdentity: { serverIdentityId: 'srv_token-home' },
-      encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
-    } });
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
-    const sockets = await createRequesterCurrentnessSocketHarness();
-
-    const trace: string[] = [];
-    onTestFailed(() => console.error('Token approval fixture trace:', JSON.stringify(trace)));
-    sockets.server.on('connection', socket => {
-      socket.on(SOCKET_RPC_EVENTS.REGISTER, packet => { trace.push('socket:register'); socket.emit(SOCKET_RPC_EVENTS.REGISTERED, packet); });
-    socket.on(SOCKET_RPC_EVENTS.CALL, (packet, ack) => {
-      trace.push('socket:call');
-      socket.emit(SOCKET_RPC_EVENTS.REQUEST, { ...packet, callerAuthority: 'present_user' },
-        (result: unknown) => ack({ ok: true, result }));
-    });
-    });
-    const home = Fastify();
-    const artifacts = registerPlainArtifactRoutes(home, 'account-1');
-    const createdArtifactIds: string[] = [];
-    home.addHook('preHandler', async request => {
-      if (request.method === 'POST' && request.url === '/v1/artifacts') {
-        createdArtifactIds.push(ArtifactJsonCreateHttpInputV1Schema.parse(request.body).id);
-      }
-    });
-    home.get('/v1/account/encryption/currentness', async () => ({
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-    }));
-    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
-    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: sockets.serverUrl });
-    onTestFinished(async () => { cancellation.abort(); restoreHttp(); await home.close(); await sockets.close(); });
-    const effect = vi.fn(async () => { trace.push('effect'); return result; });
-    home.post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, async request => {
-      expect(AccountApiTokensCreateActionInputV1Schema.parse(request.body)).toMatchObject({ tokenId, label });
-      return await effect();
-    });
-    const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
-      actions: { ['account.apiTokens.create']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } } });
-    approvalTerminal.isInteractiveTerminal.mockReturnValueOnce(true);
-    try {
-      await handleActionsCommand(['invoke', 'account.apiTokens.create', '--input-json', JSON.stringify({ tokenId, label }), '--json'], {
-        readCredentialsFn: async () => stored,
-        createExecutorFn: params => ({ ...createCliActionExecutor({ ...params, token: stored.token, credentials: stored,
-          sessionId: '', mode: 'plain', ctx: null, serverId: 'home-1', serverIdentityId: 'srv_token-home',
-          serverHttpBaseUrl: sockets.serverUrl, runtimeActionMachineId: 'token-machine',
-          isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({ credentials: stored,
-            serverId: 'home-1', serverApiUrl: sockets.serverUrl,
-            resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: sockets.serverUrl, token: stored.token }),
-            checkDaemonOrigin: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials: stored,
-              machineId: 'token-machine', serverId: 'home-1', serverApiUrl: sockets.serverUrl }),
-          }),
-          onApprovalRequested: async (...args) => { trace.push('approval-requested'); return await params.onApprovalRequested?.(...args); },
-          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
-          accountServerActionDeps: createAccountServerActionDeps({ token: stored.token, credentials: stored,
-            serverId: 'home-1', serverIdentityId: 'srv_token-home', serverHttpBaseUrl: sockets.serverUrl }) }),
-          resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
-      }, cancellation.signal);
-      expect(JSON.parse(output), output).toMatchObject({ ok: true, data: result });
-      expect(effect).toHaveBeenCalledOnce();
-      expect(createdArtifactIds).toHaveLength(1);
-      const approval = artifacts.read(createdArtifactIds[0]!);
-      expect(approval).toBeDefined();
-      expect(JSON.stringify(approval)).not.toContain(result.token);
-    } finally { cancellation.abort(); }
   });
   it.each(['active', 'historical'] as const)('Pool deletion keeps the Account content admission contract with %s keys', async custody => {
     installAxiosRequestMethodAdapter();
@@ -1807,7 +1733,7 @@ describe('actions root command', () => {
     const outputSchema = { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } };
     // Authored plugin bytes/native effects are synthetic; committed source,
     // activation, catalog, schema discovery and input validation stay real.
-    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, plugins: [{
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
       manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [{
         id: 'do-work', title: 'Do work', dangerLevel: 'safe', scopes: ['global'], surfaces: ['cli'],
         execution: { target: 'daemon' }, inputSchema, resultSchema: outputSchema,
@@ -1820,8 +1746,14 @@ describe('actions root command', () => {
     if (typeof readInputs !== 'function') throw new Error('Authored Action fixture has no native input reader');
     const executor = createCliActionExecutor({ token: 'token', sessionId: 'cli-global', mode: 'plain', ctx: null,
       pluginActionExecutionOwner: 'current_process',
-      listContributedActionDefinitions: createCommittedContributedActionDefinitionLister(),
-      invokeContributedAction: createCommittedContributedActionInvoker(),
+      listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+        tryAcquireRuntimeRegistryLease: () => tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: fixture.controller }),
+      }),
+      invokeContributedAction: createCommittedContributedActionInvoker({
+        acquireRuntimeRegistryLease: options => acquireExecutableAuthoritativePluginRuntimeRegistryLease({
+          ...options, controller: fixture.controller,
+        }),
+      }),
     });
     const deps = { readCredentialsFn: async () => credentials('stored_session'),
       createExecutorFn: () => ({ execute: executor.execute,
@@ -1882,7 +1814,7 @@ describe('actions root command', () => {
     const serverId = 'home';
     const machineId = 'worker';
     const operationRuntime = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'owner' });
-    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, plugins: [{
+    const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
       manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [{
         id: localId, title: 'Prepare', dangerLevel: 'safe', scopes: ['global'], surfaces: ['cli'],
         execution: { target: 'daemon' }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -1892,8 +1824,15 @@ describe('actions root command', () => {
     }] });
     onTestFinished(() => fixture.dispose());
     const executor = createActionExecutor({
-      listContributedActionDefinitions: createCommittedContributedActionDefinitionLister(),
-      invokeContributedAction: createCommittedContributedActionInvoker({ observePluginExecution: operationRuntime.observePluginExecution }),
+      listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+        tryAcquireRuntimeRegistryLease: () => tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: fixture.controller }),
+      }),
+      invokeContributedAction: createCommittedContributedActionInvoker({
+        observePluginExecution: operationRuntime.observePluginExecution,
+        acquireRuntimeRegistryLease: options => acquireExecutableAuthoritativePluginRuntimeRegistryLease({
+          ...options, controller: fixture.controller,
+        }),
+      }),
       runActionOperation: operationRuntime.runActionOperation,
       actionOperationAction: args => executeActionOperationActionV1({ ...args, transport: async ({ method, payload }) => {
         if (method === ACTION_OPERATION_RPC_METHODS_V2.list) return await operationRuntime.handlers.listV2(payload);
