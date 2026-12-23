@@ -258,7 +258,7 @@ describe('Environment deletion client over the Action owner', () => {
                 telemetryCollector: 'Collector Box',
                 running: true,
                 canRemove: true,
-                run: async () => ({ kind: 'unlinked', detached: true }),
+                run: async () => ({ kind: 'unlinked', targetLinkId: 'target-a', detached: true }),
                 onApproval: () => {},
                 onDone: () => {},
             });
@@ -817,7 +817,8 @@ describe('Environment deletion client over the Action owner', () => {
             },
             content: {
                 ...f.detail.content!,
-                bindings: [{ name: 'DB_PASSWORD', purpose: 'variable' as const, source: { kind: 'savedSecret' as const, savedSecretId: 'sec-1', label: 'DB_PASSWORD' } }],
+                bindings: [{ name: 'PORT', purpose: 'variable' as const, phase: 'runtime' as const,
+                    source: { kind: 'value' as const, value: '3000' } }],
             },
         };
         const hook = await renderHook(() => useDeploymentEnvironmentDeletion({
