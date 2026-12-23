@@ -4,10 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveEasBuildProfileEnv } from '../../../../../scripts/pipeline/expo/resolve-eas-build-profile-env.mjs';
 
+import { BUNDLED_FONTS } from '@/constants/bundledFonts';
 import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '@happier-dev/protocol/push/pushNotificationActions';
 
 const DEFAULT_EAS_PROJECT_ID = '2a550bd7-e4d2-4f59-ab47-dcb778775cee';
@@ -923,6 +924,15 @@ describe('app.config.js', () => {
         for (const sound of catalogSounds) {
             expect(existsSync(join(uiDir, sound))).toBe(true);
         }
+    });
+
+    it('builds the default text faces into the Android App, so its first screen is measured in them', () => {
+        const fonts = getPluginOptions(withCleanEnv(() => getPublicConfig()), 'expo-font')?.android?.fonts ?? [];
+
+        // A built-in face takes its file name as its family.
+        expect(fonts.map((font: string) => basename(font, '.ttf')).sort())
+            .toEqual(Object.values(BUNDLED_FONTS.inter.faces).map(({ family }) => family).sort());
+        for (const font of fonts) expect(existsSync(join(getUiDir(), font))).toBe(true);
     });
 
     it('does not enable OTA-native debug development-client launch overrides by default', () => {

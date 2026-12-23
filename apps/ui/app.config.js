@@ -618,6 +618,19 @@ const baseExpoConfig = {
                         .map(name => `./sources/assets/sounds/${name}`)
                 }
             ],
+            // Android keeps the size it measured for a text when a face loads later, so the default text faces are
+            // built in and the first screen is measured in them.
+            [
+                "expo-font",
+                {
+                    android: {
+                        fonts: readdirSync(path.join(__dirname, 'sources/assets/fonts'))
+                            .filter(name => /^Inter-[A-Za-z]+\.ttf$/.test(name))
+                            .sort()
+                            .map(name => `./sources/assets/fonts/${name}`)
+                    }
+                }
+            ],
             [
                 'expo-splash-screen',
                 {
