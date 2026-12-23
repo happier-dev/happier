@@ -1,7 +1,33 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream, linkSync, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rename, rmdir, symlink, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PAYLOAD_STEP_ENTRY = fileURLToPath(import.meta.url);
+
+/** Donor comparisons read whole files synchronously. A launcher calls them while
+ * it serves its proxy, so they run in a child process the caller awaits. */
+async function runPayloadStep(operation, input, signal) {
+  signal?.throwIfAborted();
+  const child = spawn(process.execPath, [PAYLOAD_STEP_ENTRY, operation, JSON.stringify(input)],
+    { stdio: ['ignore', 'ignore', 'pipe'], signal });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const [code, exitSignal] = await new Promise((resolvePromise, reject) => {
+    child.once('error', reject);
+    child.once('close', (exitCode, closeSignal) => resolvePromise([exitCode, closeSignal]));
+  });
+  if (code === 0) return;
+  const line = stderr.trim().split('\n').pop() ?? '';
+  let reported = null;
+  try { reported = JSON.parse(line); } catch { reported = null; }
+  const error = new Error(reported?.message ?? (line || `[source-payload] ${operation} failed (code=${code}, signal=${exitSignal})`));
+  if (reported?.code) error.code = reported.code;
+  throw error;
+}
 
 async function statIfPresent(path) {
   try { return await lstat(path); }
@@ -57,6 +83,11 @@ export function isInsideDir(root, path) {
 /** Hardlink files and recreate links in the clone's own directories. */
 export async function cloneTree(from, to, roots = { base: from, clone: to }, donor = roots.sealedBase) {
   roots.signal?.throwIfAborted();
+  if (donor && !roots.inPayloadStep) {
+    const { signal, rewriteLink, ...plain } = roots;
+    if (rewriteLink) throw new Error('[source-payload] a donor clone cannot carry a link rewriter into its child');
+    return await runPayloadStep('--clone-tree', { from, to, donor, roots: plain }, signal);
+  }
   // Never descend through a symlink in another revision.
   if (donor && !lstatSync(donor, { throwIfNoEntry: false })?.isDirectory()) donor = null;
   const [, entries] = await Promise.all([
@@ -218,10 +249,15 @@ async function ownedDirectory(root, path) {
 /** Reuse the newest sealed base, not its directory or installation links.
  * The existing payload owner pins each file before comparing its contents. */
 export async function shareRevisionPayload({ source, outputDir, signal }) {
+  await runPayloadStep('--share-revision-payload', { source, outputDir }, signal);
+}
+
+async function shareRevisionPayloadHere({ source, outputDir }) {
   const scratch = await mkdtemp(join(outputDir, '.immutable-payload-'));
   try {
+    // The parent's signal stops this process; there is none to pass here.
     await sharePayloadFiles(source, outputDir, {
-      outputDir, temporary: join(scratch, 'link'), signal, onRefused: () => {},
+      outputDir, temporary: join(scratch, 'link'), onRefused: () => {},
       shared: new Set(),
     });
   } finally {
@@ -277,4 +313,17 @@ export async function shareSourceImmutablePayload({ bundleRoot, outputDir, recor
   } finally {
     await rmdir(scratch);
   }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === PAYLOAD_STEP_ENTRY) {
+  void (async () => {
+    const operation = process.argv[2];
+    const input = JSON.parse(process.argv[3] ?? '{}');
+    if (operation === '--share-revision-payload') await shareRevisionPayloadHere(input);
+    else if (operation === '--clone-tree') await cloneTree(input.from, input.to, { ...input.roots, inPayloadStep: true }, input.donor);
+    else throw new Error(`[source-payload] unknown step ${operation}`);
+  })().catch(error => {
+    console.error(JSON.stringify({ message: error?.message ?? String(error), code: error?.code }));
+    process.exitCode = 1;
+  });
 }

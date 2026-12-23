@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
-import { cloneTree, shareSourceImmutablePayload } from './source_immutable_payload.mjs';
+import { createServer as createHttpServer } from 'node:http';
+import { cloneTree, shareRevisionPayload, shareSourceImmutablePayload } from './source_immutable_payload.mjs';
 import { withSourceBundlePublication } from './build_source_runtime.mjs';
 
 test('shares sealed payloads across every completed bundle, including multiply linked and owner-only files', {skip: process.platform === 'win32'}, async t => {
@@ -127,4 +128,64 @@ test('clones an immutable file at the filesystem hard-link limit without disturb
   assert.equal(cloned.mode, original.mode);
   assert.notEqual(cloned.ino, original.ino);
   assert.equal((await lstat(join(output, 'shared'))).ino, (await lstat(shared)).ino);
+});
+
+// SYSTEMIC-1115 2026-12-23 (launcher-pause-samples-2210.log): base-payload-sharing compared
+// whole files synchronously and silenced the launcher's proxy for up to 50 s.
+async function answeredWhile(t, step) {
+  const server = createHttpServer((request, response) => response.end('ok'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  // The proxy's harm is a stalled loop: track the longest gap between 5 ms ticks.
+  let last = performance.now();
+  let longestStallMs = 0;
+  const ticks = setInterval(() => {
+    const now = performance.now();
+    longestStallMs = Math.max(longestStallMs, now - last);
+    last = now;
+  }, 5);
+  let settled = false;
+  const running = Promise.resolve(step()).finally(() => { settled = true; });
+  const answer = await (await fetch(`http://127.0.0.1:${server.address().port}/`)).text();
+  const answeredBeforeSettled = !settled;
+  try { await running; } finally { clearInterval(ticks); }
+  assert.equal(answer, 'ok');
+  assert.ok(longestStallMs < 150, `the caller's loop stalled ${Math.round(longestStallMs)} ms`);
+  return answeredBeforeSettled;
+}
+
+async function sealedDonorAndCandidate(fixture) {
+  // Large enough that comparing every byte on the caller's loop is a visible stall.
+  const bytes = Buffer.alloc(64 * 1024 * 1024, 7);
+  const donor = fixture.path('donor');
+  const candidate = fixture.path('candidate');
+  await mkdir(join(donor, 'pkg'), { recursive: true });
+  await mkdir(join(candidate, 'pkg'), { recursive: true });
+  for (const name of ['data.bin', 'data-2.bin', 'data-3.bin']) {
+    await writeFile(join(donor, 'pkg', name), bytes, { mode: 0o444 });
+    await writeFile(join(candidate, 'pkg', name), bytes, { mode: 0o644 });
+  }
+  await writeFile(join(donor, 'pkg/other.bin'), 'donor', { mode: 0o444 });
+  await writeFile(join(candidate, 'pkg/other.bin'), 'mine!', { mode: 0o644 });
+  return { donor, candidate };
+}
+
+test('revision payload sharing keeps the caller answering requests and shares only identical files', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t);
+  const { donor, candidate } = await sealedDonorAndCandidate(fixture);
+  assert.equal(await answeredWhile(t, () => shareRevisionPayload({ source: donor, outputDir: candidate })), true,
+    'a request is answered while the whole-file comparison runs');
+  assert.equal((await lstat(join(candidate, 'pkg/data.bin'))).ino, (await lstat(join(donor, 'pkg/data.bin'))).ino);
+  assert.notEqual((await lstat(join(candidate, 'pkg/other.bin'))).ino, (await lstat(join(donor, 'pkg/other.bin'))).ino);
+  assert.equal(await readFile(join(candidate, 'pkg/other.bin'), 'utf8'), 'mine!');
+});
+
+test('a clone with a sealed donor keeps the caller answering requests and links only identical donor files', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t);
+  const { donor, candidate } = await sealedDonorAndCandidate(fixture);
+  const clone = fixture.path('clone');
+  assert.equal(await answeredWhile(t, () => cloneTree(candidate, clone, { base: candidate, clone, sealedBase: donor })), true,
+    'a request is answered while the donor comparison runs');
+  assert.equal((await lstat(join(clone, 'pkg/data.bin'))).ino, (await lstat(join(donor, 'pkg/data.bin'))).ino);
+  assert.equal((await lstat(join(clone, 'pkg/other.bin'))).ino, (await lstat(join(candidate, 'pkg/other.bin'))).ino);
 });
