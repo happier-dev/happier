@@ -152,7 +152,7 @@ import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/age
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { readHomeName, readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
@@ -3762,6 +3762,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         && !remoteWorkspacePlacement.popover && !cloudUsesCheckout ? readHomeSentenceName(targetServerId) : null;
     const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name
         ?? (cloudUsesHome ? cloudHomeName : null);
+    // On its own as a field's value or in the chip, the Home reads as a name, not as a word in a sentence.
+    const cloudStarterLabel = cloudUsesHome && cloudHomeName && targetServerId ? readHomeName(targetServerId) : cloudControllerName;
     const openCloudControllerSetup = React.useCallback(() => {
         if (!selectedMachineId || !targetServerId) return;
         const href = machinePageHref({ door: 'rail', target: { machineId: selectedMachineId, serverId: targetServerId }, page: 'agents' });
@@ -3840,7 +3842,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         mark: cloudUi?.destination.mark === 'agent'
             ? <AgentIcon agentId={selectedBackendEntry?.agentId ?? null} size={ICON_SIZE.sm} />
             : <Icon name="cloud" size={ICON_SIZE.sm} />,
-        controllerName: cloudControllerName,
+        controllerName: cloudStarterLabel,
         homeController: cloudHomeName ? {
             label: t('connectedServicesSettings.cloudWithoutComputer', { home: cloudHomeName }),
             selected: cloudUsesHome,
@@ -3853,7 +3855,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 payerLabel={cloudPayerLabel ?? undefined} unavailableLabel={cloudUnavailableLabel} />
             {cloudFieldsInlineInRemoteWorkspace ? cloudEnvironmentField : null}
         </View>,
-    } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
+    } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudStarterLabel, cloudControllerProps, cloudEnvironmentField,
         cloudFieldsInlineInRemoteWorkspace, cloudHomeName, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel,
         cloudUsesHome, homeOffersCloud, cloudWhereInlineStyle, selectCloudMode, selectHomeCloudController,
         selectedBackendEntry?.agentId, translateCloud]);
@@ -3864,7 +3866,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             keyboardShouldPersistTaps: 'handled',
         } : undefined, [cloudEnvironmentField, cloudFieldsInlineInRemoteWorkspace, cloudSelected, remoteWorkspacePlacement.popover]);
     const cloudWhereChipLabel = cloudSelected
-        ? [cloudUi ? translateCloud(cloudUi.destination.titleKey) : t('newSession.cloudWhere.inCloud'), cloudControllerName].filter(Boolean).join(' · ')
+        ? [cloudUi ? translateCloud(cloudUi.destination.titleKey) : t('newSession.cloudWhere.inCloud'), cloudStarterLabel].filter(Boolean).join(' · ')
         : null;
     const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
         cloudWhere,
