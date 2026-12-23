@@ -9,6 +9,7 @@ import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sess
 import { Modal } from '@/modal';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
@@ -446,6 +447,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
     if (code === 'team_authentication_required') return t('session.access.authenticationRequired');
     if (code === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
+    // A person's decline keeps the approval vocabulary the App already uses; a surface's own not-applied message still wins.
+    if (code === 'approval_rejected') return options?.notAppliedMessage ?? formatApprovalDecisionFailureLabel(code);
     if (code === 'approval_canceled' || code === 'plugin_action_current_intent_rejected') {
         return options?.notAppliedMessage ?? t('voiceSurface.actionCanceled');
     }

@@ -586,6 +586,14 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.scmOutcomeUnknown'));
     });
 
+    it('shows a declined approval in the App\'s own declined wording, not a generic failure', () => {
+        const declined = t('approvals.status.rejected');
+        expect(resolveActionExecutionErrorMessage(new PluginError({ code: 'approval_rejected' }), 'Fallback')).toBe(declined);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }, 'Fallback')).toBe(declined);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' }, 'Fallback',
+            { notAppliedMessage: 'Not saved' })).toBe('Not saved');
+    });
+
     it.each([
         ['plugin_action_input_schema_invalid', 'common.requestFailed'],
         ['plugin_action_unavailable', 'ui.pluginUi.actionUnavailable'],
