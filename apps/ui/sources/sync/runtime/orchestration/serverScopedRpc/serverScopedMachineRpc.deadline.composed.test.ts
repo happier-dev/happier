@@ -27,6 +27,7 @@ import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serve
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { TestWebCryptoWorker } from '@/dev/testkit/harness/webCryptoWorkerBoundary';
+import type { WebCryptoWorkerPayload } from '@/sync/encryption/nativeCryptoWorker/webCryptoWorkerRuntime';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -196,8 +197,8 @@ it('issues a cold scoped cancel ahead of held bulk openings and never reopens it
     TestWebCryptoWorker.hold = true;
     class OwnedWorker extends TestWebCryptoWorker {
         override postMessage(data: unknown, transfers: ArrayBuffer[]) {
-            if (!Array.isArray(data)) throw new Error('Expected envelope batch');
-            for (const item of data) if (item?.envelope instanceof Uint8Array) opened.push(Buffer.from(item.envelope).toString('base64'));
+            const { items } = data as WebCryptoWorkerPayload;
+            for (const item of items) if (item) opened.push(Buffer.from(item).toString('base64'));
             super.postMessage(data, transfers);
             if (TestWebCryptoWorker.hold) bulkEntered.resolve();
         }
@@ -616,7 +617,8 @@ it('detects Agent readiness through real scoped E2EE HTTP, crypto and Socket.IO 
             expect(projectMachineAgentsDetectResponse({ agents: [{ agentId, title }], response: response.response }).items)
                 .toMatchObject([{ agentId: 'claude', installed: true, signIn: { status: 'signedOut' } }]);
         }
-        expect(received).toEqual([request, request]);
+        // Both screens asked the same question at once: one check answers them.
+        expect(received).toEqual([request]);
     } finally {
         await serverScopedRpcSocketPool.stopAll();
         await new Promise<void>(resolve => relay.close(() => resolve()));
@@ -818,7 +820,7 @@ it.each(['cli.external-agent/mode-reader', 'cli.external-agent/lost-mode-reader'
             release.resolve();
             const result = await pending;
             if (capabilityId === 'cli.external-agent/lost-mode-reader') {
-                expect(result).toEqual({ supported: false, reason: 'outcomeUnknown', requestDisposition: 'outcomeUnknown' });
+                expect(result).toEqual({ supported: false, reason: 'outcomeUnknown', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, requestDisposition: 'outcomeUnknown' });
             } else if (capabilityId.startsWith('cli.')) {
                 expect(result).toEqual({ supported: true, response: { ok: true, result: observation } });
                 if (!result.supported || !result.response.ok) throw new Error('Expected native inventory');
@@ -1000,7 +1002,8 @@ it('preserves a real Home RPC refusal through the composed Computer Action and s
             failure = result;
             return result;
         });
-        expect(await client.listTargets()).toEqual({ ok: false, code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        const refusal = await client.listTargets();
+        expect(refusal).toEqual({ ok: false, code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, actionFailure: failure });
         expect(ActionExecuteFailureSchema.parse(failure)).toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
         expect(home.calls.length).toBeGreaterThan(0);
         for (const packet of home.calls) {

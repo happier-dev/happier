@@ -169,7 +169,8 @@ describe('createServerRequestWithServerScope', () => {
     it('rejects credentials whose authenticated Account does not match the persisted outbox scope', async () => {
         const owner = await addHome('https://owner.example', 'different-account');
         await expect(resolveServerRequestForServerAccountScope({ scope: { serverId: owner.id, accountId: 'account-owner' }, activeRequest: noActiveFallback })).rejects.toThrow('authenticated account does not match');
-        expect(requests).toHaveLength(0);
+        // The applied Home's own background reads may still arrive; the refused Home gets nothing.
+        expect(requests.map(({ url }) => url).filter(url => url.startsWith(owner.serverUrl))).toEqual([]);
     });
 
     it('carries a request over the resolved semantic Home carrier instead of its unreachable URL', async () => {

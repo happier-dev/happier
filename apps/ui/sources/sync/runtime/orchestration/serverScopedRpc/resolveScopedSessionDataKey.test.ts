@@ -277,6 +277,8 @@ describe('resolveScopedSessionDataKey', () => {
       expect.objectContaining({
         method: 'GET',
       }),
+      // The carrier marks when the request really leaves.
+      expect.any(Function),
     );
     expect(new Headers(request.mock.calls[0]?.[1].headers).get('Authorization')).toBe('Bearer token');
     expect(runtimeFetchMock).not.toHaveBeenCalled();
