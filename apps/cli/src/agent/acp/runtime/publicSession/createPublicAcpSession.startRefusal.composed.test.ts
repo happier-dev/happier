@@ -193,6 +193,7 @@ it('retains a native ACP authentication refusal through host publication, attest
       await assertStartupFailureThroughCli({ preparationCode: 'provider_endpoint_auth_required', settlementKind: 'returned',
         agent: { id: agent.id, identity: agent.identity },
         expectedRetryable: false,
+        expectedDiagnostic: '-32000: Authentication required',
         sessionId: h.sessionId,
         // The public ACP diagnostic owns this phase; strict startup attestation preserves it.
         expectedFailureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: -32000 },

@@ -49,6 +49,8 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     sessionId?: string;
     agent?: Readonly<{ id: string; title?: string; identity: AgentExecutionTargetV1['identity'] }>;
     expectedFailureCause?: NonNullable<SessionRuntimeIssueV1['failureCause']>;
+    /** The Agent's own sanitized code and sentence, shown after the general one. */
+    expectedDiagnostic?: string;
     expectedRetryable?: false;
     publishFailure?: (persist: (mutation: SessionTurnMutationV1) => Promise<void>) => Promise<void>;
 }>) {
@@ -210,6 +212,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
         machineActionDirectTargetTransport: machineTransport,
         sessionSpawnDirectTargetTransport: { machineId,
+            readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
             prepare: async () => ({ ok: true, directory: home, directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
             spawnedSession: { spawn: async (request, options) => {
                 try {
@@ -255,7 +258,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
         // original evidence even when the real Action converts thrown errors.
         if (publicationFailure !== undefined) throw publicationFailure;
         if (observesCommit) {
-            expect(initial).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            expect(initial, JSON.stringify(initial)).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             expect(launches).toBe(1);
             expect(admittedInputs).toBe(0);
             if (preparationCode === 'opened' || preparationCode === 'broker_unavailable') {
@@ -291,9 +294,11 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
             expect(admittedInputs).toBe(0);
         }
         const first = await operations.handlers.getV2({ operationId: 'native-startup-1', waitForTerminal: true });
-        const launchError = { code: preparationCode ?? 'SPAWN_FAILED', message: readSessionStartupFailurePreview(preparationCode,
+        const preview = readSessionStartupFailurePreview(preparationCode,
             preparationCode === 'agent_cli_not_runnable' ? resolveAgentDisplayTitle('codex') : null)
-            ?? 'Agent runner exited before native Session startup completed',
+            ?? 'Agent runner exited before native Session startup completed';
+        const launchError = { code: preparationCode ?? 'SPAWN_FAILED',
+            message: input.expectedDiagnostic ? `${preview}: ${input.expectedDiagnostic}` : preview,
             ...(input.expectedFailureCause ? { failureCause: input.expectedFailureCause } : {}),
         };
         expect(first).toMatchObject({ kind: 'found', operation: { result: { type: 'error', code: 'spawn_failed',
@@ -312,7 +317,7 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
             expect(nonceReads).toBe(settledNonceReads);
         }
         expect(await operations.handlers.getV2({ operationId: nonRetryableNativeFailure
-            ? 'native-startup-1' : 'native-startup-2', waitForTerminal: true }))
+            ? 'native-startup-1' : 'native-startup-2', waitForTerminal: true }), JSON.stringify(repeated))
             .toMatchObject({ kind: 'found', operation: { result: { type: 'error', code: 'spawn_failed',
                 ...(nonRetryableNativeFailure ? { retryable: false } : {}), launchError } } });
         expect(launches).toBe(1);
