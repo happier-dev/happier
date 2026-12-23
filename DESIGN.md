@@ -868,13 +868,13 @@ live in the page-presentation owners in code.
     `resolveHappierCollectionTreeChildIndentPx`. A section label (Sessions, Library, Shared with you,
     Built-in) does not indent its rows; a folder (a Project group, a subfolder) indents its children one
     12 px step per level, short of the folder's name: it only signals the level and saves the column's
-    width (owner, 2026-12-01, as Linear and a little less). A column glyph stands 8 px from its label.
+    width (owner, 2026-12-01). A column glyph stands 8 px from its label.
   - **One set of column lines.** Every element in a column stands on the same vertical lines: the text
     edge (title, group labels, each row's glyph box, a bot face's edge, the title strip's first glyph),
     the row text edge one glyph column in (row titles, a group label's name after its mark), the gutter
     (row fills, search fields, segmented bands) and the trailing text edge (a row's end mark, the header's
     last control glyph). Owners: `HAPPIER_COLLECTION_LIST_METRICS` and the column header styles.
-  - **The sidebar column, as Linear's (owner, 2026-12-10).** A 1 px border-role line on the rail's trailing
+  - **The sidebar column (owner, 2026-12-10).** A 1 px border-role line on the rail's trailing
     edge parts the rail from the column, faded over 48 px at both ends. Every row, header and notice
     stands on one grid: one 14 px glyph in a 14 px glyph box, 8 px to the text (a Project with its Agent
     draws the Project alone at 14 px; the badge stays on larger marks). Rows are 30 px and part by space
