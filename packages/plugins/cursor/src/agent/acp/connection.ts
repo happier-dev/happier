@@ -89,7 +89,7 @@ async function resolveCursorAcpOptions(
   const auth = selectCursorAcpAuthentication(Boolean(request.launchEnvironment?.values[CURSOR_API_KEY_ENV]?.trim()));
   const sessionExtensions = context.session ? createCursorAcpRuntimeExtensions({
     context,
-    mediaSourceRoot: resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} }),
+    mediaSourceRoot: resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} }) ?? undefined,
   }) : undefined;
   return {
     transport: Object.freeze({
