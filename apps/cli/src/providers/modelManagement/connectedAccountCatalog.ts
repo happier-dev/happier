@@ -4,7 +4,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import type { AgentProviderRequirementsV1, ProviderModelDescriptorV1, ProviderSettingsV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
+import type { AgentProviderRequirementsV1, ProviderSettingsV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
@@ -323,27 +323,14 @@ export async function readConnectedAccountModelCatalog(
   }
 }
 
-type ConnectedAccountProjectionRow = Omit<DaemonProviderModelProjectionGroupV1['rows'][number], 'descriptor'> & Readonly<{
-  descriptor: ProviderModelDescriptorV1;
-}>;
-
-type ConnectedAccountProjectionGroup = Omit<DaemonProviderModelProjectionGroupV1, 'rows' | 'suppressedConnectedServiceIds'> & Readonly<{
-  rows: readonly ConnectedAccountProjectionRow[];
-  suppressedConnectedServiceIds: readonly string[];
-}>;
-
 /** Worker presentation wraps the same source observation with its exact ref. */
 export async function projectConnectedAccountCatalog(input: ConnectedAccountCatalogInput & Readonly<{
   request: Omit<DaemonProviderModelProjectionRequestV1, 'currentSelection'> & Readonly<{
     currentSelection?: PersonalSessionModelRef;
   }>;
-}>): Promise<Readonly<{
-  groups: ConnectedAccountProjectionGroup[];
-  error?: ProviderErrorV1;
-  isCurrent(): Promise<boolean>;
-}>> {
+}>) {
   const source = await readConnectedAccountModelCatalog(input);
-  const groups: ConnectedAccountProjectionGroup[] = source.groups.flatMap(group => {
+  const groups = source.groups.flatMap(group => {
     // A custom native upstream cannot turn gateway compatibility declarations
     // into account membership. Only the source owner's observation admits rows.
     if (input.agentPurpose && !group.catalogObserved) return [];
@@ -403,7 +390,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
   if (!input.agentPurpose) return { ...source, groups };
   // An Agent selection consumes one endpoint. Keep declaration order
   // among equally admitted rows, as launch does, without duplicating model refs.
-  const selected = new Map<string, ConnectedAccountProjectionRow>();
+  const selected = new Map<string, (typeof groups)[number]['rows'][number]>();
   for (const group of groups) {
     for (const row of group.rows) {
       const previous = selected.get(row.ref.modelId);

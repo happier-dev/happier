@@ -1,7 +1,7 @@
 import { ProviderEndpointTemplateV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { providerCatalogProbeRequiresExternalEndpointV1, resolveProviderCatalogProbePathV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
-import type { PluginContributionIdentityV1, ProviderModelDescriptorV1, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
+import type { PluginContributionIdentityV1, ProviderConnectedAccountPurposeDeclarationV1, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
 
 import type { ResolvedProviderConnectionRecord } from './types';
 
@@ -52,7 +52,7 @@ export function indexManagedProviderFamilyModelFacts(
   managedRuntime: ResolvedProviderManagedRuntimeDeclarationV1,
   boundPurposes?: ReadonlySet<string>,
 ) {
-  const models = new Map<string, { purposeKey: string; descriptor: ProviderModelDescriptorV1 }[]>();
+  const models = new Map<string, { purposeKey: string; descriptor: NonNullable<ProviderConnectedAccountPurposeDeclarationV1['staticModels']>[number] }[]>();
   for (const family of managedRuntime.connectedAccounts) {
     const purposeKey = qualifiedPurposeKey({ consumer: implementationIdentity, purpose: family.purpose });
     if (boundPurposes && !boundPurposes.has(purposeKey)) continue;
@@ -84,7 +84,7 @@ export function resolveProviderSourceCatalog(record: ResolvedProviderConnectionR
   }
   const purposes = new Set(record.deployment.purposeBindingIntents.bindings.map(binding => qualifiedPurposeKey(binding.purpose)));
   const facts = indexManagedProviderFamilyModelFacts(record.deployment.implementationIdentity, record.deployment.managedRuntime, purposes);
-  const familyModels: ProviderModelDescriptorV1[] = [];
+  const familyModels: NonNullable<ReturnType<typeof facts.read>>[] = [];
   for (const modelId of facts.modelIds) {
     const descriptor = facts.read(modelId, purposes);
     if (descriptor) familyModels.push(descriptor);

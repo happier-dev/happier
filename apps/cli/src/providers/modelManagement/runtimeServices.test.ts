@@ -1327,6 +1327,10 @@ describe('runtime provider model-management composition', () => {
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
       getAccountSettingsSnapshot: (): never => { throw new Error('Source-only discovery must not read a personal catalog'); },
+      readConnectedAccountCatalogCustodianMachineId: signal => {
+        signal.throwIfAborted();
+        return undefined;
+      },
       // The installed Machine/native probe is the boundary; source mapping,
       // purpose admission, registry, projection and currentness remain real.
       invokeConnectedAccountNativeModels: async request => {

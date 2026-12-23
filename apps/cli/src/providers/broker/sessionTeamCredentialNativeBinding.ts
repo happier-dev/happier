@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import type { ProviderBrokerConsumerV1, ProviderCredentialTransportV1 } from '@happier-dev/protocol';
+import type { ProviderBrokerConsumerV1, ProviderBrokerRuntimeConsumerV1, ProviderCredentialTransportV1 } from '@happier-dev/protocol';
 import type { SessionTeamCredentialBindingIntentV1, TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -65,7 +65,7 @@ export type SessionTeamCredentialNativeOpen = (input: Readonly<{
 /** Company plaintext never reaches this owner: the ordinary Agent adapter
  * receives only the exact binding's client-compatible placeholder. */
 export async function materializeSessionTeamCredentialNativeBinding(input: Readonly<{
-  consumer: ProviderBrokerConsumerV1;
+  consumer: ProviderBrokerRuntimeConsumerV1;
   row: TeamCredentialProviderModelCatalogEntryV1;
   binding: Exclude<SessionTeamCredentialBindingIntentV1, { resourceId: null }>;
   agentId: string;

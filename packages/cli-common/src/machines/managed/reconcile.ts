@@ -103,7 +103,8 @@ export type ManagedBootstrapRegistration = Readonly<{
     installationId: string;
     token: string;
     /** A Full controller supplies the Account-signed expected recipient. */
-    installationBinding?: import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1').MachineInstallationBindingV1;
+    installationBinding?: Extract<import('@happier-dev/protocol/machines/enrollmentV1').ManagedRestrictedEnrollmentRegistrationV1,
+        { managedId: string }>['installationBinding'];
 }>;
 
 /** A trusted host may prepare its private registration only after reading the pinned guest. */

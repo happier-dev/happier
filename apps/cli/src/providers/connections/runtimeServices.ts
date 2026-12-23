@@ -150,8 +150,9 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     machineId: input.machineId,
     featureGate: input.featureGate,
     loadSnapshot: async (registryProjection, secretSelection, signal, catalogObservation) => {
+      const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
       const current = readSnapshot();
-      let active = current?.scopeKey === resolveAccountSettingsScopeKey(input.credentials)
+      let active = current?.scopeKey === scopeKey
         ? current
         : input.operationContext ? null : await refreshAccountSettingsForMinimumVersion({
           credentials: input.credentials,
@@ -167,14 +168,14 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       const catalog = reuseSettled && (settled?.status === 'ready' || !input.operationContext && settled?.status === 'partial')
         ? settled
         : await (reuseSettled ? prepareProviderConnectionsCatalogForCli : refreshProviderConnectionsCatalogForCli)({
-          expectedScopeKey: active.scopeKey, credentials: input.credentials,
+          expectedScopeKey: scopeKey, credentials: input.credentials,
           ...(input.operationContext ? { operationContext: input.operationContext } : {}),
           ...(signal ? { signal } : {}),
         });
       capturedStore.assertCurrent();
       if (catalog.status !== 'ready' && catalog.status !== 'partial') throw createProviderErrorV1('provider_catalog_unavailable');
       const refreshed = readSnapshot();
-      if (!refreshed || refreshed.scopeKey !== active.scopeKey) throw createProviderErrorV1('provider_settings_invalid');
+      if (!refreshed || refreshed.scopeKey !== scopeKey) throw createProviderErrorV1('provider_settings_invalid');
       if (refreshed.providerConnectionsCatalog?.status !== 'ready' && refreshed.providerConnectionsCatalog?.status !== 'partial') {
         throw createProviderErrorV1('provider_catalog_unavailable');
       }

@@ -94,8 +94,9 @@ export type AgentProviderBindingSourceKey = Readonly<
 >;
 
 export type AgentProviderBindingPrepareInput = Readonly<Omit<
-    AgentProviderBindingPrepareInputV1, 'bindingKey' | 'connectionId' | 'reservedBindingCandidate'
+    AgentProviderBindingPrepareInputV1, 'bindingKey' | 'connectionId' | 'model' | 'reservedBindingCandidate'
 > & {
+    model?: AgentProviderBindingModel;
     reservedBindingCandidate?: Readonly<NonNullable<AgentProviderBindingPrepareInputV1['reservedBindingCandidate']>>;
 }> & AgentProviderBindingSourceKey;
 
@@ -114,7 +115,7 @@ export type AgentProviderBindingCredential =
 export type AgentProviderBindingResolvedFacts = Readonly<Omit<
     AgentProviderBindingResolvedFactsV1, 'selection' | 'endpoint' | 'runtimeCredentialTransport'
 > & {
-    selection: Readonly<Pick<AgentProviderBindingResolvedFactsV1['selection'], 'model'>> & AgentProviderBindingSourceKey;
+    selection: Readonly<{ model: AgentProviderBindingModel }> & AgentProviderBindingSourceKey;
     endpoint: Readonly<Omit<AgentProviderBindingResolvedFactsV1['endpoint'], 'publicHeaders'> & {
         publicHeaders: Readonly<AgentProviderBindingResolvedFactsV1['endpoint']['publicHeaders']>;
     }>;

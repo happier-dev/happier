@@ -316,7 +316,7 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
               parseResult: ProviderBatchResultV1Schema.parse };
             const route = resolveProviderActionRpcRouteV1(PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1[parsed.batch.operation]);
             return route.mutation ? executeMutation({ ...execution,
-              failure: error => ({ status: 'error' as const, error }),
+              failure: error => ({ status: 'error', error } satisfies ReturnType<typeof ProviderBatchResultV1Schema.parse>),
               errorContext: ({ machineId, connectionId }) => ({ machineId, connectionId }),
             }) : executeRead(execution);
           },

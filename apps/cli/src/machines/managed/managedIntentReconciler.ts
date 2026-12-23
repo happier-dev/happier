@@ -616,7 +616,8 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                 if (before.desired === 'delete') await settleDeleteObservation(result);
                 if (result.kind !== 'confirmed' && !(before.desired === 'delete' && machine.allocation === 'confirmed-absent'
                     && machine.observation?.availability === 'absent' && !machine.submittedNativeEffect)) throw new ManagedMachineControllerError('native_intent_unconfirmed', undefined,
-                    'nativeCause' in result && result.nativeCause ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined);
+                    (result.kind === 'refused' || result.kind === 'unknown') && result.nativeCause
+                        ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined);
                 return machine;
             };
             try {

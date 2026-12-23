@@ -1,6 +1,6 @@
 import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedDeleteTailnetWarningV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { MachineProvisionerDestroyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { reconcileManagedAcquisitionIdentity, settleManagedNativeIntent, type ManagedMachineReconciliation, type ManagedReconciliationReportHome,
@@ -9,7 +9,7 @@ import { ManagedMachineControllerError } from './controllerErrors.js';
 import { createManagedNativeObservationWait } from './nativeObservationWait.js';
 
 /** Only the exact guest's already opened publication can name a leftover node. */
-export function projectManagedDeleteTailnetWarning(daemonState: ReturnType<typeof StoredMachinePublishedDaemonStateV1Schema.parse> | null | undefined): ManagedDeleteTailnetWarningV1 | undefined {
+export function projectManagedDeleteTailnetWarning(daemonState: Readonly<{ reachability?: Pick<MachineReachabilityObservationV1, 'privateNetworks'> }> | null | undefined): ManagedDeleteTailnetWarningV1 | undefined {
     const network = daemonState?.reachability?.privateNetworks.find(candidate =>
         'kind' in candidate.provider && candidate.provider.kind === 'builtin' && candidate.provider.id === 'tailscale');
     if (network?.dnsName && network.state !== 'needsAuth') {

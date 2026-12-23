@@ -15,7 +15,6 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
-  subscribeActiveAccountSettingsKeys,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -182,8 +181,6 @@ export async function authorizeSessionModelTransitionProviderTargetWithLease(
     agentId: params.agentId,
     lease: params.lease,
     getAccountSettingsSnapshot: readSnapshot,
-    subscribeAccountSettingsSnapshot: requester?.subscribeAccountSettings ?? ((listener, keys) =>
-      subscribeActiveAccountSettingsKeys(keys, () => listener())),
     ...(requester ? { savedSecretOperationContext: requester } : {}),
     runtimeStateStore,
     readModelProjection: params.readModelProjection ?? createAccountScopedProviderModelProjectionReader({

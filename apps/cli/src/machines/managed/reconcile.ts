@@ -871,6 +871,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     const { carrier, correlation, homeCorrelation, native, signal } = enrollmentInput;
     const { target, contribution, occurrenceId } = invocation;
     const { runManagedMachineEnrollment } = await import('./enrollment');
+    type EnrollmentInput = import('./enrollment').ManagedMachineEnrollmentInput;
     const operationId = params.options.context?.operationAcceptance?.operationId;
     const reportsSignIn = operationId && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
     let enrollmentLifetime: HomeOperationRetry | undefined;
@@ -897,7 +898,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                     throw new ManagedMachineControllerError('no_trusted_machine_online');
                 }
                 const { signManagedEnrollmentInstallation } = await import('./enrollmentRestrictedGrant');
-                bootstrapRegistration = async (installation): Promise<ManagedRestrictedEnrollmentRegistrationV1> => {
+                bootstrapRegistration = async (installation): Promise<Extract<ManagedRestrictedEnrollmentRegistrationV1, { kind: 'machine' }>> => {
                     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: installation.installationId });
                     const installationBinding = await signManagedEnrollmentInstallation({
                         homeId, accountId, machineId, accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk,
@@ -927,7 +928,8 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                 const controller = { v: 1 as const, homeId, accountId: grant.accountId,
                     machineId: params.input.controller.machineId, installationId: identity.installationId,
                     installationEd25519Pk: identity.publicKey, installationXWingPk: await readInstallationXWingPublicKey(identity) };
-                bootstrapRegistration = async (installation): Promise<ManagedRestrictedEnrollmentRegistrationV1> => {
+                bootstrapRegistration = async (installation): Promise<Extract<ManagedRestrictedEnrollmentRegistrationV1,
+                    { restrictedRunGrant: unknown }>> => {
                     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: grant.accountId, managedId,
                         installationId: installation.installationId });
                     const placement = { runId: requestId, automationRunId: requestId, managedId, machineId };
@@ -956,7 +958,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                 && (authorization.binding.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || authorization.binding.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)
                 && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)
                 && readManagedMachineRequesterEnrollmentAccountIdV1(machine) === undefined && homeCorrelation.controller
-                ? { approveManagedPairing: async pairingApproval => {
+                ? { approveManagedPairing: async (pairingApproval: Parameters<NonNullable<EnrollmentInput['approveManagedPairing']>>[0]) => {
                     await params.client.post('/v1/machines/managed/controller/enrollment-context',
                         { ...homeCorrelation, pairingApproval }, TerminalApprovalSuccessSchema, signal);
                 } } : {}),
@@ -969,7 +971,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
             invocationAuthority: params.options.context ? resolveHostStampedAuthority(params.options.context) : undefined,
             ...(enrollmentInput.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: enrollmentInput.guestHostPublicKey }),
             operationId,
-            ...(reportsSignIn ? { onSignInOccurrence: async ({ taskId, state }) => {
+            ...(reportsSignIn ? { onSignInOccurrence: async ({ taskId, state }: Parameters<NonNullable<EnrollmentInput['onSignInOccurrence']>>[0]) => {
                 const body = { ...params.client.correlation(machine), signInOccurrence: {
                     taskId, operationId, state, promptKind: 'auth.approveRemoteProvisioning',
                 } } satisfies ManagedMachineSignInOccurrenceReportV1;
