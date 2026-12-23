@@ -90,6 +90,13 @@ function readFailureAppliedPaths(failure: ActionExecuteFailure): readonly string
     : [];
 }
 
+/** Whether a file, or the folder it came back with, is in one of the sets. */
+function isSettled(path: string, ...settled: readonly ReadonlySet<string>[]): boolean {
+  return path
+    .split('/')
+    .some((_, index, parts) => settled.some((set) => set.has(parts.slice(0, index + 1).join('/'))));
+}
+
 function ProjectFilesReturnModal(
   props: CustomModalInjectedProps & ReturnInput,
 ) {
@@ -144,11 +151,15 @@ function ProjectFilesReturnModal(
       ),
     [review],
   );
+  // The review names a top-level folder; what is applied or in conflict names the files (or a subfolder) in it. The
+  // folder is still offered while one of its files is neither.
   const applyPaths = React.useMemo(
     () =>
       review?.paths
-        .map((path) => path.path)
-        .filter((path) => !conflicts.has(path) && !appliedFiles.has(path)) ?? [],
+        .filter((group) =>
+          group.files.some((file) => !isSettled(file.path, conflicts, appliedFiles)),
+        )
+        .map((group) => group.path) ?? [],
     [appliedFiles, conflicts, review],
   );
   const files = React.useMemo(
@@ -256,16 +267,14 @@ function ProjectFilesReturnModal(
               : null
           }
         >
-          {review && review.paths.length > 0 ? (
+          {applyPaths.length > 0 ? (
             <RoundButton
               testID="project-files-return.apply"
               size="normal"
               title={t('machineDetailPage.projectFiles.apply', {
                 count: applyPaths.length,
               })}
-              disabled={
-                applyPaths.length === 0 || applyUnavailable || busy !== null
-              }
+              disabled={applyUnavailable || busy !== null}
               loading={busy === 'apply'}
               onPress={apply}
             />
@@ -279,7 +288,6 @@ function ProjectFilesReturnModal(
       busy,
       onClose,
       phase.kind,
-      review,
     ],
   );
   useModalCardChrome(

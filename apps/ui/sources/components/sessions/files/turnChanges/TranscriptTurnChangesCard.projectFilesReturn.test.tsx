@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import type { SessionWorkspaceReturnApplyResultV1, SessionWorkspaceReturnPreviewV1 } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { standardCleanup } from '@/dev/testkit';
@@ -21,25 +22,38 @@ const { TranscriptTurnChangesCard } = await import('./TranscriptTurnChangesCard'
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); Modal.hideAll(); await fixture?.dispose(); });
 
-it('opens a Return review from a copied Session for its managed SSH Project', async () => {
+const reviewedFile = (path: string) => ({ path, changeKind: 'added', binary: false, generated: false, lockfile: false,
+    occurrences: [], evidence: { state: 'available', unifiedDiff: `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+new\n` } } as const);
+
+/** Opens "Bring back…" on a copied Session's turn; the source Machine answers the review and each apply. */
+async function openReturn(paths: SessionWorkspaceReturnPreviewV1['paths'],
+    apply?: (input: unknown) => SessionWorkspaceReturnApplyResultV1) {
     const serverUrl = 'https://session-file-views.test';
     const serverIdentityId = 'srv_transcript_return';
     const controller = { machineId: 'controller', installationId: 'test-installation' };
     const sessionId = 'copied-session';
     const sourcePath = '/guest/project';
     const copyPath = '/copies/project';
-    const file = { path: 'new.txt', changeKind: 'added', binary: false, generated: false, lockfile: false,
-        occurrences: [], evidence: { state: 'available', unifiedDiff: '--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n' } } as const;
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-    const receiver = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'alice',
-        ...controller, actionId: SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'credentials',
-        execute: (input) => {
+    const machine = { serverUrl, serverIdentityId, accountId: 'alice', ...controller, tokenEpoch: 0, requesterInvocation: 'credentials' } as const;
+    const receivers = await Promise.all([
+        createExternalActionAccountHttpBoundary({ ...machine, actionId: SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, execute: (input) => {
             expect(input).toEqual({ sessionId, machineId: controller.machineId });
-            return { returnId: 'recorded-review', sessionId, repositoryRootPath: sourcePath,
-                paths: [{ path: file.path, files: [file], conflicts: [] }] };
-        } });
+            return { returnId: 'recorded-review', sessionId, repositoryRootPath: sourcePath, paths };
+        } }),
+        createExternalActionAccountHttpBoundary({ ...machine, actionId: SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, execute: (input) => {
+            if (!apply) throw new Error('This review applies nothing');
+            return apply(input);
+        } }),
+    ]);
     fixture = await createSessionFilesViewFixture({ serverUrl, serverIdentityId, sessionId, machineId: controller.machineId,
-        rootPath: copyPath, request: async (url, init) => await receiver.handle(new URL(String(url)), init) ?? new Response(null, { status: 404 }) });
+        rootPath: copyPath, request: async (url, init) => {
+            for (const receiver of receivers) {
+                const response = await receiver.handle(new URL(String(url)), init);
+                if (response) return response;
+            }
+            return new Response(null, { status: 404 });
+        } });
     const serverId = fixture.scope.serverId;
     const correspondence = buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'user', creationKey: 'created' },
@@ -57,7 +71,8 @@ it('opens a Return review from a copied Session for its managed SSH Project', as
     fixture.storage.getState().applySessions([{ ...fixture.session, metadataLayoutVersion: 1,
         metadataVersion: fixture.session.metadataVersion + 1, ownerMetadataView: metadata }]);
     const source = createTestSessionTranscriptSource({ sessionId, serverId, workspacePath: copyPath });
-    const files = [scmFileStatusFromChange({ path: file.path, changeKind: file.changeKind, added: 1, removed: 0 })];
+    const files = paths.flatMap(path => path.files.map(file =>
+        scmFileStatusFromChange({ path: file.path, changeKind: 'added', added: 1, removed: 0 })));
     const screen = await fixture.render(<ModalProvider>{wrapWithSessionTranscriptSource(
         <TranscriptTurnChangesCard sessionId={sessionId} serverId={serverId} turnId="turn-return" files={files}
             repositoryRelative fileOpenEnabled />, source,
@@ -68,5 +83,32 @@ it('opens a Return review from a copied Session for its managed SSH Project', as
         expect(failure?.props.diagnosticCode).toBeUndefined();
         expect(screen.findByTestId('project-files-return.review'), screen.getTextContent()).not.toBeNull();
     });
-    expect(screen.getTextContent()).toContain(file.path);
+    return screen;
+}
+
+it('opens a Return review from a copied Session for its managed SSH Project', async () => {
+    const screen = await openReturn([{ path: 'new.txt', files: [reviewedFile('new.txt')], conflicts: [] }]);
+    expect(screen.getTextContent()).toContain('new.txt');
+    expect(screen.findHostByTestId('project-files-return.apply')).not.toBeNull();
+});
+
+it('offers Apply for a folder only while one of its files can still be brought back', async () => {
+    const applied: unknown[] = [];
+    const screen = await openReturn([{ path: 'src', files: [reviewedFile('src/clean.ts'), reviewedFile('src/kept.ts')],
+        conflicts: [{ path: 'src/kept.ts', code: 'both_changed' }] }], (input) => {
+        applied.push(input);
+        return { appliedPaths: ['src/clean.ts'], conflicts: [{ path: 'src/kept.ts', code: 'both_changed' }] };
+    });
+    // The folder is what was reviewed, so its name is what the apply names; the file changed in both places stays.
+    await screen.pressByTestIdAsync('project-files-return.apply');
+    await vi.waitFor(() => expect(applied).toHaveLength(1));
+    expect(applied[0]).toMatchObject({ returnId: 'recorded-review', paths: ['src'] });
+    await vi.waitFor(() => expect(screen.findHostByTestId('project-files-return.apply')).toBeNull());
+    expect(screen.findHostByTestId('project-files-return.use-sandbox.src/kept.ts')).not.toBeNull();
+});
+
+it('offers no Apply for a folder whose files all changed in both places', async () => {
+    const screen = await openReturn([{ path: 'src', files: [reviewedFile('src/kept.ts')],
+        conflicts: [{ path: 'src/kept.ts', code: 'both_changed' }] }]);
+    expect(screen.findHostByTestId('project-files-return.apply')).toBeNull();
 });
