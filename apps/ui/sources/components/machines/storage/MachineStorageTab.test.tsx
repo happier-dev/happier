@@ -485,7 +485,11 @@ describe('MachineStorageTab', () => {
         };
         const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
-            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return {
+                sources: [{ source: opencode, label: 'OpenCode', storage: 'database', canKeep: false, retention: null,
+                    unavailableCode: 'agent_unavailable', olderThanDays: null, count: null, sizeBytes: null }],
+                keptDueAtMs: null,
+            } satisfies LocalHistoryStatusResultV1;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) return {
                 rows: [row], nextCursor: null, totalCount: 1,
                 unavailableSources: [{ source: opencode, label: 'OpenCode', code: 'agent_unavailable', retryable: true }],
@@ -494,6 +498,9 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Session'), { timeout: 1000 });
         expect(screen.findByTestId('local-history-unavailable-opencode-managed')).not.toBeNull();
         expect(screen.getTextContent()).toContain('OpenCode');
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-retention-opencode-managed')).not.toBeNull());
+        // An Agent that did not answer has an unknown cleanup period, not the ordinary database guidance.
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.cleanupDatabase'));
     });
 
     it('restores a due Machine reminder after its native source returns and reads only the visible Keep card', async () => {

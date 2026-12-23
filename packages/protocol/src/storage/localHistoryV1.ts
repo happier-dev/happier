@@ -47,6 +47,8 @@ export const LocalHistoryStatusResultV1Schema = lazyZodSchema(() => z.strictObje
     sources: z.array(z.strictObject({
         source: LocalHistorySourceV1Schema, label: text(), storage: z.enum(['files', 'database']),
         canKeep: z.boolean(), retention: z.nullable(AgentLocalHistoryRetentionV1Schema),
+        /** Why the Agent's cleanup period could not be read; `retention` is then null. */
+        unavailableCode: z.optional(text()),
         olderThanDays: z.nullable(days()), count: z.nullable(count()), sizeBytes: z.nullable(count()),
     })),
     keptDueAtMs: z.nullable(count()), retentionPreviewCount: z.optional(count()),

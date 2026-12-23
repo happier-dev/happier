@@ -123,7 +123,8 @@ describe('Local History native keep', () => {
                 unavailableSources: [{ source: provider.key, label: 'External', code: 'agent_unavailable', retryable: true }],
             });
             await expect(service.status(request)).resolves.toMatchObject({
-                sources: [{ ...native, count: 1, sizeBytes: 2 }, { count: refusal === 'census' ? null : 1, sizeBytes: null }],
+                sources: [{ ...native, count: 1, sizeBytes: 2 }, { count: refusal === 'census' ? null : 1, sizeBytes: null,
+                    ...(refusal === 'retention' && { retention: null, unavailableCode: 'agent_unavailable' }) }],
             });
             online = true;
             await expect(service.status(request)).resolves.toMatchObject({

@@ -51,6 +51,7 @@ export function localHistoryFailureMessage(failure: MachineStorageFailure): stri
 }
 
 export function describeAgentRetention(row: LocalHistorySourceStatus): string {
+    if (row.unavailableCode) return t('machineStorage.localHistory.sourceUnavailable');
     const retention = row.retention;
     if (retention) {
         if (retention.blockedReason === 'managed') return t('machineStorage.localHistory.managed');

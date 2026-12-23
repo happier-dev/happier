@@ -325,6 +325,7 @@ export function createLocalHistoryService(deps: Readonly<{
                     source: source.key, label: source.label, storage: source.storage,
                     canKeep: Boolean(source.keep),
                     retention: projectRetention(retention),
+                    ...('failure' in outcome && { unavailableCode: outcome.failure.code }),
                     olderThanDays: null, count: total?.count ?? null,
                     sizeBytes: total?.sizeBytes ?? null,
                 };
