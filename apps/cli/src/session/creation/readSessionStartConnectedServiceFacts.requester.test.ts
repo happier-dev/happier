@@ -6,6 +6,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
 import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServicesDefaults';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
@@ -50,7 +51,8 @@ function crewRowFacts(context: ActionExecutorContext, account: 'team' | 'own' = 
 
 const shared = { id: 'shared', teamId: 'team', displayName: { content: { t: 'plain', v: 'Shared' }, recipientEnvelope: null }, resourceRevision: 1,
   readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-  directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
+  directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+  connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared', deliveryMode: 'brokered' }],
   sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } }, providerModels: [] };
 
 /** Home lets only the requester see the shared account. */
@@ -100,5 +102,21 @@ it('does not open private Settings the starting Session does not hold', async ()
     await expect(crewRowFacts(await agentStart('carried'), 'own')).rejects.toMatchObject({ errorCode: 'target_unavailable',
       details: { reason: 'requester_account_unavailable' } });
     expect(reads).toEqual([]);
+  });
+});
+
+it('reads the accounts a saved Preset names as the person whose Agent starts it', async () => {
+  await withHome(true, async reads => {
+    const [purpose] = readAgentPurposeDefaults({ agentId: 'muse' });
+    if (!purpose) throw new Error('The Muse Agent declares no account purpose');
+    const prepare = createPrepareSessionSpawnInput({ credentials: { token: 'custodian-token', encryption: null }, token: 'custodian-token',
+      mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
+      externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    }, home, { spawnConnectedServicesList: async () => { throw new Error('No separate account choice was made'); } });
+    const prepared = await prepare({ agentTarget, executionTarget: { serverId: home.serverId, machineId: machine.machineId },
+      directory: { kind: 'path', path: '/repo' } }, await agentStart('carried'), { preset: { v: 3, id: 'saved', name: 'Shared account',
+      createdAt: 1, updatedAt: 1, connectedAccounts: [{ purpose: purpose.purpose, choice: { account: 'team', resourceId: 'shared' } }] } });
+    expect(JSON.stringify(prepared.input.connectedServices)).toContain('"resourceId":"shared"');
+    expect(reads).toEqual(['Bearer requester-token']);
   });
 });
