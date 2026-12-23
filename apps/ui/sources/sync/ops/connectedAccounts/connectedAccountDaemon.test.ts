@@ -14,6 +14,10 @@ import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionS
 // Native rendering/router and credentials are boundaries. Warm callback cases
 // retain the real mounted Action hook, executor and same-Account HTTP lookup.
 const callbackBoundary = vi.hoisted(() => ({ active: false }));
+// The dialog is the boundary; whether it is shown stays with the real executor and policy.
+const confirmation = vi.hoisted(() => ({ confirm: vi.fn(async (_title: string, _message?: string) => false) }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    spies: { confirm: confirmation.confirm } }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -75,6 +79,10 @@ function answerAddressedOAuthAttempt(attemptId: string, machineId: string,
     } });
 }
 
+const connectedCommands = () => outgoing.filter(request => request.method
+    === `machine-1:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`
+    || request.method === `machine-1:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`);
+
 describe('connected-account daemon machine RPC', () => {
     beforeEach(async () => {
         // restoreAllMocks retires the credential-store boundary after each case.
@@ -87,6 +95,7 @@ describe('connected-account daemon machine RPC', () => {
         outgoing.length = 0;
         answers.length = 0;
         rpcFailures.length = 0;
+        confirmation.confirm.mockClear();
     });
     afterEach(async () => {
         restoreCallbackApproval?.();
@@ -122,39 +131,26 @@ describe('connected-account daemon machine RPC', () => {
             }, command: { operation: 'cancel', attemptId: 'discarded-attempt' } })).rejects.toMatchObject({ code: 'scope-retired' });
         expect(outgoing).toEqual([]);
     });
-    it('keeps approved pending discovery on its mounted exact Home continuation instead of treating the Artifact as a daemon reply', async () => {
+    it('asks before listing pending sign-ins and contacts no daemon or approval storage when the person declines', async () => {
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
         const { listPendingConnectedAccountAuthenticationActions } = await import('./connectedAccountDaemon');
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const scope = { serverId, accountId: 'account-a' };
         let execution: ReturnType<typeof useMountedActionExecution> | undefined;
         function Probe() { execution = useMountedActionExecution(scope); return null; }
-        const issuedConnectedCommands = () => outgoing.filter(request => request.method
-            === `machine-1:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`
-            || request.method === `machine-1:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`);
         await homes.requireUiApproval(serverId, 'connectedServices.authentication.pending.list');
         const screen = await renderScreen(React.createElement(Probe));
-        let operation: Promise<unknown> | undefined;
         try {
             await vi.waitFor(() => expect(execution?.ready).toBe(true));
             const mounted = execution;
             if (!mounted) throw new Error('missing_mounted_execution');
-            operation = listPendingConnectedAccountAuthenticationActions({ serverId, machineId: 'machine-1',
-                expectedAccountId: scope.accountId, service, executeAction: mounted.execute });
-            const outcome = operation.then(result => ({ result }), error => ({ error }));
-            await vi.waitFor(() => expect(execution?.approval.approvalId).toEqual(expect.any(String)));
-            expect(issuedConnectedCommands()).toEqual([]);
-            const artifactId = execution?.approval.approvalId;
-            if (!artifactId) throw new Error('missing_pending_approval');
-            expect(homes.artifacts(serverId).readPlainBody(artifactId)).toContain('"machineId":"machine-1"');
-            await act(async () => {
-                expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' },
-                    { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: scope.accountId }))
-                    .toMatchObject({ ok: true });
-            });
-            expect(await outcome).toMatchObject({ error: { code: 'approval_rejected' } });
-            expect(issuedConnectedCommands()).toEqual([]);
-        } finally { await screen.unmount(); await operation?.catch(() => {}); }
+            confirmation.confirm.mockResolvedValueOnce(false);
+            await expect(listPendingConnectedAccountAuthenticationActions({ serverId, machineId: 'machine-1',
+                expectedAccountId: scope.accountId, service, executeAction: mounted.execute }))
+                .rejects.toMatchObject({ code: 'approval_canceled' });
+            expect(confirmation.confirm).toHaveBeenCalledOnce();
+            expect(homes.artifacts(serverId).list()).toEqual([]);
+            expect(connectedCommands()).toEqual([]);
+        } finally { await screen.unmount(); }
     });
     it('routes authentication through the exact server and machine owner', async () => {
         answers.push({ status: 'awaitingManual', attemptId: 'attempt-1' });
@@ -372,13 +368,9 @@ describe('connected-account daemon machine RPC', () => {
             }
         }
     });
-    it('approves live manual custody through the canonical human decision and sends the original private fields only to the daemon', async () => {
+    it('sends confirmed private sign-in fields only to the daemon', async () => {
         const { runConnectedAccountAuthenticationAction } = await import('./connectedAccountDaemon');
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const { StoredApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        const actionId = 'connectedServices.authentication.submitManual';
-        await homes.requireUiApproval(serverId, actionId);
+        await homes.requireUiApproval(serverId, 'connectedServices.authentication.submitManual');
         const command = { operation: 'submitManual' as const, attemptId: 'attempt-1', fields: { token: 'private-live-token' } };
         const response = { status: 'connected', attemptId: 'attempt-1', account: { service, accountId: 'personal' } };
         homes.answer(serverId, '/v2/connect/connected-account-attempt-transactions/attempt-1', { body: {
@@ -387,30 +379,17 @@ describe('connected-account daemon machine RPC', () => {
                 phase: 'awaitingManual', createdAtMs: Date.now() },
         } });
         answers.push(response);
-        const controller = new AbortController();
-        const operation = runConnectedAccountAuthenticationAction({ serverId,
-            expectedAccountId: 'account-a', command, signal: controller.signal });
-        const outcome = operation.then(result => ({ result }), error => ({ error }));
-        try {
-            await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-            const artifact = homes.artifacts(serverId).list()[0]!;
-            const body = homes.artifacts(serverId).readPlainBody(artifact.id);
-            const request = StoredApprovalRequestSchema.parse(JSON.parse(body ?? 'null'));
-            expect(request).toMatchObject({ actionId, actionArgs: { attemptId: 'attempt-1' },
-                executionOriginV1: { serverId, accountId: 'account-a' } });
-            expect(request.actionArgs).not.toHaveProperty('machineId');
-            expect(request.executionOriginV1).not.toHaveProperty('machineId');
-            expect(body).not.toContain('private-live-token');
-            expect(outgoing.filter(value => value.method === `machine-1:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`)).toEqual([]);
-            await act(async () => {
-                expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId: artifact.id, decision: 'approve' },
-                    { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: 'account-a' })).toMatchObject({ ok: true });
-            });
-            expect(await outcome).toMatchObject({ result: { ...response, requestId: expect.any(String) } });
-            expect(outgoing).toContainEqual(expect.objectContaining({ method: `machine-1:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`,
-                params: { v: 1, machineId: 'machine-1', command } }));
-            expect(homes.artifacts(serverId).readPlainBody(artifact.id)).not.toContain('private-live-token');
-        } finally { controller.abort(); await outcome; }
+        confirmation.confirm.mockImplementationOnce(async () => {
+            expect(connectedCommands()).toEqual([]);
+            return true;
+        });
+        await expect(runConnectedAccountAuthenticationAction({ serverId, expectedAccountId: 'account-a', command }))
+            .resolves.toMatchObject({ ...response, requestId: expect.any(String) });
+        expect(confirmation.confirm).toHaveBeenCalledOnce();
+        expect(connectedCommands()).toEqual([expect.objectContaining({
+            method: `machine-1:${CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD}`,
+            params: { v: 1, machineId: 'machine-1', command } })]);
+        expect(homes.artifacts(serverId).list()).toEqual([]);
     });
     it('rejects an expected active-server basis that does not match the routed server', async () => {
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
