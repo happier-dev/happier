@@ -398,7 +398,7 @@ export async function executeSpawnSessionRequest(
     const readLaunchSettings = (): ActiveAccountSettingsSnapshot | null => requesterRuntime
         ? requesterRuntime.readAccountSettingsSnapshot()
         : scopedSession ? null : getActiveAccountSettingsSnapshot();
-    const allowNativeAccountCredentials = !scopedSession && allowsNativeAccountCredentials(options);
+    const allowNativeAccountCredentials = allowsNativeAccountCredentials(options, { token: params.credentials.token });
     const requesterAttribution = options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
     const requesterAccountId = requesterAttribution?.accountId ?? credentialAccountId;

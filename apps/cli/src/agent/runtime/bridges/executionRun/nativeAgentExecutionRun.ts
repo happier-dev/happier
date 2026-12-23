@@ -2,7 +2,6 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
 import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { configuration } from '@/configuration';
@@ -993,14 +992,12 @@ function resolveExecutionProfileReference(
     }));
 }
 
+/** The Run owner (`runtime/create.ts`) hands over the complete environment; nothing is added to it here. */
 export function buildLaunchEnvironment(
     options: CreateCliExecutionRunBackendParams,
 ): AgentLaunchEnvironment {
-    return resolveNativeAgentLaunchEnvironment({
-        processEnv: sessionProcessEnvironment(),
-        environmentVariables: options.isolation?.env,
-        unsetEnvironmentVariables: options.isolation?.unsetEnvKeys,
-    });
+    const { env = {}, unsetEnvKeys = [] } = options.isolation ?? {};
+    return { values: env, unset: [...unsetEnvKeys] };
 }
 
 /**

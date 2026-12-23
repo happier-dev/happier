@@ -248,6 +248,7 @@ describe('OpenCode selected native accounts', () => {
       if (adcFile && 'serviceAccountJson' in row) await writeFile(adcFile, row.serviceAccountJson, { mode: 0o600 });
       const launch = { ...base, launchEnvironment: { values: {
         ...base.launchEnvironment.values, ...(adcFile ? { GOOGLE_APPLICATION_CREDENTIALS: adcFile } : {}),
+        ANTHROPIC_BASE_URL: 'https://exported-gateway.invalid', OPENAI_BASE_URL: 'https://exported-gateway.invalid',
       } } };
       session = await runtime.sessions!.open({ ...launch, kind: 'create', sessionId: 'native-account', cwd: '/repo',
         runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server' } } }, context);
@@ -255,6 +256,9 @@ describe('OpenCode selected native accounts', () => {
       if (spec.mode.kind !== 'spawn') throw new Error('Expected managed native launch');
       const env = spec.mode.launch.env!;
       expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).enabled_providers).toContain(row.provider);
+      // OpenCode would send the picked key to an exported address.
+      expect(env).not.toHaveProperty('ANTHROPIC_BASE_URL');
+      expect(env).not.toHaveProperty('OPENAI_BASE_URL');
       const auth = JSON.parse(env.OPENCODE_AUTH_CONTENT!);
       if ('serviceAccountJson' in row) {
         expect(env.GOOGLE_APPLICATION_CREDENTIALS).toBe(adcFile);

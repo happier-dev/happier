@@ -182,6 +182,8 @@ describe('foreground requester Account admission through protected custody', () 
         const prepared = await fixture.prepare(request, dependencies);
         expect(prepared.ok, prepared.ok ? undefined : JSON.stringify(prepared.error)).toBe(true);
         if (!prepared.ok) throw new Error(`Bob foreground refused: ${prepared.error.code}`);
+        // The terminal holds exports this daemon may lack, so it is told to keep its own out.
+        expect(prepared.prepared.withholdsHostEnvironment).toBe(true);
         expect(bootstrap.savedSecretOperationContext.readSnapshot()?.profileCatalog).toMatchObject({ status: 'ready', source: 'destination' });
         const claim = await prepared.prepared.claim({ canonicalSessionId: sessionId, httpPort: 43127,
           foregroundSatisfiedProfileSecretRequirementNames: [], nativeHomeSourceEnvironmentValue: aliceNativeHome });

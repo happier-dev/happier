@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import type { AgentExecutionRunOpenRequest, AgentRuntime, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { runAddedHostedSession, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createNativeAgentExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
-import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
+import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createNativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture,
@@ -21,7 +21,7 @@ const environmentFor = (id: string): NodeJS.ProcessEnv => ({
     OPENAI_API_KEY: `connected-service-${id}`,
 });
 
-async function openAtNativeBoundary(kind: 'session' | 'run' | 'isolated-run', id: string, options?: Readonly<{
+async function openAtNativeBoundary(kind: 'session' | 'run', id: string, options?: Readonly<{
     catalogEntry: ResolvedAgentContribution['catalogEntry'];
     environmentVariables?: Readonly<Record<string, string>>;
     readNativeHome(context: AgentSessionRuntimeContext): Promise<void>;
@@ -69,11 +69,10 @@ async function openAtNativeBoundary(kind: 'session' | 'run' | 'isolated-run', id
         } as never);
         await created.operations.resetOrDisposeRuntime('session_closed');
     } else {
-        const isolation = kind === 'isolated-run' ? resolveBackendIsolationBundle({ backendId: agentId,
-            isolationId: `run-${id}`, scope: 'execution_run', cwd: '/repo', intent: 'delegate' }) : { env: {} };
         const host = createNativeAgentExecutionRunHostRuntime({ runtime, lease, supportsResume: false,
             options: { cwd: '/repo', runId: `run-${id}`, scope: 'detached', backendId: agentId, permissionMode: 'no_tools',
-                isolation: { env: { ...isolation.env, EXPLICIT_NATIVE_ENV: id, ...(id === 'b' ? { NODE_EXTRA_CA_CERTS: `/override/${id}.pem` } : {}) } },
+                isolation: { env: resolveNativeAgentLaunchEnvironment({ processEnv: sessionProcessEnvironment(), environmentVariables: {
+                    EXPLICIT_NATIVE_ENV: id, ...(id === 'b' ? { NODE_EXTRA_CA_CERTS: `/override/${id}.pem` } : {}) } }).values },
                 start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
         });
         try {
@@ -86,7 +85,7 @@ async function openAtNativeBoundary(kind: 'session' | 'run' | 'isolated-run', id
 }
 
 describe('native launch hosted Session baseline', () => {
-    it.each(['session', 'run', 'isolated-run'] as const)('keeps interleaved %s launches on their own environment with explicit overrides', async kind => {
+    it.each(['session', 'run'] as const)('keeps interleaved %s launches on their own environment with explicit overrides', async kind => {
         const values = await Promise.all(['a', 'b'].map(id => runAddedHostedSession({
             environment: environmentFor(id), workingDirectory: '/repo', end() {},
         }, async () => {

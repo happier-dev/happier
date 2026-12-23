@@ -73,6 +73,8 @@ type ForegroundAuthorityCase = Readonly<{
   policyHandoff?: boolean | 'approval' | 'attach' | 'missing-cli' | 'fresh-directory' | 'member-terminal' | 'member-attach';
   admittedPermission?: boolean;
   presetModel?: boolean;
+  /** The admitted Session belongs to somebody else than this computer's owner. */
+  anotherPersons?: boolean;
   nativeForkPolicy?: 'directly' | 'sandbox';
   modelSelection?: 'native' | 'provider';
   diagnosticDebug?: Readonly<{ host: string | undefined; session: string | undefined }>;
@@ -100,6 +102,7 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, modelSelection: 'provider', providerConnectionId: 'fixture-connection' },
     { prior: undefined, definitionId: undefined, missingCli: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true },
+    { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, anotherPersons: true },
     { prior: undefined, definitionId: 'profile-choice', missingCli: false, profileRouting: true },
     { prior: undefined, definitionId: 'profile-disabled', missingCli: false, profileRouting: true, disabled: true },
     { prior: undefined, definitionId: 'profile-explicit', missingCli: false, profileRouting: true, explicitProfile: true },
@@ -112,7 +115,7 @@ describe('foreground CLI runner authority scope', () => {
     }))),
   ];
   it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, presetModel }) => {
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -124,10 +127,10 @@ describe('foreground CLI runner authority scope', () => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
       'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SESSION_AUTOSTART_DAEMON',
       HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY, HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
-      'DEBUG', 'HAPPIER_LOG_LEVEL']);
+      'DEBUG', 'HAPPIER_LOG_LEVEL', 'TERMINAL_ONLY_EXPORT']);
     const previous = { [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: prior && `${prior}.bootstrap`,
       [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: prior && `${prior}.authority` };
-    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'foreground-fixture',
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'foreground-fixture', TERMINAL_ONLY_EXPORT: 'terminal-exported-value',
       HAPPIER_SESSION_AUTOSTART_DAEMON: implicitLocalTui ? undefined : '0', ...previous,
       ...(diagnosticDebug ? { DEBUG: diagnosticDebug.host, HAPPIER_LOG_LEVEL: 'debug' } : {}) });
     const diagnosticLogPath = join(home, 'command-diagnostics.log');
@@ -274,6 +277,7 @@ describe('foreground CLI runner authority scope', () => {
             descriptor: bootstrap.authorization.descriptor,
           }, launchPolicy: { reservedEnvironmentVariableNames: [], profileSecretRequirementNamesMissingBinding: [],
             ...(admittedPermission ? { permissionMode: 'read-only', permissionModeUpdatedAt: 37 } : {}),
+            ...(anotherPersons ? { withholdsHostEnvironment: true } : {}),
           } }));
         }
         if (path === FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH) {
@@ -566,7 +570,9 @@ describe('foreground CLI runner authority scope', () => {
       }
       if (implicitLocalTui) {
         expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('0');
-        expect(optionsEnvironment).toMatchObject({ TEAM_FLAG: 'profile' });
+        expect(optionsEnvironment).toMatchObject({ TEAM_FLAG: 'profile', PATH: process.env.PATH });
+        expect(optionsEnvironment?.TERMINAL_ONLY_EXPORT).toBe(anotherPersons ? undefined : 'terminal-exported-value');
+        expect(process.env.TERMINAL_ONLY_EXPORT).toBe('terminal-exported-value');
       }
       if (profileRouting) {
         expect(admittedProfileId).toBe(profile.id);

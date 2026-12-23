@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 
-import { resolveNativeAgentLaunchEnvironment } from './launchEnvironment';
+import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from './launchEnvironment';
 
 describe('resolveNativeAgentLaunchEnvironment', () => {
-    it.each(['linux', 'darwin', 'win32'] as const)('inherits only documented tool idle values and preserves authored overrides, unsets and Off on %s', platform => {
+    it.each(['linux', 'darwin', 'win32'] as const)('inherits tool idle values and preserves authored overrides, unsets and Off on %s', platform => {
         const key = platform === 'win32' ? 'Agent_Browser_Idle_Timeout_Ms' : 'AGENT_BROWSER_IDLE_TIMEOUT_MS';
-        const processEnv = { [key]: '300000', PRIVATE_AMBIENT: 'must-not-leak' };
+        const processEnv = { [key]: '300000' };
         expect(resolveNativeAgentLaunchEnvironment({ processEnv, platform }).values)
             .toEqual({ [key]: '300000' });
         expect(resolveNativeAgentLaunchEnvironment({ processEnv, platform,
@@ -18,16 +19,28 @@ describe('resolveNativeAgentLaunchEnvironment', () => {
         // Off is already captured at Session birth; no new policy read/default is invented here.
         expect(resolveNativeAgentLaunchEnvironment({ processEnv: {}, platform }).values).toEqual({});
     });
-    it('inherits command lookup and host TLS trust while keeping ambient credentials and host controls private', () => {
+    it('passes on what the person exported, without Happier\'s own controls and what another launch prepared', () => {
+        const exported = { PATH: '/usr/local/bin:/usr/bin:/bin', NODE_EXTRA_CA_CERTS: '/host/trusted-ca.pem',
+            HTTPS_PROXY: 'http://proxy.test:3128', PLAYWRIGHT_BROWSERS_PATH: '/browsers', ANTHROPIC_API_KEY: 'exported-key' };
         expect(resolveNativeAgentLaunchEnvironment({
-            processEnv: { PATH: '/usr/local/bin:/usr/bin:/bin', PATHEXT: '.EXE',
-                NODE_EXTRA_CA_CERTS: '/host/trusted-ca.pem',
-                ANTHROPIC_API_KEY: 'ambient-secret', HAPPIER_TOKEN: 'ambient-account-token',
-                HAPPIER_SESSION_ATTACH_FILE: '/private/runner-attach' },
+            processEnv: { ...exported, HAPPIER_TOKEN: 'ambient-account-token',
+                HAPPIER_SESSION_ATTACH_FILE: '/private/runner-attach', HAPPIER_HOME_DIR: '/private/happier-home',
+                HAPPIER_STACK_PROCESS_KIND: 'session', HAPPIER_STACK_TOOL_TRACE_DIR: '/private/trace',
+                [HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR]: '[]',
+                HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: '["OPENAI_API_KEY"]', OPENAI_API_KEY: 'prepared-for-another-launch' },
             environmentVariables: { PROFILE_SECRET: 'admitted-secret' },
             platform: 'linux',
-        })).toEqual({ values: { PATH: '/usr/local/bin:/usr/bin:/bin', NODE_EXTRA_CA_CERTS: '/host/trusted-ca.pem',
-            PROFILE_SECRET: 'admitted-secret' }, unset: [] });
+        })).toEqual({ values: { ...exported, PROFILE_SECRET: 'admitted-secret' }, unset: [] });
+    });
+
+    it('names everything an exported value could use to compete with a picked account or key', () => {
+        const agent = { cliMetadata: { auth: { environmentVariables: ['EXAMPLE_API_KEY', 'EXAMPLE_TOKEN'] } },
+            definition: { providerRequirements: { acceptsProtocols: ['anthropic'], required: { streaming: true },
+                credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+                authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['EXAMPLE_TOKEN', 'EXAMPLE_BASE_URL'], optionalOwnedEnvKeys: ['EXAMPLE_MODEL'] },
+                materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true } } };
+        expect(readProviderNamesOfPickedLaunch([agent] as never, { EXAMPLE_API_KEY: 'picked' }))
+            .toEqual(['EXAMPLE_TOKEN', 'EXAMPLE_BASE_URL', 'EXAMPLE_MODEL']);
     });
 
     it.each(['linux', 'win32'] as const)('tells the Agent its Session has no sign-in on this Machine, and never names a sign-in file, on %s', platform => {
@@ -53,14 +66,13 @@ describe('resolveNativeAgentLaunchEnvironment', () => {
     it('uses Windows environment identity for inherited Path and PATHEXT plus explicit overrides', () => {
         expect(resolveNativeAgentLaunchEnvironment({
             processEnv: { Path: 'C:\\Windows\\System32;C:\\Tools', PathExt: '.CMD;.EXE',
-                Node_Extra_Ca_Certs: 'C:\\trust\\host.pem',
-                OPENAI_API_KEY: 'ambient-secret' },
+                Node_Extra_Ca_Certs: 'C:\\trust\\host.pem' },
             environmentVariables: { PATH: 'D:\\SelectedTools', NODE_EXTRA_CA_CERTS: 'D:\\trust\\profile.pem' },
             platform: 'win32',
         })).toEqual({ values: { PATH: 'D:\\SelectedTools', PathExt: '.CMD;.EXE', NODE_EXTRA_CA_CERTS: 'D:\\trust\\profile.pem' }, unset: [] });
     });
 
-    it.each(['linux', 'darwin', 'win32'] as const)('preserves native home discovery and Windows machine paths without ambient credentials on %s', platform => {
+    it.each(['linux', 'darwin', 'win32'] as const)('preserves native home discovery and Windows machine paths on %s', platform => {
         const windowsEnvironment = {
             SystemRoot: 'D:\\Windows', ComSpec: 'D:\\Windows\\System32\\cmd.exe', PATHEXT: '.EXE;.CMD', WINDIR: 'D:\\Windows',
             ProgramFiles: 'D:\\Applications', 'ProgramFiles(x86)': 'D:\\Applications (x86)', ProgramW6432: 'D:\\Applications',
@@ -70,11 +82,9 @@ describe('resolveNativeAgentLaunchEnvironment', () => {
             OS: 'Windows_NT', pRoCeSsOr_ArChItEcTuRe: 'AMD64',
         };
         const processEnv = { ...windowsEnvironment, HOME: 'D:\\Users\\private', USERPROFILE: 'D:\\Users\\private',
-            APPDATA: 'D:\\Users\\private\\AppData\\Roaming', OPENAI_API_KEY: 'ambient-secret' };
+            APPDATA: 'D:\\Users\\private\\AppData\\Roaming' };
         const result = resolveNativeAgentLaunchEnvironment({ processEnv, platform });
-        expect(result.values).toEqual(platform === 'win32'
-            ? { ...windowsEnvironment, HOME: processEnv.HOME, USERPROFILE: processEnv.USERPROFILE }
-            : { HOME: processEnv.HOME });
+        expect(result.values).toEqual(processEnv);
         expect(resolveNativeAgentLaunchEnvironment({ processEnv, platform,
             environmentVariables: { HOME: '/selected/home' }, unsetEnvironmentVariables: ['USERPROFILE'] }).values.HOME)
             .toBe('/selected/home');

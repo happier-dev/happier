@@ -39,8 +39,12 @@ const refusedOnAnotherPersonsComputer: Partial<Record<Way, readonly string[]>> =
 const unknownToOthers: Record<Way, string> = { Session: 'not_found', 'attached Run': 'session_not_found',
   'attached Run with an own key': 'session_not_found', 'background Run': 'execution_run_not_found', 'Workflow step': 'run_not_found' };
 /** What the owner exported on their computer. Only their own work may get it. */
-const OWNER_EXPORTS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OWNER_EXPORTED_VALUE'] as const;
+const OWNER_EXPORTS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'OWNER_EXPORTED_VALUE'] as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const absentExports = Object.fromEntries(OWNER_EXPORTS.map(name => [name, { present: false }]));
+const { OWNER_EXPORTED_VALUE: _setting, ...absentSignIns } = absentExports;
+const ownerExports = (exported: Readonly<Record<string, string>>) => Object.fromEntries(OWNER_EXPORTS.map(name =>
+  [name, expect.objectContaining({ sha256: sha256(exported[name]!) })]));
 
 /** An owner with their computer and fake Agent, and another person who may use that computer. */
 async function startComputer(fixture: ProjectDaemonFixture, testDir: string, mode: typeof modes[number], owner: Person, member: Person) {
@@ -224,13 +228,9 @@ describe('one message from the person who asks to the Agent and back', () => {
               expect(deliveries).toHaveLength(1);
               delivered.push({ logPath: agent.logPath, message });
               const environment = events.find(event => event.type === 'invocation' && event.invocationId === deliveries[0]!.invocationId)?.environmentAttestation;
-              const absent = { present: false };
-              // The owner's Runs get the exported value, which shows that a leak to somebody else would be seen here.
-              if (asker === 'owner') expect(environment).toMatchObject({
-                ...(way === 'Session' ? {} : { OWNER_EXPORTED_VALUE: { sha256: sha256(exported.OWNER_EXPORTED_VALUE!) } }),
-                ...(sendsKey ? { ANTHROPIC_API_KEY: { sha256: sha256(key) } } : {}) });
-              else expect(environment).toEqual({ ANTHROPIC_API_KEY: sendsKey ? expect.objectContaining({ sha256: sha256(key) }) : absent,
-                ANTHROPIC_AUTH_TOKEN: absent, CLAUDE_CODE_OAUTH_TOKEN: absent, OWNER_EXPORTED_VALUE: absent });
+              expect(environment).toEqual({ ...(asker === 'owner' ? ownerExports(exported) : absentExports),
+                // A picked key is the Agent's only sign-in: nothing exported competes with it or moves it elsewhere.
+                ...(sendsKey ? { ...absentSignIns, ANTHROPIC_API_KEY: expect.objectContaining({ sha256: sha256(key) }) } : {}) });
 
               const readable = readableColumns(fixture.server.dataDir, [message, answer, ...(mode === 'encrypted' ? [key] : [])]);
               if (mode === 'encrypted') expect(readable).toEqual([]);
@@ -269,6 +269,21 @@ describe('one message from the person who asks to the Agent and back', () => {
     await accept(askers.owner.person, 'session.message.send', { sessionId: ownerWork.get(`${mode} Session`)!.sessionId, message, reply: 'none' });
     await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
     delivered.push({ logPath: agent.logPath, message });
+  });
+
+  it.each(modes)("gives the owner's reopened Session what they exported, %s Account", async mode => {
+    const { agent, askers, exported } = computers[mode];
+    const { sessionId } = ownerWork.get(`${mode} Session`)!;
+    const message = `path-message-${randomUUID()}`;
+    await accept(askers.owner.person, 'session.stop', { sessionId });
+    await accept(askers.owner.person, 'session.open', { sessionId, intent: 'resume' });
+    await accept(askers.owner.person, 'session.message.send', { sessionId, message, reply: 'none' });
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
+    delivered.push({ logPath: agent.logPath, message });
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const { invocationId } = events.find(event => event.type === 'sdk_stdin' && String(event.userText).includes(message))!;
+    expect(events.find(event => event.type === 'invocation' && event.invocationId === invocationId)?.environmentAttestation)
+      .toEqual(ownerExports(exported));
   });
 
   it('brought no message to an Agent a second time later', async () => {

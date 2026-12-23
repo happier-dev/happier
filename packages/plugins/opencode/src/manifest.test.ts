@@ -57,6 +57,8 @@ describe('OpenCode plugin manifest', () => {
           'OPENCODE_CONFIG_CONTENT',
           'OPENAI_API_KEY',
           'ANTHROPIC_API_KEY',
+          'ANTHROPIC_BASE_URL',
+          'OPENAI_BASE_URL',
           'CLAUDE_CODE_OAUTH_TOKEN',
           'XDG_CONFIG_HOME',
           'HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH',

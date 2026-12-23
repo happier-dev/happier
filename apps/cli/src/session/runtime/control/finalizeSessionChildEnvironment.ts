@@ -19,6 +19,10 @@ const SESSION_STACK_ENV_KEYS = new Set([
   'HAPPIER_STACK_TOOL_TRACE_FILE',
 ]);
 
+export function isSessionStackEnvironmentKey(key: string): boolean {
+  return SESSION_STACK_ENV_KEYS.has(key);
+}
+
 /**
  * Canonical final sanitation for processes launched beneath a Happier session.
  * Callers supply the Stack process kind explicitly for each launch mode.

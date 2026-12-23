@@ -34,6 +34,7 @@ describe('foreground Agent CLI launch admission', () => {
           HAPPIER_CLAUDE_PATH: profileClaudePath,
           PRIVATE_LAUNCH_SECRET: 'must-not-be-retained',
         },
+        processEnv: process.env,
       });
 
       expect(result.ok).toBe(true);

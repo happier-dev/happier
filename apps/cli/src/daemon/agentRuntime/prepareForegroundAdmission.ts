@@ -87,6 +87,9 @@ import {
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import { bindAgentCliLaunchSpec, type AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { prepareForegroundAgentRuntimeBootstrapForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { allowsNativeAccountCredentials } from '../spawn/scopedSessionLaunch';
+import { withoutWithheldHostEnvironment } from '../spawn/withheldHostEnvironment';
 import { logger } from '@/ui/logger';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
@@ -316,6 +319,18 @@ function copyStringEnvironmentValues(
   ));
 }
 
+/** What this launch may read from the daemon's own environment: everything only when it is the Machine owner's. */
+function readForegroundHostEnvironment(input: Readonly<{
+  request: Pick<ForegroundAgentRuntimeAdmissionOwnerRequestV1, 'agentId'>;
+  dependencies: Pick<PrepareForegroundAgentRuntimeAdmissionDependencies, 'requesterSessionBootstrap'>;
+  registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes'>;
+}>): NodeJS.ProcessEnv {
+  if (allowsNativeAccountCredentials(input.dependencies)) return process.env;
+  const { agentId } = input.request;
+  return withoutWithheldHostEnvironment(process.env, resolveAgentCliOverrideEnvKey(
+    input.registry.contributes.agentDefinitionsById.get(agentId)?.runtimeSpec?.id ?? agentId));
+}
+
 function mergeForegroundAdmissionEnvironment(input: Readonly<{
   profile: Readonly<Record<string, string>>;
   connectedService: Readonly<Record<string, string>>;
@@ -373,6 +388,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   directory: string;
   backendTarget: ForegroundAgentRuntimeAdmissionOwnerRequestV1['backendTarget'];
   environment: Readonly<Record<string, string>>;
+  processEnv: NodeJS.ProcessEnv;
 }>): Promise<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>> {
   return await resolveSpawnChildEnvironment({
     agentIsolation: params.agentIsolation,
@@ -390,7 +406,7 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
     },
     profileEnvironmentVariables: { ...params.environment },
     daemonSpawnHooks: null,
-    processEnv: process.env,
+    processEnv: params.processEnv,
     logDebug: (message) => logger.debug(message),
     logInfo: (message) => logger.info(message),
     logWarn: (message) => logger.warn(message),
@@ -517,7 +533,7 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: process.env,
+        processEnv: readForegroundHostEnvironment({ request, dependencies, registry: lease.registry }),
         logDebug: (message) => logger.debug(message),
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),
@@ -1037,6 +1053,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         : Object.freeze({});
     const providerUnsetEnvironmentVariableNames =
       activeProviderLaunch?.unsetEnvKeys ?? Object.freeze([]);
+    const hostEnvironment = readForegroundHostEnvironment({ request, dependencies, registry: lease.registry });
     const effectiveConnectedServices =
       activeProviderLaunch
         ? activeProviderLaunch.connectedServices
@@ -1253,7 +1270,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks,
-        processEnv: process.env,
+        processEnv: hostEnvironment,
         logDebug: (message) => logger.debug(message),
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),
@@ -1406,6 +1423,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 stateSharingDescriptor.nativeHome.environmentKey,
             }
           : {}),
+        ...(allowsNativeAccountCredentials(dependencies) ? {} : { withholdsHostEnvironment: true as const }),
         retirementSignal: registration.retirementSignal,
         isCurrent: () => (
           registration.isCurrent() && connectedAccountLaunchCurrent
@@ -1658,7 +1676,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   credentialFileOwner:
                     lease.registry.resolveManagedServiceCredentialFileOwner?.(),
                   snapshot: sessionPurposeBindingSnapshot,
-                  processEnvironment: { ...process.env, ...savedProfileEnvironment },
+                  processEnvironment: { ...hostEnvironment, ...savedProfileEnvironment },
                   exactPurposeBindingSubjectId:
                     sessionPurposeBindingLease.subjectId,
                   sessionId: canonicalSessionId,
@@ -1752,7 +1770,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   },
                 } : {}),
                 processEnv: {
-                  ...process.env, ...savedProfileEnvironment,
+                  ...hostEnvironment, ...savedProfileEnvironment,
                   ...(stateSharingDescriptor?.nativeHome && nativeHomeSourceEnvironmentValue !== undefined
                     ? { [stateSharingDescriptor.nativeHome.environmentKey]: nativeHomeSourceEnvironmentValue ?? undefined }
                     : {}),
@@ -1802,7 +1820,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
             // The final pass reuses the definition admitted above; it never re-selects one outside the requester.
             const configuredAcpLaunchSpec = configuredAcp && admittedConfiguredAcp && !memberAgentCliLaunch
               ? await resolveAdmittedConfiguredAcpLaunchSpec(request.agentId, configuredAcp, admittedConfiguredAcp, {
-                  cwd: request.directory, processEnv: { ...process.env, ...mergedEnvironment.environment,
+                  cwd: request.directory, processEnv: { ...hostEnvironment, ...mergedEnvironment.environment,
                     HAPPIER_HOME_DIR: configuration.happyHomeDir } })
               : undefined;
             if (requesterConfiguredAcp && requesterConfiguredAcp.secretValues.length > 0) {
@@ -1827,6 +1845,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               environment: {
                 ...mergedEnvironment.environment,
               },
+              processEnv: hostEnvironment,
             });
             if (
               finalSpawnEnvironment.cleanupOnFailure

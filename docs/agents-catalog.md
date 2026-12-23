@@ -1092,7 +1092,10 @@ Session-control preflight uses one host-owned environment boundary. The capabili
 the selected launch profile through the same profile and Saved Secret owners as Session launch,
 then layers selected Connected Account materialization on top. The cold-probe sanitizer still
 removes unrelated ambient credentials; only explicitly selected profile/account material is added
-back before the Agent contribution runs. Model, mode, config-option, and passive-setup probes all
+back before the Agent contribution runs. This applies to the probe only: a person's own Session or
+Run gets the variables they exported on the Machine, including a provider key when nothing is picked,
+and a picked account, key or Provider excludes the Agent's other sign-in names (see
+[Launch environment](runtime-core.md#launch-environment)). Model, mode, config-option, and passive-setup probes all
 consume that same environment and include the selected profile identity in their cache scope.
 In 0.3 development source, the sanitizer takes executable overrides, native-home keys and
 declared control keys from the selected Agent contribution. It preserves common operating-system

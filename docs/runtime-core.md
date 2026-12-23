@@ -1579,15 +1579,27 @@ Kilo's launch-only policy can admit only an intent proven to match its canonical
 launch environment; it refuses narrowing or unproven native overrides instead
 of pretending to update the retained conversation.
 
-In 0.3 development source, native Session and Session-owned Run launches share
-[`launchEnvironment.ts`](../apps/cli/src/agent/runtime/launchEnvironment.ts).
-It carries the admitted runner's command-search `PATH`, Windows machine paths,
-host TLS trust and documented tool-idle values captured at Session start alongside
-explicit launch values. The tool-idle table in `processes/toolIdleTimeouts.ts`
-owns that selection; Off creates no value here. Explicit overrides and unsets
-survive the existing platform-aware environment composer. Other ambient credentials and
-host controls remain private. Both Claude SDK and Codex isolated launches consume
-this environment; terminal hosts retain their existing environment owner.
+#### Launch environment
+
+In 0.3 development source, every native Session and Run launch, including background
+Runs, Workflow steps and reopened Sessions, uses
+[`launchEnvironment.ts`](../apps/cli/src/agent/runtime/launchEnvironment.ts):
+
+- A person's own Session or Run on their own Machine gets everything they exported
+  there, except Happier's own controls and values prepared for another launch. With no
+  account, key or Provider picked, that includes an exported provider key, and the Agent
+  itself decides between the key and its saved login, as when it is started by hand.
+- With an account, pool, key or Provider picked, the names the Agent declares for its
+  sign-in, endpoint and cloud selection are unset unless the picked one supplies them. An
+  exported key is not a fallback when the picked one fails or is used up.
+- A Session or Run that anybody else starts on the Machine never gets the owner's
+  exported values (`withheldHostEnvironment.ts`). `allowsNativeAccountCredentials`
+  decides whose Session it is, for a start, a Session continued from a terminal and
+  the controls of a stopped one; that terminal removes its own exports as well.
+  Somebody who may steer the owner's own Session directs an Agent that has them.
+
+Explicit overrides and unsets survive the existing platform-aware environment composer.
+Terminal hosts retain their existing environment owner.
 Windows machine paths, including `ProgramFiles` for Docker CLI plugin discovery,
 share the `utils/processEnv/environmentKeys.ts` owner with standalone Runner
 filtering and environment-key validation. Inherited values and spelling are

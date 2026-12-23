@@ -3,10 +3,40 @@ import type { AgentLaunchEnvironment } from '@happier-dev/plugin-sdk/agents/runt
 
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { buildScopedProcessEnv, normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
-import { selectToolIdleTimeoutEnvironment } from '@/processes/toolIdleTimeouts';
-import { isWindowsSystemEnvKey } from '@/utils/processEnv/environmentKeys';
+import { stripInheritedConnectedServiceEnvironment } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
+import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
+import { finalizeSessionChildEnvironment, isSessionStackEnvironmentKey } from '@/session/runtime/control/finalizeSessionChildEnvironment';
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 
-/** Preserve native home discovery, command lookup, host TLS trust and tool policy without ambient credentials or controls. */
+type AgentSignInDeclaration = Pick<ResolvedAgentContribution, 'cliMetadata'> & Readonly<{
+    definition?: Pick<ResolvedAgentContribution['definition'], 'providerRequirements'>;
+}>;
+
+/**
+ * A picked account, key or Provider is the Agent's only sign-in. These are the names under which
+ * the Agent reads any other one, its address, or a switch to another cloud, so an exported value
+ * can't compete with the picked one, redirect it or replace it when it fails. A launch that has
+ * something picked unsets them; with nothing picked the Agent itself decides.
+ */
+export function readProviderNamesOfPickedLaunch(
+    agents: readonly (AgentSignInDeclaration | null | undefined)[],
+    supplied: Readonly<Record<string, string>>,
+): readonly string[] {
+    return [...new Set(agents.flatMap(agent => {
+        const requirements = AgentProviderRequirementsV1Schema.safeParse(agent?.definition?.providerRequirements);
+        return [...agent?.cliMetadata?.auth.environmentVariables ?? [],
+            ...(requirements.success ? readProviderOwnedEnvironmentKeys(requirements.data.authIsolation) : [])];
+    }))].filter(name => !Object.hasOwn(supplied, name));
+}
+
+/**
+ * The environment of a person's own Session or Run: everything they exported on their computer,
+ * as when they start the Agent by hand, without Happier's own controls and without what was
+ * prepared for another launch. Names a launch must not get arrive as unsets: a picked sign-in's
+ * competitors (above) and, for anybody but the computer's owner, every host value
+ * (`withheldHostEnvironment.ts`).
+ */
 export function resolveNativeAgentLaunchEnvironment(input: Readonly<{
     processEnv: Readonly<NodeJS.ProcessEnv>;
     environmentVariables?: Readonly<Record<string, string>>;
@@ -14,18 +44,20 @@ export function resolveNativeAgentLaunchEnvironment(input: Readonly<{
     platform?: NodeJS.Platform;
 }>): AgentLaunchEnvironment {
     const platform = input.platform ?? process.platform;
-    const inheritedEnvironment = Object.fromEntries(Object.entries(input.processEnv).filter(([key]) => {
+    const defined = Object.fromEntries(Object.entries(input.processEnv)
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const inheritedEnvironment = Object.fromEntries(Object.entries(finalizeSessionChildEnvironment({
+        environment: stripInheritedConnectedServiceEnvironment(defined), stackProcessKind: null,
+    })).filter(([key]) => !isSessionStackEnvironmentKey(key)));
+    // A Session started without its person's sign-in keeps saying so to the `happier` commands its Agent runs.
+    for (const [key, value] of Object.entries(defined)) {
         const name = platform === 'win32' ? key.toUpperCase() : key;
-        // Isolated launches replace HOME at the admitted requester-identity shim.
-        return name === 'HOME' || platform === 'win32' && name === 'USERPROFILE'
-            || name === 'PATH' || name === 'NODE_EXTRA_CA_CERTS' || isWindowsSystemEnvKey(key, platform)
-            // A Session started without its person's sign-in keeps saying so to the `happier` commands its Agent runs.
-            || name === 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE' && input.processEnv[key] === WITHHELD_SESSION_ACCOUNT;
-    }));
+        if (name === 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE' && value === WITHHELD_SESSION_ACCOUNT) inheritedEnvironment[key] = value;
+    }
     const unset = normalizeUnsetEnvKeys(input.unsetEnvironmentVariables, platform);
     return AgentLaunchEnvironmentV1Schema.parse({
         values: buildScopedProcessEnv({
-            baseEnv: { ...inheritedEnvironment, ...selectToolIdleTimeoutEnvironment(input.processEnv, platform) },
+            baseEnv: inheritedEnvironment,
             explicitEnv: input.environmentVariables,
             unsetEnvKeys: unset,
             platform,

@@ -52,6 +52,8 @@ import type { ActionExecutorContext, PluginSourceCustodyV1 } from '@happier-dev/
 import { declaresHostSynthesizedAgentResumeOnlyExternalSources } from '@happier-dev/protocol/plugins/contributions/agent-resume-only-sources';
 import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { createAllowedEnvKeySet, isAllowedEnvKey } from '@/utils/env/envKeyAllowlist';
+import { isWindowsSystemEnvKey } from '@/utils/processEnv/environmentKeys';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import type { AgentExternalSessionNativeImportRequest, AgentExternalSessionNativeImportResult } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '../../activationSources';
@@ -1240,28 +1242,29 @@ function createOccurrenceBoundExternalSessionTakeover(params: Readonly<{
 }
 
 const MAX_CACHED_LAUNCH_ENVS = 16;
+/**
+ * The daemon's own questions to an Agent (listing its native Sessions, following one) keep to these
+ * host facts: they can be asked for somebody else on this computer.
+ */
+const NATIVE_QUESTION_HOST_KEYS = ['HOME', 'PATH', 'NODE_EXTRA_CA_CERTS', 'AGENT_BROWSER_IDLE_TIMEOUT_MS'] as const;
 const cachedNativeAgentLaunchEnvValues = new Map<string, Readonly<Record<string, string>>>();
 
 function resolveCachedNativeAgentLaunchEnvironmentValues(
     processEnv: Readonly<NodeJS.ProcessEnv>,
 ): Readonly<Record<string, string>> {
-    // On POSIX, resolveNativeAgentLaunchEnvironment with default options reads
-    // only these exact four keys; memoize by their exact values to avoid walking
-    // all process.env entries and re-running Zod parse on every external-tail poll.
     if (process.platform === 'win32') {
-        return resolveNativeAgentLaunchEnvironment({ processEnv }).values;
+        const allowed = createAllowedEnvKeySet([...NATIVE_QUESTION_HOST_KEYS, 'USERPROFILE']);
+        return resolveNativeAgentLaunchEnvironment({ processEnv: Object.fromEntries(Object.entries(processEnv)
+            .filter(([key]) => isAllowedEnvKey(key, allowed) || isWindowsSystemEnvKey(key))) }).values;
     }
-    const key = JSON.stringify([
-        process.platform,
-        processEnv.HOME ?? null,
-        processEnv.PATH ?? null,
-        processEnv.NODE_EXTRA_CA_CERTS ?? null,
-        processEnv.AGENT_BROWSER_IDLE_TIMEOUT_MS ?? null,
-    ]);
+    // Memoized by their exact values, so an external-tail poll neither walks
+    // all process.env entries nor parses the environment again.
+    const hostEnvironment = Object.fromEntries(NATIVE_QUESTION_HOST_KEYS.map(key => [key, processEnv[key]]));
+    const key = JSON.stringify(hostEnvironment);
     const cached = cachedNativeAgentLaunchEnvValues.get(key);
     if (cached) return cached;
     const values = Object.freeze({
-        ...resolveNativeAgentLaunchEnvironment({ processEnv }).values,
+        ...resolveNativeAgentLaunchEnvironment({ processEnv: hostEnvironment }).values,
     });
     if (cachedNativeAgentLaunchEnvValues.size >= MAX_CACHED_LAUNCH_ENVS) {
         const oldestKey = cachedNativeAgentLaunchEnvValues.keys().next().value;

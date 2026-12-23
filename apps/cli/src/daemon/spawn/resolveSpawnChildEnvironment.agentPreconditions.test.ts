@@ -173,7 +173,7 @@ describe('daemon Agent preconditions', () => {
     });
     const processEnv = {
       HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
-      [homeKey]: nativeHome, OPENAI_API_KEY: 'synthetic-ambient-credential',
+      [homeKey]: nativeHome, GOOGLE_API_KEY: 'synthetic-exported-key', EXPORTED_SETTING: 'exported',
       [overrideKey]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
     };
     const profileEnvironmentVariables: Record<string, string> = agentId === 'gemini'
@@ -201,9 +201,13 @@ describe('daemon Agent preconditions', () => {
       connectedServiceAuth: null, connectedServiceMaterializationIdentity: null, providerBindingAttempt: null,
       providerAgentTargetKey: null, launchResourceScope, providerDiagnosticRedactionLease,
     };
-    const prepare = async (overrides: Partial<Parameters<typeof prepareDaemonSpawnChildEnvironment>[0]> = {}) => {
+    const admit = async (overrides: Partial<Parameters<typeof prepareDaemonSpawnChildEnvironment>[0]> = {}) => {
       const admitted = await prepareDaemonSpawnChildEnvironment({ ...prepareInput, ...overrides });
       if (!admitted.ok) throw new Error(`${admitted.result.errorCode}: ${admitted.result.errorMessage}`);
+      return admitted;
+    };
+    const prepare = async (overrides: Parameters<typeof admit>[0] = {}) => {
+      const admitted = await admit(overrides);
       const runnerEnvironment = buildSpawnChildProcessEnv({
         processEnv: overrides.processEnv ?? processEnv, extraEnv: admitted.extraEnvForChild, unsetEnvKeys: admitted.spawnEnvironment.unsetEnvKeys,
       });
@@ -214,11 +218,15 @@ describe('daemon Agent preconditions', () => {
     };
     const local = await prepare();
     expect(local[homeKey]).toBe(nativeHome);
-    expect(local.OPENAI_API_KEY).toBeUndefined();
+    expect(local.EXPORTED_SETTING).toBe('exported');
+    // Gemini has a key picked through its Preset; Pi and Oh My Pi have nothing picked.
+    expect(local.GOOGLE_API_KEY).toBe(agentId === 'gemini' ? undefined : 'synthetic-exported-key');
     const guest = { home: '/guest/home', holderPath: '/guest/happier-session-holder',
       lifetime: new AbortController().signal,
       openChannel: () => { throw new Error('Unbound Session preparation should not open a guest channel'); } };
-    expect(await prepare({ managedTarget: guest })).not.toHaveProperty(homeKey);
+    // Only the start's own values cross to a managed target, never what this computer exported.
+    const delivered = (await admit({ managedTarget: guest })).extraEnvForChild;
+    for (const name of [homeKey, 'EXPORTED_SETTING', 'GOOGLE_API_KEY']) expect(delivered).not.toHaveProperty(name);
     if (agentId === 'gemini') {
       expect((await prepare({ processEnv: { ...processEnv, GEMINI_CLI_HOME: undefined } }))[homeKey]).toBe(fixture.happyHomeDir);
       const explicitHome = join(fixture.happyHomeDir, 'profile-native-home');

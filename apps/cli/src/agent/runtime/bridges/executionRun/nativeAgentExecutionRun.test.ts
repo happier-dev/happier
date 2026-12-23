@@ -2095,7 +2095,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             provision: { resumeRuntimeId: 'checkpoint-1' },
             initialPrompt: undefined,
         },
-    ])('passes only the bounded launch environment to $label open requests', async ({ provision, initialPrompt }) => {
+    ])('passes the prepared launch environment of a Run unchanged to $label open requests', async ({ provision, initialPrompt }) => {
         vi.stubEnv('HAPPIER_EXECUTION_RUN_AMBIENT_ONLY', 'must-not-leak');
         const currentAuthority = {
             kind: 'admittedSessionInputV1' as const,
@@ -2169,7 +2169,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         const request = open.mock.calls[0]?.[0];
         expect(request).toMatchObject({
             launchEnvironment: {
-                values: { ALLOWED_VALUE: 'bounded', PATH: process.env.PATH },
+                values: { ALLOWED_VALUE: 'bounded' },
                 unset: ['EXPLICITLY_UNSET'],
             },
         });
@@ -2668,6 +2668,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 scope: 'detached',
                 backendId: 'acme.sample.agent',
                 permissionMode: 'read_only',
+                isolation: { env: { PATH: process.env.PATH ?? '' } },
                 start: Object.freeze({ profileId: 'review' }),
             }),
             supportsResume: false,

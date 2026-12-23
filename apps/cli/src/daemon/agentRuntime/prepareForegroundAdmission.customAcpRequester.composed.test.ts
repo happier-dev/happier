@@ -210,6 +210,8 @@ describe('guest foreground Custom ACP Resume', () => {
         const readBootstrap = async (admitted: Awaited<ReturnType<typeof admit>>) => {
           expect(admitted.ok, `${JSON.stringify(admitted)} (unexpected Home reads: ${unexpected.join(', ')})`).toBe(true);
           if (!admitted.ok) throw new Error(admitted.error.code);
+          // The terminal holds exports this daemon may lack, so it is told to keep its own out.
+          expect(admitted.launchPolicy.withholdsHostEnvironment).toBe(true);
           const text = await readFile(admitted.capability.bootstrapFilePath, 'utf8');
           // Launch material stays daemon-held: the bootstrap carries only the guest's non-secret facts.
           for (const material of [guestCommand, 'guest-literal-value', 'guest-acp-secret-value']) expect(text).not.toContain(material);

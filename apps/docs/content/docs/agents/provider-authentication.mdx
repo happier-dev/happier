@@ -113,6 +113,8 @@ Machine-local auth is not synced across machines. Either sign in on the second m
 
 Confirm the variable is exported in the environment used to start the Happier daemon, then start a test session. In released 0.2, you can also choose **Check now**.
 
+In 0.3 development, an exported key reaches your own Sessions and runs when you haven't picked an account, key or Provider. The Agent then chooses between the key and its saved login, as it does in your terminal. Once you pick one, the Agent uses only that. It doesn't fall back to the exported key if the picked account fails or reaches its limit.
+
 ### A run doesn't use the keys set on this machine
 
 In 0.3 development, a run uses the machine's own environment variables only when it's recorded as started by the machine's owner. These runs aren't, so they don't get them:

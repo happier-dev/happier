@@ -7,6 +7,7 @@ import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/ag
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
 import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 type ScopedLaunchRefusal = Extract<SpawnSessionResult, { type: 'error' }>;
 
@@ -34,11 +35,18 @@ export function readScopedSessionRequester(input: Parameters<typeof isScopedSess
   return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId };
 }
 
-/** The Machine's native Agent sign-in belongs to its installed Account, unless a requester was admitted to it. */
+/**
+ * Whether a launch is the Machine owner's own: only then may it use this Machine's Agent sign-in
+ * and what its owner exported. An admitted requester brings the answer; otherwise a scoped Session,
+ * and a stored Session that belongs to somebody else, are not the owner's.
+ */
 export function allowsNativeAccountCredentials(
-  options: Pick<SpawnSessionOptions, 'requesterSessionBootstrap'>,
+  options: Pick<SpawnSessionOptions, 'requesterSessionBootstrap' | 'spawnActionContext'>,
+  launch: Readonly<{ token?: string; storedSession?: Parameters<typeof readSessionAccessProjectionRoleV1>[0] }> = {},
 ): boolean {
-  return !options.requesterSessionBootstrap || options.requesterSessionBootstrap.allowNativeAccountCredentials === true;
+  if (options.requesterSessionBootstrap) return options.requesterSessionBootstrap.allowNativeAccountCredentials === true;
+  return !isScopedSessionLaunch({ token: launch.token ?? '', options })
+    && (!launch.storedSession || readSessionAccessProjectionRoleV1(launch.storedSession) === 'owner');
 }
 
 /** The one refusal for a connected account or Team credential, which can't go to another person's Machine yet. */

@@ -160,9 +160,9 @@ This carries the selected Home's target through remote request, local approval, 
   **Development only:** Shared tool cache inheritance is in unreleased 0.3 builds.
 </Callout>
 
-New native agent sessions that run as the daemon's OS user on the same machine without agent isolation inherit `PLAYWRIGHT_BROWSERS_PATH` when set, plus `XDG_CACHE_HOME` on Linux or `LOCALAPPDATA` on Windows. Install Playwright's browsers using the same cache path set in the daemon environment, then restart the daemon after changing that environment.
+Your own new agent sessions and runs on this machine, without agent isolation, inherit the variables exported in the daemon's environment, including `PLAYWRIGHT_BROWSERS_PATH`, `XDG_CACHE_HOME` on Linux and `LOCALAPPDATA` on Windows. Install Playwright's browsers using the same cache path set in the daemon environment, then restart the daemon after changing that environment.
 
-A Preset or explicit session value can override the daemon default. Set other tool-specific variables in the profile or session request. When work runs under another OS user or on another machine, configure any shared cache on the machine and under the OS user that actually runs the agent.
+A Preset or explicit session value can override the daemon default. When work belongs to another person, or runs under another OS user or on another machine, configure any shared cache on the machine and under the OS user that actually runs the agent.
 
 ## Machine Pools
 

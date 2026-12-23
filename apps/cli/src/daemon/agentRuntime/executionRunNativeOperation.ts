@@ -25,7 +25,7 @@ export type ExecutionRunNativeOperation = Readonly<{ signal: AbortSignal }> & (P
 
 /** The launch facts Run Provider admission reads; `hostPolicyEnvKeys` is the composing Agent's declaration. */
 export type ExecutionRunLaunchInput = Pick<PluginExecSpawnRequest, 'env' | 'hostPolicyEnvKeys'> & Readonly<{
-    /** Names in `env` that this Run's Session launch set for its person. */
+    /** Names in `env` that hold their Session's own value: set for its person, or exported on their computer. */
     sessionEnvironmentKeys?: readonly string[];
 }>;
 
@@ -80,7 +80,7 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                     code: 'credential_scope_denied', retryable: false,
                     message: 'Run Provider input has no matching host preparation' });
             }
-            // A value the person set for their Session reaches only their own Runs.
+            // A Session's own value reaches only its person's Runs.
             if (usesSessionValue) {
                 const identity = resolveHostRequesterAgentExecutionIdentity(await input.resolveRequesterIdentity());
                 if (identity.kind !== 'isolated' || !input.sessionAccountId

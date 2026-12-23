@@ -40,6 +40,7 @@ import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/reso
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
 import { readWithheldHostEnvironmentNames } from './withheldHostEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
@@ -836,9 +837,22 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
   }
   const providerUnsetIdentities = new Set(providerUnsetEnvKeys.map((name) => name.toLowerCase()));
-  if (requesterNativeHome) {
-    for (const name of readAgentCredentialEnvironmentNames(selectedAgent)) {
-      if (Object.hasOwn(sanitizedAuthEnv, name) || Object.hasOwn(providerEnv, name) || Object.hasOwn(expandedProfileEnv, name)) continue;
+  const agentIdentity = selectedAgent?.identity;
+  const hasConnectedAccountAuth = agentIdentity && params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot
+    ?.bindings.some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
+    && purpose.consumer.localId === agentIdentity.localId);
+  const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
+  const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
+    && acceptedTeamBinding?.slot.kind === 'provider_model'
+    && acceptedTeamBinding.resourceId !== null
+    && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
+      || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
+  // The start's own sign-in for this Agent: an account, a Provider, a Team credential or a key.
+  const signInPicked = params.providerBindingContext || parsedProviderOverlay.length > 0 || hasConnectedAccountAuth
+    || hasAcceptedTeamPinnedInference || selectedAgentCredentialEnvironmentVariables.some(name => expandedProfileEnv[name]?.trim());
+  if (requesterNativeHome || signInPicked) {
+    for (const name of readProviderNamesOfPickedLaunch([selectedAgent],
+      { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv })) {
       delete extraEnvForChild[name];
       providerUnsetEnvKeys.push(name);
       providerUnsetIdentities.add(name.toLowerCase());
@@ -943,11 +957,6 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       };
     }
     agentCliLaunchSpec = validation.launchSpec;
-    const agentIdentity = params.pluginRuntimeRegistry?.contributes.agentDefinitionsById.get(resolvedAgentId)?.identity;
-    const hasConnectedAccountAuth = agentIdentity && params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot
-      ?.bindings.some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
-      && purpose.consumer.localId === agentIdentity.localId);
-    const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
     const retainedModel = readSessionModelSelectionV2FromMetadata(params.existingSessionMetadata);
     if (params.options.existingSessionId && retainedModel?.ref.source === 'team_resource'
       && (acceptedTeamBinding?.slot.kind !== 'provider_model'
@@ -965,11 +974,6 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
       };
     }
-    const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
-      && acceptedTeamBinding?.slot.kind === 'provider_model'
-      && acceptedTeamBinding.resourceId !== null
-      && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
-        || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
     // The admitted Provider route owns credential transport. External bindings
     // materialize above; managed bindings materialize after Session admission.
     // The runner opens Direct Team material through the accepted Session slot.

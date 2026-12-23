@@ -1,4 +1,4 @@
-import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
+import { stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
 import { isNeutralHostEnvKey } from '@/utils/processEnv/neutralHostEnvironment';
 import { HAPPIER_SUBPROCESS_ENV_KEYS } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
@@ -53,4 +53,12 @@ export function readWithheldHostEnvironmentNames(input: Readonly<{
     value === undefined || own.has(identity(key)) || !isValidProcessEnvKey(key, platform)
       || passesToRunner(key, value, platform, input.agentCliPathKey) ? [] : [key]
   ));
+}
+
+/** The host environment a launch may read when it isn't the Machine owner's own. */
+export function withoutWithheldHostEnvironment(
+  processEnv: ProcessEnvInput, agentCliPathKey: string,
+): Record<string, string> {
+  return stripUnsetEnvironmentVariables(processEnv,
+    readWithheldHostEnvironmentNames({ processEnv, launchEnvironment: {}, agentCliPathKey }));
 }

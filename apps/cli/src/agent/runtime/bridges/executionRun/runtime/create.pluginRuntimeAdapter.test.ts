@@ -727,13 +727,13 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
       await expect(runtime.dispose()).resolves.toBeUndefined();
 
       expect(createExecutionRunBackendMock).toHaveBeenCalledWith(expect.objectContaining({
-        isolation: {
+        isolation: expect.objectContaining({
           env: expect.objectContaining({
             XDG_STATE_HOME: '/user/state',
             XDG_CACHE_HOME: '/user/cache',
             XDG_DATA_HOME: '/user/data',
           }),
-        },
+        }),
       }));
     } finally {
       envScope.restore();

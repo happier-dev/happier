@@ -44,7 +44,7 @@ import {
     type NativeAgentNewTurnAdmissionOptions,
     type NativeAgentNewTurnAdmissionWitness,
 } from '@happier-dev/agent-session-host/nativeSessionInput';
-import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -1200,6 +1200,7 @@ function buildNativeAgentSessionOpenInputs(
     hostPermissionMode: string,
     getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | undefined,
     buildOptions: Readonly<{
+        agent: Parameters<typeof readProviderNamesOfPickedLaunch>[0][number];
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         admittedModelSelection?: SessionModelSelection;
         allowPendingProviderBinding?: boolean;
@@ -1226,14 +1227,6 @@ function buildNativeAgentSessionOpenInputs(
             delete environmentValues[key];
         }
     }
-    const launchEnvironment = resolveNativeAgentLaunchEnvironment({
-        processEnv: sessionProcessEnvironment(),
-        environmentVariables: environmentValues,
-        unsetEnvironmentVariables: (input.bootstrap.unsetEnvironmentVariables ?? []).filter(
-            (key) => key !== HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY
-                && !isHostOwnedToolTraceEnvironmentKey(key),
-        ),
-    });
     const permission = input.runtimePreferences.permission;
     const metadataPermission = resolvePermissionIntentFromSessionMetadata(metadata);
     const sessionMode = input.runtimePreferences.sessionMode;
@@ -1244,6 +1237,16 @@ function buildNativeAgentSessionOpenInputs(
         ? { ...modelSelection.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection) }
         : undefined;
     const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
+    // The daemon unset these when the Session started with a pick; a Session can also get one while it runs.
+    const picked = providerBindingHandoff || providerConnectionId !== null || buildOptions.sessionConnectedAccounts?.length;
+    const launchEnvironment = resolveNativeAgentLaunchEnvironment({
+        processEnv: sessionProcessEnvironment(),
+        environmentVariables: environmentValues,
+        unsetEnvironmentVariables: [...(input.bootstrap.unsetEnvironmentVariables ?? []).filter(
+            (key) => key !== HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY
+                && !isHostOwnedToolTraceEnvironmentKey(key),
+        ), ...(picked ? readProviderNamesOfPickedLaunch([buildOptions.agent], environmentValues) : [])],
+    });
     const admittedBinding = providerBindingHandoff?.providerBinding;
     const providerModelOptions = admittedBinding?.model.modelOptions
         ?? providerBindingHandoff?.sessionBindingMetadata?.model?.modelOptions;
@@ -2347,7 +2350,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     useRunnerManagedProviderBinding ? undefined : launchHandoff,
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
-                    { runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
+                    { agent: params.agent, runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
                         admittedModelSelection: replacementSelection,
                         allowPendingProviderBinding: useRunnerManagedProviderBinding,
                         ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
@@ -2845,6 +2848,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
                     {
+                        agent: params.agent,
                         runtimeDescriptorV1,
                         idleCompaction,
                         admittedPermissionIntent,
@@ -2907,6 +2911,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 });
                 const values = { ...openInputs.launchEnvironment.values };
                 const unset = new Set(openInputs.launchEnvironment.unset);
+                for (const name of readProviderNamesOfPickedLaunch([params.agent], params.sessionInput.bootstrap.environmentVariables ?? {})) {
+                    delete values[name];
+                    unset.add(name);
+                }
                 for (const entry of teamBinding.environmentOverlay) {
                     if (entry.value === null) {
                         delete values[entry.name];

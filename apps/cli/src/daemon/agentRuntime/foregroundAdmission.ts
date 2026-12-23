@@ -57,6 +57,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   permissionModeUpdatedAt?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionModeUpdatedAt'];
   modelSelection?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['selection'];
   nativeHomeSourceEnvironmentKey?: string;
+  withholdsHostEnvironment?: true;
   retirementSignal: AbortSignal;
   isCurrent(): boolean;
   resolveSessionRuntimePreferences?(
@@ -413,6 +414,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
                     admission.nativeHomeSourceEnvironmentKey,
                 }
               : {}),
+            ...(prepared.withholdsHostEnvironment ? { withholdsHostEnvironment: true as const } : {}),
           },
         };
       } finally {

@@ -30,7 +30,7 @@ import { isLegacyServiceKeyedCompatibilityCatalogAgent } from '@/agent/catalog/r
 import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from './prepareDaemonSpawnChildEnvironment';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch } from './scopedSessionLaunch';
+import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 import { projectAdmittedSpawnProfileValues, resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
 import {
   InactiveSessionControlLaunchInputError,
@@ -95,6 +95,8 @@ export async function prepareInactiveSessionControlLaunchScope(
     let options = buildInactiveSessionResumeSpawnOptions(adapterParams);
     if (!options) unavailable();
     if (admission.requesterSessionBootstrap) options = { ...options, requesterSessionBootstrap: admission.requesterSessionBootstrap };
+    const allowNativeAccountCredentials = allowsNativeAccountCredentials(options, {
+      token: admission.credentials.token, storedSession: adapterParams.rawSession });
     const admittedRecipe = options.sessionCreationCorrespondence?.recipe;
     const profiles = options.profileId && !readBuiltInSessionPreset(options.profileId)
       ? await (admission.readAccountLaunchProfiles?.() ?? readAccountLaunchProfiles(admission.readAccountSettingsSnapshot()?.settings, admission.credentials))
@@ -127,12 +129,10 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (profile.admittedEnvironment) redaction.add(profile.admittedEnvironment.literalSecretValues);
     let profileEnvironment = profile.environment ?? options.environmentVariables ?? {};
     if (profile.admittedPreset) {
-      const allowsMachineEnvironment = allowsNativeAccountCredentials(options)
-        && !isScopedSessionLaunch({ token: admission.credentials.token, options });
       const secrets = await resolveLaunchProfileSavedSecretEnvironment({ admitted: profile.admittedPreset,
         expectedScopeKey: snapshot?.scopeKey ?? '', operationContext: admission.savedSecretOperationContext, signal,
         secretSources: registry.secretSources, foregroundSatisfiedSecretRequirementNames: [],
-        ...(allowsMachineEnvironment ? { machineEnvironment: admission.processEnv } : {}),
+        ...(allowNativeAccountCredentials ? { machineEnvironment: admission.processEnv } : {}),
       });
       snapshot = admission.readAccountSettingsSnapshot();
       redaction.add(Object.values(secrets));
@@ -168,7 +168,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     const { activatePurposeBindings } = admission;
     let purposeBindingLease: ReturnType<NonNullable<typeof activatePurposeBindings>> | undefined;
     const connected = await prepareDaemonConnectedServices({
-      ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options,
+      ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options, allowNativeAccountCredentials,
       providerMaterialization: provider.attempt?.authorization.sessionBindingMetadata.materialization,
       profileEnvironmentVariables: profileEnvironment,
       prepareAgentIsolationMember: async request => {
@@ -219,7 +219,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       options: connected.options, existingSessionMetadata: adapterParams.metadata, resolvedAgentId: agentId,
       effectiveModelSelection: persisted.selection ?? options.modelSelection, terminal: options.terminal,
       profileEnvironmentVariables: profileEnvironment, daemonSpawnHooks, pluginRuntimeRegistry: registry,
-      processEnv: admission.processEnv,
+      processEnv: admission.processEnv, allowNativeAccountCredentials,
       // This scope owns cleanup from materialization onward, including a
       // refusal before child-environment preparation. Avoid double custody.
       connectedServiceAuth: auth ? { ...auth, cleanupOnFailure: null, cleanupOnExit: null } : null,

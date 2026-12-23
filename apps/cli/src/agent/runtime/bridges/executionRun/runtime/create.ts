@@ -33,12 +33,8 @@ import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/conne
 import { configuration } from '@/configuration';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
-import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
-import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
-import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
-import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
+import { readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
@@ -119,56 +115,6 @@ function resolveExecutionRunCompatBackendTarget(
     return {
         canonical,
         compat: convertBackendTargetRefV2ToV1(canonical),
-    };
-}
-
-function readAgentProviderEnvironmentKeys(agent: ResolvedAgentContribution): readonly string[] {
-    const requirements = agent.definition?.providerRequirements;
-    return requirements ? readProviderOwnedEnvironmentKeys(AgentProviderRequirementsV1Schema.parse(requirements).authIsolation) : [];
-}
-
-function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
-    cwd: string;
-    runId?: string;
-    controllerOccurrenceId?: string;
-    callId?: string;
-    sidechainId?: string;
-    getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
-    backendId: string;
-    start?: ExecutionRunBackendStartContext | null;
-    providerEnvironmentKeys?: readonly string[];
-}>): Readonly<{
-    env: Readonly<Record<string, string>>;
-    cleanup?: (() => Promise<void>) | undefined;
-    shouldCleanupIsolation: boolean;
-}> | null {
-    const retentionPolicy = String(opts.start?.retentionPolicy ?? '').trim();
-    const shouldCleanupIsolation = retentionPolicy === 'ephemeral';
-    const shouldIsolate = shouldCleanupIsolation || String(opts.runId ?? '').trim().length > 0;
-    if (!shouldIsolate) {
-        return null;
-    }
-
-    const intent = String(opts.start?.intent ?? '').trim();
-    const isolationId = String(opts.runId ?? '').trim() || `run_${opts.backendId}_${Date.now()}`;
-    const bundle = resolveBackendIsolationBundle({
-        backendId: opts.backendId,
-        isolationId,
-        scope: 'execution_run',
-        ...(intent.length > 0 ? { intent } : {}),
-        cwd: opts.cwd,
-        providerEnvironmentKeys: opts.providerEnvironmentKeys,
-    });
-    const cleanup = bundle.cleanup
-        ? async () => {
-            await Promise.resolve(bundle.cleanup?.());
-        }
-        : undefined;
-
-    return {
-        env: bundle.env,
-        cleanup,
-        shouldCleanupIsolation,
     };
 }
 
@@ -445,7 +391,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
             let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
-            let pluginIsolationBundle: ReturnType<typeof resolveExecutionRunPluginIsolationBundle> | null = null;
             let secretReferenceRedaction: ReturnType<typeof createProviderRedactionLease> | null = null;
             let releaseSecretReferenceTranscript: readonly (() => void)[] = [];
             const closeSecretReference = () => {
@@ -466,7 +411,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 startupCleanup.register(providerLaunch?.cleanupOnExit);
                 startupCleanup.register(requesterHome ? () => requesterHome?.cleanup() : null);
                 startupCleanup.register(connectedServicesEnv ? () => connectedServicesEnv?.cleanup() : null);
-                startupCleanup.register(pluginIsolationBundle?.shouldCleanupIsolation ? pluginIsolationBundle.cleanup : null);
                 await startupCleanup.release().catch(() => undefined);
                 throw launchFailure;
             };
@@ -529,12 +473,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
                         ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
                 }
-                pluginIsolationBundle = engineResolution.runtimeOwner?.selected?.kind === 'plugin_engine'
-                    ? resolveExecutionRunPluginIsolationBundle({ ...opts,
-                        // Attached Runs follow their Session's launch values.
-                        ...(opts.scope === 'session_owned' ? { providerEnvironmentKeys:
-                            [engineResolution.agent, credentialResolution.agent].flatMap(readAgentProviderEnvironmentKeys) } : {}) })
-                    : null;
             } catch (error) {
                 return await failStartup(error);
             }
@@ -580,7 +518,13 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             }
             const composeIsolationEnvironment = async (connected: typeof connectedServicesEnv) => {
                 const prepared = { ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
+                const agents = [engineResolution.agent, credentialResolution.agent];
+                // An account that signs in something else than the Agent (none of its purposes) picks nothing here.
+                const picked = connected && connected.producedConnectedAccountPurposes?.length !== 0
+                    || providerLaunch?.providerBinding
+                    || readProviderNamesOfPickedLaunch(agents, {}).some(name => Object.hasOwn(secretReferenceEnvironment, name));
                 const unset = normalizeUnsetEnvKeys([
+                    ...(picked ? readProviderNamesOfPickedLaunch(agents, prepared) : []),
                     ...(connected?.unsetEnvKeys ?? []),
                     ...(providerLaunch?.unsetEnvKeys ?? []),
                     // The Session launch owner decides these names.
@@ -589,7 +533,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         agentCliPathKey: resolveAgentCliOverrideEnvKey(credentialResolution.agent.runtimeSpec?.id ?? credentialResolution.agentId),
                     }) : []),
                 ]);
-                const host = pluginIsolationBundle?.env ?? {};
                 const nativeHome = opts.filterHostEnvironment === false && opts.start?.retentionPolicy === 'resumable'
                     ? await resolveAgentNativeHomeLaunchEnvironment({
                         agent: credentialResolution.agent.catalogEntry,
@@ -598,9 +541,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         directory: opts.cwd,
                         signal,
                     }) : {};
-                return { unset, env: stripUnsetEnvironmentVariables({
-                    ...(opts.filterHostEnvironment ? stripSessionControlEnvOverrides(host) : host), ...nativeHome, ...prepared,
-                }, unset) };
+                const launch = resolveNativeAgentLaunchEnvironment({ processEnv: sessionProcessEnvironment(), unsetEnvironmentVariables: unset,
+                    environmentVariables: stripUnsetEnvironmentVariables({ ...nativeHome, ...prepared }, unset) });
+                return { unset: launch.unset, env: launch.values };
             };
             let isolationEnv: ReturnType<typeof stripUnsetEnvironmentVariables>;
             let isolationUnsetEnvKeys: ReturnType<typeof normalizeUnsetEnvKeys>;
@@ -764,15 +707,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     prepareRuntimeFailureRecovery,
                     connectedServiceRuntimeTurnCompleted: () => connectedServicesEnv!.completeRuntimeTurn(),
                 } : {}),
-                ...(Object.keys(isolationEnv).length > 0
-                    || isolationUnsetEnvKeys.length > 0
-                    ? {
-                        get isolation() {
-                            return { env: isolationEnv,
-                                ...(isolationUnsetEnvKeys.length > 0 ? { unsetEnvKeys: isolationUnsetEnvKeys } : {}) };
-                        },
-                    }
-                    : {}),
+                get isolation() { return { env: isolationEnv, unsetEnvKeys: isolationUnsetEnvKeys }; },
             };
 
             let runtime: ExecutionRunHostRuntime;
@@ -815,17 +750,14 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             const withEffectiveEngineCleanup = unsubscribeEffectiveEngine
                 ? withExecutionRunHostRuntimeCleanup(runtimeWithIdentity, unsubscribeEffectiveEngine)
                 : runtimeWithIdentity;
-            const withPluginIsolationCleanup = pluginIsolationBundle?.shouldCleanupIsolation && pluginIsolationBundle.cleanup
-                ? withExecutionRunHostRuntimeCleanup(withEffectiveEngineCleanup, pluginIsolationBundle.cleanup)
-                : withEffectiveEngineCleanup;
             // Connected-services release runs at run end for EVERY retention policy: it
             // unregisters the run's runtime-registry targets and triggers daemon-side cleanup.
             const withProviderCleanup = providerLaunch?.cleanupOnExit
                 ? withExecutionRunHostRuntimeCleanup(
-                    withPluginIsolationCleanup,
+                    withEffectiveEngineCleanup,
                     providerLaunch.cleanupOnExit,
                 )
-                : withPluginIsolationCleanup;
+                : withEffectiveEngineCleanup;
             const withSecretReferenceCleanup = secretReferenceRedaction
                 ? withExecutionRunHostRuntimeCleanup(
                     withProviderCleanup,

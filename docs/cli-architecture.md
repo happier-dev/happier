@@ -7859,11 +7859,11 @@ select the Session folder or an explicit path; per-Machine overrides configure
 values and an explicit folder, never enablement. Resolved env values stay in
 private launcher files, not Agent configuration. Remote bridge env is applied
 at process startup, while headers stay in its private configuration file.
-Native Session and Execution Run launch environments preserve the host's
-`NODE_EXTRA_CA_CERTS` alongside command lookup and the shared Windows machine
-path baseline, so native MCP children retain the host's additional trust roots
-and Windows tool installation paths. Explicit launch values and unsets still win;
-ambient credentials and host controls are not inherited.
+A person's own native Session and Execution Run inherit what they exported on the
+Machine, so native MCP children retain the host's additional trust roots and tool
+installation paths. Explicit launch values and unsets still win. Happier's own
+controls are not inherited, and work that anybody else starts never receives the
+owner's exported values; see [Launch environment](runtime-core.md#launch-environment).
 
 The `mcp servers` command tree and help are compiled from Action specs. Add
 stamps an entry and uses the observed catalog revision before invoking the same
@@ -9527,12 +9527,11 @@ unknown, not zero. No second census, timer or process-memory estimate supplies
 these facts.
 The same policy's nullable `processes.toolIdleCloseMs` controls documented tool-idle
 environment injection at the next Session start; Off adds nothing, and authored
-environment values win over the default five minutes. The shared native Agent
-launch-environment projection carries only the documented variables selected by
-`processes/toolIdleTimeouts.ts` from that captured Session environment, preserving
-explicit overrides and unsets through Exec admission. Session, execution-Run and
-inactive-Session producers use that projection; native Agent children inherit
-those values without a new policy read or general ambient-environment access.
+environment values win over the default five minutes. The variables are documented in
+`processes/toolIdleTimeouts.ts`. Session, execution-Run and inactive-Session producers
+carry them with the rest of the captured Session environment through
+`agent/runtime/launchEnvironment.ts`, which preserves explicit overrides and unsets;
+native Agent children inherit those values without a new policy read.
 Guard's Agent tools controls
 write idle-close and browser concurrency through the existing resources-policy
 Action; they do not introduce another policy store or approval floor.

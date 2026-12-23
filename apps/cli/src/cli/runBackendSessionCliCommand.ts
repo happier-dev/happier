@@ -166,13 +166,14 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
     const applyForegroundRuntimeEnvironment = (claim: Readonly<{
       bootstrapFilePath: string;
       authorityFilePath: string;
+      withheldHostEnvironmentNames: readonly string[];
     }>): void => {
       const environment = {
         [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: claim.bootstrapFilePath,
         [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: claim.authorityFilePath,
       };
       if (!restoreForegroundRuntimeEnvironment) {
-        const previous = Object.keys(environment).map(key => [key, sessionEnvironment[key]] as const);
+        const previous = [...Object.keys(environment), ...claim.withheldHostEnvironmentNames].map(key => [key, sessionEnvironment[key]] as const);
         restoreForegroundRuntimeEnvironment = () => {
           for (const [key, value] of previous) {
             if (value === undefined) delete sessionEnvironment[key];
@@ -180,6 +181,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           }
         };
       }
+      // The Agent and everything this command reads for it inherit this environment.
+      for (const name of claim.withheldHostEnvironmentNames) delete sessionEnvironment[name];
       Object.assign(sessionEnvironment, environment);
     };
     const cleanupForegroundAdmission = async (): Promise<void> => {
@@ -462,6 +465,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         attemptId: string;
         occurrenceId: string;
         sourceCustody: PluginSourceCustodyV1;
+        withheldHostEnvironmentNames: readonly string[];
       }> | null = null;
       let admittedPermission: Readonly<{ mode: PermissionMode; updatedAt?: number }> | undefined = bootstrap?.admittedPermission;
       let admitForegroundRuntime:
@@ -621,6 +625,13 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               message: 'Foreground admission did not return the committed Session.' });
           }
           foreground.birth ??= admission.sessionCreation;
+          // This terminal can hold exports the daemon lacks, so its own names are read here.
+          const withheldHostEnvironmentNames = admission.launchPolicy.withholdsHostEnvironment
+            ? (await import('@/daemon/spawn/withheldHostEnvironment')).readWithheldHostEnvironmentNames({
+                processEnv: sessionEnvironment, launchEnvironment: {},
+                agentCliPathKey: (await import('@happier-dev/cli-common/agents/resolution')).resolveAgentCliOverrideEnvKey(runtimeAuthorityAgentId),
+              })
+            : [];
           return Object.freeze({
             claim: Object.freeze({
               admissionFilePath:
@@ -633,6 +644,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               attemptId,
               occurrenceId: admission.capability.descriptor.occurrenceId,
               sourceCustody: admission.capability.descriptor.sourceCustody,
+              withheldHostEnvironmentNames,
             }),
             reservedEnvironmentVariableNames:
               admission.launchPolicy.reservedEnvironmentVariableNames,

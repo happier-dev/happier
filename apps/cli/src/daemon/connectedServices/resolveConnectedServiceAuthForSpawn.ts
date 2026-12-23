@@ -35,6 +35,7 @@ import { resolveConnectedServiceTargetMaterializedRoot } from './materialize/res
 import { observeConnectedServiceMaterializationPhase, observeCurrentConnectedServiceMaterializationPhase } from './materialize/materializationPhase';
 import { verifySpawnResumeReachability } from './verifySpawnResumeReachability';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
 import { getConnectedServiceStateSharingDescriptor } from './catalogHooks';
 import type {
   ConnectedServiceResolvedSelection,
@@ -1381,7 +1382,9 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
       materializedEnv: resolveNativeAgentLaunchEnvironment({
         processEnv: params.processEnv,
         environmentVariables: materialized.env,
-        unsetEnvironmentVariables: materialized.unsetEnvKeys,
+        // A guest's own Session is looked up as it will start: without the owner's values.
+        unsetEnvironmentVariables: [...materialized.unsetEnvKeys ?? [], ...params.allowNativeAccountState === false
+          ? readWithheldHostEnvironmentNames({ processEnv: params.processEnv, launchEnvironment: materialized.env }) : []],
       }).values,
       vendorResumeId: params.vendorResumeId,
       cwd: params.sessionDirectory,

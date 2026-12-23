@@ -143,6 +143,9 @@ export const OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS = Object.freeze(
 export const OPEN_CODE_NATIVE_AUTH_ENV_KEYS = Object.freeze([
   'OPENCODE_AUTH_CONTENT',
   META_API_KEY_ENV_KEY,
+  // Where OpenCode sends an Anthropic or OpenAI key when its config names no address.
+  'ANTHROPIC_BASE_URL',
+  'OPENAI_BASE_URL',
   ...OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(({ environmentKeys }) => [...environmentKeys]),
   ...OPEN_CODE_CONNECTED_ACCOUNT_DESCRIPTORS.flatMap(row => 'fileCredential' in row ? [row.fileCredential.environmentKey] : []),
 ]);

@@ -144,7 +144,7 @@ describe('host-issued Agent native launch qualifier', () => {
                 policy: MachineResourcesPolicyV1Schema.parse({ v: 1, processes: { toolIdleCloseMs: policy } }) }),
         });
         const nativeEnvironment = resolveNativeAgentLaunchEnvironment({
-            processEnv: { ...runnerEnvironment, FX_QAB_PRIVATE_ENV: 'must-not-leak' },
+            processEnv: runnerEnvironment,
             ...(explicit === undefined ? {} : { environmentVariables: { AGENT_BROWSER_IDLE_TIMEOUT_MS: explicit } }),
         });
         const service = createStablePluginExecService({ environment: nativeEnvironment.values,
@@ -153,11 +153,11 @@ describe('host-issued Agent native launch qualifier', () => {
         });
         const result = await service.run({ executable,
             args: ['-e', `const {spawnSync}=require('node:child_process');
-                const child=spawnSync(process.execPath,['-e','process.stdout.write(JSON.stringify({idle:process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS??null,private:process.env.FX_QAB_PRIVATE_ENV??null}))'],{env:process.env});
+                const child=spawnSync(process.execPath,['-e','process.stdout.write(JSON.stringify({idle:process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS??null}))'],{env:process.env});
                 process.stdout.write(child.stdout); process.exit(child.status??1);`],
         });
         expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
-        expect(JSON.parse(Buffer.from(result.stdout).toString('utf8'))).toEqual({ idle: expected, private: null });
+        expect(JSON.parse(Buffer.from(result.stdout).toString('utf8'))).toEqual({ idle: expected });
     });
     it.skipIf(process.platform !== 'linux')('finalizes the current Session material and MCP carrier into the isolated tuple without forwarding custodian env', async () => {
         await withTempDir('happier-isolated-finalizer-', async cwd => {

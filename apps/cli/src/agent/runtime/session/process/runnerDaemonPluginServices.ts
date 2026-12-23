@@ -10,7 +10,6 @@ import { providerBindingLaunchFailure } from '@/plugins/runtime/providerBindings
 import type { RunnerAgentSessionRuntimeSource } from '@/agent/runtime/registry/engineRegistry/types';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { readConnectedServiceMaterializedEnvKeysFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { parseExplicitSpawnEnvKeysFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { createRunnerDaemonScmCheckpointPhaseRunner, createRunnerDaemonScmCommandRunner } from './runnerDaemonScmCommand';
@@ -2823,13 +2822,14 @@ export async function prepareRunnerDaemonPluginServices(
         }));
         return Object.keys(linuxUserSessionEnvironment).length ? { linuxUserSessionEnvironment } : {};
     };
-    // Only a Run is asked whose values these are. What a connected account or Provider
-    // prepared for the Session is not the person's own value.
+    // Only a Run is asked whose values these are: the ones it has from its Session, set there or
+    // exported on the computer. What a connected account or Provider prepared for the Session is
+    // not the person's own value.
     const readSessionEnvironmentKeys = (environment: Readonly<Record<string, string>> | undefined) => {
         if (!input.executionRunCwd || !environment) return {};
         const prepared = readConnectedServiceMaterializedEnvKeysFromEnv(scopedProcessEnv);
-        const sessionEnvironmentKeys = (parseExplicitSpawnEnvKeysFromProcessEnv(scopedProcessEnv) ?? [])
-            .filter(key => Object.hasOwn(environment, key) && !prepared.includes(key));
+        const sessionEnvironmentKeys = Object.keys(environment)
+            .filter(key => environment[key] === scopedProcessEnv[key] && !prepared.includes(key));
         return sessionEnvironmentKeys.length ? { sessionEnvironmentKeys } : {};
     };
     const exec = createStableRunnerPluginExecService({

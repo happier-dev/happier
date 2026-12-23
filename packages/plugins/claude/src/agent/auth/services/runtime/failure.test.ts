@@ -820,6 +820,8 @@ describe('Claude runtime auth service classification', () => {
       CLAUDE_CODE_OAUTH_SCOPES: 'user:inference',
       CLAUDE_CODE_USE_VERTEX: '1',
       CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_FOUNDRY: '1',
+      ANTHROPIC_FOUNDRY_API_KEY: 'machine-foundry-key',
       GOOGLE_APPLICATION_CREDENTIALS: '/machine/vertex-credentials.json',
       AWS_ACCESS_KEY_ID: 'machine-aws-key',
       CUSTOM_RUNTIME_ENV: 'keep',

@@ -213,7 +213,7 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           activatePurposeBindings: account.owner.activatePurposeBindings,
           qualifiedConnectedAccountApi: { listAccounts: request => listQualifiedConnectedAccountsV4({ token: account.credentials.token, ...request }),
             async readGroup() { throw new Error('No group selected'); } },
-          processEnv: { ...process.env, HOME: root, USERPROFILE: root },
+          processEnv: { ...process.env, HOME: root, USERPROFILE: root, CODEX_HOME: hostHome },
           connectedAccountRequestAuthRegistry: account.requestAuthRegistry, connectedAccountRequestAuthHttpPort: 43123,
           async assertCurrent() {
             if (input.adapterParams.credentials?.token !== requesterCredentials.token
