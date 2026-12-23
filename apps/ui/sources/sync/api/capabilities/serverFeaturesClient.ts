@@ -667,27 +667,22 @@ async function getServerFeaturesSnapshotWithRetry(
                         };
                     }
                 }
-                const requestSignedHome = signedTransport && serverHttp.createServerFetchAtEndpoint({
-                    endpointUrl: signedTransport.canonicalServerUrl,
-                    runtimeOrigin: signedTransport.runtimeOrigin,
-                    // An ingress-less Home has no URL a platform fetch can reach; discovery uses the same
-                    // carrier the requests do, while the canonical URL stays the cache and profile key.
-                    ...(signedTransport.homeCarrier ? { homeCarrier: signedTransport.homeCarrier } : {}),
-                    ...(signedTransport.certificateEndpoint ? { certificateEndpoint: signedTransport.certificateEndpoint } : {}),
-                    serverId: activeSnapshot.serverId,
-                    credentials,
-                });
                 // Until the connection owner publishes a transport, a direct HTTPS Home needs its certificate here.
-                const admitPublicDiscovery = async (): Promise<ServerFetch | undefined> => {
-                    const { serverId, serverUrl, generation, carrier } = activeSnapshot;
+                const prepareDirectCertificate = async (runtimeOrigin: string) => {
+                    const { serverId, carrier } = activeSnapshot;
                     if (!supportsHomeClientCertificateTransport || carrier === 'iroh'
-                        || getActiveServerHomeCarrier() || getActiveServerCertificateEndpoint()
                         || getServerProfileById(serverId)?.homeConnectionDescriptor?.endpoints
-                            .some((endpoint) => endpoint.kind === 'iroh')) return undefined;
+                            .some((endpoint) => endpoint.kind === 'iroh')) return null;
+                    const prepared = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, signal);
+                    if (prepared) releaseExplicitTransport = prepared.endpoint.release;
+                    return prepared;
+                };
+                const admitPublicDiscovery = async (): Promise<ServerFetch | undefined> => {
+                    if (getActiveServerHomeCarrier() || getActiveServerCertificateEndpoint()) return undefined;
+                    const { serverId, serverUrl, generation } = activeSnapshot;
                     const runtimeOrigin = serverHttp.resolvePublicDiscoveryRuntimeOrigin(activeSnapshot);
-                    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, signal);
+                    const certificateEndpoint = await prepareDirectCertificate(runtimeOrigin);
                     if (!certificateEndpoint) return undefined;
-                    releaseExplicitTransport = certificateEndpoint.endpoint.release;
                     return serverHttp.createServerFetchAtEndpoint({
                         endpointUrl: serverUrl, runtimeOrigin, certificateEndpoint, serverId, credentials: null,
                         isCurrent: () => {
@@ -697,6 +692,20 @@ async function getServerFeaturesSnapshotWithRetry(
                     });
                 };
                 try {
+                    if (signedTransport && !params?.scopedTransport && !signedTransport.homeCarrier && !signedTransport.certificateEndpoint) {
+                        const certificateEndpoint = await prepareDirectCertificate(signedTransport.runtimeOrigin);
+                        if (certificateEndpoint) signedTransport = { ...signedTransport, certificateEndpoint };
+                    }
+                    const requestSignedHome = signedTransport && serverHttp.createServerFetchAtEndpoint({
+                        endpointUrl: signedTransport.canonicalServerUrl,
+                        runtimeOrigin: signedTransport.runtimeOrigin,
+                        // An ingress-less Home has no URL a platform fetch can reach; discovery uses the same
+                        // carrier the requests do, while the canonical URL stays the cache and profile key.
+                        ...(signedTransport.homeCarrier ? { homeCarrier: signedTransport.homeCarrier } : {}),
+                        ...(signedTransport.certificateEndpoint ? { certificateEndpoint: signedTransport.certificateEndpoint } : {}),
+                        serverId: activeSnapshot.serverId,
+                        credentials,
+                    });
                     if (isExplicitServerRequest) {
                         const transport = params?.scopedTransport ?? (explicitServerProfile
                             ? await resolveExplicitServerFeatureTransport({

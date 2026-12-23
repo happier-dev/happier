@@ -15,8 +15,9 @@ import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/r
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import type { HomeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/types';
 
@@ -188,6 +189,35 @@ it.each(['direct address', 'saved descriptor'] as const)('uses the managed grant
         await vi.waitFor(() => expect(freshMount.findHostByTestId('welcome-auth-blocked')).toBeNull(), wait);
     } finally {
         await freshMount.unmount();
+    }
+});
+
+it.each([true, false])('reads signed-in features only with the Home certificate before a connection exists (granted: %s)', async (granted) => {
+    const origin = 'https://managed-welcome.example.test:8443';
+    device.policy = JSON.stringify({
+        schemaVersion: 4,
+        organization: 'Harbor',
+        home: { url: origin, locked: true, clientCertificate: { reference: 'managed-B', locked: true } },
+    });
+    device.granted = granted;
+    device.policyChanged?.();
+    await initializeMobileOrganizationPolicy();
+    resetServerFeaturesClientForTests();
+    const home = await upsertAndActivateServer({ serverUrl: origin, name: 'Harbor' });
+    await TokenStorage.setCredentialsForServerUrl(origin, { serverId: home.id }, { token: 'first-sign-in' });
+    const requests: Array<{ url: string; certificate: string | null }> = [];
+    boundary.fetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+        const certificate = new Headers(init?.headers).get('x-happier-home-client-certificate-admission');
+        requests.push({ url: String(url), certificate });
+        return certificate === 'managed-B' ? Response.json(createRootLayoutFeaturesResponse()) : new Response(null, { status: 400 });
+    });
+    const snapshot = await getServerFeaturesSnapshot({ force: true });
+    if (granted) {
+        expect(snapshot.status).toBe('ready');
+        expect(requests).toEqual([{ url: 'http://127.0.0.1:49189/v1/features/authenticated', certificate: 'managed-B' }]);
+    } else {
+        expect(snapshot).toMatchObject({ status: 'error', certificateFailure: { code: 'client_certificate_unavailable' } });
+        expect(requests).toEqual([]);
     }
 });
 
