@@ -6,6 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -349,8 +350,10 @@ async function serveHome(): Promise<void> {
                 if (!workflowPublication && (!header || typeof header !== 'object' || !('kind' in header) || header.kind !== 'approval_request.v1')) {
                     return Response.json({ error: 'unsupported_artifact_kind' }, { status: 400 });
                 }
-                const artifact = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
-                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                // A Home keeps the id's scope to itself and says with every row whether a public link reaches it.
+                const { idScope: _idScope, ...stored } = input;
+                const artifact = { ...stored, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
+                    publicAudience: 'none' as const, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
                 (workflowPublication ? host.workflowPublications : host.approvalArtifacts).set(input.id, artifact);
                 return Response.json(artifact);
             }
@@ -446,7 +449,8 @@ async function serveHome(): Promise<void> {
                 }
                 const next = { ...stored, ...(update.header === undefined ? {} : { header: update.header }),
                     ...(update.body === undefined ? {} : { body: update.body }),
-                    ...(update.provenance === undefined ? {} : { provenance: update.provenance }),
+                    // Who saved a body belongs to that body alone; a Home never carries it to the next one.
+                    ...(update.body === undefined ? {} : { provenance: update.provenance ?? null }),
                     ...(update.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: update.provenanceDataEncryptionKey }),
                     headerVersion: stored.headerVersion + (update.header === undefined ? 0 : 1),
                     bodyVersion: (stored.bodyVersion ?? 0) + (update.body === undefined ? 0 : 1) };
@@ -1471,7 +1475,7 @@ describe('DocumentShareSheet', () => {
             installedPackagesById: { [surface.pluginId]: { ...widgetInstalledPackage(surface.pluginId, 'Cloud'), occurrenceId: 'current',
                 source: { kind: 'local', locator: `/plugins/${surface.pluginId}` } } },
             familiesById: { pluginUi: { family: 'pluginUi', entriesById: { metric: entry } } },
-            resourcesById: { metrics: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
+            resourcesById: { [buildQualifiedPluginContributionKey(consumer)]: { id: consumer.localId, pluginId: consumer.pluginId, resourceKind: 'config', scope: 'global',
                 connectedAccountPurposes: [{ purpose: 'read', serviceRefs: [service] }] } },
         }));
         const storage = getStorage();
@@ -1755,12 +1759,12 @@ describe('DocumentShareSheet', () => {
             await waitForHomeGovernance(() => {
                 expect(mounted.findByTestId('document-share-link-destination:cloud')).not.toBeNull();
                 expect(host.previewAssociationReads).toBe(1);
-                expect(mounted.findByTestId('session-public-link-create')).not.toBeNull();
+                expect(mounted.findByTestId('session-public-link-options')).not.toBeNull();
             });
             await mounted.pressByTestIdAsync('document-share-link-destination:cloud');
             await waitForHomeGovernance(() => {
                 expect(host.previewAssociationReads).toBe(2);
-                expect(mounted.findByTestId('session-public-link-create')).not.toBeNull();
+                expect(mounted.findByTestId('session-public-link-options')).not.toBeNull();
             });
             const beforeEdit = host.previewAssociationReads!;
             const scansBeforeEdit = previewScans();
@@ -1772,7 +1776,7 @@ describe('DocumentShareSheet', () => {
             await waitForHomeGovernance(() => {
                 expect(mounted.findByTestId('document-share-link-destination:home')?.props.accessibilityState.checked).toBe(true);
                 expect(mounted.findByTestId('session-public-link-retry')).toBeNull();
-                expect(mounted.findByTestId('session-public-link-create')).not.toBeNull();
+                expect(mounted.findByTestId('session-public-link-options')).not.toBeNull();
             });
             expect(previewScans() - scansBeforeEdit).toBe(1);
             expect(host.previewAssociationReads! - beforeEdit).toBe(1);
@@ -3056,15 +3060,15 @@ describe('DocumentShareSheet', () => {
                 .every(request => request.home === 'home' && request.accountId === 'owner')).toBe(true);
             host.publicCreateError = null;
             showNetworkConfirmation.mockClear();
-            // A settled request keeps only its compact receipt (ddbce367980): without retained operands it has
-            // no executor, so another press is refused before any network review or create.
+            // A settled request keeps only its compact receipt (ddbce367980): another press sends the recorded
+            // answer again (c5f37089ad2). It asks for no network review and creates nothing.
             const failed = await readStoredApproval(artifactId);
             expect(failed.actionArgs).toBeNull();
             const retry = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, failed, '', host.serverId));
             try {
                 let handled: boolean | undefined;
                 await act(async () => { handled = await retry.getCurrent()('approve'); });
-                expect(handled).toBe(false);
+                expect(handled).toBe(true);
                 expect(showNetworkConfirmation).not.toHaveBeenCalled();
                 expect(host.documentUpdates).toEqual([]);
                 expect([...host.approvalArtifacts.values()]).toHaveLength(1);
