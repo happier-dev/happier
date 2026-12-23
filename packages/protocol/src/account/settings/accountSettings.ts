@@ -206,8 +206,9 @@ export const FavoriteBackendTargetKeysV1Schema = lazyZodSchema(() => z.pipe(z.tr
   const seen = new Set<string>();
   for (const raw of values) {
     if (typeof raw !== 'string') continue;
-    const key = raw.trim();
-    if (!BackendTargetKeyV2Schema.safeParse(key).success || seen.has(key)) continue;
+    // 0.2 wrote `agent:<id>` / `acpBackend:<id>` keys; they read as the canonical target, never dropped.
+    const key = readBackendTargetKeyV2(raw.trim());
+    if (key === null || seen.has(key)) continue;
     seen.add(key);
     uniqueKeys.push(key);
   }

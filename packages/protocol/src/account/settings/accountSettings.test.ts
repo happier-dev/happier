@@ -2332,3 +2332,10 @@ describe('released Claude terminal host preference', () => {
     expect(readReleasedFlatPluginSettingValue({ settings: { ...stored, claudeUnifiedTerminalHost: 'tmux' }, localId, hostDefaults })).toBe('tmux');
   });
 });
+
+describe('favorite Agents saved by 0.2', () => {
+  it('reads the short 0.2 key as the same Agent, once, and still skips what names no Agent', () => {
+    expect(accountSettingsParse({ favoriteBackendTargetKeysV1: ['agent:codex', 'agent:happier.agent.codex/codex', 'agent:claude', 'not a key'] })
+      .favoriteBackendTargetKeysV1).toEqual(['agent:happier.agent.codex/codex', 'agent:happier.agent.claude/claude']);
+  });
+});
