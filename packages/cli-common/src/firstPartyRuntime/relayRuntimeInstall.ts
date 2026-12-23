@@ -1297,7 +1297,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         const origin = new URL(result.baseUrl);
         const health = await checkRelayRuntimeHealth({ host: origin.hostname, port: Number(origin.port),
             timeoutMs: resolveRelayRuntimeInstallHealthcheckTimeoutMs(), probePortOpen, fetchJson });
-        if (!health.reachable) throw new Error('The exact update candidate did not become healthy');
+        if (!health.reachable) throw new Error(`The Home did not become healthy (${result.baseUrl}); its logs are in ${dirname(params.stderrPath)}`);
         const receipt = await waitForRelayRuntimeStartupReceipt({ path: receiptPath, nonce });
         if (receipt.host !== '127.0.0.1' || receipt.port !== Number(origin.port)
             || receipt.readiness?.homeServerIdentityId !== params.record.restorePoint.homeServerIdentityId) {
@@ -1977,7 +1977,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 fetchJson: async ({ url, timeoutMs }) => await fetchJson({ url, timeoutMs }),
             });
             if (!result.reachable) {
-                throw new Error(`[relay-runtime] relay runtime did not become healthy (${result.url}); its log is ${stderrPath}`);
+                throw new Error(`[relay-runtime] relay runtime did not become healthy (${result.url}); its logs are in ${dirname(stderrPath)}`);
             }
             const startupReceipt = await waitForRelayRuntimeStartupReceipt({
                 path: startupReceiptPath,

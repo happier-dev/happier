@@ -1478,6 +1478,20 @@ describe('PersonalHomeOperations facade', () => {
     }
   });
 
+  it('reads a Home without a restore while another operation holds it', { timeout: 60_000 }, async () => {
+    const { root, layout } = await fixture('restore-contact-concurrent');
+    try {
+      const release = await acquirePersonalHomeOperationLock(layout.dataDir, 'inspect');
+      try {
+        await expect(createPersonalHomeOperations(makeDeps(layout).deps).reconcileRestore()).resolves.toMatchObject({ outcome: 'none' });
+      } finally {
+        await release();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('surfaces completed-journal finalization failure and blocks ordinary mutation', { timeout: 60_000 }, async () => {
     const { root, layout } = await fixture('restore-contact-completed-failure');
     try {

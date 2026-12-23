@@ -173,7 +173,7 @@ function parseJournal(layout: PersonalHomeRuntimeLayout, value: string): Restore
   };
 }
 async function readJournal(layout: PersonalHomeRuntimeLayout): Promise<RestoreJournal | null> { try { return parseJournal(layout, await readFile(journalPathFor(layout), 'utf8')); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } }
-async function journalExists(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+export async function personalHomeRestoreJournalExists(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
   try {
     await lstat(journalPathFor(layout));
     return true;
@@ -294,7 +294,7 @@ async function rollbackConfigurationFromJournal(
 }
 export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{ layout: PersonalHomeRuntimeLayout; operationLeaseHeld: true; isHomeRunning(): Promise<boolean>; stopHome(): Promise<void>; startHome(): Promise<void>; healthCheck(): Promise<boolean>; recoverConfiguration(rollbackArtifact: string): Promise<void> }>): Promise<PersonalHomeRestoreRecoveryResult> {
   const path = journalPathFor(params.layout);
-  if (!(await journalExists(params.layout))) return { outcome: 'rolled_back', restartedHome: false };
+  if (!(await personalHomeRestoreJournalExists(params.layout))) return { outcome: 'rolled_back', restartedHome: false };
   let journal: RestoreJournal | null;
   try {
     // Journal bytes are intentionally not trusted until the canonical lifecycle owner proves the
@@ -367,7 +367,7 @@ export async function reconcilePersonalHomeRestoreWithLease(params: Readonly<{
   attestActivatedHome(): Promise<PersonalHomeAuthenticatedReadiness>;
   finalizeConfiguration(rollbackArtifact: string): Promise<void>;
 }>): Promise<PersonalHomeRestoreFinalizationResult> {
-  if (!(await journalExists(params.layout))) return { outcome: 'none', removedPaths: [] };
+  if (!(await personalHomeRestoreJournalExists(params.layout))) return { outcome: 'none', removedPaths: [] };
 
   let journal: RestoreJournal;
   try {

@@ -29,6 +29,7 @@ import {
   inspectPersonalHomeRestoreRecovery,
   finalizePersonalHomeRestoreWithLease,
   hasMeaningfulPersonalHomeData,
+  personalHomeRestoreJournalExists,
   reconcilePersonalHomeRestoreWithLease,
   recoverPersonalHomeRestoreWithLease,
   restorePersonalHomeBackupWithLease,
@@ -686,6 +687,9 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
   };
 
   const reconcileRestore = async (input: PersonalHomeOperationContext = {}): Promise<PersonalHomeRestoreFinalizationResult> => {
+    // Every status read passes here. Without a restore there is nothing to take the lease for, and
+    // two reads at once, or a read beside another operation, must not fail each other.
+    if (!(await personalHomeRestoreJournalExists(await deps.resolveLayout()))) return { outcome: 'none', removedPaths: [] };
     return await withStableLayoutLease('inspect', input, async (layout) => await reconcileRestoreWithLease(layout), false);
   };
 
