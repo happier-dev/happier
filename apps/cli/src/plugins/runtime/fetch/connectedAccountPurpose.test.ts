@@ -29,6 +29,9 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
         displayName: 'Recorded linker', scopes: [] };
     const unexpected = async (): Promise<never> => { throw new Error('No selection or inventory writes'); };
     const acquisitionFailure = new Error('Synthetic acquisition failure');
+    // The host answers an unclassified adapter failure with a code and a cause, never with the adapter's own words.
+    const reportedAcquisitionFailure = { code: 'action_failed', message: 'Connected Account materialization failed',
+        data: { failureCause: { phase: 'connected_accounts.materialize', errorCode: 'action_failed' } } };
     let acquisitions = 0;
     let sends = 0;
     let available = true;
@@ -160,7 +163,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             expect(sends).toBe(0);
             if (!seedCancelled) {
                 // Observing a capture must not replace its rejection with success.
-                await expect(host.request({ seed, serviceBinding, request, signal: seed.signal, execute })).rejects.toBe(acquisitionFailure);
+                await expect(host.request({ seed, serviceBinding, request, signal: seed.signal, execute })).rejects.toMatchObject(reportedAcquisitionFailure);
             }
         } finally { process.off('unhandledRejection', onUnhandled); }
         return;
@@ -210,7 +213,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             },
         });
         if (scenario === 'stream-materialization-failure') {
-            await expect(pending).rejects.toMatchObject({ code: 'credential_unavailable' });
+            await expect(pending).rejects.toMatchObject(reportedAcquisitionFailure);
             expect(acquisitions).toBe(1);
             expect(sends).toBe(0);
             expect(invalidations.size).toBe(0);
