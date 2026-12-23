@@ -1,4 +1,5 @@
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
@@ -263,6 +264,20 @@ export function presentSessionStartupFailureCause(
 }
 
 /** Spawn presentation redacts its two text carriers once before selecting a refusal branch. */
+/** The caller's typed reason for refusing its picked Machine, when that reason has its own remedy. */
+function presentMachineTargetNotCurrentReason(reason: string | undefined): string | null {
+    const parsed = MachineTargetNotCurrentReasonV1Schema.safeParse(reason?.trim());
+    if (!parsed.success) return null;
+    switch (parsed.data) {
+        case 'machine_revoked_or_replaced':
+        case 'installation_mismatch':
+        case 'setup_manage_required':
+            return t(`session.startFailure.cause.${parsed.data}`);
+        default:
+            return null;
+    }
+}
+
 export function presentSessionStartupFailureCauseFromRedactedText(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
@@ -273,6 +288,9 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         const correction = failureCause?.providerErrorMessage ?? executionRunMessage;
         if (correction) return correction.trim() || null;
     }
+    const targetRefusal = code === 'machine_target_not_current'
+        ? presentMachineTargetNotCurrentReason(executionRunMessage) : null;
+    if (targetRefusal) return targetRefusal;
     const message = resolveSessionStartupFailureCause(code, issue, failureCause);
     if (executionRunMessage !== undefined) {
         const phaseSentence = message ?? (failureCause ? t(`session.startFailure.phase.${failureCause.phase}`) : null);

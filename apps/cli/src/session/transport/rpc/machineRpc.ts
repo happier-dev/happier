@@ -1,4 +1,5 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -253,12 +254,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
 }
 
-export type MachineRpcTargetNotCurrentReason =
-  | 'requester_unavailable' | 'requester_credentials_mismatch' | 'requester_not_current'
-  | 'child_not_derived' | 'machine_revoked_or_replaced' | 'installation_mismatch'
-  | 'installation_key_unavailable' | 'installation_key_invalid' | 'root_target_mismatch'
-  | 'archive_child_unavailable' | 'archive_origin_mismatch' | 'setup_manage_required'
-  | 'private_target_mismatch';
+export type MachineRpcTargetNotCurrentReason = MachineTargetNotCurrentReasonV1;
 
 export class MachineRpcTargetNotCurrentError extends RpcError {
   readonly code = 'machine_target_not_current' as const;

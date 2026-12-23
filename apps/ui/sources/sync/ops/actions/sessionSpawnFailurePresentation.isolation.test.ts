@@ -70,6 +70,20 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     expect(message).toContain(result.launchError.code);
     expect(message).not.toContain(t('newSession.failedToStart'));
   });
+  it('names why the picked Machine refused when its reason has a remedy, and keeps the generic sentence otherwise', async () => {
+    await preloadTranslations('en');
+    const refused = (reason: string) => resolveSessionSpawnNewResultFailureMessage({
+      type: 'error', code: 'spawn_failed', retryable: true,
+      launchError: { kind: 'launch_error', code: 'machine_target_not_current', message: reason },
+    } satisfies SessionSpawnNewResultV1);
+    for (const reason of ['machine_revoked_or_replaced', 'installation_mismatch', 'setup_manage_required'] as const) {
+      const message = refused(reason);
+      expect(message).toContain(t(`session.startFailure.cause.${reason}`));
+      expect(message).not.toContain(t('session.startFailure.cause.admission_unavailable'));
+      expect(message).toContain('machine_target_not_current');
+    }
+    expect(refused('requester_unavailable')).toContain(t('session.startFailure.cause.admission_unavailable'));
+  });
   for (const code of [
     'agent_isolation_unavailable',
     'filesystem_identity_custody_unavailable',
