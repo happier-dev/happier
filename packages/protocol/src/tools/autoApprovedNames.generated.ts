@@ -277,6 +277,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "machines_local_service_start",
   "machines_local_service_status",
   "machines_maintenance_get",
+  "machines_maintenance_set",
   "machines_managed_birth_get",
   "machines_managed_get",
   "machines_managed_inspect",

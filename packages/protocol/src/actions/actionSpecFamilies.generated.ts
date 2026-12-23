@@ -358,7 +358,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
 
 /** The ids each family declares, parallel to ACTION_SPEC_FAMILY_READERS. */
 export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
-  ["machines.repair.reboot", "machines.repair.withdraw", "machines.alwaysOn.enrollment.set", "machines.maintenance.get", "machines.maintenance.set", "machines.driveReach.get", "machines.driveReach.set", "account.machineDriveReach.get", "account.machineDriveReach.set", "deployments.health.monitorPlacement.set", "billing.alwaysOn.addOns.set", "teams.billing.portal.open", "teams.billing.checkout.open", "account.plan.get", "plans.reset.redeem", "plans.referral.link", "plans.referral.claim", "billing.checkout.open", "billing.plan.change", "billing.plan.cancel", "billing.manage.open", "billing.restore", "billing.refresh", "supporter.code.apply", "supporter.profile.get", "supporter.profile.update", "supporter.credits.list", "supporter.ring.set", "supporter.github.link", "supporter.ask.close", "github.star.status", "github.star", "app.icon.list", "app.icon.set", "session.retention.leaving.list", "session.retention.leaving.dismiss", "session.retention.leaving.keep", "session.retention.summary.get", "session.export"],
+  ["machines.alwaysOn.enrollment.set", "machines.maintenance.get", "machines.maintenance.set", "machines.driveReach.get", "machines.driveReach.set", "account.machineDriveReach.get", "account.machineDriveReach.set", "deployments.health.monitorPlacement.set", "billing.alwaysOn.addOns.set", "teams.billing.portal.open", "teams.billing.checkout.open", "account.plan.get", "plans.reset.redeem", "plans.referral.link", "plans.referral.claim", "billing.checkout.open", "billing.plan.change", "billing.plan.cancel", "billing.manage.open", "billing.restore", "billing.refresh", "supporter.code.apply", "supporter.profile.get", "supporter.profile.update", "supporter.credits.list", "supporter.ring.set", "supporter.github.link", "supporter.ask.close", "github.star.status", "github.star", "app.icon.list", "app.icon.set", "session.retention.leaving.list", "session.retention.leaving.dismiss", "session.retention.leaving.keep", "session.retention.summary.get", "session.export"],
   ["memory.decision.save", "memory.remember", "memory.update", "memory.forget", "memory.read", "memory.list"],
   ["doc.read", "doc.comment.reply", "doc.edit.propose", "doc.edit.accept", "doc.edit.decline"],
   ["projects.pages.list", "projects.trust.list", "projects.trust.revoke", "projects.prepare", "projects.script.run", "projects.compute.exec"],
@@ -562,6 +562,7 @@ export const ACTION_SPEC_UI_PLACEMENT_IDS: Readonly<Record<string, readonly stri
 /** Named MCP bindings in catalog order, available without evaluating the Action families. */
 export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id: string])[] = [
   ["machines_maintenance_get", "machines.maintenance.get"],
+  ["machines_maintenance_set", "machines.maintenance.set"],
   ["machines_drive_reach_get", "machines.driveReach.get"],
   ["machines_drive_reach_set", "machines.driveReach.set"],
   ["account_machine_drive_reach_get", "account.machineDriveReach.get"],
