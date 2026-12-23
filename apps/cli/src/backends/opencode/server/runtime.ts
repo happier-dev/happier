@@ -1176,8 +1176,8 @@ export function createOpenCodeServerRuntime(params: {
         if (delivery.provenance === 'connection-boundary' && eventType !== 'server.connected') {
           return;
         }
+        const identity = readOpenCodeEventIdentity(eventType, evt.payload.properties);
         if (delivery.provenance === 'accepted-live') {
-          const identity = readOpenCodeEventIdentity(eventType, evt.payload.properties);
           if (identity && identity.sessionId === sessionId
             && !isPrePromptMessageId(identity.messageId)
             && !hasOpenCodeInternalFlag(identity.record)) {
@@ -1190,18 +1190,23 @@ export function createOpenCodeServerRuntime(params: {
         if (delivery.provenance === 'connection-boundary' && eventType === 'server.connected') {
           acceptedConnectionBoundarySeen = true;
         }
-        const eventSequence = nextProviderEventSequence + 1;
-        nextProviderEventSequence = eventSequence;
+        // Reconnect and events from the active session or its known children can change
+        // settlement evidence. Other sessions share the stream but cannot supersede it.
+        const affectsSettlement = eventType === 'server.connected' || (identity !== null && (
+          identity.sessionId === sessionId || resolveSidechainIdForRemoteSession(identity.sessionId) !== null
+        ));
+        const eventSequence = affectsSettlement ? ++nextSettlementEventSequence : null;
         const processEvent = (): Promise<void> | void => {
           try {
-            return handleEvent(evt, { reconcileTranscriptOnConnect: !isInitialConnectionBoundary });
+            return handleEvent(evt, eventType, identity, !isInitialConnectionBoundary);
           } catch (error) {
             logger.debug('[OpenCodeServer] Failed handling event (non-fatal)', error);
           }
         };
 
         const finalizeEvent = (): void => {
-          completedProviderEventSequence = Math.max(completedProviderEventSequence, eventSequence);
+          if (eventSequence === null) return;
+          completedSettlementEventSequence = Math.max(completedSettlementEventSequence, eventSequence);
           if (idleSignal && turnPromptActive) {
             void maybeResolveTurnOnIdleSignal();
           }
@@ -1248,8 +1253,8 @@ export function createOpenCodeServerRuntime(params: {
     if (idleSignal?.kind === 'idle') idleSignal = null;
   };
   let pendingEventWork: Promise<void> | null = null;
-  let nextProviderEventSequence = 0;
-  let completedProviderEventSequence = 0;
+  let nextSettlementEventSequence = 0;
+  let completedSettlementEventSequence = 0;
   let pendingTurnToolForwardingWork = new Set<Promise<void>>();
   let activeKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
   let activeKeepAliveOpen = false;
@@ -1547,12 +1552,12 @@ export function createOpenCodeServerRuntime(params: {
   // can take priority while either the ordinary poll or the watchdog awaits HTTP.
   const captureProviderStatusRead = (targetSessionId: string) => {
     const targetTurn = turnDeferred;
-    const eventSequence = nextProviderEventSequence;
+    const eventSequence = nextSettlementEventSequence;
     const observedIdleSignal = idleSignal;
     const readSequence = ++nextProviderStatusReadSequence;
     const isCurrent = () => sessionId === targetSessionId && turnDeferred === targetTurn
-      && idleSignal === observedIdleSignal && eventSequence === nextProviderEventSequence
-      && completedProviderEventSequence >= eventSequence && readSequence > appliedProviderStatusReadSequence;
+      && idleSignal === observedIdleSignal && eventSequence === nextSettlementEventSequence
+      && completedSettlementEventSequence >= eventSequence && readSequence > appliedProviderStatusReadSequence;
     return {
       isCurrent,
       accept: () => {
@@ -1637,14 +1642,14 @@ export function createOpenCodeServerRuntime(params: {
         if (observation === 'idle' && turnDeferred) {
           const settlingTurn = turnDeferred;
           const settledAgainstIdle = idleSignal;
-          const observedEventSequence = nextProviderEventSequence;
+          const observedEventSequence = nextSettlementEventSequence;
           await Promise.race([
             maybeResolveTurnOnIdleSignal(),
             settlingTurn.promise.catch(() => undefined),
           ]);
           // A frame received during reconciliation can supersede this idle.
           active = turnDeferred !== settlingTurn || resolvingIdleForTurn === settlingTurn
-            || idleSignal !== settledAgainstIdle || nextProviderEventSequence !== observedEventSequence;
+            || idleSignal !== settledAgainstIdle || nextSettlementEventSequence !== observedEventSequence;
         } else {
           active = observation === 'busy' || observation === 'retry';
         }
@@ -1982,7 +1987,7 @@ export function createOpenCodeServerRuntime(params: {
 
   const maybeResolveTurnOnIdleSignal = async () => {
     if (!turnDeferred || !turnPromptActive || !sessionId || !idleSignal) return;
-    if (completedProviderEventSequence < nextProviderEventSequence) return;
+    if (completedSettlementEventSequence < nextSettlementEventSequence) return;
     if (resolvingIdleForTurn === turnDeferred) return;
     if (turnAwaitingUserResponseCount > 0) return;
     if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
@@ -1992,8 +1997,8 @@ export function createOpenCodeServerRuntime(params: {
     const settlementSignal = idleSignal;
     // Received events can still be queued behind earlier asynchronous handlers.
     const isStillSettling = () => isStillOwnedTurn() && idleSignal === settlementSignal
-      && completedProviderEventSequence >= nextProviderEventSequence;
-    let observedEventSequence = completedProviderEventSequence;
+      && completedSettlementEventSequence >= nextSettlementEventSequence;
+    let observedEventSequence = completedSettlementEventSequence;
     resolvingIdleForTurn = ownedTurn;
     try {
       if (pendingTurnToolForwardingWork.size > 0) {
@@ -2012,7 +2017,7 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       if (!isStillSettling()) return;
-      observedEventSequence = completedProviderEventSequence;
+      observedEventSequence = completedSettlementEventSequence;
 
       let c: OpenCodeServerRuntimeClient | undefined;
       let history: readonly unknown[] = [];
@@ -2143,7 +2148,7 @@ export function createOpenCodeServerRuntime(params: {
       if (resolvingIdleForTurn === ownedTurn) {
         resolvingIdleForTurn = null;
         if (isStillOwnedTurn() && idleSignal && (
-          idleSignal !== settlementSignal || completedProviderEventSequence > observedEventSequence
+          idleSignal !== settlementSignal || completedSettlementEventSequence > observedEventSequence
         )) {
           void maybeResolveTurnOnIdleSignal();
         }
@@ -3865,17 +3870,17 @@ export function createOpenCodeServerRuntime(params: {
 
   const handleEvent = (
     evt: OpenCodeGlobalEvent,
-    options: Readonly<{ reconcileTranscriptOnConnect?: boolean }> = {},
+    type: string,
+    identity: OpenCodeEventIdentity | null,
+    reconcileTranscriptOnConnect: boolean,
   ): Promise<void> | void => {
     const payload = evt.payload;
-    const type = normalizeString(payload.type);
     const props = payload.properties;
-    const identity = readOpenCodeEventIdentity(type, props);
     shapeLogger.log(`event:${type || 'unknown'}`, payload);
 
     if (type === 'server.connected') {
       markServerConnected();
-      if (options.reconcileTranscriptOnConnect !== false) {
+      if (reconcileTranscriptOnConnect) {
         // Origin-agnostic catch-up after reconnect: mirror external (e.g. TUI-authored) turns that
         // landed while disconnected. The initial owned-session attach is already anchored at the
         // durable tail and resume import has its own owner, so it must not launch a second import.
