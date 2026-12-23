@@ -92,7 +92,7 @@ export function NextPendingNavigationHost() {
         let targetRetirement: Readonly<{ dispose(): void }> | undefined;
         const isCurrent = () => mountedRef.current && !controller.signal.aborted && lifetime.isCurrent();
         const unavailable = (reason: PendingNavigationUnavailableReason): PendingNavigationResult => {
-            if (isCurrent()) publishPresentationNotice({ key: NOTICE_KEY, severity: 'warning', message: t('pendingNavigation.unavailableBody') });
+            if (isCurrent() && !options.afterAnswer) publishPresentationNotice({ key: NOTICE_KEY, severity: 'warning', message: t('pendingNavigation.unavailableBody') });
             return { status: 'unavailable', reason };
         };
         try {

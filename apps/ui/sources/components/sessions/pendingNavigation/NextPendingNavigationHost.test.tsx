@@ -264,6 +264,27 @@ describe('mounted app-shell Next navigation', () => {
         expect(commits - before).toBe(0);
     });
 
+    it('stays quiet after an answer while the Inbox cannot tell what is next, and says so when the person asks for Next', async () => {
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        retirePresentationNotice();
+        const serverId = await homes.addHome({ name: 'Loading Home', serverUrl: 'https://loading-next-home.test', accountId: 'next-owner' });
+        getStorage().setState({
+            isDataReady: false,
+            profileScope: { serverId, accountId: 'next-owner' },
+            sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
+        });
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /></KeyboardShortcutProvider>);
+        const notices: unknown[] = [];
+        await act(async () => { markSessionPendingAnswer({ serverId, sessionId: 'answered' }, 'question', 'needs_you'); });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        notices.push(readPresentationNotice());
+        await act(async () => { await expect(invokeNextPendingRequest()).resolves.toMatchObject({ status: 'unavailable' }); });
+        notices.push(readPresentationNotice());
+        expect(notices).toEqual([null, expect.objectContaining({ severity: 'warning' })]);
+        expect(navigation.routes).toEqual([]);
+        retirePresentationNotice();
+    });
+
     it('says once, quietly, that nothing waits when the key finds no request (lab fnext ST), and stays silent for Actions', async () => {
         const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         const { t } = await import('@/text');

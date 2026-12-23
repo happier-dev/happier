@@ -63,7 +63,7 @@ it('opens the next row in the Needs you pane itself, by the same rule for a Sess
     markInboxItemDecided({ kind: 'approval', serverId: 'home', id: 'other-artifact' });
     markInboxItemDecided(approval);
     await Promise.resolve();
-    expect(invocations).toEqual([{ excluding: null, excludingItem: approval, openItem: expect.any(Function) }]);
+    expect(invocations).toEqual([{ excluding: null, excludingItem: approval, afterAnswer: true, openItem: expect.any(Function) }]);
     invocations[0]!.openItem!(next);
     expect(opened).toEqual([next]);
     await hook.unmount();
@@ -71,5 +71,5 @@ it('opens the next row in the Needs you pane itself, by the same rule for a Sess
     markSessionPendingAnswer({ serverId: 'home', sessionId: 'listed' }, 'request', 'needs_you');
     markInboxItemDecided(approval);
     await Promise.resolve();
-    expect(invocations.slice(1)).toEqual([{ excluding: { serverId: 'home', sessionId: 'listed' } }]);
+    expect(invocations.slice(1)).toEqual([{ excluding: { serverId: 'home', sessionId: 'listed' }, afterAnswer: true }]);
 });

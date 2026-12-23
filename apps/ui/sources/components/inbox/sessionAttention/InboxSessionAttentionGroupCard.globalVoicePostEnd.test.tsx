@@ -658,7 +658,7 @@ describe('global Voice post-End permission custody', () => {
             const unregister = registerPendingNavigationRuntime(next);
             try {
                 await screen.pressByTestIdAsync(actionTestId);
-                await vi.waitFor(() => expect(next).toHaveBeenCalledWith({ excluding: { serverId: serverIdA, sessionId: SESSION_ID } }));
+                await vi.waitFor(() => expect(next).toHaveBeenCalledWith({ excluding: { serverId: serverIdA, sessionId: SESSION_ID }, afterAnswer: true }));
             } finally { unregister(); }
 
             expect(screen.findByTestId('permission-footer.action-error')).toBeNull();

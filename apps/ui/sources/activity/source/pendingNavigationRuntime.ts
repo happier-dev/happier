@@ -12,6 +12,8 @@ export type PendingNavigationInvocation = Readonly<{
     excludingItem?: InboxItemFocus | null;
     /** Opens the chosen Needs you row in the detail pane it was answered in, keeping the list beside it. */
     openItem?: (focus: InboxItemFocus) => void;
+    /** The move an answer makes by itself: nobody asked for Next, so finding none now is not worth a warning. */
+    afterAnswer?: boolean;
     expectedServerId?: string | null;
     signal?: AbortSignal;
 }>;
@@ -118,7 +120,7 @@ function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface 
     const pane = needsYouPane !== null && needsYouPane.subject.kind === subject.kind && needsYouPane.subject.id === subject.id
         && needsYouPane.subject.serverId === subject.serverId ? needsYouPane : null;
     if (pane === null && surface !== 'needs_you') return;
-    void invokeNextPendingRequest({ ...exclusion, ...(pane ? { openItem: pane.open } : {}) });
+    void invokeNextPendingRequest({ ...exclusion, afterAnswer: true, ...(pane ? { openItem: pane.open } : {}) });
 }
 
 /**
