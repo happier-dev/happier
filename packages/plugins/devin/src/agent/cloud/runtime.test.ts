@@ -109,3 +109,79 @@ it.each(['devin', 'happier.agent.devin/devin'])(
     expect(materialize).toHaveBeenCalledWith('devin-rest', expect.anything(), { expectedAccount: requesterAccount, signal });
     expect(vendorRequest).not.toHaveBeenCalled();
 });
+
+it('lets the person answer in Happier once Devin has replied and waits for them', async () => {
+    const signal = new AbortController().signal;
+    let detail = 'working';
+    const history: Array<Record<string, string | number>> = [];
+    const posts: string[] = [];
+    const json = (url: string, body: unknown) => ({ status: 200, headers: {}, finalUrl: url, body: new TextEncoder().encode(JSON.stringify(body)) });
+    const say = (source: 'devin' | 'user', message: string) => {
+        history.push({ event_id: `event-${history.length}`, source, message, created_at: Math.floor(Date.now() / 1000) });
+    };
+    const request: HttpService['request'] = async (input) => {
+        const url = new URL(input.url);
+        const state = { session_id: 'devin-retained', org_id: 'org', status: 'running', status_detail: detail,
+            url: 'https://app.devin.ai/sessions/devin-retained', acus_consumed: 0, pull_requests: [] };
+        if (input.method === 'POST') {
+            const body = JSON.parse(new TextDecoder().decode(input.body));
+            posts.push(body.prompt ?? body.message);
+            say('user', posts.at(-1)!);
+            return json(input.url, state);
+        }
+        if (!url.pathname.endsWith('/messages')) return json(input.url, state);
+        const from = Number(url.searchParams.get('after') ?? 0);
+        return json(input.url, { items: history.slice(from), end_cursor: String(history.length), has_next_page: false });
+    };
+    const account = { service: { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' }, accountId: 'fixture' };
+    const context = {
+        signal,
+        services: { http: createPluginHttpFixture({ request }), connectedAccounts: { materialize: async () => ({
+            kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' }, facts: { organizationId: 'org' },
+        }) } },
+        session: { id: 'happier-session', services: {} },
+    } as unknown as AgentSessionRuntimeContext;
+    const runtime = await createDevinCloudRuntime({
+        plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal,
+    });
+    const descriptor = await runtime.sessions!.resolveCloudSourceDescriptor!({
+        kind: 'environment', selection: { savedEnvironmentId: 'org/owner/repo' },
+    });
+    const session = await runtime.sessions!.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed',
+        sessionDirectoryKind: 'managed', runtimeDescriptorV1: descriptor!, connectedAccounts: [{ purpose: 'devin-rest', account }] }, context);
+    try {
+        let cursor: string | null = null;
+        const send = (id: string, text: string) => session.send({ inputIds: [id], input: { text }, delivery: { kind: 'newTurn', turnId: id } });
+        const read = async () => {
+            const replay = await session.readCloudTranscript!({ after: cursor, signal });
+            if (replay.status !== 'replay') throw new Error(JSON.stringify(replay));
+            cursor = replay.nextCursor;
+            const text = replay.events.map(event => 'text' in event ? event.text : '').join('\n');
+            return { ended: replay.terminalTurn && 'turnId' in replay.terminalTurn ? replay.terminalTurn.turnId : null, text };
+        };
+        await send('first', 'Which branch?');
+        expect((await read()).ended).toBeNull();
+        say('devin', 'main');
+        detail = 'waiting_for_user';
+        const answered = await read();
+        expect(answered.ended).toBe('first');
+        expect(answered.text).not.toContain('Open Devin to respond');
+
+        // The previous wait is still reported until Devin picks the next message up.
+        await send('second', 'And the tag?');
+        expect(posts).toEqual(['Which branch?', 'And the tag?']);
+        expect((await read()).ended).toBeNull();
+        say('devin', 'v1');
+        expect((await read()).ended).toBe('second');
+
+        // Only Devin itself takes an approval, so that turn stays open.
+        await send('third', 'Push it');
+        say('devin', 'May I push?');
+        detail = 'waiting_for_approval';
+        const approval = await read();
+        expect(approval.ended).toBeNull();
+        expect(approval.text).toContain('Open Devin to respond');
+    } finally {
+        await session.dispose();
+    }
+});

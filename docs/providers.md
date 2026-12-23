@@ -490,8 +490,9 @@ The ordinary replay writer persists messages by vendor event ID, including
 replies people enter in Devin. The adapter omits an echo when it can match the
 message to a prompt Happier already recorded. Status, pull request links and
 cumulative ACUs keep the Devin organization and Session as provenance.
-While Devin waits for approval or input, the refresh tells the person to respond
-in Devin and keeps the Happier turn open.
+Devin waits for input after every reply. That ends the Happier turn, so the next
+message continues the same Devin Session. While Devin waits for approval, the
+refresh tells the person to respond in Devin and keeps the turn open.
 
 External Sessions Browse pages the hosted inventory in the organization
 admitted for the selected Devin Cloud Connected Account. Link verifies the

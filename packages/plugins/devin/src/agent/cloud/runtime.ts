@@ -22,6 +22,9 @@ type RestMessage = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionCl
 
 type ActiveTurn = {
     id: string;
+    submittedAt: number;
+    /** Devin has said something since this prompt, so its wait for the person ends the turn. */
+    replied: boolean;
     echo: { kind: 'pending'; text: string; submittedAt: number; acceptedAt: number }
         | { kind: 'matched'; eventId: string }
         | null;
@@ -48,7 +51,7 @@ function renderVendorResult(session: RestSession, organizationId: string, state:
     const pullRequests = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
     const provenance = `${encodeURIComponent(organizationId)} / ${encodeURIComponent(session.sessionId)}`;
     return [
-        ...(state.kind === 'action-needed' ? [state.message] : []),
+        ...(state.kind === 'action-needed' || state.kind === 'waiting' ? [state.message] : []),
         `Devin reported ${status || 'an unknown status'} for ${provenance}.`,
         `${session.acusConsumed} ACUs consumed, as reported by Devin.`,
         ...pullRequests.map(url => `Pull request <${url}>`),
@@ -60,7 +63,7 @@ function readSessionState(session: RestSession) {
         case 'waiting_for_approval':
             return { kind: 'action-needed', message: 'Devin is waiting for approval. Open Devin to respond.' } as const;
         case 'waiting_for_user':
-            return { kind: 'action-needed', message: 'Devin is waiting for input. Open Devin to respond.' } as const;
+            return { kind: 'waiting', message: 'Devin is waiting for input. Open Devin to respond.' } as const;
     }
     if (session.status === 'error') return { kind: 'terminal', outcome: 'failed' } as const;
     if (session.status === 'exit' || session.statusDetail === 'finished') return { kind: 'terminal', outcome: 'complete' } as const;
@@ -134,7 +137,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         // The POST has no individual vendor message receipt. Only
                         // a nonterminal response gives a later terminal read a transition to observe.
                         activeTurn = readSessionState(session).kind === 'terminal' ? null : {
-                            id: input.delivery.turnId,
+                            id: input.delivery.turnId, submittedAt, replied: false,
                             echo: { kind: 'pending', text: input.input.text, submittedAt, acceptedAt },
                         };
                         if (activeTurn) emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurn.id });
@@ -175,7 +178,12 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             cursor = next.nextCursor ?? cursor;
                             hasMore = next.hasMore;
                         }
-                        const state = readSessionState(session);
+                        if (observedTurn) observedTurn.replied ||= history.some(message => message.source === 'devin' && message.createdAt >= observedTurn.submittedAt);
+                        // Devin waits for the person after every reply. The next message goes to the same Session, so
+                        // the turn is over; an approval is given only in Devin.
+                        const observed = readSessionState(session);
+                        const state = observed.kind === 'waiting' && observedTurn?.replied
+                            ? { kind: 'terminal', outcome: 'complete' } as const : observed;
                         const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         if (observedTurn && observedTurn === activeTurn) correlatePromptEcho(observedTurn, history);

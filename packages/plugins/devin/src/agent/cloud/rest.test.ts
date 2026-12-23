@@ -149,21 +149,18 @@ it('continues the exact retained Devin session and reads its terminal result and
     ]);
 });
 
-it.each([
-    ['waiting_for_approval', /waiting for approval[\s\S]*Open Devin to respond/],
-    ['waiting_for_user', /waiting for input[\s\S]*Open Devin to respond/],
-])('projects %s as action needed and omits only the correlated prompt echo', async (statusDetail, actionNeeded) => {
+it('keeps the turn open while Devin waits for approval and omits only the correlated prompt echo', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(promptSubmittedAt * 1000);
     const { runtime, context, request, signal, sessionId, setStatusDetail } = await createSessionFixture({ echoPrompt: true });
     const resumed = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
     await resumed.send(followUp);
-    setStatusDetail(statusDetail);
+    setStatusDetail('waiting_for_approval');
 
     const held = await resumed.readCloudTranscript!({ after: 'previous+cursor', signal });
     if (held.status !== 'replay') throw new Error('Expected replay');
     expect(held.terminalTurn).toBeUndefined();
-    cloudProviderConformance.actionNeeded(held.events, { text: actionNeeded });
+    cloudProviderConformance.actionNeeded(held.events, { text: /waiting for approval[\s\S]*Open Devin to respond/ });
     expect(held.nextCursor).toBe('next/cursor');
     expect(held.events.filter(event => event.kind === 'transcript-message-committed' && !event.messageId.startsWith('devin-result:'))).toMatchObject([
         { messageId: 'older-prompt', role: 'user', text: followUp.input.text },
