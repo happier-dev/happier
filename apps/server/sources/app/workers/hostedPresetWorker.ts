@@ -424,7 +424,7 @@ function observedRunningAt(row: Pick<StoredManagedMachine, 'observation'>): numb
 }
 
 async function runHostedLifecycleSweep(input: Readonly<{
-    homeId: string; signal: AbortSignal; fetch: typeof fetch;
+    homeId: string; signal: AbortSignal; fetch: typeof fetch; hearingSince: number;
     machineIds?: readonly string[];
     activeRunIds?: ReadonlySet<string>;
     nextRenewAt: Map<string, number>; retryDelayMs: number;
@@ -693,6 +693,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     }
                 } else {
                     decision = decideHostedMachineLifecycle({ now, startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
+                        // A computer known to be stopped has nothing to say; only a running one gets time to report back.
+                        hearingSince: (row.observation as { power?: unknown } | null)?.power === 'stopped' ? 0 : input.hearingSince,
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
                     if (lease && decision.kind === 'retain') {
@@ -1380,6 +1382,7 @@ export function startHostedPresetWorker(options: Readonly<{
     onError?: (error: unknown) => void;
 }> = {}) {
     const controller = new AbortController();
+    const hearingSince = Date.now();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
     const clockNow = options.sandboxPool?.now ?? (() => new Date());
     let active: Promise<void> | null = null;
@@ -2119,7 +2122,7 @@ export function startHostedPresetWorker(options: Readonly<{
         if (scanLifecycle) {
             retryPending = await reapHostedPresetOrphans({ homeId, signal: controller.signal,
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) || retryPending;
-            lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
+            lifecycleNextAt = await runHostedLifecycleSweep({ homeId, hearingSince, signal: controller.signal,
                 activeRunIds: new Set(jobs.keys()),
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs,
                 now: clockNow, sandboxPool: options.sandboxPool, stopHostedMachine: options.stopHostedMachine,
@@ -2129,7 +2132,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 deleteHostedArchive: options.deleteHostedArchive,
                 destroyHostedMachine: options.destroyHostedMachine, onMachineReady, onError });
         } else if (machineIds.length > 0) {
-            const nextAt = await runHostedLifecycleSweep({ homeId, machineIds, signal: controller.signal,
+            const nextAt = await runHostedLifecycleSweep({ homeId, hearingSince, machineIds, signal: controller.signal,
                 activeRunIds: new Set(jobs.keys()),
                 fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs,
                 now: clockNow, sandboxPool: options.sandboxPool, stopHostedMachine: options.stopHostedMachine,

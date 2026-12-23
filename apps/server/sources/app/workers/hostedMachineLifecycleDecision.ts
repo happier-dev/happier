@@ -5,6 +5,8 @@ export function decideHostedMachineLifecycle(input: Readonly<{
     now: number;
     /** Creation, or the last wake: silence and quiet from before it say nothing about this start. */
     startedAt: number;
+    /** When this Home began listening: nobody could be heard before it, so that silence isn't the computer's. */
+    hearingSince: number;
     lastActiveAt: number | null;
     active: boolean;
     presenceTimeoutMs: number;
@@ -24,7 +26,7 @@ export function decideHostedMachineLifecycle(input: Readonly<{
     const connected = input.active && input.lastActiveAt !== null
         && input.lastActiveAt + input.presenceTimeoutMs > now;
     if (!connected) {
-        const nextAt = Math.max(input.lastActiveAt ?? 0, input.startedAt) + retention.afterMs + input.presenceTimeoutMs;
+        const nextAt = Math.max(input.lastActiveAt ?? 0, input.startedAt, input.hearingSince) + retention.afterMs + input.presenceTimeoutMs;
         return now >= nextAt
             ? { kind: retention.effect, reason: input.lastActiveAt === null ? 'never_connected' : 'silent' }
             : { kind: 'retain', nextAt };

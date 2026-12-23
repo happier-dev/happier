@@ -61,6 +61,12 @@ async function markEnrolledMachinesReady(): Promise<number> {
     return offline.length;
 }
 
+/** A Home that has been listening long enough to call a computer silent. */
+function startWorkerAnHourAgo(options: Parameters<typeof startHostedPresetWorker>[0]) {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 60 * 60_000 });
+    try { return startHostedPresetWorker(options); } finally { vi.useRealTimers(); }
+}
+
 // A worker drains all queued Runs for its Home. Give each case its own SQLite database.
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-worker-', initAuth: true,
@@ -887,10 +893,14 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 60 * 60_000) } });
                 worker.wake();
                 await worker.settled();
+                // The Home only just started listening: the silence before that is its own.
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'start' });
+                await worker.stop();
+                const listening = startWorkerAnHourAgo({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try { await listening.settled(); } finally { await listening.stop(); }
                 expect(deleted).toBe(false);
                 expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
                     .toMatchObject({ allocation: 'bound', desired: 'delete', desiredWhen: 'now' });
-                await worker.stop();
 
                 refuseDelete = false;
                 const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
@@ -1142,6 +1152,13 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
             managedActivityIdleSince: scenario === 'silent' ? null : new Date(observedAt.getTime() - 6 * 60_000) } });
         worker.wake();
         await worker.settled();
+        if (scenario === 'silent') {
+            // The Home only just started listening: the silence before that is its own.
+            expect(calls.some(url => new URL(url).pathname === '/v2/sandboxes/sessions/session-1/stop')).toBe(false);
+            await worker.stop();
+            const listening = startWorkerAnHourAgo({ redisEnabled: false, fetch: fakeVercelFetch, onError });
+            try { await listening.settled(); } finally { await listening.stop(); }
+        }
         expect(onError.mock.calls.map(([error]) => error instanceof Error ? error.message : String(error))).toEqual([]);
         expect(calls.some(url => new URL(url).pathname === '/v2/sandboxes/sessions/session-1/stop')).toBe(true);
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).observation)
