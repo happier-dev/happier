@@ -8,6 +8,7 @@ import {
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { readTurnDiffBudget } from '@/agent/tools/diff/turnDiffPayloadBudget';
+import { readLiveToolOutputPolicy } from '@/api/session/streamedTranscriptWriter/liveToolOutputPolicy';
 import { configuration } from '@/configuration';
 import { recordDaemonSkillUse } from '@/daemon/controlClient';
 import type { McpServerIdentity } from '@/mcp/runtime/assignMcpWireNames';
@@ -25,7 +26,7 @@ export {
   type RuntimeTurnChangeSetPublication,
 } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 
-type CliProjectionParams<T> = Omit<T, 'readTurnDiffBudget' | 'recordSkillUsage' | 'mcpServerIdentities'> & Readonly<{
+type CliProjectionParams<T> = Omit<T, 'readTurnDiffBudget' | 'liveToolOutput' | 'recordSkillUsage' | 'mcpServerIdentities'> & Readonly<{
   mcpServerIdentities?: Readonly<Record<string, McpServerIdentity>>;
   skillDelivery?: AgentSessionSkillDelivery;
   usageAccount?: SkillUsageAccount;
@@ -38,10 +39,10 @@ function bindCliProjection<T extends Readonly<{
   recordAdmittedSkillUse?: (skillIds: readonly string[]) => Promise<void>;
 }>>(params: T) {
   const { skillDelivery, usageAccount, recordAdmittedSkillUse, ...input } = params;
-  if (!usageAccount && !recordAdmittedSkillUse) return { ...input, readTurnDiffBudget };
+  const bound = { ...input, readTurnDiffBudget, liveToolOutput: readLiveToolOutputPolicy() };
+  if (!usageAccount && !recordAdmittedSkillUse) return bound;
   return {
-    ...input,
-    readTurnDiffBudget,
+    ...bound,
     recordSkillUsage: async (skills: Parameters<NonNullable<RuntimeTranscriptProjectionParams['recordSkillUsage']>>[0]) => {
       const skillIds = [...new Set(skills.flatMap(skill => {
         const id = resolveHappierSkillIdentity(skill, skillDelivery, configuration.happyHomeDir);

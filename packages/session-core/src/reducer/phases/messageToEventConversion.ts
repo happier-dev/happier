@@ -2,6 +2,7 @@ import type { AgentEvent, NormalizedMessage, UsageData } from "../../raw/index.j
 import type { ReducerState } from "../reducer.js";
 import { parseMessageAsEvent } from "../messageToEvent.js";
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
+import { readRuntimeFullToolSnapshotKind } from "../helpers/runtimeToolSnapshot.js";
 import { normalizeTranscriptSeq, type TranscriptOrderFields } from "../../messages/transcriptOrdering.js";
 import { isRecoveredHistoryTranscriptObservation } from "../../messages/transcriptObservationProvenance.js";
 
@@ -50,7 +51,12 @@ export function runMessageToEventConversion({
     if (!isRecoveredHistory && msg.role === 'user' && msg.localId && state.localIds.has(msg.localId)) {
       continue;
     }
-    if (state.messageIds.has(msg.id)) {
+    const processedAs = state.messageIds.get(msg.id);
+    if (processedAs !== undefined) {
+      // Live updates of one running tool share their row's id; each carries the newest snapshot.
+      if (readRuntimeFullToolSnapshotKind(msg) === 'tool-progress' && state.messages.get(processedAs)?.tool) {
+        messagesToProcess.push(msg);
+      }
       continue;
     }
 

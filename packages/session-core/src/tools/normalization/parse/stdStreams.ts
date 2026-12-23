@@ -1,5 +1,7 @@
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 
+export { tailTextWithEllipsis } from '@happier-dev/protocol/activity/liveToolOutput';
+
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     return value as Record<string, unknown>;
@@ -60,10 +62,4 @@ export function extractStdStreams(result: unknown): StdStreams | null {
         ...(stderr !== undefined ? { stderr } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
     };
-}
-
-export function tailTextWithEllipsis(text: string, maxChars: number): string {
-    if (maxChars <= 0) return '';
-    if (text.length <= maxChars) return text;
-    return `…${text.slice(-maxChars)}`;
 }

@@ -25,6 +25,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { bindToHostedSessionScope, readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { TEXT_TAIL_ELLIPSIS } from '@happier-dev/protocol/activity/liveToolOutput';
 import {
     readExecPolicyCommand,
     redactPermissionGrantFields,
@@ -40,6 +41,7 @@ let processSecretsVersion = 0;
 const scopedSecretsVersion = new WeakMap<Map<string, number>, number>();
 
 type SecretMatcher = Readonly<{
+    secrets: readonly string[];
     regex: RegExp;
     minLength: number;
 }>;
@@ -80,6 +82,7 @@ function compileSecretMatcher(secrets: Iterable<string>): SecretMatcher | null {
     if (unique.length === 0) return null;
     unique.sort((left, right) => right.length - left.length);
     return {
+        secrets: unique,
         regex: new RegExp(unique.map(escapeRegExp).join('|'), 'g'),
         minLength,
     };
@@ -263,4 +266,33 @@ export function redactTranscriptSecretsExcept<T extends object>(record: T, refer
     const matcher = readActiveSecretMatcher();
     if (!matcher) return record;
     return redactTranscriptContentExcept(record, references, value => redactString(value, matcher));
+}
+
+/**
+ * Masks the output of a command that still runs. Beside whole secrets it leaves out the part of one
+ * that the output has not finished printing, or that a cut beginning (`…`) leaves over. The finished
+ * result shows the whole output through the ordinary mask.
+ */
+export function redactLiveTranscriptOutput(output: string): string {
+    const matcher = readActiveSecretMatcher();
+    if (!matcher) return output;
+    const cut = output.startsWith(TEXT_TAIL_ELLIPSIS);
+    let text = redactString(cut ? output.slice(TEXT_TAIL_ELLIPSIS.length) : output, matcher);
+    if (cut) {
+        if (matcher.secrets.some(secret => secret.includes(text))) return TEXT_TAIL_ELLIPSIS;
+        text = text.slice(longestOverlap(matcher.secrets, (secret, length) => text.startsWith(secret.slice(-length))));
+    }
+    const unfinished = longestOverlap(matcher.secrets, (secret, length) => text.endsWith(secret.slice(0, length)));
+    return `${cut ? TEXT_TAIL_ELLIPSIS : ''}${text.slice(0, text.length - unfinished)}`;
+}
+
+/** The longest proper part of any secret that `matches`. */
+function longestOverlap(secrets: readonly string[], matches: (secret: string, length: number) => boolean): number {
+    let longest = 0;
+    for (const secret of secrets) {
+        for (let length = secret.length - 1; length > longest; length -= 1) {
+            if (matches(secret, length)) longest = length;
+        }
+    }
+    return longest;
 }

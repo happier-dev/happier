@@ -861,6 +861,10 @@ function sessionEventToHostMessage(
             return event.turnId !== undefined && event.sidechainId === undefined
                 ? { type: 'tool-call', callId: event.toolCallId, toolName: event.toolName, args: event.input }
                 : null;
+        case 'tool-progress':
+            return event.turnId !== undefined && event.sidechainId === undefined
+                ? { type: 'tool-progress', callId: event.toolCallId, progress: event.progress }
+                : null;
         case 'tool-result':
             return event.turnId !== undefined && event.sidechainId === undefined
                 ? { type: 'tool-result', callId: event.toolCallId, result: event.output,
@@ -1582,6 +1586,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         }
         switch (event.kind) {
             case 'tool-call':
+            case 'tool-progress':
             case 'tool-result': {
                 const message = sessionEventToHostMessage(event, sanitizeProviderDiagnosticText);
                 if (message) emit(message);

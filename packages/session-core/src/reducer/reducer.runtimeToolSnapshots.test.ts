@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { NormalizedMessage } from "../raw/index.js";
-import { createReducer, reducer } from "./reducer.js";
+import { createReducer, projectSidechainMessages, reducer } from "./index.js";
 
 function toolMessage(params: Readonly<{
   id: string;
@@ -37,6 +37,42 @@ function toolMessage(params: Readonly<{
 }
 
 describe('reducer runtime tool snapshots', () => {
+  const liveOutput = (text: string) => ({ command: 'build', _acp: { status: 'running', content: [{ type: 'text', text }] } });
+
+  it('keeps the start time of a running command while its output grows, and its result once it ended', () => {
+    const state = createReducer();
+    const command = (id: string, createdAt: number, text: string) => ({
+      ...toolMessage({ id, runtimeEventKind: 'tool-progress', input: liveOutput(text) }), createdAt });
+    reducer(state, [command('live', 1_000, 'one')], null);
+    const running = reducer(state, [command('live', 9_000, 'one two')], null).messages[0];
+    if (running?.kind !== 'tool-call') throw new Error('expected the running command');
+    expect(running.tool.startedAt).toBe(1_000);
+    expect(running.tool.input).toEqual(liveOutput('one two'));
+
+    reducer(state, [{ id: 'result', seq: 2, localId: 'result', createdAt: 9_100, role: 'agent', isSidechain: false,
+      content: [{ type: 'tool-result', tool_use_id: 'call-1', content: { stdout: 'all' }, is_error: false, uuid: 'r', parentUUID: null,
+        permissions: { date: 9_100, result: 'approved' } }] }], null);
+    reducer(state, [command('live', 9_200, 'late')], null);
+    const card = state.messages.get(state.toolIdToMessageId.get('call-1')!);
+    expect(card?.tool).toMatchObject({ state: 'completed', result: { stdout: 'all' } });
+  });
+
+  it.each(['call first', 'output first'] as const)('grows the output of one command inside a Run (%s)', (order) => {
+    const state = createReducer();
+    const child = (message: NormalizedMessage): NormalizedMessage => ({ ...message, isSidechain: true, sidechainId: 'run-1' });
+    const call = child({ ...toolMessage({ id: 'row', input: { command: 'build' } }), seq: 4 });
+    const live = (text: string) => {
+      const { seq: _seq, ...message } = toolMessage({ id: 'live', runtimeEventKind: 'tool-progress', input: liveOutput(text) });
+      return child(message);
+    };
+    for (const message of order === 'call first' ? [call, live('one'), live('one two')] : [live('one'), call, live('one two')]) {
+      reducer(state, [message], null);
+    }
+    const rows = projectSidechainMessages(state, 'run-1');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: 'tool-call', seq: 4, tool: { state: 'running', input: liveOutput('one two') } });
+  });
+
   it('replaces prior runtime progress input with the full terminal snapshot so explicit clears stay cleared', () => {
     const state = createReducer();
     reducer(state, [toolMessage({

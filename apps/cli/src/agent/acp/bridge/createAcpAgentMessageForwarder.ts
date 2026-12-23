@@ -1,4 +1,10 @@
 import type { ACPMessageData, ACPProvider } from '../../../api/session/sessionMessageTypes';
+import {
+  carriesLiveToolOutput,
+  createLiveToolOutputJoiner,
+  projectLiveToolSnapshot,
+  type LiveToolOutputPolicy,
+} from '@happier-dev/agent-session-host/liveToolOutput';
 import type { AgentMessage } from '../../core';
 import { buildTokenCountSessionMessageForForwarding } from '../runtime/tokenCountForwarding';
 import {
@@ -20,6 +26,11 @@ export function createAcpAgentMessageForwarder(params: {
   sidechainId?: string;
   makeId: () => string;
   thinkingDeltaCoalesceWindowMs?: number;
+  /** Shows a running tool's output in its call's row without storing it. */
+  live?: Readonly<{
+    policy: LiveToolOutputPolicy;
+    send: (body: ACPMessageData, row: Readonly<{ localId: string; meta: Record<string, unknown> }>) => void;
+  }>;
 }): {
   forward: (msg: AgentMessage) => void;
   flush: () => void;
@@ -38,6 +49,8 @@ export function createAcpAgentMessageForwarder(params: {
   const terminalToolCallId = ns('happier:terminal-output');
   let terminalToolCallSent = false;
   const suppressedThinkToolCallIds = new Set<string>();
+  const runningCallRowIds = new Map<string, string>();
+  const liveToolOutput = createLiveToolOutputJoiner();
   let pendingThinkingDelta = '';
   let lastThinkingDeltaEmittedAtMs = -Infinity;
   let thinkingDeltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -93,6 +106,8 @@ export function createAcpAgentMessageForwarder(params: {
   const dispose = (): void => {
     clearThinkingDeltaTimer();
     pendingThinkingDelta = '';
+    for (const callId of runningCallRowIds.keys()) liveToolOutput.settle(callId);
+    runningCallRowIds.clear();
   };
 
   const ensureTerminalToolCall = (): void => {
@@ -134,7 +149,7 @@ export function createAcpAgentMessageForwarder(params: {
       case 'model-output':
         return;
 
-      case 'tool-call':
+      case 'tool-call': {
         flushPendingThinkingDelta();
         if (isThinkingToolName(msg.toolName)) {
           const callId = ns(msg.callId);
@@ -145,20 +160,41 @@ export function createAcpAgentMessageForwarder(params: {
           }
           return;
         }
+        const rowId = msg.localId ?? params.makeId();
+        if (params.live) runningCallRowIds.set(ns(msg.callId), rowId);
         forwardAcpToolCall({
           sendAcp: params.sendAcp,
           provider: params.provider,
           callId: ns(msg.callId),
           toolName: msg.toolName,
           input: msg.args,
-          id: params.makeId(),
+          id: rowId,
           ...(msg.localId ? { localId: msg.localId } : {}),
           ...(sidechainId ? { sidechainId } : {}),
         });
         return;
+      }
+
+      case 'tool-progress': {
+        const { live } = params;
+        const callId = ns(msg.callId);
+        const localId = runningCallRowIds.get(callId);
+        if (!live || localId === undefined) return;
+        const sendSnapshot = (): void => {
+          const snapshot = projectLiveToolSnapshot(msg.progress, undefined, live.policy.redact);
+          if (!snapshot) return;
+          live.send(withSidechain({ type: 'tool-call', callId, name: snapshot.toolName, input: snapshot.input, id: localId }),
+            { localId, meta: snapshot.meta });
+        };
+        if (!carriesLiveToolOutput(msg.progress)
+          || liveToolOutput.offer(callId, live.policy.intervalMs, sendSnapshot)) sendSnapshot();
+        return;
+      }
 
       case 'tool-result':
         flushPendingThinkingDelta();
+        liveToolOutput.settle(ns(msg.callId));
+        runningCallRowIds.delete(ns(msg.callId));
         if (suppressedThinkToolCallIds.has(ns(msg.callId))) {
           suppressedThinkToolCallIds.delete(ns(msg.callId));
           return;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
+  redactLiveTranscriptOutput,
   redactTranscriptSecrets,
   registerSessionTranscriptSecret,
   registerTranscriptSecret,
@@ -9,6 +10,21 @@ import {
 } from './transcriptSecretRedaction';
 
 describe('transcript secret redaction', () => {
+  it('shows no part of a secret that live output cuts or has not finished printing', () => {
+    const release = registerTranscriptSecret('made-up-credential');
+    try {
+      expect(redactLiveTranscriptOutput('key made-up-credential end')).toBe(`key ${TRANSCRIPT_SECRET_REDACTED} end`);
+      expect(redactLiveTranscriptOutput('key made-up-cre')).toBe('key ');
+      expect(redactLiveTranscriptOutput('…credential\nnext')).toBe('…\nnext');
+      expect(redactLiveTranscriptOutput('…up-cred')).toBe('…');
+      // Whole output that merely starts like the end of a secret is not a cut.
+      expect(redactLiveTranscriptOutput('credential\nnext')).toBe('credential\nnext');
+    } finally {
+      release();
+    }
+    expect(redactLiveTranscriptOutput('key made-up-cre')).toBe('key made-up-cre');
+  });
+
   it('redacts arbitrary Project secret values inside strings without touching the record structure', () => {
     // Person-chosen values are not base64url: quotes, backslashes and short tokens occur.
     const quoted = registerTranscriptSecret('p@ss"wo\\rd');

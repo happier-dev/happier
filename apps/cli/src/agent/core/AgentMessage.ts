@@ -74,6 +74,13 @@ export interface ToolCallMessage {
   lateUpdate?: true;
 }
 
+/** A running tool's newest live snapshot (see the `tool-progress` runtime event). It is shown, never stored. */
+export interface ToolProgressMessage {
+  type: 'tool-progress';
+  callId: ToolCallId;
+  progress: unknown;
+}
+
 /**
  * Tool result message - result from a tool call
  */
@@ -189,6 +196,7 @@ export type AgentMessage =
   | Readonly<{ type: 'native-subagent-chunk'; launchToolCallId: string; channel: 'assistant' | 'reasoning'; text: string }>
   | StatusMessage
   | ToolCallMessage
+  | ToolProgressMessage
   | ToolResultMessage
   | PermissionRequestMessage
   | PermissionResponseMessage

@@ -372,6 +372,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       ioMode: args.run.ioMode,
       computeSidechainStreamText,
       sendAcp,
+      liveTranscript: shouldMaterializeInTranscript ? args.streamedTranscriptSession : null,
       parentProvider: args.parentProvider,
       runs: args.runs,
       backendSupportsResume: true,

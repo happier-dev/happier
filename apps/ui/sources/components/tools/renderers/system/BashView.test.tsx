@@ -77,6 +77,15 @@ describe('BashView', () => {
         expect(blocks.find((block) => block.id === 'tool-stderr')?.text).toBe('visible stderr');
         expect(blocks.some((block) => block.text.includes('metadata-only'))).toBe(false);
     });
+    it('shows what a running command has printed, and only its result once it ended', async () => {
+        const { projectBashDisplayText } = await import('./BashView');
+        const input = { command: 'build', _acp: { status: 'running', content: [{ type: 'text', text: 'step 1\nstep 2' }] } };
+        const stdout = (tool: Parameters<typeof projectBashDisplayText>[0]) =>
+            projectBashDisplayText(tool).find((block) => block.id === 'tool-stdout')?.text;
+        expect(stdout(makeToolCall({ name: 'Bash', state: 'running', input, result: undefined }))).toBe('step 1\nstep 2');
+        expect(stdout(makeToolCall({ name: 'Bash', state: 'completed', input, result: { stdout: 'built' } }))).toBe('built');
+        expect(stdout(makeToolCall({ name: 'Bash', state: 'completed', input, result: { exitCode: 0 } }))).toBeUndefined();
+    });
     it('tails long stdout by default', async () => {
         commandViewSpy.mockClear();
         codeViewSpy.mockClear();

@@ -72,6 +72,11 @@ What the agent produced, as it produces it.
 | `mcp-tool-usage` |
 | `skill-usage` |
 
+A running command shows its output through `tool-progress`. Its `progress` carries `toolName`, `rawInput` and
+`content: [{ type: 'text', text }]`, where `text` is everything printed so far or the end of it. The host joins
+frequent updates, keeps the last 8,000 characters, masks secrets and shows them in the call's row, in a Session and
+in a Run. Live output is never stored: the `tool-result` replaces it.
+
 ### Activity
 
 A periodic snapshot of what the runtime is doing, rather than a discrete thing that happened.

@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ToolCall } from "@happier-dev/session-core/messages";
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { CommandView } from '@/components/sessions/transcript/CommandView';
+import { LIVE_TOOL_OUTPUT_MAX_CHARS } from '@happier-dev/protocol/activity/liveToolOutput';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { extractStdStreams, tailTextWithEllipsis } from "@happier-dev/session-core/tools";
 import { CodeView } from '@/components/ui/media/CodeView';
@@ -23,7 +24,8 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
     const didStripPrelude = rawCommandTrimmed.length > 0 && command !== rawCommandTrimmed;
     const cwd = input?.cwd;
 
-    const parsedStreams = extractStdStreams(result);
+    // A running command shows what it has printed so far; its result replaces that.
+    const parsedStreams = extractStdStreams(result) ?? (state === 'running' ? extractStdStreams(input?._acp) : null);
     let unparsedOutput: string | null = null;
     let error: string | null = null;
     
@@ -81,7 +83,7 @@ export const BashView = React.memo<ToolViewProps>((props) => {
         [isFullView, props.tool, props.messages]);
     const display = getBashDisplay(props.tool, isFullView);
     const { command, rawCommandTrimmed, didStripPrelude, workingDirectory, error } = display;
-    const maxStreamingChars = isFullView ? 8000 : 2000;
+    const maxStreamingChars = isFullView ? LIVE_TOOL_OUTPUT_MAX_CHARS : 2000;
     const maxCompletedChars = 6000;
     const streamingStdout = display.stdout ? (find.active ? display.stdout : tailTextWithEllipsis(display.stdout, maxStreamingChars)) : null;
     const streamingStderr = display.stderr ? (find.active ? display.stderr : tailTextWithEllipsis(display.stderr, maxStreamingChars)) : null;

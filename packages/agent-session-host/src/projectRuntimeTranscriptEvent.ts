@@ -28,6 +28,13 @@ import type { StreamedTranscriptFlushSummary } from './streamedTranscriptWriter/
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
 import { getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
+import {
+  carriesLiveToolOutput,
+  createLiveToolOutputJoiner,
+  DEFAULT_LIVE_TOOL_OUTPUT_POLICY,
+  projectLiveToolSnapshot,
+  type LiveToolOutputPolicy,
+} from './liveToolOutput.js';
 
 type RuntimeMessageStreamArgs = Readonly<{
   streamKey: string;
@@ -81,13 +88,14 @@ type SessionTranscriptProjection = {
   tail: Promise<void>;
   stream?: Readonly<{ provider: ACPProvider; bridge: RuntimeMessageDeltaBridge }>;
   sessionScopedToolIds?: true;
+  liveToolOutput: ReturnType<typeof createLiveToolOutputJoiner>;
 };
 const transcriptProjections = new WeakMap<RuntimeTranscriptProjectionSession, SessionTranscriptProjection>();
 
 function getSessionTranscriptProjection(session: RuntimeTranscriptProjectionSession) {
   let state = transcriptProjections.get(session);
   if (!state) {
-    state = { commits: new Map(), tail: Promise.resolve() };
+    state = { commits: new Map(), tail: Promise.resolve(), liveToolOutput: createLiveToolOutputJoiner() };
     transcriptProjections.set(session, state);
   }
   return state;
@@ -122,10 +130,6 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-function hasOwn(value: object, key: PropertyKey): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
 }
 
 function resolveCommittedTranscriptObservation(event: Readonly<{
@@ -325,55 +329,12 @@ function buildRuntimeFileEditLocalId(event: Readonly<{
 
 function buildRuntimeToolMeta(event: Readonly<{
   turnId?: string;
-}>, kind: 'tool-progress' | 'tool-call' | 'tool-result', fullSnapshot: boolean): Record<string, unknown> {
+}>, kind: 'tool-call' | 'tool-result'): Record<string, unknown> {
   return {
     source: 'runtime',
     runtimeEventKind: kind,
     ...(event.turnId ? { runtimeTurnId: event.turnId } : {}),
-    ...(fullSnapshot ? { runtimeToolSnapshotV1: { v: 1, mode: 'full' } } : {}),
   };
-}
-
-function buildProjectedToolInput(rawInput: unknown, snapshot: unknown): unknown {
-  if (!isRecord(snapshot)) return rawInput;
-
-  const effectiveRawInput = hasOwn(snapshot, 'rawInput') ? snapshot.rawInput : rawInput;
-  const args: Record<string, unknown> = isRecord(effectiveRawInput)
-    ? { ...effectiveRawInput }
-    : Array.isArray(effectiveRawInput)
-      ? { items: effectiveRawInput }
-      : typeof effectiveRawInput === 'string'
-        ? { value: effectiveRawInput }
-        : {};
-  const existingAcp = isRecord(args._acp) ? args._acp : {};
-  const acp: Record<string, unknown> = { ...existingAcp };
-
-  for (const key of ['title', 'kind', 'status'] as const) {
-    acp[key] = typeof snapshot[key] === 'string' && snapshot[key].length > 0
-      ? snapshot[key]
-      : null;
-  }
-  acp.rawInput = hasOwn(snapshot, 'rawInput') ? snapshot.rawInput : null;
-  if (Array.isArray(snapshot.locations)) {
-    args.locations = snapshot.locations;
-    acp.locations = snapshot.locations;
-  } else {
-    args.locations = [];
-    acp.locations = null;
-  }
-  acp.content = Array.isArray(snapshot.content) ? snapshot.content : null;
-  args._acp = acp;
-  return args;
-}
-
-function readToolProgressSnapshot(value: unknown): Readonly<{
-  toolName: string;
-  rawInput?: unknown;
-}> | null {
-  if (!isRecord(value)) return null;
-  const toolName = readString(value.toolName);
-  if (!toolName) return null;
-  return value as Readonly<{ toolName: string; rawInput?: unknown }>;
 }
 
 function readNormalizedToolChangeResult(value: unknown): NormalizedToolChangeResult | undefined {
@@ -547,6 +508,8 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   toolResultCreatedAtMs?: number;
   event: unknown;
   mcpServerIdentities?: Readonly<Record<string, Readonly<{ usage?: UsageMcpBindingIdentity }>>>;
+  /** How often running tools show new output, and the masking of what they show. */
+  liveToolOutput?: LiveToolOutputPolicy;
   recordSkillUsage?: (skills: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>['skills']) => Promise<boolean>;
 }>): Promise<RuntimeTranscriptProjectionResult> {
   const bound = bindSessionTranscriptProjection(params);
@@ -743,35 +706,47 @@ async function projectRuntimeTranscriptEventContent(
     };
   }
   if (event.kind === 'tool-progress') {
-    if (!params.provider || !params.session.sendAgentMessageEphemeral) {
+    const { provider } = params;
+    const sendEphemeral = params.session.sendAgentMessageEphemeral?.bind(params.session);
+    if (!provider || !sendEphemeral) {
       return { projected: false, reason: 'unsupported_event' };
     }
-    const snapshot = readToolProgressSnapshot(event.progress);
-    if (!snapshot) {
-      return { projected: false, reason: 'unsupported_event' };
-    }
+    const policy = params.liveToolOutput ?? DEFAULT_LIVE_TOOL_OUTPUT_POLICY;
     const localId = buildRuntimeToolLocalId(event, 'tool-call', params.session);
-    const rawOutcome = await params.session.sendAgentMessageEphemeral(
-      params.provider,
-      {
-        type: 'tool-call',
-        callId: event.toolCallId,
-        name: snapshot.toolName,
-        input: buildProjectedToolInput(snapshot.rawInput, event.progress),
-        id: localId,
-        ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
-      },
-      {
-        localId,
-        createdAt: event.emittedAtMs,
-        updatedAt: event.emittedAtMs,
-        meta: buildRuntimeToolMeta(event, 'tool-progress', true),
-        ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
-      },
-    );
-    return hasAcceptedEphemeralSendOutcome(rawOutcome)
-      ? { projected: true, kind: event.kind }
-      : { projected: false, reason: 'ephemeral_not_accepted' };
+    const send = async (): Promise<RuntimeTranscriptProjectionResult> => {
+      const snapshot = projectLiveToolSnapshot(event.progress, event.turnId, policy.redact);
+      if (!snapshot) return { projected: false, reason: 'unsupported_event' };
+      const rawOutcome = await sendEphemeral(
+        provider,
+        {
+          type: 'tool-call',
+          callId: event.toolCallId,
+          name: snapshot.toolName,
+          input: snapshot.input,
+          id: localId,
+          ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
+        },
+        {
+          localId,
+          createdAt: event.emittedAtMs,
+          updatedAt: event.emittedAtMs,
+          meta: snapshot.meta,
+          ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
+        },
+      );
+      return hasAcceptedEphemeralSendOutcome(rawOutcome)
+        ? { projected: true, kind: event.kind }
+        : { projected: false, reason: 'ephemeral_not_accepted' };
+    };
+    if (!carriesLiveToolOutput(event.progress)) return await send();
+    const state = getSessionTranscriptProjection(params.session);
+    const { liveToolOutput } = state;
+    const sendsNow = liveToolOutput.offer(localId, policy.intervalMs, () => {
+      // Best effort: the next update or the result replaces a lost one.
+      void enqueueSessionTranscriptProjection(state, async () => liveToolOutput.isRunning(localId)
+        ? await send() : { projected: true, kind: event.kind }).catch(() => undefined);
+    });
+    return sendsNow ? await send() : { projected: true, kind: event.kind };
   }
   if (event.kind === 'tool-call') {
     let assistantReceipt: Readonly<{ finalAssistantMessageSeq?: number }> = {};
@@ -799,7 +774,7 @@ async function projectRuntimeTranscriptEventContent(
         id: localId,
         ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
       },
-      meta: buildRuntimeToolMeta(event, 'tool-call', false),
+      meta: buildRuntimeToolMeta(event, 'tool-call'),
       ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
       ...(params.historicalSource
         ? resolveCommittedTranscriptObservation(event, params.historicalSource)
@@ -822,6 +797,7 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...assistantReceipt };
   }
   if (event.kind === 'tool-result') {
+    getSessionTranscriptProjection(params.session).liveToolOutput.settle(buildRuntimeToolLocalId(event, 'tool-call', params.session));
     if (!params.provider) {
       return { projected: false, reason: 'unsupported_event' };
     }
@@ -849,7 +825,7 @@ async function projectRuntimeTranscriptEventContent(
         ...(event.isError === undefined ? {} : { isError: event.isError }),
         ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
       },
-      meta: buildRuntimeToolMeta(event, 'tool-result', false),
+      meta: buildRuntimeToolMeta(event, 'tool-result'),
       ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
       createdAt,
       updatedAt: Math.max(createdAt, event.emittedAtMs),

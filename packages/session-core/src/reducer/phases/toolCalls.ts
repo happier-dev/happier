@@ -6,20 +6,7 @@ import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndAppl
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
 import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex } from "../../messages/transcriptOrdering.js";
 import { createTranscriptToolCallProjection } from "../helpers/toolCallProjection.js";
-
-function readRuntimeFullToolSnapshotKind(message: TracedMessage): 'tool-progress' | 'tool-call' | null {
-    const meta = message.meta;
-    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
-    const record = meta as Record<string, unknown>;
-    if (record.source !== 'runtime') return null;
-    const snapshot = record.runtimeToolSnapshotV1;
-    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
-    const snapshotRecord = snapshot as Record<string, unknown>;
-    if (snapshotRecord.v !== 1 || snapshotRecord.mode !== 'full') return null;
-    return record.runtimeEventKind === 'tool-progress' || record.runtimeEventKind === 'tool-call'
-        ? record.runtimeEventKind
-        : null;
-}
+import { readRuntimeFullToolSnapshotKind } from "../helpers/runtimeToolSnapshot.js";
 
 function applyRuntimeTerminalToolSnapshotState(tool: ToolCall, input: unknown, completedAt: number): void {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return;
@@ -151,12 +138,13 @@ export function runToolCallsPhase(params: Readonly<{
                                     message.tool.permission = { id: c.id, status: 'pending' };
                                 }
                                 message.tool.startedAt = null;
-                            } else {
+                            } else if (runtimeSnapshotKind !== 'tool-progress' || message.tool.startedAt === null) {
                                 message.tool.startedAt = msg.createdAt;
                             }
 
                             // If permission was approved and shown as completed (no tool), now it's running
-                            if (message.tool.permission?.status === 'approved' && message.tool.state === 'completed') {
+                            if (message.tool.permission?.status === 'approved' && message.tool.state === 'completed'
+                                && !(runtimeSnapshotKind === 'tool-progress' && message.tool.result !== undefined)) {
                                 message.tool.state = 'running';
                                 message.tool.completedAt = null;
                                 message.tool.result = undefined;

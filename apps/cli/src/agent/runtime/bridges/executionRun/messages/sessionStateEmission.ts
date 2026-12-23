@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { createAcpAgentMessageForwarder } from '@/agent/acp/bridge/createAcpAgentMessageForwarder';
+import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
+import { readLiveToolOutputPolicy } from '@/api/session/streamedTranscriptWriter/liveToolOutputPolicy';
 import type { AgentMessageHandler, SessionId } from '@/agent/core/AgentMessage';
 import type { ExecutionRunParentSessionPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -163,6 +165,8 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   ioMode: ExecutionRunState['ioMode'];
   computeSidechainStreamText: (fullText: string, appendedFrom?: number) => string | null;
   sendAcp: ExecutionRunTranscriptPublisher;
+  /** The parent Session's live transcript, when this Run's steps are shown in it. */
+  liveTranscript?: Pick<StreamedTranscriptWriterSession, 'sendAgentMessageEphemeral'> | null;
   parentProvider: ACPProvider;
   runs: Map<string, ExecutionRunState>;
   backendSupportsResume: boolean;
@@ -182,7 +186,18 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       () => args.onPublicStateUpdated?.(args.runId, { transcriptSettled: args.ctrl }),
     );
   };
+  const { liveTranscript } = args;
+  // Best effort and outside the host barrier: a lost update is replaced by the next one or the result.
+  const publishLiveToolOutput = async (body: ACPMessageData, row: Readonly<{ localId: string; meta: Record<string, unknown> }>) => {
+    if (args.ctrl.cancelled) return;
+    const source = args.ctrl.backend.toolNormalizationSource;
+    const now = args.getNowMs();
+    await liveTranscript?.sendAgentMessageEphemeral?.(args.parentProvider, body, {
+      ...row, createdAt: now, updatedAt: now, ...(source ? { toolNormalizationSource: source } : {}) });
+  };
   const forwarder = createAcpAgentMessageForwarder({
+    ...(liveTranscript ? { live: { policy: readLiveToolOutputPolicy(),
+      send: (body, row) => void publishLiveToolOutput(body, row).catch(() => undefined) } } : {}),
     sendAcp: publishTranscriptFact,
     provider: args.parentProvider,
     sidechainId: args.sidechainId,
@@ -553,6 +568,11 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (args.ctrl.delegatedTurn) return;
     const inputTurn = args.ctrl.currentInputTurn;
     const acceptance = args.ctrl.pendingInputAcceptance;
+    if (message.type === 'tool-progress') {
+      // Its call is a fact that waits for acceptance; live output only follows it and is never a fact itself.
+      forwarder.forward(message);
+      return;
+    }
     if (!acceptance) {
       publishMessage(message, inputTurn);
       return;

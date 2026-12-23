@@ -121,6 +121,55 @@ describe('createExecutionRunControllerMessageHandler', () => {
     ]);
   });
 
+  it('grows a running command in its own row without storing the output or notifying the Run per piece', async () => {
+    vi.useFakeTimers();
+    try {
+      let accept!: (value: 'accepted') => void;
+      const ctrl = createController();
+      ctrl.pendingInputAcceptance = new Promise(resolve => { accept = resolve; });
+      const stored: ACPMessageData[] = [];
+      const shown: Array<{ body: ACPMessageData; localId: string }> = [];
+      const onPublicStateUpdated = vi.fn();
+      const handler = createExecutionRunControllerMessageHandler({
+        ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'request_response', computeSidechainStreamText: () => null,
+        sendAcp: async (_provider, body) => { stored.push(body); },
+        liveTranscript: { sendAgentMessageEphemeral: (_provider, body, opts) => {
+          shown.push({ body, localId: opts.localId });
+          return { accepted: true, epoch: 1 };
+        } },
+        parentProvider: 'codex', runs: new Map([['run_1', createRunningRun()]]), onPublicStateUpdated,
+        backendSupportsResume: true, writeActivityMarker: async () => {}, getNowMs: () => Date.now(),
+      });
+      const print = (text: string) => handler({ type: 'tool-progress', callId: 'tool_1',
+        progress: { toolName: 'Bash', rawInput: { command: 'build' }, content: [{ type: 'text', text }] } });
+      handler({ type: 'tool-call', toolName: 'Bash', args: { command: 'build' }, callId: 'tool_1' });
+      accept('accepted');
+      await vi.advanceTimersByTimeAsync(0);
+      const notified = onPublicStateUpdated.mock.calls.length;
+      for (let ms = 0; ms < 1_000; ms += 1) { print(`line ${ms}`); await vi.advanceTimersByTimeAsync(1); }
+      print('last line');
+      await vi.advanceTimersByTimeAsync(100);
+
+      const call = stored[0];
+      if (call?.type !== 'tool-call') throw new Error('expected the stored call');
+      expect(shown.length).toBeGreaterThan(5);
+      expect(shown.length).toBeLessThanOrEqual(12);
+      expect(new Set(shown.map(({ localId }) => localId))).toEqual(new Set([call.id]));
+      expect(shown.at(-1)?.body).toMatchObject({ type: 'tool-call', callId: call.callId, name: 'Bash', sidechainId: 'sidechain_1',
+        input: { command: 'build', _acp: { content: [{ type: 'text', text: 'last line' }] } } });
+      expect(onPublicStateUpdated).toHaveBeenCalledTimes(notified);
+
+      const sent = shown.length;
+      print('one'); print('two');
+      handler({ type: 'tool-result', toolName: 'Bash', result: 'all of it', callId: 'tool_1' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(shown.length - sent).toBeLessThanOrEqual(1);
+      expect(stored.map(body => body.type)).toEqual(['tool-call', 'tool-result']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('joins a streamed walkthrough answer to its admitted stop question after the controller advances', async () => {
     // Captured QA shape: Session seq 25 is participant_message.v1 with a stop stamp;
     // seq 26 is an ACP sidechain message with happierStreamSegmentV1 (2026-10-25).

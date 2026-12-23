@@ -111,6 +111,11 @@
       "types": "./dist/ephemeralSendOutcome.d.ts",
       "default": "./dist/ephemeralSendOutcome.js"
     },
+    "./liveToolOutput": {
+      "happier-source": "./src/liveToolOutput.ts",
+      "types": "./dist/liveToolOutput.d.ts",
+      "default": "./dist/liveToolOutput.js"
+    },
     "./nativeAgentSessionPublications": {
       "happier-source": "./src/nativeAgentSessionPublications.ts",
       "types": "./dist/nativeAgentSessionPublications.d.ts",

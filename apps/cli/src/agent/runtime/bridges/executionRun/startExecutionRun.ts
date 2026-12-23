@@ -1436,6 +1436,7 @@ async function startAdmittedExecutionRunInWorkspace(
           ioMode: args.params.ioMode,
           computeSidechainStreamText,
           sendAcp,
+          liveTranscript: shouldMaterializeInTranscript ? args.streamedTranscriptSession : null,
           parentProvider: args.parentProvider,
           runs: args.runs,
           backendSupportsResume: supportsResume,
