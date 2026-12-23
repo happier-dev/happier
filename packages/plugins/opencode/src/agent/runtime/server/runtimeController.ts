@@ -93,6 +93,11 @@ function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
   return error instanceof OpenCodeMcpRegistrationError || error instanceof OpenCodeSkillIdentityError || error instanceof OpenCodeServerUnsupportedOperationError;
 }
 
+function readOpenCodeNativeChildSessionId(part: OpenCodeToolPart): string | undefined {
+  const metadata = asRecord(part.state.metadata);
+  return readNonBlankOpaqueIdentifier(metadata?.sessionId) ?? readNonBlankOpaqueIdentifier(metadata?.sessionID) ?? undefined;
+}
+
 function projectOpenCodeNativeChildStatus(
   part: OpenCodeToolPart,
 ): 'running' | 'completed' | 'failed' | 'aborted' {
@@ -1144,6 +1149,29 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           const projection = classifyOpenCodeMessageForProjection(message);
           const messageId = projection.messageId;
           if (!messageId) continue;
+          if (projection.kind === 'assistant_transcript' && nativeToolParts.size > 0) {
+            const parts = asRecord(message)?.parts;
+            if (Array.isArray(parts)) {
+              for (const rawPart of parts) {
+                if (!scopeCurrent()) return;
+                const part = readOpenCodeToolPart(rawPart);
+                if (!part?.nativeChildLaunch || part.sessionID !== projectionSessionId || part.messageID !== messageId
+                  || !isTerminalOpenCodeToolPartStatus(part.state.status)) continue;
+                const key = readOpenCodeToolCallKey(part);
+                const known = nativeToolParts.get(key);
+                if (!known?.nativeChildLaunch || known.messageID !== messageId || known.tool !== part.tool
+                  || !state.currentTurnPublishedToolCallKeys.has(key) || state.currentTurnPublishedToolResultKeys.has(key)) continue;
+                const knownChild = readOpenCodeNativeChildSessionId(known);
+                const recoveredChild = readOpenCodeNativeChildSessionId(part);
+                if (knownChild && recoveredChild && knownChild !== recoveredChild) continue;
+                await publishOpenCodeToolPartRuntimeEvents({
+                  part, state, scope: params.scope, publishRuntimeEvent,
+                  mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
+                });
+              }
+            }
+          }
+          if (!scopeCurrent()) return;
           const text = readProjectedTranscriptText(message);
           if (!text) continue;
           if (projection.kind === 'user_transcript') {
@@ -1854,6 +1882,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
     if (type === 'session.idle' || (type === 'session.status' && readStatusType(properties.status) === 'idle')) {
       const messages = await client.sessionMessages({ sessionId: childSessionId });
+      if (providerNativeChildSessions.get(childSessionId) !== child) return;
       const status = readOpenCodeNativeChildOutcome(messages, dialect);
       if (status) { childTranscriptText.flush(childSessionId, { kind: 'child-end' }); await observeProviderNativeChildSession(child.info, status); }
       else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
@@ -1957,20 +1986,24 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     expectedChildSessionId?: string,
     expectedStatus?: 'running' | 'completed' | 'failed' | 'aborted',
   ): Promise<void> => {
-    if (!state.providerSessionId || !params.ctx.sessions.current.subagents) return;
+    const parentSessionId = state.providerSessionId;
+    if (!parentSessionId || !params.ctx.sessions.current.subagents) return;
+    const requestedChild = expectedChildSessionId ? providerNativeChildSessions.get(expectedChildSessionId) : undefined;
+    const reconnectChildren = expectedChildSessionId ? undefined : new Map(providerNativeChildSessions);
     const inventory = await client.sessionChildInventory({
-      parentSessionId: state.providerSessionId,
+      parentSessionId,
       ...(expectedChildSessionId ? { childSessionId: expectedChildSessionId } : {}),
     });
     if (!inventory) return;
     for (const child of inventory) {
-      if (
-        expectedChildSessionId
-        && readNonBlankOpaqueIdentifier(asRecord(child.info)?.id) !== expectedChildSessionId
-      ) continue;
+      if (state.disposed || state.providerSessionId !== parentSessionId) return;
+      const childSessionId = readNonBlankOpaqueIdentifier(asRecord(child.info)?.id);
+      if (!childSessionId || (expectedChildSessionId && childSessionId !== expectedChildSessionId)) continue;
+      const previousChild = expectedChildSessionId ? requestedChild : reconnectChildren?.get(childSessionId);
+      if (providerNativeChildSessions.get(childSessionId) !== previousChild) continue;
       const status = child.status ?? expectedStatus;
       if (status) await observeProviderNativeChildSession(child.info, status);
-      else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId: readNonBlankOpaqueIdentifier(asRecord(child.info)?.id) });
+      else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
     }
   };
 
@@ -2003,8 +2036,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         },
       });
       if (!part) return;
-      nativeToolParts.set(key, part);
-      if (type.endsWith('.input.started') || type.endsWith('.input.delta') || type.endsWith('.input.ended')) return;
+      const inputFrame = type.endsWith('.input.started') || type.endsWith('.input.delta') || type.endsWith('.input.ended');
+      if (inputFrame || !part.nativeChildLaunch || eventSessionId !== state.providerSessionId) nativeToolParts.set(key, part);
+      if (inputFrame) return;
       await handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part: { type: 'tool', ...part } } } });
       return;
     }
@@ -2199,8 +2233,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         && typeof completedAtMs === 'number' && Number.isFinite(completedAtMs) && completedAtMs >= 0) {
         lastNonModelItemCompletedAtMs = completedAtMs;
       }
-      const childMetadata = asRecord(part.state.metadata);
-      const providerNativeChildSessionId = readNonBlankOpaqueIdentifier(childMetadata?.sessionId) ?? readNonBlankOpaqueIdentifier(childMetadata?.sessionID);
+      const providerNativeChildSessionId = part.nativeChildLaunch ? readOpenCodeNativeChildSessionId(part) : undefined;
+      if (part.nativeChildLaunch) {
+        const key = readOpenCodeToolCallKey(part);
+        const previous = nativeToolParts.get(key);
+        nativeToolParts.set(key, part);
+        const child = providerNativeChildSessionId ? providerNativeChildSessions.get(providerNativeChildSessionId) : undefined;
+        if (providerNativeChildSessionId && child && (!previous || readOpenCodeNativeChildSessionId(previous) !== providerNativeChildSessionId
+          || previous.state.status !== part.state.status)) {
+          // A new launch invalidates older history reads without ending the child's approvals.
+          providerNativeChildSessions.set(providerNativeChildSessionId, { ...child });
+        }
+      }
       if (providerNativeChildSessionId) {
         await refreshProviderNativeChildSessions(
           providerNativeChildSessionId,
@@ -2212,7 +2256,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           );
         });
       }
-      if (part.nativeChildLaunch) nativeToolParts.set(readOpenCodeToolCallKey(part), part);
       if (!state.turnInFlight && !part.nativeChildLaunch) return;
       if (state.turnInFlight) {
         foregroundToolTracker.observeToolPart({ part });

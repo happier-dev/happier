@@ -47,9 +47,12 @@ export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart): unknown {
       ...(metadata ? { metadata } : {}),
     };
   }
-  if (!title && !metadata) return part.state.output ?? {};
+  const output = part.state.output ?? (part.nativeChildLaunch && part.state.error !== undefined
+    ? { error: part.state.error }
+    : undefined);
+  if (!title && !metadata) return output ?? {};
 
-  const outputRecord = asRecord(part.state.output);
+  const outputRecord = asRecord(output);
   if (outputRecord) {
     return {
       ...outputRecord,
@@ -59,7 +62,7 @@ export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart): unknown {
   }
 
   return {
-    output: part.state.output ?? '',
+    output: output ?? '',
     ...(title ? { title } : {}),
     ...(metadata ? { metadata } : {}),
   };

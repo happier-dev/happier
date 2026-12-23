@@ -1614,6 +1614,105 @@ describe('createOpenCodeServerRuntime', () => {
     expect(observations.some((value) => (value as { observationId: string }).observationId === 'unrelated-child')).toBe(false);
   });
 
+  it.each(['completed', 'error'] as const)('recovers only the exact pending native launch from passive history (%s)', async (status) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    const identity = { sessionID: 'ses-1', assistantMessageID: 'pending-launch-message', id: 'pending-launch' };
+    const metadata = { sessionID: 'native-child', status: 'running' };
+    for (const [type, data] of [
+      ['session.tool.input.started', { ...identity, name: 'subagent' }],
+      ['session.tool.called', { ...identity, input: { prompt: 'Work' }, executed: true }],
+      ['session.tool.progress', { ...identity, metadata }],
+    ] as const) {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
+    }
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: identity.id }));
+    const part = { type: 'tool', id: identity.id, name: 'subagent', state: { status, metadata, input: { prompt: 'Work' },
+      ...(status === 'completed' ? { content: [{ type: 'text', text: 'Child started' }] } : {
+        error: { type: 'tool.execution', message: 'Launch failed' },
+      }) } };
+    client.setMessages(normalizeOpenCodeV2Messages([
+      { type: 'assistant', id: 'previous-message', content: [
+        { ...part, state: { status: 'error', error: 'Stale launch' } },
+      ] },
+      { type: 'assistant', id: identity.assistantMessageID, content: [
+        { ...part, id: 'unobserved-launch' }, part,
+      ] },
+    ], identity.sessionID));
+    await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+    await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+    expect(runtimeEvents.filter((event) => event.kind === 'tool-result')).toEqual([
+      expect.objectContaining({ kind: 'tool-result', toolCallId: identity.id, output: expect.objectContaining(
+        status === 'completed' ? { output: 'Child started' } : { error: { type: 'tool.execution', message: 'Launch failed' } },
+      ), ...(status === 'error' ? { isError: true } : {}) }),
+    ]);
+    expect(runtimeEvents.filter((event) => event.kind === 'tool-call')).toHaveLength(1);
+    expect(runtimeEvents.filter((event) => event.kind.startsWith('turn-'))).toEqual([]);
+  });
+
+  it.each([
+    { source: 'idle history', change: 'restart' },
+    { source: 'launch inventory', change: 'restart' },
+    { source: 'idle history', change: 'follow-up launch' },
+    { source: 'launch inventory', change: 'follow-up launch' },
+  ] as const)('ignores stale $source after a native child receives a $change', async ({ source, change }) => {
+    const observations: unknown[] = [];
+    const { ctx, harness } = createContextFixture({
+      onSubagentObservation: async (value) => { observations.push(value); return value; },
+    });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    const childSessionId = 'resumed-child';
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, { sessionID: childSessionId, ...data });
+      await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    await emitNative('session.created', { parentID: 'ses-1', title: 'Child' });
+    const childInfo = { id: childSessionId, parentID: 'ses-1', title: 'Child' };
+    const readStarted = Promise.withResolvers<void>();
+    const oldHistory = Promise.withResolvers<Awaited<ReturnType<typeof client.sessionMessages>>>();
+    const oldInventory = Promise.withResolvers<Awaited<ReturnType<typeof client.sessionChildInventory>>>();
+    if (source === 'idle history') {
+      client.sessionMessages.mockImplementationOnce(async () => {
+        readStarted.resolve();
+        return oldHistory.promise;
+      });
+    } else {
+      client.sessionChildInventory.mockImplementationOnce(async () => {
+        readStarted.resolve();
+        return oldInventory.promise;
+      });
+    }
+    const oldObservation = source === 'idle history'
+      ? runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: childSessionId } } })
+      : runtime.handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part: {
+        type: 'tool', sessionID: 'ses-1', messageID: 'msg-parent', callID: 'call-task', tool: 'subagent',
+        state: { status: 'completed', metadata: { sessionID: childSessionId, status: 'running' } },
+      } } } });
+    await readStarted.promise;
+    if (change === 'restart') {
+      await emitNative('session.execution.succeeded', {});
+      await emitNative('session.execution.started', {});
+    } else {
+      client.sessionChildInventory.mockResolvedValue([{ info: childInfo, status: 'running' }]);
+      await runtime.handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part: {
+        type: 'tool', sessionID: 'ses-1', messageID: 'msg-followup', callID: 'call-followup', tool: 'subagent',
+        state: { status: 'completed', metadata: { sessionID: childSessionId, status: 'running' } },
+      } } } });
+    }
+    oldHistory.resolve([{ info: { role: 'idle', outcome: 'succeeded' } }]);
+    oldInventory.resolve([{ info: childInfo, status: 'completed' }]);
+    await oldObservation;
+    await emitNative('session.execution.failed', { error: { message: 'New execution failed' } });
+
+    expect(observations.filter((value) => (value as { status: string }).status !== 'running')).toEqual([
+      ...(change === 'restart' ? [expect.objectContaining({ status: 'completed' })] : []),
+      expect.objectContaining({ status: 'failed' }),
+    ]);
+  });
+
   it.each(['parent-cancel', 'child-terminal'] as const)('keeps a pending child question scoped to its own lifetime (%s)', async (boundary) => {
     const { ctx } = createContextFixture();
     let answer!: (value: Awaited<ReturnType<typeof ctx.ui.askQuestions>>) => void;
