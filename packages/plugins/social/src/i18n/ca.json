@@ -56,6 +56,7 @@
   "plugins.social.metric.bookmarks": "Marcadors",
   "plugins.social.metric.notMeasured": "Sense mesurar",
   "plugins.social.metric.site.source": "Happier Analytics",
+  "plugins.social.metric.site.chooseGoal": "Tria un objectiu",
   "plugins.social.metric.site.missing": "Analytics no connectat",
   "plugins.social.metric.site.none": "Encara no hi ha visites etiquetades",
   "plugins.social.metric.siteClicks": "Clics al lloc",

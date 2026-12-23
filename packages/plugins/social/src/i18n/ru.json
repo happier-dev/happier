@@ -56,6 +56,7 @@
   "plugins.social.metric.bookmarks": "Закладки",
   "plugins.social.metric.notMeasured": "Не измерялось",
   "plugins.social.metric.site.source": "Happier Analytics",
+  "plugins.social.metric.site.chooseGoal": "Выберите цель",
   "plugins.social.metric.site.missing": "Analytics не подключена",
   "plugins.social.metric.site.none": "Переходов с метками пока нет",
   "plugins.social.metric.siteClicks": "Переходы на сайт",

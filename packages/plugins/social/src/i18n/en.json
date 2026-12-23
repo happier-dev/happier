@@ -56,6 +56,7 @@
   "plugins.social.metric.bookmarks": "Bookmarks",
   "plugins.social.metric.notMeasured": "Not measured",
   "plugins.social.metric.site.source": "Happier Analytics",
+  "plugins.social.metric.site.chooseGoal": "Choose a goal",
   "plugins.social.metric.site.missing": "Analytics not connected",
   "plugins.social.metric.site.none": "No tagged visits yet",
   "plugins.social.metric.siteClicks": "Site clicks",

@@ -56,6 +56,7 @@
   "plugins.social.metric.bookmarks": "ブックマーク",
   "plugins.social.metric.notMeasured": "未計測",
   "plugins.social.metric.site.source": "Happier Analytics",
+  "plugins.social.metric.site.chooseGoal": "目標を選択",
   "plugins.social.metric.site.missing": "Analytics が未接続です",
   "plugins.social.metric.site.none": "タグ付きの訪問はまだありません",
   "plugins.social.metric.siteClicks": "サイトのクリック数",

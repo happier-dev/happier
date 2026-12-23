@@ -56,6 +56,7 @@
   "plugins.social.metric.bookmarks": "收藏",
   "plugins.social.metric.notMeasured": "未统计",
   "plugins.social.metric.site.source": "Happier Analytics",
+  "plugins.social.metric.site.chooseGoal": "选择目标",
   "plugins.social.metric.site.missing": "未连接 Analytics",
   "plugins.social.metric.site.none": "暂无带标记的访问",
   "plugins.social.metric.siteClicks": "站点点击",
