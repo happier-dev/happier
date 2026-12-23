@@ -33,16 +33,31 @@ describe('approval decision HTTP observation lifetime', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.each(['approval.request.decide', 'session.spawn_new'] as const)(
-        'preserves the decision but retains ordinary Action cancellation after an HTTP disconnect (%s)', async actionId => {
+    it.each(['approval.request.decide', 'deployments.deploy', 'session.spawn_new'] as const)(
+        'preserves the decision and a pressed deploy but retains ordinary Action cancellation after an HTTP disconnect (%s)', async actionId => {
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             const keys = nacl.sign.keyPair();
             const machineId = randomUUID();
-            await db.machine.create({ data: { id: machineId, accountId: account.id,
+            const machine = await db.machine.create({ data: { id: machineId, accountId: account.id,
                 metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
                 installationId: randomUUID(), installationPublicKey: keys.publicKey, active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+            const targetLinkId = randomUUID(), environmentId = randomUUID();
+            if (actionId === 'deployments.deploy') {
+                const source = await db.projectSource.create({ data: { createdByAccountId: account.id, name: 'Shop',
+                    owner: { kind: 'account', accountId: account.id }, audience: [], attachments: [] } });
+                const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
+                    header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+                const content = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+                await db.deploymentEnvironment.create({ data: { id: environmentId, projectSourceId: source.id,
+                    createdByAccountId: account.id, controllerMachineId: machineId, protection: 'nonProduction',
+                    purpose: 'standard', deployerMode: 'managers', ...content } });
+                await db.deploymentTargetLink.create({ data: { id: targetLinkId, environmentId, createdByAccountId: account.id,
+                    role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+                    machines: { create: [{ machineId, installationId: machine.installationId!, position: 0, state: 'active' }] }, ...content } });
+                await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { runtimeTargetLinkId: targetLinkId } });
+            }
             const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const homeId = await getOrCreateServerIdentityId();
             const draftInput = { discussionId: 'discussion', localId: 'answer',
@@ -114,16 +129,21 @@ describe('approval decision HTTP observation lifetime', () => {
             app.addHook('onRequest', async (_request, reply) => { reply.raw.once('close', () => responseClosed.resolve()); });
             registerExternalActionRoutes(app, { dispatch });
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            let answered: number | undefined;
             const client = httpRequest(`${origin}/v1/actions/${actionId}`, { method: 'POST', headers: {
                 authorization: `Bearer ${token}`, 'content-type': 'application/json',
             } });
+            client.on('response', reply => { answered = reply.statusCode; reachedDaemon.resolve(); });
             client.on('error', () => { /* A destroyed reviewing browser has no response observer. */ });
             try {
                 // Canonical public spawn operands admitted since 6324db8cb34a.
                 client.end(JSON.stringify({ v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId },
-                    input: actionId === 'approval.request.decide' ? { artifactId: 'private-draft', decision: 'approve' } : { directory: { kind: 'path', path: '/workspace' },
+                    input: actionId === 'approval.request.decide' ? { artifactId: 'private-draft', decision: 'approve' }
+                        : actionId === 'deployments.deploy' ? { serverId: 'daemon-home', environmentId, targetLinkId }
+                        : { directory: { kind: 'path', path: '/workspace' },
                         agentTarget: { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } } } }));
                 await reachedDaemon.promise;
+                expect(answered, 'refused before it reached the computer').toBeUndefined();
                 client.destroy();
                 await responseClosed.promise;
                 releaseDaemon.resolve();
@@ -133,6 +153,9 @@ describe('approval decision HTTP observation lifetime', () => {
                     expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { status: 'executed' } });
                     expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
                     expect(publicationCount).toBe(1);
+                } else if (actionId === 'deployments.deploy') {
+                    // Closing the page, a phone going to sleep or a changed network never takes back a pressed deploy.
+                    expect(daemonSignal?.aborted ?? false).toBe(false);
                 } else {
                     expect(daemonSignal?.aborted).toBe(true);
                     expect(stored.status).toBe('open');

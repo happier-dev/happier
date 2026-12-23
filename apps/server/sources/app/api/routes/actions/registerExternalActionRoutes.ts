@@ -31,7 +31,7 @@ import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1930,7 +1930,10 @@ export function registerExternalActionRoutes(
             dispatchedRequests.add(request);
             // An accepted approval decision is not work owned by its HTTP
             // observer. Closing review must not cancel daemon decision/publication
-            // admission. Other Actions keep cooperative caller cancellation.
+            // admission. A pressed deploy, rollback or promote likewise keeps going when its
+            // page closes or its network changes; its receipt's own Cancel stops it.
+            // Other Actions keep cooperative caller cancellation.
+            const outlivesObserver = actionId.data === 'approval.request.decide' || isDeploymentRolloutActionIdV1(actionId.data);
             const dispatchRequest = {
                 actionId: actionId.data,
                 envelope,
@@ -1957,7 +1960,7 @@ export function registerExternalActionRoutes(
                 }
                 : dispatchRequest;
             const result = await withWebLatencyTrace(envelope.requestId, () => timeWebLatencyPhase('action.http.dispatch',
-                () => dispatch(relayEnvelope, actionId.data === 'approval.request.decide' ? {} : { signal: lifetime.signal })));
+                () => dispatch(relayEnvelope, outlivesObserver ? {} : { signal: lifetime.signal })));
             if (result.kind === "submitted_unknown") {
                 return sendExternalActionSubmittedUnknown(reply, envelope.requestId, result.cause);
             }

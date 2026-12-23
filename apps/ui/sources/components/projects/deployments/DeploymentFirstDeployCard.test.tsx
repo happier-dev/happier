@@ -117,7 +117,7 @@ function mount(
     onAddAddress?: () => void;
     onCheckDomain?: (domainId: string) => void;
     /** Hosted by the Deploy an app sheet, which says the heads it hears and carries the Cancel in its footer. */
-    sheet?: Readonly<{ heads: (Head | null)[]; cancel: CardProps['cancel']; answering?: boolean }>;
+    sheet?: Readonly<{ heads: (Head | null)[]; cancel: CardProps['cancel']; answering?: boolean; answerLost?: boolean }>;
   }>,
 ) {
   const detail = input.detail ?? createDeploymentEnvironmentDetailV1();
@@ -168,7 +168,7 @@ function mount(
         onPhase={(phase) => {
           input.phases.push(phase);
         }}
-        {...(input.sheet ? { framedInModal: true, answering: input.sheet.answering, cancel: input.sheet.cancel,
+        {...(input.sheet ? { framedInModal: true, answering: input.sheet.answering, answerLost: input.sheet.answerLost, cancel: input.sheet.cancel,
           onFramedHead: (head: Head | null) => { input.sheet!.heads.push(head); } } : {})}
       />
     ),
@@ -874,12 +874,12 @@ describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
     const base = createDeploymentEnvironmentDetailV1();
     return { ...base, targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: null } })) };
   };
-  async function open(cancel: CardProps['cancel'], initial: Attempt, answering = false) {
-    let attempts: Attempt[] = [initial];
+  async function open(cancel: CardProps['cancel'], initial: Attempt | null, answering = false, answerLost = false) {
+    let attempts: Attempt[] = initial ? [initial] : [];
     const heads: (Head | null)[] = [];
     const phases: Phase[] = [];
     const { controller, element } = mount({ detail: firstDeploy() as never, history: () => attempts as never, receipt: running, phases,
-      builder: { name: 'vps-ams', machine: true }, platformTitle: null, sheet: { heads, cancel, answering } });
+      builder: { name: 'vps-ams', machine: true }, platformTitle: null, sheet: { heads, cancel, answering, answerLost } });
     const screen = await renderScreen(element);
     return { screen, controller, element, phases, head: () => heads.at(-1) ?? null,
       // The Home's change push makes the open sheet read History again.
@@ -912,6 +912,17 @@ describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
       await sheet.settle(() => expect(sheet.head()?.cancel).toMatchObject({ busy: false, disabled: false }));
       await act(async () => sheet.head()!.cancel!.press());
       expect(asked).toEqual(['first', 'second']);
+    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+  });
+
+  it('says it lost the answer while no deploy is recorded, then follows the deploy once the computer records it', async () => {
+    const sheet = await open(null, null, false, true);
+    try {
+      await sheet.settle(() => expect(sheet.head()).toMatchObject({ title: t('projects.deployments.stateUnknown'), cancel: null }));
+      expect(sheet.phases.at(-1)).toBe('unconfirmed');
+      await sheet.push([attempt('first', 'running')]);
+      await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('deploying'));
+      expect(sheet.head()?.title).toBe(t('newApp.deploy.liveDeploying', { name: 'storefront' }));
     } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
   });
 

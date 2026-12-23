@@ -543,6 +543,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       progress: DeploymentDraftFrame['handoff'];
       /** Use <Environment> redeploys an Environment that has deploys of its own (R10 D3). */
       redeploy?: true;
+      /** Deploy's answer never arrived: only a recorded attempt can say what became of it. */
+      answerLost?: true;
     }> | null>(null);
     // The settled deploy a redeploy's hand-off card first read (the one before the press), held here so a remounted card
     // keeps it; `undefined` until that card reads History.
@@ -1184,6 +1186,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         const handoffTarget = stepped && createdEnvironment.projectSourceId
           ? { environmentId: createdEnvironment.environmentId, projectSourceId: createdEnvironment.projectSourceId } : null;
         let dispatchedDeploy = false;
+        let answerLost: true | undefined;
         if (stepped && actions.deploy && runtimeTargetLinkId) {
           dispatchedDeploy = true;
           const sourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
@@ -1262,13 +1265,15 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
             return;
           }
+          if (deployed.kind === 'refused') answerLost = true;
         }
         // The place an app was deployed to is what Where offers first next time, on this device.
         if (stepped && targetKey !== null) rememberDeployTargetLastUsed(props.lifetime.scope, targetKey);
         // Stepped, the dialog stays: it hands off in place to the Environment's own deploy card (lab dt8/dt10), whose
         // live steps and address the person watches here; the Environment page is one press away, never a jump.
         if (handoffTarget && dispatchedDeploy) {
-          setHandoff(current => current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING });
+          setHandoff(current => ({ ...(current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING }),
+            ...(answerLost ? { answerLost } : {}) }));
           return;
         }
         openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
@@ -1331,7 +1336,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           } else setRefusal(refusedDeploy(deployed, { ...handoffTarget, revision: environment.revision }));
           return;
         }
-        setHandoff(current => current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING });
+        setHandoff(current => ({ ...(current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING }),
+          ...(deployed.kind === 'refused' ? { answerLost: true as const } : {}) }));
       } catch (error) {
         if (wizardAbort.signal.aborted) return;
         setHandoff(null);
@@ -2888,6 +2894,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
                   onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead} answering={saving}
+                  answerLost={handoff.answerLost}
                   footerLogOutlet={props.steps?.footerLogOutlet}
                   {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>

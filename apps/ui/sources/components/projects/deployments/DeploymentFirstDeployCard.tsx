@@ -116,6 +116,11 @@ type FirstDeployCardProps = Readonly<{
    * way), so the card keeps showing the run (R6-LIVE D-2).
    */
   answering?: boolean;
+  /**
+   * The host's Deploy call ended without a usable answer (the connection dropped while the computer prepared it). With no
+   * attempt recorded the card says so and offers the Environment, never an endless run; a recorded attempt takes over.
+   */
+  answerLost?: boolean;
   /** Optional .rcard .cap4 caption band (machine offline f-e6, provider build f-e7, Happier Cloud f-e8 AO seam). */
   runCaption?: DeploymentCardRun['caption'];
   /** Optional handler for f-e15 "Add an address" on a live machine without an address; defaults to onOpenEnvironment. */
@@ -234,6 +239,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const phase: DeploymentFirstDeployPhase =
     latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled'
       : offlineMidRun ? 'deploying'
+      : latest === null && props.answerLost ? 'unconfirmed'
       : latest?.state === 'outcome_unknown' ? props.answering ? 'deploying' : 'unconfirmed' : running ? 'deploying' : 'live';
   // A canceled redeploy leaves the earlier deploy serving: it keeps its receipt and address (R8 D2).
   const serving = firstDeployCardServes({ phase, latestId: latest?.id ?? null, activeId, activeReceipt: activeReceipt !== null });
@@ -245,7 +251,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const { onPhase } = props;
   const admitted = latest !== null;
   React.useEffect(() => {
-    if (admitted) onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
+    if (admitted || phase === 'unconfirmed') onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
   }, [onPhase, admitted, phase, liveUrl]);
   // The running deploy's own receipt carries whether it can still stop (lab dt10). A sheet's footer carries that Cancel.
   const runningRead = useReceiptRead(controller, props.environmentId, phase === 'deploying' ? latest?.id ?? null : null, demand);
