@@ -2012,13 +2012,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const requestedAction = { v: 1, kind: 'enqueue' } as const;
         const { sessionSendMessage } = deps;
         const sessionId = origin.caller.sessionId;
-        const send = (result: Readonly<Record<string, unknown>>, inputId: string, signal?: AbortSignal) => {
+        // The result is owed to the asking Session: the deciding person leaving does not stop it.
+        const send = (result: Readonly<Record<string, unknown>>, inputId: string) => {
           const message = JSON.stringify({ artifactId, actionId: request.actionId, ...result });
           return sessionSendMessage({
             context: {
               surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
               runtimeAccountId: context.runtimeAccountId, serverId: context.serverId,
-              serverIdentityId: context.serverIdentityId, signal,
+              serverIdentityId: context.serverIdentityId,
               // Resume the admitted requester's work, not the deciding person's cause.
               ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}),
               // Keep restricted transports restricted without borrowing the
@@ -2038,12 +2039,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             localId: inputId, requestedAction,
             actionCaller: { kind: 'host' }, callerSurface: 'mcp', reply: 'none',
             serverId: context.serverId ?? origin.serverId,
-            ...(signal ? { signal } : {}),
           });
         };
         let response: unknown;
         try {
-          response = await send(readRecord(observed.result), localId, context.signal);
+          response = await send(readRecord(observed.result), localId);
         } catch (error) {
           // A typed refusal stays refused; a lost acknowledgement leaves only the delivery uncertain.
           return await recordDelivery(projectThrownApprovalResultDeliveryV1(error, localId));

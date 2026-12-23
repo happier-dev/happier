@@ -37,6 +37,8 @@ async function askAndDecide(
     checkSettlement?: 'interrupted' | 'cancelled';
     /** The asking computer delivers its own answer; this is the Home's route to it, which may refuse by throwing. */
     reachComputer?: () => void;
+    /** The deciding person's page, which goes away while the approved work runs. */
+    decidingPage?: AbortController;
   }>,
 ) {
   let stored: ApprovalRequest | null = null;
@@ -85,6 +87,7 @@ async function askAndDecide(
           effectAttempted: false,
         };
       effects.push(sessionId);
+      options.decidingPage?.abort();
       return { ok: true };
     },
     sessionSendMessage: async (input) => {
@@ -144,6 +147,7 @@ async function askAndDecide(
         serverIdentityId: 'home',
         runtimeAccountId: 'account',
         defaultSessionId: 'other-focused-session',
+        signal: options.decidingPage?.signal,
       },
     );
   const refresh = () => createActionExecutor(deps).execute(
@@ -401,6 +405,24 @@ describe('approval result delivery is a receipt beside the run record', () => {
       expect(await flow.decide()).toMatchObject({ ok: true, result: { delivery: unsure } });
       expect(failures).toEqual([]);
       expect(flow.read()).toMatchObject({ delivery: unsure });
+    });
+  });
+
+  it('still tells the asking Session the result when the deciding person leaves before it is sent', async () => {
+    const flow = await askAndDecide({
+      decidingPage: new AbortController(),
+      deliver: async (input) => {
+        // The Session sender stops, as a transport does, when its caller's signal has ended.
+        input.signal?.throwIfAborted();
+        input.context?.signal?.throwIfAborted();
+        return { status: 'accepted', localId: input.localId };
+      },
+    });
+    await flow.decide();
+    expect(flow.effects).toEqual(['origin-session']);
+    expect(flow.read()).toMatchObject({
+      status: 'executed',
+      delivery: { status: 'accepted', localId: 'approval-result:title-proposal' },
     });
   });
 
