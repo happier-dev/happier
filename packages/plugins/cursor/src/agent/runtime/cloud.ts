@@ -1,6 +1,9 @@
 import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
+  AgentInputImageUnavailableError,
   createCloudTurnRuntime,
+  readAgentInputImageReferences,
+  resolveVerifiedAgentInputImages,
   publishAgentSessionInputCustody,
   type AgentSessionConfigurationSnapshot,
   type AgentSessionModesSnapshot,
@@ -15,7 +18,7 @@ import { CURSOR_CLOUD_MODES } from '../cloudSessionOptions.js';
 import { AGENT_DEFINITION } from '../definition.js';
 import { cursorCloudAgentPath, readCursorCloudRun } from '../externalSessions/cloudApi.js';
 import { createCursorCloudHttp, cursorCloudRequestBinding } from './cloudHttp.js';
-import { readCursorCloudModels } from './cloudModels.js';
+import { readCursorCloudModels, type CursorCloudModelParameter } from './cloudModels.js';
 import { readCursorCloudFrames } from './cloudStream.js';
 
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
@@ -36,6 +39,16 @@ function diagnostic(error: unknown, fallback: PluginDiagnosticData): PluginDiagn
 function readExplicitModel(configuration: AgentSessionConfigurationSnapshot | undefined): string | null {
   const model = configuration?.model;
   return model?.selectionSource === 'explicit' && model.value !== 'default' ? model.value : null;
+}
+
+function readModelParameters(configuration: AgentSessionConfigurationSnapshot | undefined): readonly CursorCloudModelParameter[] {
+  return Object.entries(configuration?.options ?? {}).flatMap(([id, option]) =>
+    option.value == null ? [] : [{ id, value: String(option.value) }]);
+}
+
+function sameModelParameters(left: readonly CursorCloudModelParameter[], right: readonly CursorCloudModelParameter[]) {
+  return left.length === right.length && left.every(parameter =>
+    right.some(candidate => candidate.id === parameter.id && candidate.value === parameter.value));
 }
 
 function readCloudMode(mode: string | null) {
@@ -99,18 +112,18 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     throw new PluginError({ code: unavailableMode.code, message: unavailableMode.message, effectAttempted: false, retryable: false });
   }
   const { http, logger } = context.services;
-  const { modes } = context.session.services;
+  const { inputFiles, modes } = context.session.services;
   const cloudHttp = createCursorCloudHttp(http);
   const { request: requestJson, readJson, json } = cloudHttp;
-  const turn = createCloudTurnRuntime(request, context.signal, 'supported');
+  const turn = createCloudTurnRuntime(request, context.signal, 'supported', { inputFiles });
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
   let running = false;
   let latestRun: { path: string; id: string; turnId: string; agentId: string; complete: boolean; recovered: boolean } | undefined;
   let cancellableRun: typeof latestRun;
-  let configuration = request.configuration;
-  const initialModel = readExplicitModel(configuration);
-  let modelSelection = { id: initialModel, admitted: initialModel === null };
+  const initialModel = readExplicitModel(request.configuration);
+  const initialParams = readModelParameters(request.configuration);
+  let modelSelection = { id: initialModel, params: initialParams, admitted: initialModel === null && initialParams.length === 0 };
 
   let mode = initialMode;
   let observedModes: AgentSessionModesSnapshot = { modes: CURSOR_CLOUD_MODES };
@@ -123,10 +136,17 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     },
   });
 
-  async function checkModel(id: string, signal: AbortSignal) {
-    const models = await readCursorCloudModels(cloudHttp, signal);
-    return models.has(id) ? null
-      : problem('cursor_cloud_model_unavailable', 'Select a model available to this Cursor Cloud account.');
+  async function checkModel(id: string | null, params: readonly CursorCloudModelParameter[], signal: AbortSignal) {
+    const invalidParameters = problem('cursor_cloud_model_unavailable', 'Select options available for this Cursor Cloud model.');
+    if (id === null) return params.length ? invalidParameters : null;
+    const model = (await readCursorCloudModels(cloudHttp, signal)).get(id);
+    if (!model) return problem('cursor_cloud_model_unavailable', 'Select a model available to this Cursor Cloud account.');
+    if (params.length && (!params.every(parameter => model.descriptor.modelOptions?.some(option =>
+      option.id === parameter.id && option.options?.some(choice => choice.value === parameter.value)))
+      || (model.variants.length && !model.variants.some(variant => sameModelParameters(variant, params))))) {
+      return invalidParameters;
+    }
+    return null;
   }
   const unreadableCatalog = problem('cursor_cloud_model_catalog_unavailable', 'Could not load the Cursor Cloud model catalog.');
 
@@ -141,27 +161,23 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     async updateConfiguration(update) {
       const refusal = turn.readFixedConfigurationRefusal(update);
       if (refusal) return { status: 'unsupported', diagnostic: refusal };
-      const currentOptions = configuration?.options ?? {};
       const nextMode = readCloudMode(update.mode.value);
       if (nextMode === undefined) return { status: 'rejected', diagnostic: unavailableMode };
-      if (Object.keys(update.options).length !== Object.keys(currentOptions).length
-        || Object.entries(update.options).some(([id, option]) => currentOptions[id]?.value !== option.value)) {
-        return { status: 'unsupported', diagnostic: problem('cursor_cloud_configuration_unsupported', 'Cursor Cloud supports changing the model for the next run.') };
-      }
       const id = readExplicitModel(update);
+      const params = readModelParameters(update);
+      const optionsChanged = !sameModelParameters(modelSelection.params, params);
       const modelChanged = id !== modelSelection.id || !modelSelection.admitted;
-      const changed = [...(modelChanged ? ['model'] : []), ...(mode !== nextMode ? ['mode'] : [])];
+      const changed = [...(modelChanged ? ['model'] : []), ...(optionsChanged ? ['options'] : []), ...(mode !== nextMode ? ['mode'] : [])];
       if (changed.length === 0) return { status: 'applied', changed };
       const signal = turn.signalFor();
       try {
         signal.throwIfAborted();
-        if (modelChanged && id) {
-          const issue = await checkModel(id, signal);
+        if (modelChanged || optionsChanged) {
+          const issue = await checkModel(id, params, signal);
           if (issue) return { status: 'rejected', diagnostic: issue };
         }
         signal.throwIfAborted();
-        configuration = update;
-        if (modelChanged) modelSelection = { id, admitted: true };
+        if (modelChanged || optionsChanged) modelSelection = { id, params, admitted: true };
         mode = nextMode;
         return { status: running ? 'deferred' : 'applied', changed };
       } catch (error) {
@@ -222,19 +238,24 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       let submitted = false;
       let accepted = false;
       try {
-        if (selection.id && !selection.admitted) {
+        if (!selection.admitted) {
           try {
-            const issue = await checkModel(selection.id, signal);
+            const issue = await checkModel(selection.id, selection.params, signal);
             if (issue) return reject(issue);
             selection.admitted = true;
           } catch (error) {
             return reject(diagnostic(error, unreadableCatalog));
           }
         }
+        const images = await resolveVerifiedAgentInputImages(readAgentInputImageReferences(input.input.structuredInput), inputFiles, { signal });
         let path = '/v1/agents';
         let body: Record<string, unknown> = {
-          prompt: { text: input.input.text },
-          ...(selection.id ? { model: { id: selection.id } } : {}),
+          prompt: { text: input.input.text, ...(images.length ? {
+            images: images.map(({ base64, mimeType }) => ({ data: base64, mimeType })),
+          } : {}) },
+          ...(selection.id ? { model: {
+            id: selection.id, ...(selection.params.length ? { params: selection.params } : {}),
+          } } : {}),
           ...(runMode ? { mode: runMode } : {}),
         };
         if (providerId) {
@@ -342,6 +363,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           if (!signal.aborted) logger?.warn('Cursor Cloud run usage is unavailable.');
         }
       } catch (error) {
+        if (error instanceof AgentInputImageUnavailableError) return reject(error.toSendResult().diagnostic);
         const failure = diagnostic(error, problem('custody_unknown', 'Check the Cursor Cloud Agent before sending this message again.'));
         if (accepted) emit({ kind: 'turn-failed', turnId, diagnostic: failure });
         else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) return reject(failure);

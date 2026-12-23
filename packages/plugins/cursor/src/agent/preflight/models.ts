@@ -22,7 +22,7 @@ export const CURSOR_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   cloudModels: Object.freeze({
     purpose: CURSOR_CLOUD_SESSION_PURPOSE,
     async read({ http, signal }: Parameters<Extract<AgentPreflightSessionControlsContributionV1['cloudModels'], { purpose: unknown }>['read']>[0]) {
-      return [...(await readCursorCloudModels(createCursorCloudHttp(http), signal)).values()];
+      return Array.from((await readCursorCloudModels(createCursorCloudHttp(http), signal)).values(), model => model.descriptor);
     },
   }),
   catalogs: Object.freeze({

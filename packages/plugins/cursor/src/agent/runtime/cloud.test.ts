@@ -1,10 +1,11 @@
 import { CURSOR_CLOUD_UI } from '../../ui/cloud.js';
 import { describe, expect, it } from 'vitest';
-import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
+import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../preflight/models.js';
 import { createCursorAgentRuntime } from './engine.js';
 
 const origin = 'https://api.cursor.com';
@@ -25,8 +26,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, submitRefusal }:
-      { modelId?: string; modelCatalogStatus?: number; modeId?: string | null;
+    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal }:
+      { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
+        inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
         submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> } } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
@@ -51,7 +53,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         expect(request.redirect).toBe('error');
         if (path === '/v1/models') {
           return { status: modelCatalogStatus, finalUrl: request.url, headers: {},
-            body: json({ items: [{ id: 'composer-2', displayName: 'Composer 2' }, { id: 'another-hosted-model', displayName: 'Another hosted model' }] }) };
+            body: json({ items: [{ id: 'composer-2', displayName: 'Composer 2', parameters: [
+              { id: 'thinking', displayName: 'Thinking', values: [{ value: 'low', displayName: 'Low' }, { value: 'high', displayName: 'High' }] },
+            ], variants: [{ params: [], displayName: 'Default', isDefault: true },
+              { params: [{ id: 'thinking', value: 'low' }], displayName: 'Low' },
+              { params: [{ id: 'thinking', value: 'high' }], displayName: 'High' }],
+            }, { id: 'another-hosted-model', displayName: 'Another hosted model' }] }) };
         }
         if (request.method === 'POST' && path === cancelPath) {
           if (outcome === 'cancel-uncertain') throw new Error('Cancel acknowledgement was lost');
@@ -109,11 +116,11 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal });
     const descriptor = runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
     expect(descriptor).toMatchObject({ v: 1, agentId: 'cursor', agent: { source: 'cloud' } });
-    const configuration = modelId === undefined && modeId === null ? undefined : {
+    const configuration = modelId === undefined && modeId === null && thinking === undefined ? undefined : {
       model: { value: modelId ?? null, updatedAtMs: 1, selectionSource: 'explicit' },
       mode: { value: modeId, updatedAtMs: 1 },
       permissionIntent: { value: null, updatedAtMs: 1 },
-      options: {},
+      options: thinking === undefined ? {} : { thinking: { value: thinking, updatedAtMs: 1 } },
     } satisfies AgentSessionOpenRequest['configuration'];
     const observedModes: AgentSessionModesSnapshot[] = [];
     const modes: AgentSessionRuntimeContext['session']['services']['modes'] = {
@@ -123,7 +130,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       },
     };
     const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor!, configuration }, {
-      signal, services: { http }, session: { id: 'session', services: { modes } },
+      signal, services: { http }, session: { id: 'session', services: { modes, inputFiles } },
     } as AgentSessionRuntimeContext);
     const events: AgentSessionRuntimeEvent[] = [];
     session.watch(event => {
@@ -133,8 +140,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     });
     expect(calls).toEqual([]);
 
-    const send = (turnId: string, text: string) => session.send({ inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId } });
-    return { session, calls, submissions, cursors, events, send, signal, observedModes, firstRunObserved, finishCancelStream, cancelPath };
+    const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
+      inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
+    });
+    return { session, calls, submissions, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, cancelPath, observedModes };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -161,6 +170,84 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         ['POST', '/v1/agents/' + agentId + '/runs', { prompt: { text: 'Continue here' }, model: { id: 'composer-2' } }],
       ]);
       expect(calls.filter(([, path]) => path === '/v1/models')).toEqual([['GET', '/v1/models', undefined]]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('offers hosted model parameters and sends the selected values on the exact Agent runs', async () => {
+    const { session, calls, http, send, signal } = await openFixture('success', { modelId: 'composer-2', thinking: 'low' });
+    const thinking = (value: string) => ({
+      model: { value: 'composer-2', updatedAtMs: 1, selectionSource: 'explicit' as const },
+      mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 },
+      options: { thinking: { value, updatedAtMs: 2 } },
+    });
+    try {
+      await expect(CURSOR_PREFLIGHT_SESSION_CONTROLS.cloudModels.read({ http, signal })).resolves.toMatchObject([
+        { id: 'composer-2', modelOptions: [{ id: 'thinking', name: 'Thinking', type: 'select',
+          options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }] },
+        { id: 'another-hosted-model' },
+      ]);
+      await expect(send('first', 'Start here')).resolves.toMatchObject({ status: 'admitted' });
+      await expect(session.updateConfiguration?.({ ...thinking('high'), allowedTools: ['one-tool'] })).resolves
+        .toMatchObject({ status: 'unsupported', diagnostic: { code: 'cloud_permission_policy_unsupported' } });
+      await expect(session.updateConfiguration?.(thinking('high'))).resolves.toMatchObject({ status: 'applied' });
+      await expect(session.updateConfiguration?.(thinking('unavailable'))).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'cursor_cloud_model_unavailable' },
+      });
+      await expect(send('second', 'Continue here')).resolves.toMatchObject({ status: 'admitted' });
+      expect(calls.filter(([method]) => method === 'POST')).toEqual([
+        ['POST', '/v1/agents', { prompt: { text: 'Start here' }, env: { type: 'cloud', name: 'Named environment' },
+          model: { id: 'composer-2', params: [{ id: 'thinking', value: 'low' }] } }],
+        ['POST', `/v1/agents/${agentId}/runs`, { prompt: { text: 'Continue here' },
+          model: { id: 'composer-2', params: [{ id: 'thinking', value: 'high' }] } }],
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('refuses an unavailable hosted parameter before submitting a request', async () => {
+    const { session, calls, send } = await openFixture('success', { modelId: 'composer-2', thinking: 'unavailable' });
+    try {
+      await expect(send('first', 'Start here')).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'cursor_cloud_model_unavailable' },
+      });
+      expect(calls).toEqual([['GET', '/v1/models', undefined]]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('sends host-verified image bytes with create and ordinary follow-up', async () => {
+    const image = { id: 'one', kind: 'localImage', path: 'image.png', mimeType: 'image/png' };
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+5kAAAAASUVORK5CYII=';
+    const { session, calls, send } = await openFixture('success', { inputFiles: {
+      async readVerifiedImage(input) {
+        return input.path === image.path ? { url: `data:image/png;base64,${data}`, mimeType: image.mimeType } : null;
+      },
+    } });
+    try {
+      const input = { v: 1, imageInputs: [image] };
+      await expect(send('first', 'Describe the image', input)).resolves.toMatchObject({ status: 'admitted' });
+      await expect(send('second', 'Describe it again', input)).resolves.toMatchObject({ status: 'admitted' });
+      const images = [{ data, mimeType: 'image/png' }];
+      expect(calls.filter(([method]) => method === 'POST')).toEqual([
+        ['POST', '/v1/agents', { prompt: { text: 'Describe the image', images }, env: { type: 'cloud', name: 'Named environment' } }],
+        ['POST', `/v1/agents/${agentId}/runs`, { prompt: { text: 'Describe it again', images } }],
+      ]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('refuses an unverified image batch before it calls Cursor', async () => {
+    const { session, calls, send } = await openFixture('success');
+    try {
+      await expect(send('first', 'Describe the image', { v: 1, imageInputs: [
+        { id: 'one', kind: 'localImage', path: 'image.png', mimeType: 'image/png' },
+      ] })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'browser_media_unavailable' } });
+      expect(calls).toEqual([]);
     } finally {
       await session.dispose();
     }

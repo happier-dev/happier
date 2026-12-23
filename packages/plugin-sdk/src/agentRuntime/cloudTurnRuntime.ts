@@ -2,6 +2,7 @@ import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/c
 
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { PluginError } from '../errors.js';
+import type { AgentSessionInputFilesService } from './context.js';
 import { publishAgentSessionInputCustody } from './projections.js';
 import type {
   AgentSessionConfigurationResult,
@@ -46,6 +47,7 @@ export function createCloudTurnRuntime(
   request: AgentSessionOpenRequest,
   contextSignal: AbortSignal,
   usageReporting: 'supported' | 'unsupported' = 'unsupported',
+  imageInput?: Readonly<{ inputFiles: AgentSessionInputFilesService | undefined }>,
 ) {
   const configuration = request.configuration;
   const permissionIntent = configuration?.permissionIntent.value;
@@ -82,7 +84,9 @@ export function createCloudTurnRuntime(
   }
 
   function readTurnRefusal(input: AgentSessionSendRequest, signal: AbortSignal, invalidInput: PluginDiagnosticData): PluginDiagnosticData | undefined {
-    if (signal.aborted || input.delivery.kind === 'steer' || input.input.structuredInput !== undefined
+    const structured = input.input.structuredInput;
+    const suppliesImages = imageInput !== undefined && structured && typeof structured === 'object' && 'imageInputs' in structured;
+    if (signal.aborted || input.delivery.kind === 'steer' || (structured !== undefined && !suppliesImages)
       || input.input.outputSchema !== undefined || !input.input.text.trim()) {
       return invalidInput;
     }
@@ -124,7 +128,7 @@ export function createCloudTurnRuntime(
       tools: null,
       handoff: null,
       executionRun: { supported: false },
-      backend: { session: { media: { acceptsImageInput: { supported: false } } } },
+      backend: { session: { media: { acceptsImageInput: { supported: typeof imageInput?.inputFiles?.readVerifiedImage === 'function' } } } },
       sessionCapabilities: {
         sessionListing: 'unsupported',
         sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
