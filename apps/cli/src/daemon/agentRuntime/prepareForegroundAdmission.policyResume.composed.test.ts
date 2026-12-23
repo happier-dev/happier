@@ -126,6 +126,28 @@ describe('foreground resume under organization policy', () => {
     });
   });
 
+  it('leaves the permission unset on foreground native resume when the Preset names none', async () => {
+    await withForegroundProviderFixture({}, async fixture => {
+      fixture.publishProfileRecord(ProfileRecordV1Schema.parse({
+        v: 1, id: 'profile-1', enabled: true,
+        definition: { kind: 'legacy', profile: { id: 'profile-1', name: 'No permission', createdAt: 1, updatedAt: 1 } },
+        secretBindings: {},
+      }), 1);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      const admission = await fixture.prepare({ profileRecordRevision: 1, selection: undefined,
+        vendorResumeId: 'native-conversation', permissionMode: undefined });
+      try {
+        // The admission response accepts a named mode or none; null is refused by its reader.
+        expect(admission.ok && admission.prepared).not.toHaveProperty('permissionMode');
+        expect(admission).toMatchObject({ ok: true });
+      } finally {
+        if (admission.ok) await admission.prepared.cleanup();
+      }
+    });
+  });
+
   it('keeps the admitted fork permission after the Preset is edited under a wider Machine ceiling', async () => {
     await withForegroundProviderFixture({
       settings: { version: 1, defaultPermissionMode: 'acceptEdits' },

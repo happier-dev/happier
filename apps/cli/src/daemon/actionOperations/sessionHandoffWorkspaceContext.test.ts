@@ -101,6 +101,19 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
     })).toMatchObject({ sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: 'target-ref' });
   });
 
+  it('finds a linked target while the Account also has a workspace on a computer without a daemon', () => {
+    expect(resolveSessionHandoffWorkspaceContext({
+      serverId: 'server-1',
+      action: { kind: 'relationship', relationshipId: 'relationship-1', flushBeforeCommit: true },
+      workspaceRefs: [{ v: 2, kind: 'managed', id: 'guest-ref', serverId: 'server-1', managedId: 'guest-1',
+        controller: { machineId: 'source-machine', installationId: 'installation-1' }, rootPath: '/guest', createdAtMs: 1 }, ...refs],
+      relationships: [relationship],
+      sourceMachineId: 'source-machine',
+      sourceRootPath: '/source',
+      targetMachineId: 'target-machine',
+    })).toMatchObject({ targetWorkspaceRefId: 'target-ref', targetRootPath: '/target' });
+  });
+
   it('derives relationship endpoints from its canonical settings record and rejects a mismatched picker target', () => {
     expect(resolveSessionHandoffWorkspaceContext({
       serverId: 'server-1',
