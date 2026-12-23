@@ -893,6 +893,12 @@ export type ActionExecutorContext = Readonly<{
     observer: Readonly<{ machineId: string; installationId: string }>;
   }>;
 
+  /** Invocation-local follow-up of the exact native Domain Add, retained through the parent operation. */
+  deploymentDomainHealthEnrollment?: (
+    domain: import('../../deployments/deploymentDomainV1.js').DeploymentDomainHeaderV1,
+    context: ActionExecutorContext,
+  ) => Promise<import('../../deployments/deploymentActionsV1.js').DeploymentDomainHealthCoverageV1>;
+
   /** Host-private current admission of the deciding human; never accepted from Action input. */
   verifyMachineAdmissionCurrent?: () => Promise<boolean>;
 
@@ -1697,6 +1703,8 @@ export type HostReviewedChildInvocationServicesV1 = Readonly<{
   /** Exact planned Domain fact captured by the admitted preview parent. */
   deploymentPreviewDomain?: import('../../deployments/deploymentPreviewTemplateV1.js').DeploymentPreviewDomainFactV1;
   deploymentDomainUrlFacts?: import('../../deployments/deploymentDomainContentV1.js').DeploymentDomainUrlFactsV1;
+  /** Exact native Domain saved by the parent. Its reviewed setup already carries the requester's alert choices. */
+  deploymentDomainHealthSetup?: Readonly<{ environmentId: string; domainId: string; targetLinkId: string }>;
   /** The accepted receipt whose executor invokes this reviewed child; the child spends it, never re-admits it. */
   deploymentAcceptedReceipt?: Readonly<{ deploymentId: string; environmentId: string; targetLinkId: string; operationId: string }>;
   /** Trusted composition callback retained by the reviewed parent; never a public spawn operand. */
@@ -4474,8 +4482,6 @@ export type ActionExecutorDeps = Readonly<{
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
-    /** Internal get/update handoff. The executor invokes the retained writer only after admitting the same Artifact. */
-    retainArtifactUpdate?: (update: (input: unknown) => Promise<unknown>) => void;
   }>) => Promise<unknown>;
   cloudSocialPostAction?: (args: Readonly<{
     actionId: import('../../growth/socialScheduledPostActionsV1.js').SocialScheduledPostActionIdV1;

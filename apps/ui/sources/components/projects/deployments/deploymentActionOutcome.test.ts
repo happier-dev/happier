@@ -28,6 +28,24 @@ it('refreshes a successful save while preserving unavailable preview enrollment 
   } finally { await hook.unmount(); }
 });
 
+it('keeps the native Domain save and the outside check refusal together', async () => {
+  const refreshed = vi.fn();
+  const healthCoverage = {
+    status: 'unavailable' as const,
+    errorCode: 'credential_scope_denied',
+    failureCause: { phase: 'deployment.reviewed_child', errorClass: 'Error' as const, errorCode: 'child_mismatch', httpStatus: null },
+  };
+  const hook = await renderHook(() => useDeploymentChangePress(null, refreshed));
+  try {
+    await act(async () => {
+      expect(await hook.getCurrent().press(async () => ({ ok: true, healthCoverage }))).toBe(true);
+    });
+    expect(refreshed).toHaveBeenCalledOnce();
+    expect(hook.getCurrent().outcome).toBeNull();
+    expect(hook.getCurrent().followup).toEqual(healthCoverage);
+  } finally { await hook.unmount(); }
+});
+
 describe('deployment press outcome', () => {
   it('opens managed data recovery at Overview when the failed link identifies its data role', () => {
     const progress = DeploymentTemplateInstantiationPartialV1Schema.parse({

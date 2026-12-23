@@ -1336,6 +1336,29 @@ describe('Environment → Domains: Find zones says what it needs (JOURNEY-OPUS-8
 });
 
 describe('Environment → Domains: Add domain never looks dead (UI-DOMAIN-VIEWER-1113)', () => {
+  it('shows the outside check refusal beside a successfully saved Domain', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    const actions = { ...domainActions(detail), addDomain: vi.fn(async () => ({ ok: true as const,
+      environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+      domain: domain('new-domain', 'app.example.test').domain,
+      healthCoverage: { status: 'unavailable' as const, errorCode: 'credential_scope_denied' },
+    })) };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions);
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.host`, 'app.example.test');
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(await settle('project-deployments.environment.domains.coverage.unavailable')).not.toBeNull();
+      expect(screen.findByTestId(`${id}.host`)).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('shows a refused add at the form the person pressed, not above it out of view', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: undefined } };

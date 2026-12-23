@@ -320,18 +320,25 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     let sourceConfig = request.sourceConfig;
                     for (const check of sourceConfig.checks) if (!builtin(check)) contributed(check, kinds);
                     if (sourceConfig.subject.kind === 'environment') {
-                        const environment = await readEnvironment(sourceConfig.subject.environmentId, signal);
+                        const admitted = seed.approvalContext?.invocationServices?.deploymentDomainHealthSetup;
+                        if (admitted && (admitted.environmentId !== sourceConfig.subject.environmentId
+                            || sourceConfig.alerts === undefined || sourceConfig.checks.length !== 1
+                            || sourceConfig.checks.some(check => check.binding.kind !== 'environmentHealth'
+                                || check.binding.domainId !== admitted.domainId || check.binding.targetLinkId !== admitted.targetLinkId))) {
+                            return unavailable('health_check_subject_mismatch');
+                        }
+                        const environment = admitted ? undefined : await readEnvironment(sourceConfig.subject.environmentId, signal);
                         const domainBindings: Readonly<{ domainId: string; targetLinkId: string }>[] = [];
-                        for (const check of request.sourceConfig.checks) {
+                        for (const check of sourceConfig.checks) {
                             if (check.binding.kind === 'healthCheck') continue;
                             if (builtin(check) && ((check.kind.localId !== 'http' && check.kind.localId !== 'certificate')
                                 || !HealthCheckDomainHttpConfigV1Schema.safeParse(check.config).success)) {
                                 return unavailable('source_config_invalid');
                             }
-                            domainBindings.push({ domainId: check.binding.domainId, targetLinkId: check.binding.targetLinkId });
+                            if (environment) domainBindings.push({ domainId: check.binding.domainId, targetLinkId: check.binding.targetLinkId });
                         }
-                        await readDomains(environment, domainBindings, signal);
-                        if (sourceConfig.alerts === undefined) {
+                        if (environment) await readDomains(environment, domainBindings, signal);
+                        if (environment && sourceConfig.alerts === undefined) {
                             const retained = await readSetupSource(request.sourceInstanceId, environment.environment, signal);
                             const alerts = await resolveSetupAlerts(environment.environment, retained?.source, signal);
                             signal.throwIfAborted();

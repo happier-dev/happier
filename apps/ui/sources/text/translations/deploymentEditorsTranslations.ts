@@ -118,6 +118,7 @@ type DeploymentEditorsTranslations = Readonly<{
   certInvalid: string;
   domainsCount: (params: { count: number }) => string;
   domainsLede: string;
+  outsideCheckNeedsController: string;
   domainColumnDomain: string;
   domainColumnReaches: string;
   domainColumnEnvironment: string;
@@ -496,6 +497,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificate isn’t valid',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domain' : 'domains'}`,
     domainsLede: 'Each address, the service it reaches, and where its DNS and certificate stand.',
+    outsideCheckNeedsController: 'Outside checks need a controller on a different Machine from the edge.',
     domainColumnDomain: 'Domain',
     domainColumnReaches: 'Reaches',
     domainColumnEnvironment: 'Environment',
@@ -642,6 +644,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Сертификат недействителен',
     domainsCount: ({ count }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'домен' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'домена' : 'доменов'}`,
     domainsLede: 'Каждый адрес, сервис, к которому он ведёт, и состояние его DNS и сертификата.',
+    outsideCheckNeedsController: 'Для внешних проверок контроллер должен работать на другой машине, чем пограничный сервер.',
     domainColumnDomain: 'Домен',
     domainColumnReaches: 'Ведёт к',
     domainColumnEnvironment: 'Окружение',
@@ -787,6 +790,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certyfikat jest nieważny',
     domainsCount: ({ count }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'domena' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'domeny' : 'domen'}`,
     domainsLede: 'Każdy adres, usługa, do której prowadzi, oraz stan jego DNS i certyfikatu.',
+    outsideCheckNeedsController: 'Testy zewnętrzne wymagają kontrolera na innej maszynie niż serwer brzegowy.',
     domainColumnDomain: 'Domena',
     domainColumnReaches: 'Prowadzi do',
     domainColumnEnvironment: 'Środowisko',
@@ -933,6 +937,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'El certificado no es válido',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'dominio' : 'dominios'}`,
     domainsLede: 'Cada dirección, el servicio al que llega y el estado de su DNS y su certificado.',
+    outsideCheckNeedsController: 'Las comprobaciones externas necesitan un controlador en una máquina distinta del servidor perimetral.',
     domainColumnDomain: 'Dominio',
     domainColumnReaches: 'Llega a',
     domainColumnEnvironment: 'Entorno',
@@ -1079,6 +1084,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificat non valide',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domaine' : 'domaines'}`,
     domainsLede: 'Chaque adresse, le service qu’elle atteint, et l’état de son DNS et de son certificat.',
+    outsideCheckNeedsController: 'Les vérifications externes nécessitent un contrôleur sur une autre machine que le serveur en périphérie.',
     domainColumnDomain: 'Domaine',
     domainColumnReaches: 'Mène à',
     domainColumnEnvironment: 'Environnement',
@@ -1225,6 +1231,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificato non valido',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'dominio' : 'domini'}`,
     domainsLede: 'Ogni indirizzo, il servizio che raggiunge e lo stato di DNS e certificato.',
+    outsideCheckNeedsController: 'I controlli esterni richiedono un controller su una macchina diversa dal server perimetrale.',
     domainColumnDomain: 'Dominio',
     domainColumnReaches: 'Raggiunge',
     domainColumnEnvironment: 'Ambiente',
@@ -1370,6 +1377,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Certificado inválido',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domínio' : 'domínios'}`,
     domainsLede: 'Cada endereço, o serviço que alcança e o estado do DNS e do certificado.',
+    outsideCheckNeedsController: 'As verificações externas precisam de um controlador numa máquina diferente do servidor de borda.',
     domainColumnDomain: 'Domínio',
     domainColumnReaches: 'Alcança',
     domainColumnEnvironment: 'Ambiente',
@@ -1516,6 +1524,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'El certificat no és vàlid',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'domini' : 'dominis'}`,
     domainsLede: 'Cada adreça, el servei al qual arriba i l’estat del DNS i del certificat.',
+    outsideCheckNeedsController: 'Les comprovacions externes necessiten un controlador en una màquina diferent del servidor perimetral.',
     domainColumnDomain: 'Domini',
     domainColumnReaches: 'Arriba a',
     domainColumnEnvironment: 'Entorn',
@@ -1661,6 +1670,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Zertifikat ungültig',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'Domain' : 'Domains'}`,
     domainsLede: 'Jede Adresse, der Dienst, den sie erreicht, und der Stand von DNS und Zertifikat.',
+    outsideCheckNeedsController: 'Externe Prüfungen brauchen einen Controller auf einem anderen Rechner als dem Edge-Server.',
     domainColumnDomain: 'Domain',
     domainColumnReaches: 'Erreicht',
     domainColumnEnvironment: 'Umgebung',
@@ -1806,6 +1816,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: '证书无效',
     domainsCount: ({ count }) => `${count} 个域名`,
     domainsLede: '每个地址、它到达的服务，以及其 DNS 和证书的状态。',
+    outsideCheckNeedsController: '外部检查需要运行在边缘服务器以外的计算机上的控制器。',
     domainColumnDomain: '域名',
     domainColumnReaches: '指向',
     domainColumnEnvironment: '环境',
@@ -1951,6 +1962,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: '憑證無效',
     domainsCount: ({ count }) => `${count} 個網域`,
     domainsLede: '每個位址、它到達的服務，以及其 DNS 與憑證的狀態。',
+    outsideCheckNeedsController: '外部檢查需要在邊緣伺服器以外的電腦上執行控制器。',
     domainColumnDomain: '網域',
     domainColumnReaches: '指向',
     domainColumnEnvironment: '環境',
@@ -2096,6 +2108,7 @@ export const deploymentEditorsTranslations = {
     certInvalid: '証明書が無効です',
     domainsCount: ({ count }) => `${count} 個のドメイン`,
     domainsLede: '各アドレス、到達先のサービス、DNS と証明書の状態。',
+    outsideCheckNeedsController: '外部チェックには、エッジサーバーとは別のマシンで動作するコントローラーが必要です。',
     domainColumnDomain: 'ドメイン',
     domainColumnReaches: '到達先',
     domainColumnEnvironment: '環境',

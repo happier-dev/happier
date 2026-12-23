@@ -36,6 +36,7 @@ import { AddCheckSetup } from './AddCheckSetup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { useDeploymentChangePress } from './deploymentActionOutcome';
+import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { createDeploymentActions } from './deploymentActions';
 import {
   DeployOutcomeBanner,
@@ -45,7 +46,7 @@ import { useDeploymentDomainIngressFields, type DomainIngressInspection } from '
 import { DeploymentTabState } from './DeploymentTabState';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
-import { isDeploymentDomainAttachedV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
+import { isDeploymentDomainAttachedV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
@@ -133,14 +134,13 @@ export type DeploymentDomainEditing = Readonly<{
 
 /**
  * Environment → Domains (lab r3 `domains/routing`): one row per address, saying which service and port it reaches.
- * A healthy address is quiet; one still being set up, needing a look or failing says so on its row. DNS, the
- * certificate's renewal and the outside check are not published per Domain yet, so they are not drawn.
+ * A healthy address is quiet; one still being set up, needing a look or failing says so on its row.
  */
 export function DeploymentDomainsPanel(
   props: Readonly<{
     controller: DeploymentReadControllerV1;
     environmentId: string;
-    environment: Pick<DeploymentEnvironmentHeaderV1, 'runtimeTargetLinkId'>;
+    environment: Pick<DeploymentEnvironmentHeaderV1, 'runtimeTargetLinkId' | 'ingress' | 'controllerMachineId'>;
     demand: DeploymentReadDemandV1;
     phone?: boolean;
     /** The Machine the Environment's header names; a Domain route that leads only there doesn't repeat it. */
@@ -150,6 +150,7 @@ export function DeploymentDomainsPanel(
     editing?: DeploymentDomainEditing | null;
     healthSetup?: Readonly<{ controllerMachineId: string; lifetime: ServerAccountScopeLifetime;
         deploymentEnvironment: DeploymentEnvironmentRefV1 }> | null;
+    onChooseController?: () => void;
     /** The platform's own stable addresses (`DeploymentEnvironmentReadDetailV1.builtInUrls`), listed first, read-only. */
     builtInUrls?: readonly string[];
   }>,
@@ -160,6 +161,9 @@ export function DeploymentDomainsPanel(
     props.demand,
   );
   const { items } = domains.result;
+  const needsOutsideController = items.some(({ domain, content }) =>
+    (domain.state === 'active' || domain.state === 'warning')
+    && selectDeploymentEdgeDomainControllerV1(props.environment, domain, content).kind === 'chooseController');
   const addresses = React.useMemo(() => projectDeploymentBuiltInAddresses(items, props.builtInUrls), [items, props.builtInUrls]);
   const rowItems = React.useMemo(() => items.map(item => ({ ...item,
     attached: isDeploymentDomainAttachedV1(item.domain, props.environment) })), [items, props.environment]);
@@ -330,6 +334,20 @@ export function DeploymentDomainsPanel(
       {unavailableDockerDesktop ? (
         <SurfaceStateCard testID="project-deployments.environment.domains.unavailableDockerDesktop"
           size="line" kind="empty" title={t('projects.deployments.review.domainsUnavailable')} />
+      ) : null}
+      {needsOutsideController ? (
+        <Item testID="project-deployments.environment.domains.coverage.controller"
+          title={props.onChooseController ? t('projects.deployments.changeController') : t('projects.deployments.controllerRow')}
+          subtitle={t('projects.deployments.editors.outsideCheckNeedsController')}
+          mode={props.onChooseController ? 'interactive' : 'info'}
+          onPress={props.onChooseController} />
+      ) : null}
+      {change.followup ? (
+        <SurfaceStateCard testID="project-deployments.environment.domains.coverage.unavailable"
+          kind="warning" size="line" title={t('projects.deployments.services.addCheckFailed')}
+          reason={readDeploymentRefusalRecovery(change.followup.errorCode, undefined, undefined,
+            change.followup.failureCause?.errorCode, { failureCause: change.followup.failureCause })?.remedy}
+          diagnosticCode={change.followup.errorCode} />
       ) : null}
       {outcome && editing && !addOutcome && !dnsOutcome ? (
         <DeployOutcomeBanner

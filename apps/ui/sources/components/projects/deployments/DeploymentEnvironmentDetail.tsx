@@ -1968,6 +1968,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.domains.loading" />}>
             <DeploymentDomainsPanel
               environment={detail.environment}
+              onChooseController={detail.environment.capabilities.manage ? () => openTab('settings', 'controller') : undefined}
               builtInUrls={detail.builtInUrls ?? undefined}
               runtimeProjections={active.snapshot.value?.content?.ownServer?.approvedInputBasis.runtimeProjections}
               controller={props.controller}

@@ -493,6 +493,17 @@ export const DeploymentEnvironmentMaintenanceSetResultV1Schema = lazyZodSchema((
 }));
 const domainMutationSuccess = () => ({ ...result, domain: DeploymentDomainHeaderV1Schema,
   tunnel: z.optional(DeploymentDomainTunnelDispositionV1Schema) });
+export const DeploymentDomainHealthCoverageV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('enrolled') }),
+  z.strictObject({ status: z.literal('choose_controller') }),
+  z.strictObject({ status: z.literal('unavailable'), errorCode: z.string().check(z.minLength(1)),
+    failureCause: z.optional(ActionFailureCauseV1Schema) }),
+]));
+export type DeploymentDomainHealthCoverageV1 = z.infer<typeof DeploymentDomainHealthCoverageV1Schema>;
+const DeploymentDomainAddResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...domainMutationSuccess(), healthCoverage: z.optional(DeploymentDomainHealthCoverageV1Schema) }),
+  DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
+]));
 export const DeploymentDomainMutationResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject(domainMutationSuccess()),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
@@ -1305,7 +1316,7 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.domains.dns.create': DeploymentDomainDnsResultV1Schema,
   'deployments.domains.dns.verify': DeploymentDomainDnsResultV1Schema,
   [DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1]: DeploymentEnvironmentMaintenanceSetResultV1Schema,
-  'deployments.domains.add': DeploymentDomainMutationResultV1Schema,
+  'deployments.domains.add': DeploymentDomainAddResultV1Schema,
   'deployments.domains.remove': DeploymentDomainMutationResultV1Schema,
   'deployments.domains.verify': lazyZodSchema(() => z.union([
     DeploymentDomainAttachedVerifyResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema,

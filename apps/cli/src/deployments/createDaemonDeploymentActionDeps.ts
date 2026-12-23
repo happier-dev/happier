@@ -176,6 +176,8 @@ import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploym
     type DeploymentLiveReferencesForHost } from './readReceiptForHost';
 import { readDeploymentCreationDefaultInputsForHost, prepareDeploymentCreationDefaultsForHost, prepareDeploymentEnvironmentDefaultsForHost,
     readDeploymentDefaultsAccountSnapshot, type DeploymentCreationDefaultRequestForHost } from './readCreationDefaultsForHost';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { prepareNativeDomainHealthEnrollment } from './healthChecks/domainHealthEnrollment';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
     resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { COPY_ENVIRONMENT_BINDINGS_ROLE, createEnvironmentWithCopyForHost } from './copyEnvironmentForHost';
@@ -2613,6 +2615,31 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     storage, open, dispatch: sendChild, readEnvironment: targetHostReaders.readEnvironment,
                     readReceipt: targetHostReaders.readReceipt, readInstallation, readTelemetryCollectorPlacement,
                     reviewNativeSetup: sendChild,
+                    prepareHealthEnrollment(domain, environment, context) {
+                        return prepareNativeDomainHealthEnrollment({ domain, environment, machineId: host.machineId,
+                            readAlerts: admitted => atHome(async () => {
+                                const { environment: header, targetLinks, secretScope } = environment;
+                                const preview = await prepareDeploymentEnvironmentDefaultsForHost({
+                                    input: { serverId: header.serverId, environmentId: header.id, expectedRevision: header.revision,
+                                        contentArtifactId: header.contentArtifactId, contentHeaderVersion: header.contentHeaderVersion,
+                                        contentBodyVersion: header.contentBodyVersion, mode: 'preview', defaultsFor: 'alerts' },
+                                    environment: { ok: true, environment: header, secretScope, targetLinks: targetLinks.map(row => row.targetLink) },
+                                    context: admitted,
+                                }, { ...creationDefaultsHost(admitted),
+                                    open: (id, current) => open(id, current, artifactAuthorization(current, 'deployments.environments.update')) });
+                                return { channels: preview.creationDefaults.values.alertChannels ?? [], phases: ['open', 'recovered'] as ('open' | 'recovered')[] };
+                            }),
+                            async resolveWatcher() {
+                                const lease = host.acquirePluginRuntimeRegistryLease
+                                    ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
+                                if (!lease) return null;
+                                try {
+                                    const resolve = lease.resolveCurrentPluginMaterializationRef ?? lease.registry.resolveCurrentPluginMaterializationRef;
+                                    return await resolve?.(HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) ?? null;
+                                } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.registry_lease.cleanup'); }
+                            },
+                        }, context);
+                    },
                 }, observed)); }
                 catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }

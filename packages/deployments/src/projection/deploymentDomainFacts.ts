@@ -76,6 +76,21 @@ export function deploymentDomainProbeVantageV1(environment: DeploymentEnvironmen
         ? 'sameMachine' : 'outside';
 }
 
+/** An outside check for a native edge route uses the Environment's existing non-edge controller. */
+export function selectDeploymentEdgeDomainControllerV1(
+    environment: Pick<DeploymentEnvironmentHeaderV1, 'runtimeTargetLinkId' | 'ingress' | 'controllerMachineId'>,
+    domain: Pick<DeploymentDomainHeaderV1, 'targetLinkId'>,
+    content: Pick<DeploymentDomainContentV1, 'hostname' | 'target' | 'ingress'>,
+): Readonly<{ kind: 'notApplicable' | 'chooseController' }> | Readonly<{ kind: 'assigned'; machineId: string }> {
+    if (environment.ingress?.kind !== 'edgeCaddy' || !isDeploymentDomainAttachedV1(domain, environment)
+        || !content.hostname || content.ingress || content.target.kind === 'provider' || content.target.kind === 'telemetry') {
+        return { kind: 'notApplicable' };
+    }
+    const machineId = environment.controllerMachineId;
+    return !machineId || machineId === environment.ingress.edgeMachineId
+        ? { kind: 'chooseController' } : { kind: 'assigned', machineId };
+}
+
 function finiteCause(result: Pick<NonNullable<DeploymentDomainHeaderV1['dnsHealth']>, 'cause' | 'evidence'>): Record<string, unknown> {
     if (result.cause) return result.cause;
     // The finite producer before 0df892b192a persisted this envelope as JSON evidence.
