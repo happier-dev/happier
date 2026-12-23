@@ -119,6 +119,8 @@ const host = vi.hoisted(() => ({
     grants: [] as any[],
     grantStatus: 200,
     grantFailureMethod: null as string | null,
+    /** The Home's receipt for a new person predates the key this app then writes; its next roster read has it. */
+    receiptPredatesKeys: false,
     grantError: 'not_found',
     grantErrorBody: null as object | null,
     reviewedMissingAudience: undefined as readonly import('@happier-dev/protocol/teams/principal').PrincipalRefV1[] | undefined,
@@ -515,13 +517,16 @@ async function serveHome(): Promise<void> {
             if (request.method === 'PUT') {
                 const display = host.grants.find(same)?.display ?? (input.principal.kind === 'team' ? { name: 'Payments squad' } : { name: 'Someone' });
                 host.grants = [...host.grants.filter((row) => !same(row)),
-                    { principal: input.principal, accessLevel: input.accessLevel, createdByAccountId: 'owner', createdAt: 1, display }];
+                    { principal: input.principal, accessLevel: input.accessLevel, createdByAccountId: 'owner', createdAt: 1, display,
+                        ...(host.receiptPredatesKeys ? { readiness: keyReadiness({ readyCount: 1 }) } : {}) }];
                 // The HTTP fixture models the server's next audience review after its acknowledged Account grant.
                 host.reviewedMissingAudience = host.reviewedMissingAudience?.filter(principal => JSON.stringify(principal) !== JSON.stringify(input.principal));
             }
             if (request.method === 'DELETE') host.grants = host.grants.filter((row) => !same(row));
             if (request.method === 'DELETE' && host.revokeOnRemove) host.access = null;
-            return Response.json({ artifactId, ...(host.teamOwned ?? { ownerAccountId: host.ownerAccountId }), access: host.access, grants: host.access === null ? [] : host.grants,
+            return Response.json({ artifactId, ...(host.teamOwned ?? { ownerAccountId: host.ownerAccountId }), access: host.access, grants: host.access === null ? []
+                : request.method === 'PUT' && host.receiptPredatesKeys
+                    ? host.grants.map(row => same(row) ? { ...row, readiness: keyReadiness({ pendingCount: 1 }) } : row) : host.grants,
                 ...(request.method === 'GET' && request.url.searchParams.has('requestedAudience') && host.reviewedMissingAudience !== undefined
                     ? { missingAudience: host.reviewedMissingAudience } : {}),
                 ...(request.method === 'GET' ? {} : { changed: true }) });
@@ -537,6 +542,8 @@ async function serveHome(): Promise<void> {
     servedHome = served;
 }
 
+const keyReadiness = (counts: Readonly<{ readyCount?: number; pendingCount?: number }>) => ({ readyCount: 0, pendingCount: 0, ...counts,
+    unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 } });
 const ana = { principal: { kind: 'account', accountId: 'ana' }, accessLevel: 'edit', createdByAccountId: 'owner', createdAt: 1,
     display: { name: 'Ana Silva', username: 'ana' } };
 const studio = { principal: { kind: 'team', teamId: 'studio' }, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 2,
@@ -990,6 +997,7 @@ describe('DocumentShareSheet', () => {
         host.grants = [ana, studio];
         host.grantStatus = 200;
         host.grantFailureMethod = null;
+        host.receiptPredatesKeys = false;
         host.grantError = 'not_found';
         host.grantErrorBody = null;
         host.reviewedMissingAudience = undefined;
@@ -2097,6 +2105,22 @@ describe('DocumentShareSheet', () => {
             await settle();
             expect(screen.findByTestId('document-share-grant-team:studio')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('shareSheet.tasks.readiness.setupRequired'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('says a new recipient is ready once this app has passed on the key', async () => {
+        host.receiptPredatesKeys = true;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await settle();
+            await startAdding(screen);
+            await screen.pressByTestIdAsync('document-share-candidate-team:payments');
+            await settle();
+            expect(screen.findByTestId('document-share-grant-team:payments')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('status.ready'));
+            expect(screen.getTextContent()).not.toContain(t('shareSheet.tasks.readiness.membersKeysPending', { count: 1 }));
         } finally {
             await screen.unmount();
         }

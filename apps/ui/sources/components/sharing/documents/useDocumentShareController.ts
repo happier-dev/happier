@@ -315,7 +315,9 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             return { ...previous,
                 operations: { ...operations, [key]: { kind: 'error', error: issue! } } };
         });
-        if (parsed?.success && requestedAudience !== undefined && refreshReviewedAudience) await load();
+        // The receipt was written before this app passed on the key, so a waiting recipient may be ready by now.
+        const receiptPredatesKeys = parsed?.success && parsed.data.grants.some(row => (row.readiness?.pendingCount ?? 0) > 0);
+        if (parsed?.success && refreshReviewedAudience && (requestedAudience !== undefined || receiptPredatesKeys)) await load();
         if (!issue && reviewLinkedWorkflows && identity !== null && mutation.actionId === 'artifact.access.grants.set') {
             setLinkedAudience(previous => {
                 const audience = previous?.identity === identity ? previous.audience : NO_AUDIENCE;
