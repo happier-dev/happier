@@ -30,6 +30,16 @@ installShippedNativeFrameScheduler();
 vi.waitFor = createRunnerWaitFor(vi.waitFor.bind(vi), () => resolveBareWaitMs(resolveRunnerTestTimeoutMs()),
     () => TestRunner.getCurrentTest()?.context.signal);
 
+// The visible-Session state lives on globalThis so a hot reload keeps it, and modules subscribe to it as they
+// load. The old modules' subscriptions end with them: without this every abandoned App graph stays reachable there and
+// a file with about twenty resets dies of memory with its remaining cases never run.
+const resetModules = vi.resetModules.bind(vi);
+vi.resetModules = () => {
+    (globalThis as { __HAPPIER_SESSION_SURFACE_VISIBILITY_STATE__?: { resetListeners?: Set<unknown> } })
+        .__HAPPIER_SESSION_SURFACE_VISIBILITY_STATE__?.resetListeners?.clear();
+    return resetModules();
+};
+
 // UI tests should not inherit embedded build-policy gating (set in CI).
 // Clear it by default so feature tests can opt-in explicitly per case.
 process.env.HAPPIER_FEATURE_POLICY_ENV = '';

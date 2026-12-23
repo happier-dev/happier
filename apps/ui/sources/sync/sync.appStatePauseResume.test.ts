@@ -531,7 +531,7 @@ describe('sync AppState pause/resume', () => {
             removeItem: vi.fn(),
             clear: vi.fn(),
         };
-        vi.stubGlobal('window', { ...existingWindow, localStorage });
+        vi.stubGlobal('window', { ...existingWindow, localStorage, addEventListener: vi.fn(), removeEventListener: vi.fn() });
 
         await loadSyncSingletonForTests();
 

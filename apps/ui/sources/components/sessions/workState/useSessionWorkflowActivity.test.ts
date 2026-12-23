@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ActionsSettingsV1Schema, setActionApprovalOverride} from '@happier-dev/protocol/actions/actionSettings';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { projectSessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { type SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 import { createSessionBoardOutcomeUnknownFailureV1, parseSessionBoardActionPortResultV1, SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board';
 
@@ -16,6 +15,7 @@ import {
 
 import { installLocalStorageMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 // Device storage and network are the only substituted owners; workflow, crypto
@@ -86,10 +86,7 @@ beforeEach(async () => {
         if (parsed.pathname === '/v2/sessions/read-batch') return createSessionReadBatchFetchBoundary(async (input, init) => network(String(input), init))(url, init);
         if (parsed.pathname === '/v1/features') return json(FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } }, capabilities: { session: { systemRecords: { protocolVersions: [1] } } } }));
         if (parsed.pathname === '/v2/sessions/sess_1') return json({ session: {
-            id: 'sess_1', createdAt: 1, updatedAt: 2, seq: 1, active: true, activeAt: 2,
-            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
-            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
-            metadata: JSON.stringify({ readStateV1: null }), agentStateVersion: 1, agentState: null, share: null,
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: 'sess_1', active: true, activeAt: 2 }),
         } });
         if (parsed.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
         if (parsed.pathname === '/v1/account/encryption/currentness') return json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
@@ -198,7 +195,7 @@ describe('Board Action Account retirement', () => {
         storage.getState().activateProfileScope({ serverId, accountId: 'bob' });
         acknowledgement.resolve(json({ operation: 'update_layout', outcome: 'updated', layoutRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' }));
         const result = await pending;
-        expect(result).toEqual(expectedRecovery);
+        expect(result).toEqual({ ...expectedRecovery, requestId: expect.any(String) });
         expect(JSON.stringify(result)).not.toContain('ssr1.');
     });
 });
