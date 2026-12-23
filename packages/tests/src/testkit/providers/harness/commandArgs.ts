@@ -109,7 +109,7 @@ function parseProviderModelOverridesMap(raw: string | undefined, providerId: str
 /** The model the environment names: for this provider, then in the list, then for all. */
 export function resolveProviderModelOverride(params: Readonly<{
   providerId: string;
-  env?: NodeJS.ProcessEnv;
+  env?: Readonly<Record<string, string | undefined>>;
 }>): string | null {
   const env = params.env ?? process.env;
   const providerSuffix = normalizeProviderModelEnvSuffix(params.providerId);

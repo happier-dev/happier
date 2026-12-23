@@ -52,7 +52,7 @@ export function selectRealCliAgentIds(selection: string): AgentId[] {
 
 export async function resolveCheckModelId(params: Readonly<{
   agentId: AgentId;
-  env: NodeJS.ProcessEnv;
+  env: Readonly<Record<string, string | undefined>>;
   readModels: () => Promise<readonly Readonly<{ id: string; costTier?: unknown }>[]>;
 }>): Promise<string | null> {
   const override = resolveProviderModelOverride({ providerId: params.agentId, env: params.env });
