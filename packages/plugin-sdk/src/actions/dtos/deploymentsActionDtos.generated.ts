@@ -369,12 +369,12 @@ export type DeploymentsActionInputById = {
         environmentId: string;
         expectedRevision: number;
         patch?: undefined | {
-            protection?: 'nonProduction' | 'production' | undefined;
             deployerMode?: 'chosen' | 'managers' | 'members' | undefined;
             deployerPrincipals?: ActionDtoShape_117dda1690097b36;
             dataEditorMode?: 'chosen' | 'managers' | 'members' | 'off' | undefined;
             dataEditors?: ActionDtoShape_117dda1690097b36;
             dataAgentAccess?: 'none' | 'read' | 'readWriteAsk' | 'readWriteNoApproval' | undefined;
+            protection?: 'nonProduction' | 'production' | undefined;
             ingress?: null | undefined | ActionDtoShape_d62647850532cde6 | ActionDtoShape_0bc838a33b583c91;
             ownServer?: undefined | {
                 migration?: null | undefined | {
