@@ -199,6 +199,7 @@ export const DaemonVoiceClientRawCredentialReviewV1Schema = lazyZodSchema(() => 
     z.strictObject({ kind: z.literal('unavailable') }),
     z.strictObject({ kind: z.literal('path'), development: z.boolean() }),
     z.strictObject({ kind: z.literal('archive') }),
+    z.strictObject({ kind: z.literal('git') }),
     z.strictObject({
       kind: z.literal('npm'),
       packageName: z.string().check(z.trim(), z.minLength(1)),

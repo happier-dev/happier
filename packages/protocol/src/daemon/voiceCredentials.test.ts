@@ -134,6 +134,10 @@ describe('daemon Voice raw credential authorization wire', () => {
     expect(parsed.ok && parsed.authorization.disclosures[0]?.destination).toBe('authorization');
     expect(DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema.safeParse({
       ...parsed,
+      review: parsed.ok ? { ...parsed.review, distribution: { kind: 'git' } } : undefined,
+    }).success).toBe(true);
+    expect(DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema.safeParse({
+      ...parsed,
       review: parsed.ok ? {
         ...parsed.review,
         distribution: {
