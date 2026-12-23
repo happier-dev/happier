@@ -230,6 +230,21 @@ it.each([true, false])('answers a yes or no field exactly as the request asks (%
     expect(presentation.rows.find(row => row.path === 'enabled')).toMatchObject({ value: String(enabled), valueFormat: 'boolean' });
 });
 
+it.each([
+    ['a changed setting', 'notifications.expoPush.update', (enabled: boolean) => ({ patch: { enabled } })],
+    ['an entry of a list', 'machines.pools.create', (enabled: boolean) => ({ poolId: 'pool-1', name: 'Builders',
+        audience: { kind: 'team', teamId: 'team-1' }, members: [{ machineId: 'machine-1', priorityTier: 0, enabled }] })],
+] as const)('answers yes or no as asked in %s', async (_place, actionId, args) => {
+    for (const enabled of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page"
+            presentation={describeApprovalActionFields({ actionId, actionArgs: args(enabled) })} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t(enabled ? 'common.yes' : 'common.no'));
+        expect(text).not.toContain(t(enabled ? 'common.no' : 'common.yes'));
+        await screen.unmount();
+    }
+});
+
 it('reads nested push choices as localized answers on the explicit approval', async () => {
     const presentation = describeApprovalRequestFields({ actionId: 'notifications.expoPush.update',
         actionArgs: { patch: { topics: { machines: false, permissionRequest: true } } } });
