@@ -78,6 +78,7 @@ import type {
 } from '../../automations/automationAccountCurrentnessV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
 import { prepareWorkflowRunApprovalPreview } from './workflowRunApproval.js';
+import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { materializeWorkflowTriggerActionDefinition } from './workflowTriggerConsent.js';
 import type { WorkflowRunActionOwner } from './workflowAccountActions.js';
 import { admitActionAgentStartV1, resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
@@ -2199,6 +2200,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
       const reviewedFiles = await Promise.all(repositoryFiles.values());
+      // A file nobody approved is what the starter could have sent inline, and gets the same answer.
+      for (const { consent, document } of reviewedFiles) {
+        const refusal = consent === 'trusted' ? null
+          : readActionAccountChangeRefusalV1(args.actionId, { source: { definition: document.definition } }, args.context);
+        if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+      }
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : replaySnapshot?.repositoryDigests;
       const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),

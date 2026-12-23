@@ -119,6 +119,15 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   // Known-good control through the same family, policy and persistence boundaries.
   const control = await executor.execute('workflow.definition.create', { definitionId: randomUUID(), definition: v1, metadata: { title: 'Control' } }, context);
   expect(control).toMatchObject({ ok: true, result: { definition: v1 } });
+  // A copy is a create: another person's turn can't bring in a Workflow that uses one of the Account's Saved Secrets.
+  bundlePublication = freezeRegistryWorkflowV1({ version: '9', definition: { ...v1, blocks: [{ ...v1.blocks[0]!,
+    document: { ...v1.blocks[0]!.document, text: 'happier:shared-secret:v1:key' } }] }, automations: [] });
+  const copyAs = (accountId: string) => executor.execute(ids.adopt, { source: { ...source, version: '9' } }, { ...context,
+    actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'requester-session' }, origin: null } });
+  expect(await copyAs('guest')).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  expect(stored.size).toBe(1);
+  expect(await copyAs('requester')).toMatchObject({ ok: true });
+  bundlePublication = undefined; requestedVersions.length = 0; registryReads.length = 0;
   stored.clear(); savedBy.length = 0;
   const copied = await executor.execute(ids.adopt, { source }, context);
   expect(copied, JSON.stringify(copied)).toMatchObject({ ok: true, result: { definitionId: expect.any(String) } });

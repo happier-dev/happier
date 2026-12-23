@@ -21,6 +21,8 @@ import type { AvailableAutomationAccountEncryptionV1 } from '../../automations/a
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from '../../workflows/workflowRunDataKeyV1.js';
 
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
+import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
+import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
 import { projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -1050,6 +1052,74 @@ describe('shared Account workflow run owner', () => {
     })).toMatchObject({ ok: true, result: { admission: 'created' } });
     expect(repositoryReads).toBe(1);
     expect(runWrites).toBe(1);
+  });
+
+  describe('a Project file whose steps use something of the owner\'s Account', () => {
+    const workflow = 'repo:.happier/workflows/shared.yaml';
+    const step = (fields: string) => `kind: happier.workflow
+version: 1
+definition:
+  version: 1
+  defaults: { agentTarget: { kind: agent, identity: { pluginId: happier.agent.test, localId: test } } }
+  blocks:
+    - ${fields}`;
+    const work = (execution: string) => step(`{ kind: step, id: work, document: { text: Work, references: [], attachments: [] }, input: [], result: { kind: text }${execution} }`);
+    const secret = work(', execution: { secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: saved } } } }');
+    const team = work(', execution: { primaryTeamId: team }');
+    const request = step("{ kind: action, id: send, actionId: 'happier.machine.services/actions/http/request', input: { headers: { kind: literal, value: [{ name: Authorization, secret: { ref: 'happier:shared-secret:v1:key', resourceRevision: 1 } }] } } }");
+    const plain = work('');
+    const direct = { kind: 'repo', workflow };
+    const nested = { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }] } };
+
+    async function start(yaml: string, consent: 'trusted' | 'review_required' | 'changed_since_approved', requester: 'guest' | 'account-1', source: object) {
+      const parsed = await parseWorkflowDocumentYamlIngressV1(yaml);
+      if (!parsed.ok) throw new Error(JSON.stringify(parsed));
+      let admitted: ReturnType<typeof runSnapshot> | undefined;
+      const project = { machineId: 'machine-a', directory: '/repo' };
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (admitted) return admitted;
+          throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+        }
+        if (operation.operation === 'invocations.list') return { invocations: [] };
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        admitted = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope) };
+        return { run: admitted.run, kind: 'created' };
+      } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+          readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) } }),
+        admitProjectWorkspace: async () => ({ ok: true,
+          prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
+          openRepository: async () => ({ get: async () => ({ workflow, path: '.happier/workflows/shared.yaml', digest: 'd'.repeat(64),
+            consent, yaml, document: parsed.document }) }) }),
+      });
+      const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'default', serverId: 'home',
+        runtimeAccountId: 'account-1', defaultSessionId: 'shared', actionCaller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester },
+          persona: { serverId: 'home', sessionId: 'shared' }, origin: null },
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a', project } };
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId, source });
+      const outcome = await owner.execute({ actionId: 'workflow.run.start', input, context })
+        .then(() => 'started', (error: unknown) => readActionErrorCodeV1(error));
+      const accepted = admitted ? WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context })) : null;
+      return { outcome, accepted: JSON.stringify(accepted) };
+    }
+
+    it.each([['the file', direct], ['an inline Workflow that points to it', nested]])('refuses another person who starts %s before the owner approved it', async (_name, source) => {
+      for (const yaml of [secret, team, request]) for (const consent of ['review_required', 'changed_since_approved'] as const) {
+        expect(await start(yaml, consent, 'guest', source), yaml).toEqual({ outcome: 'permission_denied', accepted: 'null' });
+      }
+      // Ordinary files, and the owner's own turn, still get the usual file review.
+      expect(await start(plain, 'review_required', 'guest', source)).toMatchObject({ outcome: 'approval_required' });
+      expect(await start(secret, 'review_required', 'account-1', source)).toMatchObject({ outcome: 'approval_required' });
+    });
+
+    it.each([['the file', direct], ['an inline Workflow that points to it', nested]])('starts %s for another person once the owner approved it, with what the file chose', async (_name, source) => {
+      const withSecret = await start(secret, 'trusted', 'guest', source);
+      expect(withSecret.outcome).toBe('started');
+      expect(withSecret.accepted).toContain('"secretReferenceOverlay":{"v":1,"bindings":{"API_KEY":{"ref":"saved"');
+      expect(await start(team, 'trusted', 'guest', source)).toMatchObject({ outcome: 'started', accepted: expect.stringContaining('"primaryTeamId":"team"') });
+    });
   });
 
   it('rejects retired repo_file start requests and accepted sources in favor of digest-reviewed repo sources', () => {

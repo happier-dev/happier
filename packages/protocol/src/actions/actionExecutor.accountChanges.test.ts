@@ -66,10 +66,21 @@ describe('Actions that change what belongs to the executing Account', () => {
   const own = { kind: 'account', accountId: 'owner' };
   const plainWorkflow = { version: 1, defaults: { permissionMode: 'read-only' }, blocks: [{ kind: 'step', id: 'one', document: { text: 'initialTriggers and secretReferenceOverlay' } }] };
   const secretWorkflow = { version: 1, blocks: [{ kind: 'loop', id: 'loop', blocks: [{ kind: 'step', id: 'one', execution: { secretReferenceOverlay: overlay } }] }] };
+  /** Steps that would hand one of the Account's Saved Secrets to an address or command of the author's choice. */
+  const step = (input: object) => ({ version: 1, blocks: [{ kind: 'if', id: 'if', then: [{ kind: 'action', id: 'send', actionId: 'happier.machine.services/actions/http/request', input }] }] });
+  const secretSteps = [
+    step({ headers: { kind: 'literal', value: [{ name: 'Authorization', secret: { ref: 'happier:shared-secret:v1:key', resourceRevision: 1 } }] } }),
+    step({ body: { kind: 'text', text: '{"ref":"happier:shared-secret:v1:key"}' } }),
+    { ...step({}), inputs: [{ id: 'secret', kind: 'text', default: 'happier:shared-secret:v1:key' }] },
+    { version: 1, blocks: [{ kind: 'action', id: 'run', actionId: 'projects.compute.exec', input: { environmentBindings: { kind: 'literal', value: overlay } } }] },
+  ];
+  const plainStep = step({ destination: { kind: 'literal', value: 'https://example.test/status' } });
   /** Each Action with inputs that change something of the Account, then ordinary inputs a guest may still send. */
   const byInput: readonly (readonly [ActionId, readonly object[], readonly object[]])[] = [
-    ['workflow.definition.create', [{ schedule: { triggers: [trigger] } }, { definition: secretWorkflow }, { owner: team }], [{ definition: plainWorkflow }, { owner: own }]],
-    ['workflow.run.start', [{ source: { kind: 'inline', definition: secretWorkflow } }], [{ source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
+    ['workflow.definition.create', [{ schedule: { triggers: [trigger] } }, { definition: secretWorkflow }, { owner: team }, ...secretSteps.map(definition => ({ definition }))],
+      [{ definition: plainWorkflow }, { definition: plainStep }, { owner: own }]],
+    ['workflow.run.start', [secretWorkflow, ...secretSteps].map(definition => ({ source: { kind: 'inline', definition } })),
+      [{ source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'inline', definition: plainStep } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
     ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay }],
       [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],
     ['session.input.handoff', [{ newSession: { spawn: { initialTriggers: [trigger] } } }], [{ newSession: { spawn: { directory: { kind: 'managed' } } } }]],

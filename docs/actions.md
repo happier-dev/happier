@@ -10009,6 +10009,14 @@ Account owner's own work, work that names nobody, and an Action the owner approv
 Answer `false` for work inside the Session or its Project: commands, files, tasks, documents, boards, and
 creating a Workflow or document. A function answers per input: `session.delete` is `true` for a Session and
 `false` for a detached run, because the run's Machine host deletes it only for the person it ran for.
+Creating a Workflow is `true` when it comes with a trigger, or when one of its steps makes a start that would be, or
+uses a Saved Secret. The same steps count when a Workflow is started inline or from a Project file that the owner
+hasn't approved (`workflowRunActions.ts`); saved Workflows and approved files stay free. Starting a Session is `true` only when it also
+saves a trigger, lets other people in or hands over Saved Secrets, updating an Environment only with
+bindings or the people fields its permission rule names, and creating or updating a Project Source only
+when a Team owns it or its audience changes. The shared readers are in `actions/specs/accountChangingInput.ts`.
+A step that a Workflow itself starts carries a host-only fact, so what the Workflow bound to it is not
+counted as the requester's change.
 Three owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
 makes anything when a child it prepared would be refused. `artifact.update`, `artifact.delete` and
 `artifact.revisions.restore` take the answer of the stored kind's own update Action (`typedWrite` in

@@ -1,5 +1,6 @@
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { SessionInitialAccessDraftV1Schema, hasSessionInitialAccessAudienceV1 } from '../../sessions/access/sessionInitialAccessDraftV1.js';
+import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '../../account/settings/savedSecretReferenceV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 
 /**
@@ -33,4 +34,15 @@ export function startChangesAccount(input: unknown): boolean {
 export function containsStartThatChangesAccount(input: unknown): boolean {
   if (Array.isArray(input)) return input.some(containsStartThatChangesAccount);
   return isRecord(input) && (startChangesAccount(input) || Object.values(input).some(containsStartThatChangesAccount));
+}
+
+/** A Workflow whose steps make such a start, or use one of the Account's Saved Secrets themselves. */
+export function workflowChangesAccount(definition: unknown): boolean {
+  return containsStartThatChangesAccount(definition) || containsSavedSecret(definition);
+}
+
+function containsSavedSecret(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes(SHARED_SAVED_SECRET_REF_V1_PREFIX);
+  if (Array.isArray(value)) return value.some(containsSavedSecret);
+  return isRecord(value) && (value.environmentBindings != null || Object.values(value).some(containsSavedSecret));
 }
