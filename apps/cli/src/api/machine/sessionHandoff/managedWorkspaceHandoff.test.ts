@@ -49,7 +49,9 @@ describe('managed workspace handoff through real source and target owners', () =
       const transfer = async (sourceRoot: string, targetRoot: string, sourcePath: string, operationId: string, directoryKind: 'managed' | 'path' = 'managed') => {
         const sourceMachine = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain', logger: () => {} });
         const targetMachine = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain', logger: () => {} });
-        const metadata = { machineId: 'source', path: sourcePath, sessionDirectoryV1: { v: 1, kind: directoryKind } };
+        const managedDirectory = directoryKind === 'managed' ? { v: 1 as const, kind: directoryKind } : undefined;
+        const metadata = { machineId: 'source', path: sourcePath,
+          ...(managedDirectory ? { sessionDirectoryV1: managedDirectory } : {}) };
         let resumed: Readonly<{ sessionId: string; directory: string; directoryKind: string }> | undefined;
         let sourceStopped = false;
         // The peer transport reads from the source's real, on-disk export.
@@ -78,8 +80,8 @@ describe('managed workspace handoff through real source and target owners', () =
             let observation = request;
             for (;;) {
               const reply = await machine.invokeLocal(method, observation, { ...(signal ? { signal } : {}) });
-              if (!reattachOnReconnect || reattachOnReconnect.onResult?.(reply) !== false) return reply;
-              observation = reattachOnReconnect.readRequest();
+              if (typeof reattachOnReconnect !== 'object' || reattachOnReconnect.onResult?.(reply) !== false) return reply;
+              observation = reattachOnReconnect.readRequest?.() ?? request;
             }
           },
           workspaceSyncAdapter: { prepare: unexpectedWorkspaceSync, prepareBetween: unexpectedWorkspaceSync,
@@ -100,14 +102,18 @@ describe('managed workspace handoff through real source and target owners', () =
           rpcHandlerManager: targetMachine,
           handoffTargetResume: { prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir: targetRoot }), machineId: 'target' },
           spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
-            awaitAgentSessionOpen: async () => ({ status: 'opened' }),
+            awaitAgentSessionOpen: async ({ sessionId }) => {
+              if (!resumed) throw new Error('Expected the Agent launch before observing its open');
+              return { status: 'opened', request: { kind: 'resume', sessionId, cwd: resumed.directory } };
+            },
             stopSession: async () => true,
             spawnSession: async options => {
               const sessionId = options.existingSessionId;
               if (!sessionId) throw new Error('Expected to resume the same Session');
               const { directory, directoryKind: launchDirectoryKind } = resolvePreparedSessionDirectory({
                 options, normalizedExistingSessionId: sessionId, existingSessionWorkspacePath: sourcePath,
-                ownerMetadata: { v: 1, workspace: { path: sourcePath, sessionDirectoryV1: { v: 1, kind: directoryKind } } },
+                ownerMetadata: { v: 1, workspace: { path: sourcePath,
+                  ...(managedDirectory ? { sessionDirectoryV1: managedDirectory } : {}) } },
               });
               if (launchDirectoryKind === 'managed') {
                 expect(await createManagedSessionDirectories({ activeServerDir: targetRoot }).prepareForSpawn({
