@@ -891,7 +891,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (!providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
         selectedProviderConnection = providerSelection.selectedProviderConnection;
     }
-    if ((recipientTransport || selectedProviderConnection) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
+    if ((recipientTransport || selectedProviderConnection || encryptedForeignReview) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
         try {
             // The receiver checks this decision against the Home's Settings version, so read both
             // from the Home: held Settings can be older, or carry a change the Home has not saved.

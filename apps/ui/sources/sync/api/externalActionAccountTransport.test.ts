@@ -1463,6 +1463,91 @@ describe('captured Account Action response decoding', () => {
         expect(JSON.stringify(requesterPolicy)).not.toContain('pc_other');
     });
 
+    it.each(['allowed', 'off'] as const)('uses the saved setting for an encrypted Review on another Account’s Machine (%s)', async saved => {
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const secret = new Uint8Array(32).fill(71);
+        const captured = await captureEncryptedActionHome(secret, 1);
+        if (!captured) throw new Error('Expected captured encrypted Account');
+        const machineId = 'machine-1';
+        const installationId = 'guest-review-installation';
+        const custodian = { accountId: 'custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const priorStorage = storage.getState();
+        onTestFinished(() => storage.setState(priorStorage, true));
+        storage.setState({ profileScope: captured.accountLifetime.scope });
+        storage.getState().applyMachines([createMachineFixture({
+            id: machineId, installationId, storageMode: 'e2ee',
+            metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(installation.publicKey, 'base64url') }),
+        })]);
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
+        const kem = await loadXWingDraft11();
+        const actionId = REVIEW_START_ACTION_ID_V1;
+        const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
+        const actionPath = `/v1/actions/${actionId}`;
+        const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const input = {
+            target: { kind: 'detached' }, instructions: 'Review the repository.',
+            reviewers: [{ kind: 'engine', engineId: 'codex' }],
+        };
+        const settingsVersion = 7;
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: settingsVersion, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                payload: { actionsSettingsV1: { v: 1, actions: { [actionId]: saved === 'off'
+                    ? { disabledSurfaces: ['ui'] } : { approvalRequiredSurfaces: [] } } } },
+            }) } } });
+        homes.answer(serverId, authorizationPath, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-review-proof',
+                binding: { ...root, machineId, installationId, admittedMachineRole: 'manage',
+                    accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
+                    restrictedReviewStartCodec: true, restrictedTarget: true,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                sessionSpawnInstallation: { installationId, accessClass: 'full',
+                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') },
+            } };
+        } });
+        const result = { reviewId: 'accepted-review', status: 'started' };
+        const received = vi.fn();
+        homes.answer(serverId, actionPath, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the Home-admitted encrypted Review');
+            const encryptionBinding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            const opened = openManagedControllerActionCodecV1({
+                authorization: executionAuthorization, machineId, installationId, serverIdentityId: root.serverIdentityId,
+                installationPrivateKey: installation.secretKey, installationXWing: { recipient, kem }, includeInvocation: true,
+            });
+            if (!opened?.restrictedReviewBirth) throw new Error('Expected the Review-specific key');
+            received(opened.invocation?.requesterPolicy);
+            expect(openExternalActionRequestV2({ envelope, binding: encryptionBinding, material: opened.material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual(input);
+            return { body: prepareExternalActionResponseV2({ request: envelope, binding: encryptionBinding, executedMachineId: machineId,
+                material: opened.material, randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
+        } });
+
+        const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+            binding: root, input, authority: 'present_user',
+            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+        });
+
+        if (saved === 'off') {
+            expect.soft(dispatched).toMatchObject({ ok: false, errorCode: 'action_disabled', effectAttempted: false });
+            expect(homes.requestsFor(authorizationPath)).toHaveLength(0);
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        } else {
+            expect(dispatched).toEqual({ ok: true, result });
+            expect(received).toHaveBeenCalledExactlyOnceWith({
+                actionId, requestId: root.requestId, settingsVersion, approvalRequired: false,
+            });
+        }
+        expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
+    });
+
     it('authenticates the reply to a request sealed under the switched Home policy', async () => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
