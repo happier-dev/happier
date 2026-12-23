@@ -63,6 +63,8 @@ import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/sessi
 import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { subscribeExecutionRunActivity, type ExecutionRunActivityNotification } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
+import { getSessionDraftSnapshot, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { SessionParticipantComposer, type ParticipantComposerPreparedSubmission } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
@@ -488,6 +490,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         runId: props.runId,
     }), [props.runId]);
     const targetPending = useSessionPendingMessages(props.sessionId ?? '', executionRunRecipient);
+    const hasTargetPending = targetPending.messages.length > 0 || targetPending.discarded.length > 0;
     // The direct Run composer mounts before any transcript tool marker exists, so it composes the
     // same recipient/routing controls the tool-marker branch reaches through
     // `SessionMessageDetailsView`: one canonical send-mode control, no silent default.
@@ -547,8 +550,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && state.run.status === 'running'
         && transcriptMessage === null
         && runTranscriptMessages.length === 0
-        && targetPending.messages.length === 0
-        && targetPending.discarded.length === 0;
+        && !hasTargetPending;
     const runTranscriptDatasetKey = React.useMemo(() => {
         const address = normalizeSessionAddress(pendingScopeServerId ?? null, props.sessionId);
         return JSON.stringify([
@@ -655,7 +657,19 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             turnId: state.run.inputTurns.current.turnId,
         }
         : null;
-    const keepSendDraft = state.status === 'loaded' && retainedDraftAddressRef.current === runAddressKey;
+    const attachedDraftAddress = React.useMemo(() => props.sessionId === null ? null
+        : { kind: 'run' as const, sessionId: props.sessionId, runId: props.runId }, [props.runId, props.sessionId]);
+    const subscribeAttachedDraft = React.useCallback((listener: () => void) => pendingOutboxScope && attachedDraftAddress
+        ? subscribeSessionDraft(pendingOutboxScope, attachedDraftAddress, listener) : () => undefined, [attachedDraftAddress, pendingOutboxScope]);
+    // Only whether something is written: typing must not redraw the page.
+    const readHasAttachedDraft = React.useCallback(() => pendingOutboxScope !== null && attachedDraftAddress !== null
+        && String(getSessionDraftDocumentField(getSessionDraftSnapshot(pendingOutboxScope, attachedDraftAddress)?.document ?? null,
+            { kind: 'composer', field: 'text' })?.value ?? '').trim() !== '', [attachedDraftAddress, pendingOutboxScope]);
+    const hasAttachedDraft = React.useSyncExternalStore(subscribeAttachedDraft, readHasAttachedDraft, readHasAttachedDraft);
+    // What a person wrote but had not sent stays in the box when the Run finishes first.
+    const keepSendDraft = state.status === 'loaded' && (props.sessionId === null
+        ? retainedDraftAddressRef.current === runAddressKey
+        : hasAttachedDraft && !interactionAffordances.canSend && isExecutionRunTerminalStatus(state.run.status));
     const canShowSendComposer = props.showSendComposer !== false && (interactionAffordances.canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
@@ -1224,7 +1238,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     sessionId={props.sessionId}
                     session={session}
                     message={transcriptMessage}
-                    showComposer={canShowSendComposer}
+                    showComposer={canShowSendComposer && !keptDraftRunFinished}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
                     composerInitialLocalId={props.retryInputLocalId}
                     browserContextState={browserContextRuntime?.composerContext.state ?? null}
@@ -1234,9 +1248,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                 />
             ) : null}
-            {(session || props.sessionId === null) && !structuredCard && transcriptMessage?.kind !== 'tool-call' ? (
+            {(session || props.sessionId === null) && (keptDraftRunFinished || (structuredCard ? hasTargetPending : transcriptMessage?.kind !== 'tool-call')) ? (
                 <View style={{ gap: theme.space.s10 }}>
-                    {props.sessionId !== null && session && transcriptToolId !== null ? (
+                    {props.sessionId !== null && session && transcriptToolId !== null && !structuredCard && transcriptMessage?.kind !== 'tool-call' ? (
                         // Same container the marker branch gives its transcript
                         // (`SessionMessageDetailsView`'s `toolCallFullViewContainer`), so the
                         // shared list is measured identically on both paths.
@@ -1257,9 +1271,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                                 messageWrapperTestIdPrefix="session-run-details-transcript-message"
                             />
                         </View>
-                    ) : props.sessionId !== null && (targetPending.messages.length > 0 || targetPending.discarded.length > 0) ? (
-                        // Only reachable before the Run resolves (no sidechain id yet): the queued
-                        // rows still belong on screen, and the list above owns them from then on.
+                    ) : props.sessionId !== null && hasTargetPending && (structuredCard || transcriptMessage?.kind !== 'tool-call') ? (
+                        // Before the Run resolves (no sidechain id yet), and beside a finished result: the
+                        // rows still belong on screen. The transcript owns them wherever one is shown.
                         <PendingMessagesTranscriptBlock
                             sessionId={props.sessionId}
                             serverId={pendingScopeServerId ?? null}
@@ -1270,7 +1284,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             canPreviewMedia={interaction.canPreviewMedia === true}
                         />
                     ) : null}
-                    {canShowSendComposer ? (
+                    {canShowSendComposer && (!structuredCard || keptDraftRunFinished) ? (
                         <SessionParticipantComposer
                             key={JSON.stringify([
                                 props.serverId ?? session?.serverId ?? '',
@@ -1306,7 +1320,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             {t('sessionWork.notify.runFinished')}
                         </Text>
                     ) : null}
-                    {canShowSendComposer && leadTitle ? (
+                    {canShowSendComposer && !structuredCard && leadTitle ? (
                         <Text testID="session-run-details-replies-foot" numberOfLines={2} style={{ color: theme.colors.text.secondary, fontSize: 12 }}>
                             {t('agentStart.pane.repliesGoTo', { session: leadTitle })}
                         </Text>

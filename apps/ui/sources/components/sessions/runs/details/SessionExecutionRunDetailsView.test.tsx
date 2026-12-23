@@ -57,6 +57,7 @@ import { ensureSessionDraftRepositoryHydrated, resetSessionDraftRepositoryForTes
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
+import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { ReviewFindingsMessageCard } from '@/components/sessions/reviews/messages/ReviewFindingsMessageCard';
 import { SessionExecutionRunInfoCard } from './SessionExecutionRunInfoCard';
 import { SessionExecutionRunDetailsView, type SessionExecutionRunDetailsViewHandle } from './SessionExecutionRunDetailsView';
@@ -1505,6 +1506,42 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await act(async () => laterAdmission.resolve());
         await mount(); await loaded();
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('A newer unsent edit'));
+    });
+
+    it.each(['before its transcript marker', 'from its transcript marker'] as const)(
+        'keeps the unsent text and a refused message in view when a handed-off task finishes (opened %s)', async opened => {
+        runState = liveRun({ intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
+        if (opened === 'from its transcript marker') publishMarker();
+        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeExistingSessionDraft({ scope: { serverId, accountId: 'account-1' }, sessionId: 's1', runId: 'run_1',
+            patch: { text: 'And mention the fix' } });
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('And mention the fix'));
+
+        // Home could no longer hand the last message to the Run: it had just finished.
+        const refused = createPendingMessageFixture({ id: 'refused-1', localId: 'refused-1',
+            recipient: { kind: 'execution_run', runId: 'run_1' }, text: 'Keep it short' });
+        pendingRows.push({ localId: refused.localId!, recipient: { kind: 'execution_run', runId: 'run_1' },
+            messageRole: 'user', content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
+                role: 'user', content: { type: 'text', text: refused.text }, meta: {},
+            } }), status: 'queued', deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' },
+            position: 0, createdAt: 1, updatedAt: 1 });
+        getStorage().getState().applyPendingSnapshot('s1', { messages: [refused], discarded: [] });
+        const { interaction: _interaction, ...finished } = runState;
+        runState = { ...finished, status: 'succeeded', turnInFlight: false, finishedAtMs: 2 };
+        structuredMeta = { kind: 'delegate_output.v1', payload: {
+            runRef: { runId: 'run_1', callId: 'toolu_1', backendId: 'codex' },
+            summary: 'Release notes tidied.', deliverables: [], generatedAtMs: 2,
+        } };
+        await refresh();
+        await vi.waitFor(() => expect(info().run.status).toBe('succeeded'));
+        expect(screen.getTextContent()).toContain('Release notes tidied.');
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('And mention the fix'));
+        expect(composer()).toHaveLength(1);
+        expect(composer()[0]!.props.isSendDisabled).toBe(true);
+        expect(screen.getTextContent()).toContain('sessionWork.notify.runFinished');
+        expect(screen.findByType(PendingMessagesTranscriptBlock).props.pendingMessages)
+            .toEqual([expect.objectContaining({ localId: 'refused-1', text: 'Keep it short' })]);
     });
 
     it('hydrates both retained Run turns from the canonical sidechain on a cold open', async () => {
