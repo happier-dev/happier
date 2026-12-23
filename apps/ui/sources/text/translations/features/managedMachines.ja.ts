@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `このマシンは ${controller} が管理しており、${controller} がオンラインである必要があります。`,
             requiredUnnamed: "このマシンを管理しているマシンがオンラインである必要があります。",
             reinstalledMovable: ({ controller }: { controller: string }) => `${controller} に Happier が再インストールされたため、このマシンを管理しなくなりました。「移動…」を選ぶと、そこまたは別のマシンから管理できます。`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} に Happier が再インストールされたため、このマシンを管理できなくなりました。${controller} 上で自分で削除してから、ここで一覧から外してください。`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} に Happier が再インストールされたため、このマシンを管理できなくなりました。${controller} 上で自分で削除してから、ここでアーカイブしてください。`,
+            unmanaged: "このマシンを管理するものがない間は変更できません。",
         },
         creation: {
             setup: "セットアップ",

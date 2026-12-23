@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `${controller} управляет этой машиной и должен быть в сети.`,
             requiredUnnamed: "Машина, которая управляет этой машиной, должна быть в сети.",
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не управляет этой машиной. Выберите «Перенести…», чтобы управлять ею оттуда или с другой машины.`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не может управлять этой машиной. Удалите её на ${controller} сами, а затем уберите здесь.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier установлен на ${controller} заново и больше не может управлять этой машиной. Удалите её на ${controller} сами, а затем архивируйте здесь.`,
+            unmanaged: "Это нельзя изменить, пока машиной ничто не управляет.",
         },
         creation: {
             setup: "Настроить",

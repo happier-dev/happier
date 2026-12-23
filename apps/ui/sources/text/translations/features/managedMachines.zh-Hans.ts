@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `${controller} 管理这台机器，需要保持在线。`,
             requiredUnnamed: "管理这台机器的机器需要在线。",
             reinstalledMovable: ({ controller }: { controller: string }) => `${controller} 上重新安装了 Happier，因此它不再管理这台机器。选择“移动…”，即可从那里或另一台机器管理它。`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安装了 Happier，因此它无法再管理这台机器。请自行在 ${controller} 上删除它，然后在这里移除。`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安装了 Happier，因此它无法再管理这台机器。请自行在 ${controller} 上删除它，然后在这里归档。`,
+            unmanaged: "没有设备管理这台机器时，无法更改此项。",
         },
         creation: {
             setup: "设置",

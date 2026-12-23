@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `${controller} verwaltet diesen Rechner und muss online sein.`,
             requiredUnnamed: "Der Rechner, der diesen Rechner verwaltet, muss online sein.",
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier wurde auf ${controller} neu installiert und verwaltet diesen Rechner deshalb nicht mehr. Wähle „Verschieben…“, um ihn von dort oder von einem anderen Rechner aus zu verwalten.`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `Happier wurde auf ${controller} neu installiert und kann diesen Rechner deshalb nicht mehr verwalten. Lösche ihn selbst auf ${controller} und entferne ihn dann hier.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier wurde auf ${controller} neu installiert und kann diesen Rechner deshalb nicht mehr verwalten. Lösche ihn selbst auf ${controller} und archiviere ihn dann hier.`,
+            unmanaged: "Das lässt sich nicht ändern, solange nichts diesen Rechner verwaltet.",
         },
         creation: {
             setup: "Einrichten",

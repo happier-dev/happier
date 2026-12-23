@@ -814,7 +814,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         // The reviewed facts already say whether it is finite, so the read-only rule keeps the shape it will have.
         finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
         capabilitiesAvailable: policyParent !== null && !controllerGone,
-        unavailableReason: controllerGone ? controllerReason : policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
+        // Why nothing manages it stands in full under Managed from.
+        unavailableReason: controllerGone ? t('managedMachines.controller.unmanaged') : policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
             ? t('managedRetention.waitsForProvider', { provider: providerName ?? t('common.machine') }) : undefined),
         unavailableDetails: controllerGone ? undefined : policyFailurePresentation?.technicalDetails,
         nativeExpiry: nativeExpiryDescription,

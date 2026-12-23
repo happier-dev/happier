@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `${controller} gestiona aquesta màquina i ha d’estar en línia.`,
             requiredUnnamed: "La màquina que gestiona aquesta màquina ha d’estar en línia.",
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier s’ha tornat a instal·lar a ${controller} i per això ja no gestiona aquesta màquina. Tria «Mou…» per gestionar-la des d’allà o des d’una altra màquina.`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `Happier s’ha tornat a instal·lar a ${controller} i per això ja no pot gestionar aquesta màquina. Suprimeix-la tu a ${controller} i després treu-la d’aquí.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier s’ha tornat a instal·lar a ${controller} i per això ja no pot gestionar aquesta màquina. Suprimeix-la tu a ${controller} i després arxiva-la aquí.`,
+            unmanaged: "No ho pots canviar mentre res no gestioni la màquina.",
         },
         creation: {
             setup: "Configura",

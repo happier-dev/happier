@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `${controller} zarządza tą maszyną i musi być online.`,
             requiredUnnamed: "Maszyna zarządzająca tą maszyną musi być online.",
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier został ponownie zainstalowany na ${controller}, więc nie zarządza już tą maszyną. Wybierz „Przenieś…”, aby zarządzać nią stamtąd lub z innej maszyny.`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `Happier został ponownie zainstalowany na ${controller}, więc nie może już zarządzać tą maszyną. Usuń ją samodzielnie na ${controller}, a potem usuń ją z listy tutaj.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier został ponownie zainstalowany na ${controller}, więc nie może już zarządzać tą maszyną. Usuń ją samodzielnie na ${controller}, a potem zarchiwizuj ją tutaj.`,
+            unmanaged: "Nie możesz tego zmienić, dopóki nic nie zarządza tą maszyną.",
         },
         creation: {
             setup: "Skonfiguruj",

@@ -359,7 +359,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             required: ({ controller }: { controller: string }) => `${controller} 管理這台機器，需要保持上線。`,
             requiredUnnamed: "管理這台機器的機器需要上線。",
             reinstalledMovable: ({ controller }: { controller: string }) => `${controller} 上重新安裝了 Happier，因此它不再管理這台機器。選擇「移動…」，即可從那裡或另一台機器管理它。`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安裝了 Happier，因此它無法再管理這台機器。請自行在 ${controller} 上刪除它，然後在這裡移除。`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `${controller} 上重新安裝了 Happier，因此它無法再管理這台機器。請自行在 ${controller} 上刪除它，然後在這裡封存。`,
+            unmanaged: "沒有裝置管理這台機器時，無法變更此項。",
         },
         creation: {
             setup: "設定",

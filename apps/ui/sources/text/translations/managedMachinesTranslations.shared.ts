@@ -374,7 +374,8 @@ export const managedMachinesEn = {
             required: ({ controller }: { controller: string }) => `${controller} manages this machine and needs to be online.`,
             requiredUnnamed: "The machine that manages this one needs to be online.",
             reinstalledMovable: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it no longer manages this machine. Choose Move… to manage it from there or from another machine.`,
-            reinstalledLocal: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it can no longer manage this machine. Delete it on ${controller} yourself, then remove it here.`,
+            reinstalledLocal: ({ controller }: { controller: string }) => `Happier was installed again on ${controller}, so it can no longer manage this machine. Delete it on ${controller} yourself, then archive it here.`,
+            unmanaged: "You can’t change this while nothing manages the machine.",
         },
         creation: {
             allow: "Allow creating machines",

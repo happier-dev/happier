@@ -4925,6 +4925,8 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller-unavailable').length).toBeGreaterThan(0);
         await flushHookEffects({ cycles: 25 });
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.capabilitiesAvailable).toBe(false);
+        // The full reason stands once, under Managed from.
+        expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.unavailableReason).toBe(t('managedMachines.controller.unmanaged'));
         let saved: unknown;
         await act(async () => { saved = await screen.tree.findByType(ManagedMachinePolicySection).props.keep.onChange({
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
