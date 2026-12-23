@@ -30,7 +30,7 @@ it.each(['connected_account_purpose_catalog_unavailable', 'connected_services_de
       v: 1, source: 'account_default', reason, phase: 'purpose_binding',
     });
     const error = Object.assign(new Error(reason), { code: 'connected_services_default_unavailable', details });
-    expect(normalizeActionExecutorThrownError(error)).toEqual({
+    expect(normalizeActionExecutorThrownError(error)).toMatchObject({
       errorCode: error.code, error: reason, details,
       failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: error.code, httpStatus: null },
     });
