@@ -798,11 +798,12 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally { await screen.unmount(); await disconnect(); }
   });
 
-  it('marks only the selected Storage row busy during the exact Artifact delete', async () => {
+  it('marks only the deleting Storage row busy and lets another row delete alongside it', async () => {
     const deletion = createDeferred<void>();
     const disconnect = await serve(null, { pages: [[...PAGE_1, ...PAGE_2], []], deleteSettlement: deletion.promise });
     const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
     let removing: Promise<unknown> | undefined;
+    let alsoRemoving: Promise<unknown> | undefined;
     try {
       await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
       await layOut(screen, 'storage:collection:stage');
@@ -819,8 +820,15 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       expect(row(LARGE)?.props.busy).toBe(true);
       expect([LARGE, SMALL, UNKNOWN].filter(key => row(key)?.props.busy === true)).toEqual([LARGE]);
       expect(row(UNKNOWN)?.props.onSecondaryAction, 'the unrelated mounted row retains its command during the pending delete').toBe(unrelatedCommand);
+
+      await act(async () => { alsoRemoving = row(UNKNOWN)!.props.onSecondaryAction('delete'); });
+      await vi.waitFor(() => expect(mutations.map(mutation => mutation.path), 'another row deletes while the first is still running')
+        .toEqual([`/v1/artifacts/${LARGE}/revision/1/1`, expect.stringContaining(`/v1/artifacts/${UNKNOWN}/`)]));
+      expect([LARGE, SMALL, UNKNOWN].filter(key => row(key)?.props.busy === true)).toEqual([LARGE, UNKNOWN]);
+      await act(async () => { await row(LARGE)!.props.onSecondaryAction('delete'); });
+      expect(mutations, 'a running row does not start twice').toHaveLength(2);
     } finally {
-      await act(async () => { deletion.resolve(); await removing; });
+      await act(async () => { deletion.resolve(); await removing; await alsoRemoving; });
       await screen.unmount();
       await disconnect();
     }

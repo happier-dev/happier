@@ -25,6 +25,7 @@ import { artifactViewRoute, classifyArtifactViewKind } from './artifactBrowserMo
 import { artifactKindLabel } from './artifactKindPresentation';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { presentArtifactActionFailure } from './artifactActionFailure';
+import { usePendingRows } from './useArtifactRowActivity';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
 export type ArtifactOperationCapabilities = Readonly<{
@@ -65,13 +66,8 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const scope = mounted.binding?.scope ?? null;
     const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
         createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
-    const [deletingArtifactId, setDeletingArtifactId] = React.useState<string | null>(null);
-    const deletingArtifactIdRef = React.useRef<string | null>(null);
-    const setDeletingTarget = (id: string | null) => {
-        deletingArtifactIdRef.current = id;
-        setDeletingArtifactId(id);
-    };
-    const deleting = deletingArtifactId !== null;
+    const deletions = usePendingRows();
+    const deleting = deletions.pending.size > 0;
     const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
     /** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
     const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor) => {
@@ -114,7 +110,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     /** `confirmation`: the caller already asked, for a selection (`bulk`) or in place beside the control (`inline`). */
     const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true,
         confirmation?: 'bulk' | 'inline'): Promise<ActionExecuteResult | null> => {
-        if (!isManageableArtifact(artifact) || deletingArtifactIdRef.current !== null) return null;
+        if (!isManageableArtifact(artifact) || deletions.has(artifact.id)) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
         const dashboard = header.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -122,7 +118,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         let layout: ReturnType<typeof readWidgetSurfaceArtifactV1> = null;
         if (dashboard) {
             // A dashboard's delete is the layout owner's: ask it before offering a confirmation that it would refuse.
-            setDeletingTarget(artifact.id);
+            if (!deletions.begin(artifact.id)) return null;
             try {
                 // Header-only list rows resolve their body revision through the existing read owner.
                 current = artifact.bodyVersion === undefined || artifact.body === undefined ? await readRemovalArtifact(artifact) : artifact;
@@ -136,15 +132,14 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
                 return { ok: false, ...normalizeActionExecutorThrownError(error, 'artifact.delete') };
             } finally {
-                if (mounted.isCurrent()) setDeletingTarget(null);
+                if (mounted.isCurrent()) deletions.end(artifact.id);
             }
         }
         const confirmed = dashboard ? await confirmDashboardDelete(name)
             : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
-        if (!confirmed || !mounted.isCurrent()) return null;
-        setDeletingTarget(artifact.id);
+        if (!confirmed || !mounted.isCurrent() || !deletions.begin(artifact.id)) return null;
         try {
             if (!dashboard) current = await prepareRemoval(artifact);
             if (!client || !current || current.bodyVersion === undefined) throw new Error('artifact_content_unavailable');
@@ -167,9 +162,9 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
             return { ok: false, ...normalizeActionExecutorThrownError(error, 'artifact.delete') };
         } finally {
-            if (mounted.isCurrent()) setDeletingTarget(null);
+            if (mounted.isCurrent()) deletions.end(artifact.id);
         }
     };
     const remove = async () => artifact ? removeArtifact(artifact) : null;
-    return { canRead, canEdit, canManage, canShare, deleting, deletingArtifactId, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
+    return { canRead, canEdit, canManage, canShare, deleting, deletingArtifactIds: deletions.pending, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
 }

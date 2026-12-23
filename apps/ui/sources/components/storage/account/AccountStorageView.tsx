@@ -33,7 +33,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { confirmTrimOldVersions } from '@/components/storage/storageConfirmations';
 import { discussionFileRemovalKey, useRemoveDiscussionFile } from '@/components/storage/useRemoveDiscussionFile';
-import { useArtifactRowActivity, useArtifactRowBusy } from '@/components/artifacts/useArtifactRowActivity';
+import { useArtifactRowActivity, useArtifactRowBusy, usePendingRows } from '@/components/artifacts/useArtifactRowActivity';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useStorageExactDemand, type StorageExactBatch } from '@/components/storage/useStorageExactDemand';
 import {
@@ -730,8 +730,12 @@ function StorageItemCommandsProvider({ children, limit, onChanged }: React.Props
     const route = itemRoute(item, serverId);
     if (route) router.push(route as never);
   }, [router, serverId]);
-  const activity = useArtifactRowActivity(artifactOperations.deletingArtifactId && 'delete:' + artifactOperations.deletingArtifactId,
-    trim.pendingRow && 'trim:' + trim.pendingRow, removeFile.pendingFile && 'remove:' + removeFile.pendingFile);
+  const pending = React.useMemo(() => new Set([
+    ...[...artifactOperations.deletingArtifactIds].map(id => 'delete:' + id),
+    ...[...trim.pendingRows].map(key => 'trim:' + key),
+    ...[...removeFile.pendingFiles].map(key => 'remove:' + key),
+  ]), [artifactOperations.deletingArtifactIds, trim.pendingRows, removeFile.pendingFiles]);
+  const activity = useArtifactRowActivity(pending);
   const openHistory = useEventCallback(artifactOperations.openHistory);
   const deleteArtifact = useEventCallback(artifactOperations.removeArtifact);
   const remove = useEventCallback(removeFile.run);
@@ -1176,18 +1180,17 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null) {
   const mounted = useMountedActionExecution(scope, { retainInvocation: true });
   const client = React.useMemo(() => scope ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
-  const [pendingRow, setPendingRow] = React.useState<string | null>(null);
+  const trims = usePendingRows();
   const run = React.useCallback(async (target: AccountStorageItem, presentFailure = true,
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
-    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || pendingRow !== null) return null;
+    if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || trims.has(target.key)) return null;
     const freesBytes = target.trimPreviewBytes;
     const limitAfter = limit && freesBytes !== undefined
       ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - freesBytes)) }
       : null;
     const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes, limitAfter });
-    if (!confirmed) return null;
-    setPendingRow(target.key);
+    if (!confirmed || !trims.begin(target.key)) return null;
     try {
       const outcome = await client.trimRevisions({ artifactId: location.artifactId }, { confirmed: true });
       if ('approvalId' in outcome) return null;
@@ -1196,9 +1199,9 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null) {
         return { ...outcome.failure, ok: false, error: outcome.failure.error ?? outcome.failure.code, errorCode: outcome.failure.code };
       }
       return { ok: true, result: outcome.value };
-    } finally { setPendingRow(null); }
-  }, [pendingRow, client, limit]);
-  return { pendingRow, run };
+    } finally { trims.end(target.key); }
+  }, [trims, client, limit]);
+  return { pendingRows: trims.pending, run };
 }
 
 /** The item's listed size through the size cell shared with the Artifacts table. */

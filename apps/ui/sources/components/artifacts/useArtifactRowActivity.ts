@@ -7,21 +7,43 @@ type RowActivity = Readonly<{
 
 const noop = () => {};
 
+/** The rows one command is running on. A second start on the same row is refused; other rows run alongside it. */
+export function usePendingRows() {
+    const pendingRef = React.useRef<ReadonlySet<string>>(new Set());
+    const [pending, setPending] = React.useState(pendingRef.current);
+    return React.useMemo(() => {
+        const publish = (next: ReadonlySet<string>) => {
+            pendingRef.current = next;
+            setPending(next);
+        };
+        return {
+            pending,
+            has: (key: string) => pendingRef.current.has(key),
+            begin: (key: string) => {
+                if (pendingRef.current.has(key)) return false;
+                publish(new Set(pendingRef.current).add(key));
+                return true;
+            },
+            end: (key: string) => publish(new Set([...pendingRef.current].filter(other => other !== key))),
+        };
+    }, [pending]);
+}
+
 /** Row commands notify only the identities entering or leaving their pending state. */
-export function useArtifactRowActivity(primary: string | null, secondary: string | null = null, tertiary: string | null = null): RowActivity {
-    const active = React.useRef(new Set([primary, secondary, tertiary]));
+export function useArtifactRowActivity(pending: ReadonlySet<string>): RowActivity {
+    const active = React.useRef(pending);
     const listeners = React.useRef(new Map<string, Set<() => void>>());
     React.useEffect(() => {
         const previous = active.current;
-        const next = new Set([primary, secondary, tertiary]);
+        const next = pending;
         active.current = next;
         for (const key of previous) {
-            if (key !== null && !next.has(key)) listeners.current.get(key)?.forEach(listener => listener());
+            if (!next.has(key)) listeners.current.get(key)?.forEach(listener => listener());
         }
         for (const key of next) {
-            if (key !== null && !previous.has(key)) listeners.current.get(key)?.forEach(listener => listener());
+            if (!previous.has(key)) listeners.current.get(key)?.forEach(listener => listener());
         }
-    }, [primary, secondary, tertiary]);
+    }, [pending]);
     return React.useMemo(() => ({
         subscribe(key: string, listener: () => void) {
             const map = listeners.current;

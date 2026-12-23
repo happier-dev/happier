@@ -3,6 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { usePendingRows } from '@/components/artifacts/useArtifactRowActivity';
 import { confirmRemoveDiscussionFile } from '@/components/storage/storageConfirmations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -34,14 +35,14 @@ export function discussionFileRemovalKey(file: Pick<DiscussionFileRemoval, 'disc
 
 export function useRemoveDiscussionFile(scope: ServerAccountScope | null, onChanged?: () => void) {
     const mounted = useMountedActionExecution(scope, { retainInvocation: true });
-    const [pendingFile, setPendingFile] = React.useState<string | null>(null);
+    const removals = usePendingRows();
     const run = React.useCallback(async (file: DiscussionFileRemoval, presentFailure = true, notifyChanged = true,
         confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
-        if (!scope || pendingFile !== null) return null;
+        const key = discussionFileRemovalKey(file);
+        if (!scope || removals.has(key)) return null;
         const confirmed = confirmation === 'bulk' || await confirmRemoveDiscussionFile({ name: file.name, discussionTitle: file.discussionTitle, own: file.own,
             freesBytes: file.bytes });
-        if (!confirmed) return null;
-        setPendingFile(discussionFileRemovalKey(file));
+        if (!confirmed || !removals.begin(key)) return null;
         try {
             const result = await mounted.execute('discussion.attachment.remove',
                 { discussionId: file.discussionId, messageId: file.messageId, blobId: file.blobId }, { confirmed: true });
@@ -56,7 +57,7 @@ export function useRemoveDiscussionFile(scope: ServerAccountScope | null, onChan
             }
             if (notifyChanged) onChanged?.();
             return result;
-        } finally { setPendingFile(null); }
-    }, [pendingFile, mounted, onChanged, scope]);
-    return { busy: pendingFile !== null, pendingFile, run };
+        } finally { removals.end(key); }
+    }, [removals, mounted, onChanged, scope]);
+    return { busy: removals.pending.size > 0, pendingFiles: removals.pending, run };
 }

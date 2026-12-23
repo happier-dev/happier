@@ -213,7 +213,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const rowOperations = useArtifactOperations(null, handleDeleted);
     const rowOperationsRef = React.useRef(rowOperations);
     rowOperationsRef.current = rowOperations;
-    const rowActivity = useArtifactRowActivity(rowOperations.deletingArtifactId);
+    const rowActivity = useArtifactRowActivity(rowOperations.deletingArtifactIds);
 
     const model = useHappierCollection<ArtifactBrowserRow>({
         items: rows,
