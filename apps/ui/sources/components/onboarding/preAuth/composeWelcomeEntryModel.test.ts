@@ -361,11 +361,11 @@ describe('composeWelcomeEntryModel', () => {
                 ['new_here', 'secondary'],
                 ['key_challenge:login', 'tertiary'],
                 ['github:login', 'tertiary'],
-                ['email:provision', 'tertiary'],
                 ['scan_or_paste_home', 'tertiary'],
                 ['choose_home', 'tertiary'],
             ]);
-            expect(model.actions[0]?.action).toMatchObject({ kind: 'authenticate', labelRole: 'login', lastUsed: true });
+            expect(model.actions[0]?.action).toMatchObject({ kind: 'authenticate', labelRole: 'login', lastUsed: true,
+                emailProvision: { action: { id: 'provision' } } });
         });
 
         it('returning with a key last time: Login leads with the key', () => {
@@ -382,10 +382,19 @@ describe('composeWelcomeEntryModel', () => {
                 ['new_here', 'secondary'],
                 ['email:login', 'tertiary'],
                 ['github:login', 'tertiary'],
-                ['email:provision', 'tertiary'],
                 ['choose_home', 'tertiary'],
             ];
             expect(shape(compose({}))).toEqual(expected);
+            // A provider that signs in and makes accounts is one way in too.
+            const provider = compose({ homeMethods: [...homeMethods, method('github', 'provision', 'keyed')] });
+            expect(shape(provider)).toEqual(expected);
+            expect(provider.actions.find(({ action }) => action.kind === 'authenticate' && action.request.method.id === 'email')?.action)
+                .toMatchObject({ emailProvision: { action: { id: 'provision' } } });
+        });
+
+        it('returning to a Home where email only makes accounts: that way stays listed', () => {
+            const model = compose({ homeMethods: homeMethods.filter((row) => row.method.id !== 'email' || row.action.id === 'provision') });
+            expect(shape(model)).toContainEqual(['email:provision', 'tertiary']);
         });
 
         it('returning with a method this Home no longer offers: Login falls back to the server order, not marked as last time', () => {

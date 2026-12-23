@@ -32,7 +32,7 @@ export type WelcomeAuthenticationMethod =
  */
 export type WelcomeAction =
     | Readonly<{ kind: 'authenticate'; request: WelcomeAuthenticationMethod; labelRole: 'new_here' | 'new_account' | 'method'; emailProvision?: WelcomeAuthenticationMethod }>
-    | Readonly<{ kind: 'authenticate'; request: WelcomeAuthenticationMethod; labelRole: 'login'; lastUsed: boolean }>
+    | Readonly<{ kind: 'authenticate'; request: WelcomeAuthenticationMethod; labelRole: 'login'; lastUsed: boolean; emailProvision?: WelcomeAuthenticationMethod }>
     | Readonly<{ kind: 'scan_or_paste_home'; labelRole: 'login' | 'method' }>
     | Readonly<{ kind: 'choose_home' }>
     | Readonly<{ kind: 'choose_sign_in_service' }>
@@ -275,9 +275,20 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     const homeLogin: WelcomeAction | undefined = pairingDoor ? pairingLogin : firstHomeLogin
         ? { kind: 'authenticate', request: firstHomeLogin, labelRole: 'login', lastUsed: false }
         : undefined;
-    const quietDirect = (login: WelcomeAction | undefined) => homeDirect
-        .filter((row) => !(login === pairingLogin && row.execution.kind === 'key_entry'))
-        .map((row) => methodAction(row));
+    // Email is one way in: its sign-in step also leads to making an account, so only a Home without email
+    // sign-in lists the account separately. A provider already listed is likewise not listed a second time.
+    const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
+    const withEmailProvision = (action: WelcomeAction): WelcomeAction => (
+        emailProvision && action.kind === 'authenticate' && action.request.execution.kind === 'email_password'
+            && action.request.authority.purpose === 'home' && action.request.action.id !== 'provision'
+            ? { ...action, emailProvision } : action);
+    const quietHomeWays = (login: WelcomeAction | undefined) => [
+        ...homeDirect.filter((row) => !(login === pairingLogin && row.execution.kind === 'key_entry'))
+            .map((row) => withEmailProvision(methodAction(row))),
+        ...remainingProvision.filter((row) => alternateProvision.includes(row)
+            || (row === emailProvision && !homeDirect.some((direct) => direct.execution.kind === 'email_password')))
+            .map((row) => methodAction(row)),
+    ];
     const newHere = [
         ...(primaryProvision ? [methodAction(primaryProvision, 'new_here')] : []),
         ...(newHereService ? [methodAction(newHereService, 'new_here')] : []),
@@ -295,9 +306,9 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         const github = ways.find((row) => provider(row) === 'github');
         if (github) actions.push(methodAction(github));
         const emailLogin = directWays.find((row) => row.execution.kind === 'email_password');
-        const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password');
-        if (emailLogin) actions.push({ kind: 'authenticate', request: emailLogin, labelRole: 'method', ...(emailProvision ? { emailProvision } : {}) });
-        else if (emailProvision && emailProvision !== primaryProvision) actions.push(methodAction(emailProvision));
+        const restoreEmailProvision = homeProvision.find((row) => row.execution.kind === 'email_password');
+        if (emailLogin) actions.push({ kind: 'authenticate', request: emailLogin, labelRole: 'method', ...(restoreEmailProvision ? { emailProvision: restoreEmailProvision } : {}) });
+        else if (emailProvision) actions.push(methodAction(emailProvision));
         actions.push(...ways.filter((row) => row.execution.kind !== 'email_password' && provider(row) !== 'github').map((row) => methodAction(row)));
         if (!input.allowedNavigation.openTerminalLink && oneTapProvision && pairingDoor && input.target.kind !== 'none') actions.push(...changeHome);
         if (input.allowedNavigation.selectService) actions.push({ kind: 'choose_sign_in_service' });
@@ -307,11 +318,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         const ways = [...homeDirect, ...alternateProvision];
         const record = firstTime ? null : input.lastSignInMethodId ?? null;
         const recorded = record ? ways.find((row) => isRecordedMethod(row, record)) : undefined;
-        const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
-        const others = ways.filter((row) => row !== recorded).map((row): WelcomeAction => (
-            row.execution.kind === 'email_password' && row.action.id !== 'provision' && emailProvision
-                ? { kind: 'authenticate', request: row, labelRole: 'method', emailProvision }
-                : methodAction(row)));
+        const others = ways.filter((row) => row !== recorded).map((row) => withEmailProvision(methodAction(row)));
         const lastUsed: WelcomeAction[] = recorded ? [{ kind: 'authenticate', request: recorded, labelRole: 'login', lastUsed: true }] : [];
         const newAccount: WelcomeAction[] = primaryProvision
             ? [{ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' }]
@@ -328,8 +335,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         const login = actions.length > 0 ? homeLogin : undefined;
         if (login) actions.push(login);
         const signIn = [
-            ...quietDirect(login),
-            ...remainingProvision.map((row) => methodAction(row)),
+            ...quietHomeWays(login),
             ...signInOnService,
         ];
         actions.push(...signIn);
@@ -350,10 +356,9 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
                 : serverFirst
                     ? { kind: 'authenticate', request: serverFirst, labelRole: 'login', lastUsed: false }
                     : pairingDoor ? pairingLogin : undefined;
-        if (login) actions.push(login);
+        if (login) actions.push(withEmailProvision(login));
         actions.push(...newHere, ...createPersonalHome);
-        actions.push(...quietDirect(login));
-        actions.push(...remainingProvision.map((row) => methodAction(row)));
+        actions.push(...quietHomeWays(login));
         actions.push(...signInOnService);
         actions.push(...(login === pairingLogin ? [] : scanOrPaste), ...changeHome, ...chooseService);
     }
