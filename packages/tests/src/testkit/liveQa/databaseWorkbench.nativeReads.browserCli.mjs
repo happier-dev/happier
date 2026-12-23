@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import { expect } from '@playwright/test';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { DATABASE_STATS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
@@ -22,9 +24,49 @@ import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts'
 const config = databaseWorkbenchConfiguration({
     'history-only': { type: 'boolean' },
     'binary-row-demand': { type: 'boolean' },
+    'sqlite-index-performance': { type: 'boolean' },
     'wide-text-row': { type: 'boolean' },
 });
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'], ...fields }));
+
+async function replaySqliteIndexPaging(resources, databasePath, target, route) {
+    const relation = { schema: 'main', name: 'paged_indexes' };
+    const names = Array.from({ length: 60 }, (_, index) => `paged_index_${String(index + 10).padStart(2, '0')}`);
+    function defineIndexes(sql) {
+        const sqlite = openSqliteDatabaseSync(databasePath);
+        try { sqlite.exec(sql); }
+        finally { sqlite.close(); }
+    }
+    defineIndexes(`CREATE TABLE ${relation.name} (id INTEGER PRIMARY KEY, label TEXT);
+        ${names.map(name => `CREATE INDEX ${name} ON ${relation.name} (label)`).join('; ')};`);
+    const offset = 12;
+    const read = async expected => {
+        const input = { operation: 'stats.read', target, request: {
+            kind: 'stats.read', group: 'indexes', selection: { schema: relation.schema, search: relation.name, page: { rows: 2, offset } },
+        } };
+        const response = await resources.action(DATABASE_STATS_READ_ACTION_ID_V1, input);
+        const result = response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
+        assert.equal(result?.ok, true);
+        assert.equal(result.observation?.status, 'available');
+        assert.deepEqual(result.observation.data.map(row => ({ name: row.name, columns: row.columns })),
+            expected.map(name => ({ name, columns: ['label'] })));
+    };
+    await read(names.slice(offset, offset + 2));
+    await read(names.slice(offset, offset + 2));
+    defineIndexes(`CREATE INDEX paged_index_00 ON ${relation.name} (label);`);
+    await read(names.slice(offset - 1, offset + 1));
+    await resources.browserStep(async (page, open) => {
+        await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        await open(route);
+        const control = name => page.getByRole('button', { name, exact: true })
+            .or(page.getByRole('tab', { name, exact: true })).or(page.getByRole('radio', { name, exact: true }))
+            .filter({ visible: true }).last();
+        await control('Findings').click();
+        await control('Indexes').click();
+        await expect(page.getByTestId('database-insights-findings').getByText('paged_index_00', { exact: true }).last()).toBeVisible();
+    }, { restoreAccount: true, managedSession: `dbw-sqlite-index-${randomUUID()}` });
+    report('sqlite-index-paging-reflects-external-ddl-and-mounted-findings');
+}
 
 async function replay(resources) {
     const checkout = join(resources.testDir, 'native-reads');
@@ -87,6 +129,11 @@ async function replay(resources) {
     });
     const root = `/plugins/${DATABASE_PLUGIN_ID_V1}/${WORKBENCH_PAGE_VIEW_ID}`;
     const workbench = place => `${root}/${encodeWorkbenchPageSubPath(target, place)}`;
+    if (config.values['sqlite-index-performance']) {
+        await replaySqliteIndexPaging(resources, databasePath, target, workbench({ mode: 'insights' }));
+        return;
+    }
+
     const sql = 'SELECT label FROM invoices WHERE id = 1';
 
     await resources.browserStep(async (page, open) => {

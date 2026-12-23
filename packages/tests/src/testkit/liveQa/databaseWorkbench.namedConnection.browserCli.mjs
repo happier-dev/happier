@@ -15,11 +15,13 @@
  * Add a nonunique dbw_perf_unused index on label and give the reader only USAGE and SELECT.
  */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { expect } from '@playwright/test';
 import {
     DATABASE_PLUGIN_ID_V1,
@@ -47,6 +49,7 @@ import { createPqEnrolledTestAccount } from '../auth.ts';
 import { setUsername } from '../socialFriends.ts';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres.ts';
+import { waitFor } from '../timing.ts';
 import { attestDatabaseWorkbenchRuntime, databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchFrameBasis, databaseWorkbenchFrames } from './databaseWorkbenchFrames.ts';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
@@ -613,6 +616,91 @@ async function checkNeonInsights(page, open, pageIdentity, descriptor, schema) {
     await expect(index).toBeVisible();
 }
 
+async function replayPostgresActivity({ fixture, postgres, action, descriptor, pageIdentity }) {
+    const { Client } = createRequire(new URL('../../../../databases/package.json', import.meta.url))('pg');
+    const relation = 'dbw_activity_fixture';
+    const nativeLog = async () => (await promisify(execFile)('docker', ['logs', postgres.containerId])).stderr;
+    await postgres.sql('dbw_selected', `CREATE TABLE ${relation} (id bigint);
+        ALTER DATABASE dbw_selected SET session_preload_libraries = 'auto_explain';
+        ALTER DATABASE dbw_selected SET auto_explain.log_min_duration = 0;
+        ALTER DATABASE dbw_selected SET auto_explain.log_analyze = on;
+        ALTER DATABASE dbw_selected SET auto_explain.log_verbose = on;
+        ALTER DATABASE dbw_selected SET auto_explain.log_timing = off;
+        ALTER DATABASE dbw_selected SET auto_explain.log_format = json;`);
+    const clients = [];
+    let blocked;
+    let holder;
+    try {
+        for (let index = 0; index < 17; index += 1) {
+            const client = new Client({ connectionString: postgres.selectedDatabaseUrl });
+            clients.push({ client });
+            await client.connect();
+            const result = await client.query('SELECT pg_backend_pid() AS pid');
+            clients[index].pid = result.rows[0].pid;
+        }
+        clients.sort((left, right) => left.pid - right.pid);
+        const offset = 12;
+        holder = clients[0].client;
+        const requested = clients.slice(offset);
+        const waiter = requested[0];
+        const countLockScans = plan => (plan['Function Name'] === 'pg_lock_status' ? plan['Actual Loops'] : 0)
+            + (plan.Plans ?? []).reduce((count, child) => count + countLockScans(child), 0);
+        const read = async isBlocked => {
+            const bytes = (await nativeLog()).length;
+            const start = performance.now();
+            const result = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATS_READ_ACTION_ID_V1, {
+                operation: 'stats.read', target: descriptor.target,
+                request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 4, offset } } },
+            }));
+            const elapsedMs = performance.now() - start;
+            assert(result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
+                && result.observation.group === 'activity');
+            assert.deepEqual(result.observation.data.map(row => Number(row.key)), requested.slice(0, 4).map(row => row.pid));
+            const [row] = result.observation.data;
+            assert.equal(row.locks?.some(lock => lock.relation === relation && !lock.granted) ?? false, isBlocked);
+            if (isBlocked) assert.ok(row.blockingKeys?.includes(String(clients[0].pid)));
+            const log = (await nativeLog()).slice(bytes);
+            const plans = [...log.matchAll(/plan:\s*(\{[\s\S]*?^\t?\})/gmu)].map(match => JSON.parse(match[1]));
+            const activityPlan = plans.find(plan => plan['Query Text'].includes('pg_catalog.pg_blocking_pids'));
+            assert.ok(activityPlan, 'The signed stats Action must execute the native Activity query');
+            return { lockScans: countLockScans(activityPlan.Plan), elapsedMs };
+        };
+        const before = await read(false);
+        const unchanged = await read(false);
+        await holder.query(`BEGIN; LOCK TABLE ${relation} IN ACCESS EXCLUSIVE MODE`);
+        blocked = waiter.client.query(`BEGIN; LOCK TABLE ${relation} IN ACCESS SHARE MODE`);
+        blocked.catch(() => {});
+        await waitFor(async () => (await postgres.sql('dbw_selected', `SELECT wait_event_type = 'Lock'
+            FROM pg_stat_activity WHERE pid = ${waiter.pid}`)) === 't', { context: 'native PostgreSQL relation lock wait' });
+        const changed = await read(true);
+        await fixture.browserStep(async (page, open) => {
+            const path = buildPluginAppPageRoutePath({
+                ...pageIdentity, subPath: encodeWorkbenchPageSubPath(descriptor, { mode: 'insights' }),
+            });
+            assert((await open(path))?.ok());
+            await page.getByRole('tab', { name: 'Activity', exact: true }).click();
+            const lock = page.getByText('lock · ' + relation, { exact: true }).filter({ visible: true }).last();
+            await expect(lock).toBeVisible();
+            await holder.query('COMMIT');
+            await blocked;
+            await waiter.client.query('ROLLBACK');
+            const header = page.getByTestId('database.insights.header');
+            const refresh = header.getByRole('button', { name: 'Refresh', exact: true });
+            await refresh.click();
+            await expect(lock).toBeHidden();
+        }, { managedSession: `dbw-pg-activity-${randomUUID()}` });
+        const samples = [before, unchanged, changed];
+        console.log(JSON.stringify({ operation: 'postgres-activity-page', samples, lockReleasedInMountedActivity: true }));
+        const expected = config.values['expect-activity-projections'];
+        if (expected !== undefined) assert.deepEqual(samples.map(sample => sample.lockScans), Array(3).fill(Number(expected)));
+    } finally {
+        if (holder) await holder.query('ROLLBACK').catch(() => undefined);
+        if (blocked) await blocked.catch(() => undefined);
+        const closed = await Promise.allSettled(clients.map(({ client }) => client.end()));
+        if (closed.some(result => result.status === 'rejected')) console.error('A disposable PostgreSQL backend socket did not close');
+    }
+}
+
 function observeWorkbenchInventory(page, home) {
     let inventory;
     page.on('response', async response => {
@@ -636,14 +724,17 @@ const config = databaseWorkbenchConfiguration({
     'supabase-reader-file': { type: 'string' },
     'neon-reader-file': { type: 'string' },
     'neon-schema': { type: 'string' },
+    'expect-activity-projections': { type: 'string' },
 });
 const { journey } = config.values;
 const chartEditor = journey === 'native-console-chart-editor';
 const supabase = journey === 'supabase-named-console';
 const neonInsights = journey === 'neon-insights';
+const postgresActivity = journey === 'postgres-activity-performance';
 const neonSchema = config.values['neon-schema'];
 assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster',
-    'native-console-chart-editor', 'supabase-named-console', 'neon-insights', 'saved-query', 'gallery-connection'].includes(journey), 'Unknown Palette journey');
+    'native-console-chart-editor', 'supabase-named-console', 'neon-insights', 'postgres-activity-performance',
+    'saved-query', 'gallery-connection'].includes(journey), 'Unknown Palette journey');
 assert.equal(Boolean(config.values['neon-reader-file']), neonInsights, 'Only the Neon Insights journey takes a Neon reader file');
 assert.equal(Boolean(neonSchema), neonInsights, 'Only the Neon Insights journey takes a seeded schema');
 if (neonInsights) assert.match(neonSchema, /^dbw_perf_[0-9a-f]{12}$/u);
@@ -671,7 +762,7 @@ if (config.values['check-config']) {
             } else if (postgres) {
                 const password = randomUUID();
                 await postgres.sql('dbw_selected', `CREATE ROLE dbw_reader LOGIN PASSWORD '${password}';
-                    GRANT SELECT ON public.sentinel TO dbw_reader;`);
+                    GRANT SELECT ON public.sentinel TO dbw_reader;${postgresActivity ? ' GRANT pg_read_all_stats TO dbw_reader;' : ''}`);
                 address = new URL(postgres.selectedDatabaseUrl);
                 address.username = 'dbw_reader';
                 address.password = password;
@@ -719,6 +810,10 @@ if (config.values['check-config']) {
             assert(target.kind === 'connection');
             assert.equal(target.ownerAccountId, accountId);
             const pageIdentity = { pluginId: DATABASE_PLUGIN_ID_V1, localId: WORKBENCH_PAGE_VIEW_ID };
+            if (postgresActivity) {
+                await replayPostgresActivity({ fixture, postgres, action, descriptor, pageIdentity });
+                return;
+            }
             if (chartEditor) {
                 console.log(JSON.stringify({ journey, stage: 'attached SQLite Worktree and connected with signed CLI' }));
                 const consolePath = buildPluginAppPageRoutePath({
