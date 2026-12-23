@@ -183,10 +183,13 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const restoring = Platform.OS === 'web' && pendingFirstAccount;
     const openPage = retainWarmRefusal ? readCurrentRouteAddress() : null;
     const openPageHref = openPage ? openPage.pathname + openPage.search : null;
-    // Native keeps its navigator under the card, so Sign in can push the Home's recovery route.
-    const refused = Platform.OS !== 'web' && homeAuthRefusal;
-    const inputPending = displayScope !== null || refused;
-    if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
+    // Native keeps its navigator under the card. Sign in pushes the Home's recovery route there, so a public
+    // page is shown instead of the card; leaving it brings the card back. Signed in, `/` is the workspace.
+    const nativeRefusal = Platform.OS !== 'web' && homeAuthRefusal;
+    const publicPage = nativeRefusal && !isWelcomeRoute(routeSegments) && isPublicRouteForUnauthenticated([...routeSegments]);
+    const refused = nativeRefusal && !publicPage;
+    const inputPending = !publicPage && (displayScope !== null || refused);
+    if (!restoring && !inputPending && !publicPage && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
         return <AppWindowWorkspace catalog={catalog} browserRecord={props.browserWindow}>{props.children}</AppWindowWorkspace>;
