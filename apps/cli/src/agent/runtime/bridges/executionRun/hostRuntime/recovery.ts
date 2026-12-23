@@ -82,6 +82,9 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
         if (activeInput && 'turnId' in event && event.turnId === nativeTurnId) {
             return { ...event, turnId: activeInput.delivery.turnId };
         }
+        if (activeInput && event.kind === 'input-accepted' && event.delivery.turnId === nativeTurnId) {
+            return { ...event, delivery: { ...event.delivery, turnId: activeInput.delivery.turnId } };
+        }
         return event;
     };
     const settle = async (event: TerminalTurn): Promise<void> => {
@@ -267,6 +270,10 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
         async send(input: AgentSessionSendRequest, options?: Parameters<AgentSessionRuntime['send']>[1]) {
             params.signal.throwIfAborted();
             if (identityFailure) return { status: 'rejected' as const, diagnostic: identityFailure, retryable: false };
+            if (input.delivery.kind === 'steer') {
+                const turnId = activeInput?.delivery.turnId === input.delivery.turnId ? nativeTurnId : null;
+                return await session.send(turnId ? { ...input, delivery: { ...input.delivery, turnId } } : input, options);
+            }
             activeInput = input;
             nativeTurnId = input.delivery.turnId;
             nativeInputIds = input.inputIds;
@@ -282,7 +289,9 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     settle({ kind: 'turn-cancelled', turnId: nativeTurnId!, cause: input.reason === 'user' ? 'user' : 'hostShutdown', sequence: 0, sessionId: request.sessionId, emittedAtMs: Date.now() });
                     return { status: 'requested' as const, turnId: input.turnId };
                 }
-                return await session.cancel!({ ...input, turnId: activeInput?.delivery.turnId === input.turnId ? nativeTurnId! : input.turnId }, options);
+                const turnId = activeInput?.delivery.turnId === input.turnId ? nativeTurnId! : input.turnId;
+                const result = await session.cancel!({ ...input, turnId }, options);
+                return result.status === 'requested' && result.turnId === turnId ? { ...result, turnId: input.turnId } : result;
             },
         } : {}),
         watch(listener: (event: AgentSessionRuntimeEvent) => void) {

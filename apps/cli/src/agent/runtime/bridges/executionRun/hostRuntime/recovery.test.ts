@@ -1,0 +1,75 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { createRecoveringAgentSessionRuntime } from './recovery';
+
+type NativeEvent = AgentSessionRuntimeEvent extends infer E
+    ? E extends AgentSessionRuntimeEvent ? Omit<E, 'sessionId' | 'sequence' | 'emittedAtMs'> : never : never;
+
+function providerBoundary() {
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    let sequence = 0;
+    const emit = (event: NativeEvent) => listener?.({
+        ...event, sessionId: 'run', sequence: ++sequence, emittedAtMs: sequence,
+    });
+    const send = vi.fn(async (_input: AgentSessionSendRequest) => ({ status: 'admitted' as const }));
+    const cancel = vi.fn<NonNullable<AgentSessionRuntime['cancel']>>(async ({ turnId }) => {
+        emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+        return { status: 'requested', turnId };
+    });
+    const session: AgentSessionRuntime = {
+        send, cancel,
+        watch(next) {
+            listener = next;
+            emit({ kind: 'provider-session-id', providerSessionId: 'same-conversation' });
+            return { dispose() { listener = undefined; } };
+        },
+        async dispose() {},
+    };
+    return { session, emit, send, cancel };
+}
+
+describe('Run recovery turn identity', () => {
+    it.each(['turn-complete', 'turn-cancelled'] as const)('steers the continuation and projects %s onto the original turn', async terminal => {
+        const first = providerBoundary();
+        const resumed = providerBoundary();
+        const openSession = vi.fn(async () => resumed.session);
+        const runtime = createRecoveringAgentSessionRuntime({
+            session: first.session, openSession,
+            request: { kind: 'create', sessionId: 'run', cwd: '/repo' },
+            recover: async () => ({ status: 'continue', input: 'Continue', prepareResume: async () => undefined }),
+            signal: new AbortController().signal,
+        });
+        const events: AgentSessionRuntimeEvent[] = [];
+        runtime.watch(event => events.push(event));
+        try {
+            await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery: { kind: 'newTurn', turnId: 'outer' } });
+            first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host' });
+            first.emit({ kind: 'turn-failed', turnId: 'outer', diagnostic: { code: 'usage_limit', severity: 'error' } });
+            await vi.waitFor(() => expect(resumed.send).toHaveBeenCalledOnce());
+            const continuation = resumed.send.mock.calls[0]![0];
+            const nativeTurnId = continuation.delivery.turnId;
+            expect(nativeTurnId).not.toBe('outer');
+            resumed.emit({ kind: 'turn-start', turnId: nativeTurnId, startedBy: 'host' });
+            await runtime.send({ input: { text: 'Clarify' }, inputIds: ['steer-input'], delivery: { kind: 'steer', turnId: 'outer' } });
+            expect(resumed.send.mock.calls[1]?.[0]).toMatchObject({
+                inputIds: ['steer-input'], delivery: { kind: 'steer', turnId: nativeTurnId },
+            });
+            if (terminal === 'turn-cancelled') {
+                await expect(runtime.cancel!({ turnId: 'outer', reason: 'user' })).resolves.toMatchObject({
+                    status: 'requested', turnId: 'outer',
+                });
+                expect(resumed.cancel).toHaveBeenCalledWith({ turnId: nativeTurnId, reason: 'user' }, undefined);
+            } else {
+                resumed.emit({ kind: 'turn-complete', turnId: nativeTurnId });
+            }
+            await vi.waitFor(() => expect(events.filter(event => event.kind === terminal)).toEqual([
+                expect.objectContaining({ turnId: 'outer' }),
+            ]));
+            expect(openSession).toHaveBeenCalledOnce();
+            expect(events.filter(event => event.kind === 'turn-start')).toEqual([expect.objectContaining({ turnId: 'outer' })]);
+        } finally {
+            await runtime.dispose();
+        }
+    });
+});
