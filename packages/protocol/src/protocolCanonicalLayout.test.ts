@@ -12,9 +12,9 @@ type PackageExportTarget = Readonly<{
     default?: string;
 }>;
 
-function readProtocolExports(): Record<string, PackageExportTarget> {
+function readProtocolExports(): Record<string, PackageExportTarget | null> {
     const raw = readFileSync(resolve(packageDir, 'package.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { exports?: Record<string, PackageExportTarget> };
+    const parsed = JSON.parse(raw) as { exports?: Record<string, PackageExportTarget | null> };
     return parsed.exports ?? {};
 }
 
@@ -36,8 +36,11 @@ describe('Protocol package runtime contracts', () => {
         const protocolExports = readProtocolExports();
         expect(Object.keys(protocolExports).length).toBeGreaterThan(0);
         for (const [specifier, target] of Object.entries(protocolExports)) {
+            // The manifest itself and explicitly private subpaths have no runtime entrypoint.
+            if (specifier === './package.json' || target === null) continue;
             expect(target.default, specifier).toMatch(/^\.\/dist\/.*\.js$/);
             expect(target.types, specifier).toMatch(/^\.\/dist\/.*\.d\.ts$/);
+            if (specifier.includes('*')) continue;
             const packageSpecifier = specifier === '.'
                 ? '@happier-dev/protocol'
                 : `@happier-dev/protocol${specifier.slice(1)}`;
