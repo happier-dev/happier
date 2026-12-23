@@ -78,6 +78,34 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
+    it('offers recovery when the reopened Claude conversation is absent', async () => {
+        const exec = createSdkExecFixture({ acknowledgePrompts: false });
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+            exec: exec.service,
+        });
+        const sessionId = 'resume-session';
+        const providerSessionId = '00000000-0000-4000-8000-000000000001';
+        const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: sessionId,
+            initialProviderSessionId: providerSessionId, permissionMode: 'default',
+        }), { kind: 'resume', sessionId, cwd: '/tmp/claude-diagnostics' }, {
+            services: { exec: exec.service, logger: ctx.logger }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() }, models: { bind: () => ({ dispose() {} }) },
+            } },
+        } as unknown as AgentSessionRuntimeContext);
+        try {
+            const sending = native.send({ inputIds: ['input'], input: { text: 'continue' },
+                delivery: { kind: 'newTurn', turnId: 'resumed-turn' } });
+            await vi.waitFor(() => expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toContain(providerSessionId));
+            await exec.exitWith({ exitCode: 1, signal: null,
+                stderr: `No conversation found with session ID: ${providerSessionId}\n` });
+
+            await expect(sending).resolves.toMatchObject({ status: 'rejected', retryable: false,
+                diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' } });
+            expect(JSON.stringify(await sending)).not.toContain(providerSessionId);
+        } finally { await native.dispose(); }
+    });
+
     it('publishes the Claude organization refusal on a native SDK Session turn', async () => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });

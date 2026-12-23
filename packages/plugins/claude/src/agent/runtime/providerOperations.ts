@@ -135,7 +135,7 @@ export type ClaudeRuntimePromptSubmissionOutcome =
     kind: 'rejected_before_effect';
     reason: string;
     failureCause?: SessionRuntimeIssueV1['failureCause'];
-    code?: ClaudeMcpStartupFailureCode | 'browser_media_unavailable' | 'claude_image_input_unsupported' | 'claude_skill_source_unavailable';
+    code?: ClaudeMcpStartupFailureCode | typeof import('../sdk/query.js').CLAUDE_RESUME_STATE_MISSING_CODE | 'browser_media_unavailable' | 'claude_image_input_unsupported' | 'claude_skill_source_unavailable';
     retryable?: boolean;
   }>
   | Readonly<{

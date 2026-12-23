@@ -50,7 +50,9 @@ import {
 import { buildDefaultPermissionHookResponse } from '../../../hooks/protocol.js';
 import { resolveClaudePermissionHookCeilingMs, resolveClaudePermissionHookTimeoutSeconds } from '../../../hooks/permissionHookTimeout.js';
 import {
+    CLAUDE_RESUME_STATE_MISSING_CODE,
     createClaudeSdkNoResultError,
+    isClaudeResumeStateMissing,
     queryWithContext,
     type ClaudeSdkQueryContext,
 } from '../../../sdk/query.js';
@@ -344,12 +346,20 @@ type DeferredCompletion = ReturnType<typeof createDeferred>;
 
 const PROVIDER_ERROR_PREVIEW_MAX_LENGTH = 800;
 
+function readClaudeSdkStartupFailure(error: unknown) {
+    return isClaudeResumeStateMissing(error)
+        ? { code: CLAUDE_RESUME_STATE_MISSING_CODE, retryable: false } as const
+        : readClaudeMcpStartupFailure(error);
+}
+
 function projectPromptTransportOutcome(outcome: ClaudeSdkPromptTransportOutcome): ClaudeRuntimePromptSubmissionOutcome {
     if (outcome.kind === 'accepted') return outcome;
     const reason = sanitizeProviderErrorPreview(outcome.error.message) ?? 'Claude SDK prompt transport failed.';
-    const startupFailure = readClaudeMcpStartupFailure(outcome.error);
+    const startupFailure = readClaudeSdkStartupFailure(outcome.error);
     const failureCause = projectSessionRuntimeFailureCause(outcome.error, startupFailure ? 'client_start' : 'turn_start', 'agent.turn');
-    return { kind: outcome.kind, reason, ...startupFailure, failureCause };
+    return startupFailure?.code === CLAUDE_RESUME_STATE_MISSING_CODE
+        ? { kind: 'rejected_before_effect', reason, ...startupFailure, failureCause }
+        : { kind: outcome.kind, reason, ...startupFailure, failureCause };
 }
 
 function sanitizeProviderErrorPreview(value: unknown): string | null {
@@ -396,6 +406,7 @@ function readFailureDiagnosticCode(code: string): string {
         case 'claude_sdk_no_result':
         case 'claude_sdk_stream_error':
         case 'claude_agent_sdk_resume_identity_mismatch':
+        case CLAUDE_RESUME_STATE_MISSING_CODE:
         case CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE:
             return code;
         default:
@@ -2137,7 +2148,7 @@ export function createClaudeAgentSdkTurnOperations(
             source: ClaudeSessionRuntimeIssueSource,
             code: string,
         ): void => {
-            const startupFailure = readClaudeMcpStartupFailure(error);
+            const startupFailure = readClaudeSdkStartupFailure(error);
             publishTerminal(ClaudeProviderEventSchema.parse({
                 sessionId: readRuntimeEventSessionId(),
                 emittedAtMs: Date.now(),
@@ -3129,7 +3140,7 @@ export function createClaudeAgentSdkTurnOperations(
                         failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'),
                     };
                 }
-                const startupFailure = readClaudeMcpStartupFailure(error);
+                const startupFailure = readClaudeSdkStartupFailure(error);
                 const outcome: ClaudeRuntimePromptSubmissionOutcome = {
                     kind: 'rejected_before_effect',
                     ...startupFailure,
