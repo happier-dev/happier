@@ -650,6 +650,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
       storageBytes: z.int().check(z.positive()),
       amountMinor: z.int().check(z.positive()),
       currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+      /** Where the backups are stored, in the storage provider's own words. */
+      region: z.optional(z.string()),
     }))),
     /** Which reference this server can settle. Missing on older servers. */
     billingReference: z.optional(z.enum(['account', 'supporter_code'])),

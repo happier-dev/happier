@@ -1,3 +1,4 @@
+import { readBackupVaultB2Config } from '@/app/backupVault/b2';
 import { readBackupVaultGenerationStartInTx, readBackupVaultReplacementInTx } from '@/app/backupVault/lifecycle';
 import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happier-dev/protocol";
 import { normalizePlanBillingSource, SERVER_MONITOR_ADD_ON_PACK_SIZE, withoutHostedVoiceAllowance } from "@happier-dev/protocol/plans/accountPlanV1";
@@ -120,6 +121,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const teamSeatPrice = selectHostedTeamSeatPrice(config?.teams, Boolean(polar?.webhookSecret));
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const vaultConfig = vault?.ok ? vault.config : null;
+    const vaultRegion = readBackupVaultB2Config(params.env)?.region;
     const showAlwaysOnOffer = hasConfiguredAlwaysOnOffer(table) && (table.plans.size === 0 || params.bits.plans);
     const showIncludedMonitors = params.bits.plans && (resolved.limits.includedServerMonitors ?? 0) > 0;
     // Both usage and the offer consume the active enrollment projection.
@@ -229,6 +231,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 storageBytes: tier.storageBytes,
                 amountMinor: tier.amountMinor,
                 currency: tier.currency,
+                region: vaultRegion,
             })) }),
             ...(alwaysOnCapacity && showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
                 homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,

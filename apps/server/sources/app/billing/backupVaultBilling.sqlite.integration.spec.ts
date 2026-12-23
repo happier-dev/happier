@@ -182,8 +182,8 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const offers = await app.inject({ method: "GET", url: "/v1/account/plan", headers });
             expect(offers.statusCode, offers.body).toBe(200);
             expect(offers.json().offers.backupVault).toEqual([
-                { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 600, currency: "usd" },
-                { offerId: "backup_vault:vault_500gb", storageBytes: 500 * GB, amountMinor: 1500, currency: "usd" },
+                { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 600, currency: "usd", region: "us-east-005" },
+                { offerId: "backup_vault:vault_500gb", storageBytes: 500 * GB, amountMinor: 1500, currency: "usd", region: "us-east-005" },
             ]);
             const publicPlans = await app.inject({ method: "GET", url: "/v1/plans" });
             expect(publicPlans.statusCode, publicPlans.body).toBe(200);

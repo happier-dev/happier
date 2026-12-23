@@ -630,7 +630,7 @@ describe('PlanSupporterScreen', () => {
         const checkoutProducts: unknown[] = [];
         const cloud = freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]);
         const previousDeletedAt = '2026-03-15T12:00:00.000Z';
-        const backupVault = [{ offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd' }];
+        const backupVault = [{ offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd', region: 'eu-central-003' }];
         const accountId = 'vault-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -656,6 +656,7 @@ describe('PlanSupporterScreen', () => {
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
             expect(screen.findByTestId('plan-star-github')).toBeNull();
             expect(texts(screen.root)).toContain(`Your earlier Vault was deleted on ${formatPlanDate(Date.parse(previousDeletedAt))}. Renewing starts a new, empty Vault.`);
+            expect(texts(screen.root)).toContain('Backblaze B2, eu-central-003');
             openBrowser.mockClear();
             await screen.pressByTestIdAsync(rowId);
             await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/vault'));

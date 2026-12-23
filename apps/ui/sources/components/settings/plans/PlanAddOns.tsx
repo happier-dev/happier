@@ -82,7 +82,7 @@ export function PlanAddOns(props: Readonly<{
             id: offer.offerId,
             icon: 'archive',
             title: formatStorageBytes(offer.storageBytes),
-            subtitle: t('planSurface.addOnVaultTitle'),
+            subtitle: offer.region ? `Backblaze B2, ${offer.region}` : t('planSurface.addOnVaultTitle'),
             detail: `${formatMinorAmount(offer.amountMinor, offer.currency)} ${t('planSurface.perMonthShort')}`,
             onPress: () => props.onBackupVault(offer.offerId),
             external: true,
