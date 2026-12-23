@@ -3615,6 +3615,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.tab.files": "Archivos",
   "plugins.github.ui.tab.locations": "Ubicaciones",
   "plugins.github.ui.tab.overview": "Resumen",
+  "plugins.github.ui.tab.review": "Revisión",
   "plugins.github.ui.tab.timeline": "Cronología",
   "plugins.github.ui.tab.workSessions": "Sesiones de trabajo",
   "plugins.github.ui.threadReplyCount": "{count} respuestas",

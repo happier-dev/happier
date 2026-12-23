@@ -3613,6 +3613,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.tab.files'
     | 'plugins.github.ui.tab.locations'
     | 'plugins.github.ui.tab.overview'
+    | 'plugins.github.ui.tab.review'
     | 'plugins.github.ui.tab.timeline'
     | 'plugins.github.ui.tab.workSessions'
     | 'plugins.github.ui.threadReplyCount'
@@ -10112,6 +10113,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.tab.files",
   "plugins.github.ui.tab.locations",
   "plugins.github.ui.tab.overview",
+  "plugins.github.ui.tab.review",
   "plugins.github.ui.tab.timeline",
   "plugins.github.ui.tab.workSessions",
   "plugins.github.ui.threadReplyCount",

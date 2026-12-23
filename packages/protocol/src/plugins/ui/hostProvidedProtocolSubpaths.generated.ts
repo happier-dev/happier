@@ -488,6 +488,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/specs/agentCatalog',
     '@happier-dev/protocol/actions/specs/approvals',
     '@happier-dev/protocol/actions/specs/artifactFolders',
+    '@happier-dev/protocol/actions/specs/artifactOwnerInputHint',
     '@happier-dev/protocol/actions/specs/artifacts',
     '@happier-dev/protocol/actions/specs/automation',
     '@happier-dev/protocol/actions/specs/botTemplates',

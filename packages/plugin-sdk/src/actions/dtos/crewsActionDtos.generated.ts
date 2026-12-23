@@ -16,6 +16,7 @@ export type CrewsActionInputById = {
     readonly "crews.create": {
         crew: ActionDtoShape_c7ac6e1ecc6915c6;
         crewId?: string | undefined;
+        owner?: ActionDtoShape_7329bd0273040256;
         storeCopy?: ActionDtoShape_a0c6b088e1f31f5a;
     };
     readonly "crews.update": {
