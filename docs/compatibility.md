@@ -11597,6 +11597,11 @@ They use the current 0.3 direct cut; no predecessor reader or reverse writer is
 added for these undeployed managed Workflow shapes. Native Workflow activity in
 0.2 remains a separate contract.
 
+The accepted leaf's optional `inputRoles` follows the same direct cut. An older
+strict 0.3 reader rejects a snapshot that carries it, and a snapshot without it
+still opens. See [Role freezing](cli-architecture.md) for what it holds and which
+starts stay refused.
+
 The optional `authenticatedStarterV1` in the accepted Workflow origin is a closed
 development fact, with closed qualified requester identity and request reference.
 Only current authenticated direct-person host admission produces it; public

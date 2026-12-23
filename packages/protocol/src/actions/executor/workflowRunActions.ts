@@ -530,8 +530,9 @@ export async function assertControllerDominates(
     const leaves = await readWorkflowAcceptedAgentStartLeavesV1(accepted);
     const resolved = leaves.length > 0 ? await resolveActionAgentStartContextV1(host, args.context) : null;
     for (const leaf of leaves) {
-      const role = accepted.materializedLeaves.find((entry) => entry.sourceKey === leaf.sourceKey
-        && entry.blockId === leaf.blockId && entry.role?.roleId === leaf.roleId)?.role;
+      const owner = accepted.materializedLeaves.find((entry) => entry.sourceKey === leaf.sourceKey && entry.blockId === leaf.blockId);
+      const role = leaf.roleId === undefined ? undefined
+        : owner?.role?.roleId === leaf.roleId ? owner.role : owner?.inputRoles?.[leaf.roleId];
       const authority = resolved && !('ok' in resolved) && role ? { ...resolved, roles: { ...resolved.roles, [role.roleId]: role } } : resolved;
       const admitted = admitActionAgentStartV1(args.context, readWorkflowRunLeafStartRequestV1(leaf), authority);
       if (!admitted.ok) throw workflowError(admitted.error.errorCode ?? 'run_access_denied', admitted.error.details);

@@ -518,7 +518,8 @@ function harness(fixtures: Fixtures = {}) {
   // This intentionally partial native-transport fixture fails loudly if a
   // built-in reaches a boundary not included in its recipe.
   const executor = createActionExecutor(nativeDeps as ActionExecutorDeps);
-  const context = (params: Parameters<typeof buildWorkflowActionContext>[0] & { originSessionId?: string; role?: unknown }): ActionExecutorContext => {
+  const context = (params: Parameters<typeof buildWorkflowActionContext>[0] & { originSessionId?: string; role?: unknown;
+    inputRoles?: NonNullable<ActionExecutorContext['agentStartContext']>['roles'] }): ActionExecutorContext => {
     const role = ResolvedRoleV1Schema.safeParse(params.role);
     return {
     ...buildWorkflowActionContext(params),
@@ -531,7 +532,7 @@ function harness(fixtures: Fixtures = {}) {
       ...(params.originSessionId ? { runOriginSessionId: params.originSessionId } : {}) },
       baseline: { machineId: workspace.machineId, directory: workspace.directory }, ledSubtreeSessionIds: [],
       callerPermissionCeiling: params.authorization.admittedPermissionCeiling,
-      roles: role.success ? { [role.data.roleId]: role.data } : {}, workDepthLimit: fixtures.workDepthLimit ?? 4 },
+      roles: { ...params.inputRoles, ...(role.success ? { [role.data.roleId]: role.data } : {}) }, workDepthLimit: fixtures.workDepthLimit ?? 4 },
     executionRunTargetMachineId: workspace.machineId,
     externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } },
   }; };
@@ -1100,6 +1101,73 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       { intent: 'task', modelId: 'admitted-model', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
     ]);
     expect(admitted).toHaveLength(2);
+  });
+
+  // An Action can name its Role inside its own input rather than on the step. Admission freezes that
+  // definition too, so the start carries what the person accepted after the catalog changes.
+  it.each([
+    { startedBy: 'user', actionId: 'review.start' },
+    { startedBy: 'agent', actionId: 'review.start' },
+    { startedBy: 'trigger', actionId: 'review.start' },
+    { startedBy: 'user', actionId: 'execution.run.start' },
+    { startedBy: 'user', actionId: 'subagents.delegate.start' },
+  ] as const)('dispatches the frozen Role an Action names in its input ($actionId, started by $startedBy)', async ({ startedBy, actionId }) => {
+    const h = harness({ workDepthLimit: 1, reviewCounts: { total: 0, needsDecision: 0 } });
+    let source = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review as selected.'), enabled: true,
+      workspaceWrites: 'deny', secondOpinion: 'off', engine: { agentTargetKey: otherEngine, modelId: 'role-model' },
+      runsAs: { kind: 'background_run', intent: actionId === 'review.start' ? 'review' : 'delegate' } });
+    const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
+    const target = { kind: 'detached' };
+    const definition: WorkflowDefinitionV1 = { version: 1, defaults: {},
+      inputs: actionId === 'review.start' ? [{ name: 'reviewers', valueType: 'json', required: true }] : [],
+      blocks: [{ kind: 'action', id: 'named-role', actionId, input: actionId === 'review.start'
+        ? { target: literal(target), scope: literal('repository'), instructions: literal('Review once.'), reviewers: { kind: 'input', name: 'reviewers' } }
+        : actionId === 'execution.run.start'
+          ? { sessionId: literal(null), intent: literal('delegate'), instructions: literal('Work.'), roleId: literal('custom-reviewer'),
+            backendTarget: literal({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }),
+            permissionMode: literal('read_only'), retentionPolicy: literal('resumable'), runClass: literal('bounded'), ioMode: literal('request_response') }
+          : { target: literal(target), instructions: literal('Work.'), backendTargetKeys: literal([engine]), roleId: literal('custom-reviewer') } }] };
+    const roleReads: string[] = [];
+    const acceptance = accepted(definition, actionId === 'review.start'
+      ? { reviewers: [{ kind: 'engine', engineId: engine, roleId: 'custom-reviewer', connectedServices: null }] } : {}, true, false, {
+      ...(startedBy !== 'user' ? { admission: { ...(startedBy === 'trigger' ? { kind: 'trigger' as const, workDepth: 1 } : { kind: 'agent' as const }),
+        admitLeaf: async (leaf, facts) =>
+        admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, readWorkflowRunLeafStartRequestV1(leaf), {
+          caller: { kind: 'originless', runId: 'author', runDepth: 0 }, baseline: { machineId: workspace.machineId, directory: workspace.directory },
+          ledSubtreeSessionIds: [], roles: facts.role ? { [facts.role.roleId]: facts.role } : {},
+          callerPermissionCeiling: 'default', workDepthLimit: 1,
+        }) } } : {}),
+      effects: { readRoleSelection: async roleId => {
+        if (roleId === undefined) return {};
+        roleReads.push(roleId);
+        return { settingsRoles: { [roleId]: source } };
+      } },
+    });
+    await expect(acceptance).resolves.toBeDefined();
+    const snapshot = await acceptance;
+    source = RoleArtifactV1Schema.parse({ ...source, enabled: false });
+    const outcome = await h.runAccepted(snapshot);
+    const evidence = JSON.stringify({ outcome, failed: h.store.list().filter(row => row.lifecycle === 'failed').map(row => row.reason) });
+    expect(h.launches, evidence).toHaveLength(1);
+    expect(h.launches[0]?.options?.agentStartContext?.roles['custom-reviewer'], evidence).toMatchObject({
+      roleId: 'custom-reviewer', enabled: true, instructions: roleInstructionsFromTextV1('Review as selected.'), workspaceWrites: 'deny' });
+    // The Role's own engine never replaces the one the Action names.
+    expect(h.launches[0]?.request, evidence).toMatchObject({ roleId: 'custom-reviewer' });
+    expect(JSON.stringify(h.launches[0]?.request.backendTarget), evidence).toContain('codex');
+    expect(roleReads).toEqual(['custom-reviewer']);
+  });
+
+  it.each([
+    // A Role the requester cannot see is absent from a complete listing, exactly like a deleted one.
+    { listing: 'ready', code: 'role_target_unavailable' },
+    { listing: 'partial', code: 'role_source_incomplete' },
+  ] as const)('refuses a reviewer Role missing from a $listing listing at acceptance and names it', async ({ listing, code }) => {
+    await expect(accepted({ version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'named-role', actionId: 'review.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } }, scope: { kind: 'literal', value: 'repository' },
+      instructions: { kind: 'literal', value: 'Review once.' },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: engine, roleId: 'hidden-reviewer', connectedServices: null }] } } }] }, {}, true, false, {
+      effects: { readRoleSelection: async () => ({ roleSourceInventory: { status: listing, entries: [] } }) },
+    })).rejects.toThrow(JSON.stringify({ code, roleId: 'hidden-reviewer', blockId: 'named-role' }));
   });
 
   it('refuses a forbidden Review engine at acceptance before native effects', async () => {

@@ -4445,6 +4445,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const admittedStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(admittedInput));
     if (admittedStart) ctx = { ...ctx, agentStartWorkDepth: admittedStart.workDepth,
       ...(admittedStart.workspaceWrites ? { agentStartWorkspaceWrites: admittedStart.workspaceWrites } : {}) };
+    // An approval records the Start's depth, not its context. Read that back from the accepted Run, whole.
+    if (admittedStart && ctx.actionCaller?.kind === 'workflowRun' && ctx.approvedActionReplay && !ctx.agentStartContext) {
+      const accepted = await resolveActionAgentStartContextV1(deps, ctx);
+      if (accepted && 'ok' in accepted) return classifyExecutionRunStartPreDispatchFailure(actionId, accepted);
+      if (accepted) ctx = { ...ctx, agentStartContext: accepted };
+    }
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;
     // Selector groups spend reach at each exact leaf; the declaration owns

@@ -1345,6 +1345,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           ? { participant: frozen.participant } : {}),
         authoredWorkspace: frozen?.authoredWorkspace ?? leaf.execution?.workspace ?? { kind: 'inherit' },
         ...(selectedRole === undefined ? {} : { role: structuredClone(selectedRole) }),
+        ...(frozen?.inputRoles ? { inputRoles: structuredClone(frozen.inputRoles) } : {}),
         ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
         ...(initialTriggers?.length ? { initialTriggers } : {}),
         ...(leaf.kind === 'workflow' ? { childRef: frozen?.childRef ?? leaf.workflowRef } : {}),
@@ -1460,6 +1461,20 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     authoredDefinition: root, frozenChildren, inputs: input.context.inputs, origin: input.context.origin,
   }); }
   catch (error) { if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error }; throw error; }
+  // An Action can name a Role in its own input. Freeze that definition with the leaf, so dispatch and
+  // approval replay use what was accepted. A replayed snapshot already carries its own.
+  if (!replay) for (const start of agentStartLeaves) {
+    const owner = start.kind === 'action' ? materializedLeafByKey.get(`${start.sourceKey}\u0000${start.blockId}`) : undefined;
+    if (!owner || start.roleId === undefined || owner.role?.roleId === start.roleId || owner.inputRoles?.[start.roleId]) continue;
+    // The Action names its own Agent, so the Role's engine need not be available.
+    const resolved = resolveRoleSelectionV1({ ...await readRoleSelection(start.roleId), roleId: start.roleId,
+      workflowRoles: concrete.get(start.sourceKey)?.roles,
+      runOverrides: overrides.data, availableAgentTargetKeys: undefined, ...(start.engine ? { defaultEngine: start.engine } : {}) });
+    if (!resolved.ok) return { ok: false, error: { ...resolved.refusal, blockId: start.blockId } };
+    const kindRefusal = readRoleStartKindRefusalV1(resolved.selection, start.runsAs.kind);
+    if (kindRefusal) return { ok: false, error: { ...kindRefusal, blockId: start.blockId } };
+    owner.inputRoles = { ...owner.inputRoles, [start.roleId]: structuredClone(resolved.selection) };
+  }
   if (purpose === 'run' && input.context.workspaceTarget.sessionPlacement?.kind === 'in_place') {
     const detached = agentStartLeaves.find(leaf => leaf.runsAs.kind === 'background_run');
     if (detached) return unavailable(detached.blockId, {
@@ -1488,7 +1503,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   if (input.admission.kind !== 'user') {
     for (const leaf of agentStartLeaves) {
       const owner = materializedLeafByKey.get(`${leaf.sourceKey}\u0000${leaf.blockId}`);
-      const role = (owner ? listWorkflowAcceptedLeafSelectionsV1(owner) : []).find(selected => selected.role?.roleId === leaf.roleId)?.role;
+      const role = (owner ? listWorkflowAcceptedLeafSelectionsV1(owner) : []).find(selected => selected.role?.roleId === leaf.roleId)?.role
+        ?? (leaf.roleId === undefined ? undefined : owner?.inputRoles?.[leaf.roleId]);
       const admitted = await input.admission.admitLeaf(leaf, { permissionCeiling, ...(role ? { role } : {}) });
       // Known forbidden selections reject the definition too, including when
       // another leaf defers its engine choice. Keep the policy's cause intact.

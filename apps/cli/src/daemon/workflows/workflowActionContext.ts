@@ -190,6 +190,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
       ? { automationId: admission.run.origin.automationId, automationCause: admission.run.origin.cause } : {}),
     ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
     ...(selected.role ? { role: selected.role } : {}),
+    ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
     ...(context.signal ? { signal: context.signal } : {}),
     ...(accepted.origin ? { origin: accepted.origin } : {}),
     ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
@@ -251,6 +252,7 @@ export function createWorkflowActionContextResolver(
   workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
   workflowDefaultApprovalProfileId?: string | null;
   role?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['role'];
+  inputRoles?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['inputRoles'];
   minSettingsVersion?: number | null;
   signal?: AbortSignal;
 }>) => Promise<ActionExecutorContext> {
@@ -335,7 +337,8 @@ export function createWorkflowActionContextResolver(
         baseline: { machineId: execution.workspace.machineId, directory: execution.workspace.directory },
         ...(execution.authorization.machineDriveReach ? { machineDriveReach: execution.authorization.machineDriveReach } : {}),
         ...(execution.authorization.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: execution.authorization.machineDriveReachCallerMachineId } : {}),
-        ledSubtreeSessionIds: [], roles: execution.role ? { [execution.role.roleId]: execution.role } : {},
+        ledSubtreeSessionIds: [], roles: { ...execution.inputRoles,
+          ...(execution.role ? { [execution.role.roleId]: execution.role } : {}) },
         callerPermissionCeiling: execution.authorization.admittedPermissionCeiling,
         workDepthLimit: current.workDepthLimit, allowLists: current.allowLists } };
   };

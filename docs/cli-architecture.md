@@ -6849,6 +6849,24 @@ existing loop source and frame inputs to recover the same item. Result text
 cannot introduce a new executable identity. Participant pickers and composed
 live Pattern validation remain separate, pending integration work.
 
+An Action that starts an Agent can name a Role inside its own input, for example
+a `review.start` reviewer's `roleId`. The materializer resolves each such Role
+once at acceptance and freezes the definition in the leaf's optional
+`inputRoles`, keyed by Role id. It covers the starts that
+`readWorkflowAcceptedAgentStartLeavesV1` lists, and the field is absent when the
+input names no Role. The leaf's `role` stays separate because that Role also
+selects the step's engine. Dispatch, approval replay and Run replay use only the
+frozen definition, so a later Role edit or deletion doesn't change an accepted
+Run. A Role that's missing, or that the requester can't see, refuses the
+Workflow Start with the Role and step named.
+
+Three cases have no frozen definition. The Agent start refuses them with
+`role_target_unavailable` instead of looking the Role up:
+
+- a Role id taken from an earlier step's result
+- a Role id a called Workflow receives through its inputs
+- a Run accepted before `inputRoles` existed; start the Workflow again
+
 The coordinator reads the root checkpoint and each entered body, If, loop or
 inline Workflow cursor. It does not rebuild completed siblings to recover a
 result map. Completed container selectors expand only when a declared dependency

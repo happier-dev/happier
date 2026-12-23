@@ -194,6 +194,8 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   executionTarget: WorkflowRunExecutionTargetV1Schema,
   participant: z.optional(WorkflowAcceptedParticipantV1Schema),
   role: zMini.optional(ResolvedRoleV1Schema),
+  /** Roles this Action names inside its own input, by id. Unlike `role`, they never choose the step's engine. */
+  inputRoles: z.optional(z.record(z.string(), ResolvedRoleV1Schema)),
   /** Reference-only credentials for this particular admitted Session start. */
   admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
   /** Automation drafts frozen with the selected setup, admitted at standing Session birth. */

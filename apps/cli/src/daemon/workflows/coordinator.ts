@@ -385,6 +385,7 @@ export type WorkflowActionExecutor = Readonly<{
     workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
     workflowDefaultApprovalProfileId?: string | null;
     role?: WorkflowMaterializedLeafV1['role'];
+    inputRoles?: WorkflowMaterializedLeafV1['inputRoles'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
     signal?: AbortSignal }>) => Promise<ExecutionRunTerminalObservation>;
@@ -3335,6 +3336,7 @@ async function executeActionBlock(
       ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
       workflowDefaultApprovalProfileId: context.definition.defaults.approvalProfileId,
       ...(selected.role ? { role: selected.role } : {}),
+      ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),

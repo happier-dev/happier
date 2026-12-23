@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
-import { ApprovalRequestV2Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ApprovalRequestV2Schema, FeaturesResponseSchema, ResolvedRoleV1Schema } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -12,6 +13,7 @@ import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTI
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
@@ -97,17 +99,23 @@ const custodyCases = [
   // An approved Review starts its native Run inside the same step. That nested Start has no Ask or
   // receipt of its own, so it spends the step's admitted custody at the installed Machine receiver.
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1 },
+  // The Role was deleted after acceptance: only the accepted snapshot still defines it.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', frozenRole: true },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, frozenRole: true },
   { custody: 'another person', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1 },
   { custody: 'a Run owned by another Account', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1 },
 ] as const;
 
 it.each(custodyCases)(
-  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction)',
+  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole)',
   async (scenario) => {
     const { custody, signedStart } = scenario;
     const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
     const approvedActionId = 'approvedAction' in scenario ? scenario.approvedAction : EXECUTION_RUN_START_ACTION_ID_V1;
     const nestedReview = approvedActionId === REVIEW_START_ACTION_ID_V1;
+    const frozenRole = 'frozenRole' in scenario ? ResolvedRoleV1Schema.parse({ roleId: 'accepted-role', name: 'Accepted role',
+      instructions: roleInstructionsFromTextV1('Work as accepted.'), enabled: true, workspaceWrites: 'deny', secondOpinion: 'off',
+      runsAs: { kind: 'background_run', intent: nestedReview ? 'review' : 'delegate' } }) : undefined;
     const endpoint = 'http://workflow-native-replay.test';
     await withConfiguredDaemonTestHome({ prefix: 'workflow-native-replay-', env: { HAPPIER_SERVER_URL: endpoint } }, async ({ homeDir }) => {
       vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -116,7 +124,8 @@ it.each(custodyCases)(
       const channel = await createRequesterCurrentnessSocketHarness();
       const homeId = 'srv_workflow_native';
       const machineId = 'workflow-native-machine';
-      const runId = 'a3c1f0de-5d4b-4c8e-9f21-7e0b6a1c2d34';
+      // Cases share this process: a repeated Run id would rejoin an earlier case's reviewer.
+      const runId = randomUUID();
       const serverId = configuration.activeServerId;
       // The installed daemon (Machine custodian 'owner') decides and replays.
       const installed: StoredCredentials = { token: tokenFor('owner', 'installed-signature'), encryption: null };
@@ -174,8 +183,9 @@ it.each(custodyCases)(
           controlToken: 'fixture-control-token' });
       }
       const authoredInput = nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
-        reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null }], instructions: 'Presented to the Workflow' }
-        : { sessionId: null, intent: 'delegate',
+        reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null, ...(frozenRole ? { roleId: frozenRole.roleId } : {}) }],
+        instructions: 'Presented to the Workflow' }
+        : { sessionId: null, intent: 'delegate', ...(frozenRole ? { roleId: frozenRole.roleId } : {}),
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
@@ -189,15 +199,18 @@ it.each(custodyCases)(
       }
       const definition = { version: 1, inputs: [], defaults: {}, blocks: [
         { kind: 'action', id: 'review', actionId: approvedActionId, input: {} } ] };
-      const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', authoredDefinition: definition, definition,
+      const acceptedInput = { startedBy: 'user', authoredDefinition: definition, definition,
         materializedLeaves: [{ sourceKey: '$root', blockId: 'review', kind: 'action', selection: {},
           authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, actionId: approvedActionId,
+          ...(frozenRole ? { inputRoles: { [frozenRole.roleId]: frozenRole } } : {}),
           actionInput: {}, actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
         frozenChildren: {}, workDepth: 0, metadata: null, inputs: {}, machineId, executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId, directory: cwd, checkoutRootPath: cwd } },
         source: { kind: 'inline' }, origin: { kind: 'direct', authenticatedStarterV1: starter },
         authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' },
-          ...(startRoot ? { externalActionExecutionAuthorization: startRoot } : {}) } });
+          ...(startRoot ? { externalActionExecutionAuthorization: startRoot } : {}) } };
+      expect(WorkflowAcceptedSnapshotV1Schema.safeParse(acceptedInput)).toMatchObject({ success: true });
+      const accepted = WorkflowAcceptedSnapshotV1Schema.parse(acceptedInput);
       const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: runOwnerAccountId, runId }, acceptedSnapshot: accepted }));
       const runStorage = createWorkflowRunStorageTestkit({ runId, accountId: runOwnerAccountId, machineId,
@@ -290,7 +303,8 @@ it.each(custodyCases)(
         const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
           checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
           buildContext: async () => { throw new Error('No capability probes during start'); } });
-        const machineCalls: Array<{ method: string; request: unknown; rpcContext?: Record<string, unknown>; answer?: unknown }> = [];
+        const machineCalls: Array<{ method: string; request: unknown; rpcContext?: Record<string, unknown>;
+          localActionContext?: Record<string, unknown>; answer?: unknown }> = [];
         // The nested Start reaches the daemon's own Machine registration, which decides requester custody.
         const machineRpc = nestedReview
           ? new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' }) : undefined;
@@ -318,8 +332,9 @@ it.each(custodyCases)(
         // start handler refuses without requester custody (rpcHandlers.ts:677-679 →
         // dispatchExecutionRunRpcAction.ts project_requester_credentials_unavailable).
         const invokeLocalMachineAction = vi.fn(async (method: string, request: unknown,
-          options?: Readonly<{ rpcContext?: Record<string, unknown> }>) => {
-          const call: (typeof machineCalls)[number] = { method, request, ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}) };
+          options?: Readonly<{ rpcContext?: Record<string, unknown>; localActionContext?: Record<string, unknown> }>) => {
+          const call: (typeof machineCalls)[number] = { method, request, ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}),
+            ...(options?.localActionContext ? { localActionContext: options.localActionContext } : {}) };
           machineCalls.push(call);
           if (machineRpc) {
             call.answer = await (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
@@ -417,6 +432,11 @@ it.each(custodyCases)(
           expect(runStorage.operations(), evidence).toEqual(expect.arrayContaining(['get', 'invocations.get']));
           expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
           if (nestedReview) expect(starts[0]?.answer, evidence).toMatchObject({ runId: expect.any(String) });
+          // Every approved Start carries the context the Run was accepted with, whether or not it names a Role.
+          expect(starts[0]?.localActionContext?.agentStartContext, evidence).toMatchObject({
+            caller: { kind: 'originless', runId, runDepth: 0 }, baseline: { machineId, directory: cwd },
+            callerPermissionCeiling: 'read-only', roles: frozenRole ? { [frozenRole.roleId]: frozenRole } : {} });
+          if (frozenRole) expect(starts[0]?.request, evidence).toMatchObject({ roleId: frozenRole.roleId });
           return;
         }
         // Custody retained for another person or another Run, or a Run Home reports for another
