@@ -8,15 +8,12 @@ import {
   deriveBoxPublicKeyFromSeed,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import type { SessionAttachSecret } from '@/agent/runtime/sessionAttach';
+import { SESSION_MACHINE_ID, startSessionCommandHome } from './session/run/sessionCommandHome.testkit';
 
-const { callMachineRpc } = vi.hoisted(() => ({ callMachineRpc: vi.fn() }));
-vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
-  callMachineRpc,
-}));
+const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
+vi.mock('socket.io-client', () => ({ io: mockIo }));
 
 describe('happier resume command (integration)', () => {
   const originalServerUrl = process.env.HAPPIER_SERVER_URL;
@@ -32,7 +29,6 @@ describe('happier resume command (integration)', () => {
   let lastAuthHeader: string | null = null;
 
   beforeEach(async () => {
-    callMachineRpc.mockReset();
     requestCount = 0;
     lastAuthHeader = null;
     happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-cli-resume-'));
@@ -219,62 +215,38 @@ describe('happier resume command (integration)', () => {
     // The attach file is removed once the agent handler returns.
     expect(await readdir(join(happyHomeDir, 'tmp', 'session-attach')).catch(() => [])).toEqual([]);
   });
+});
 
-  it.each(['accepts', 'rejects'] as const)('uses only the daemon when it %s the background resume', async (outcome) => {
-    const { handleResumeCommand } = await import('./resume');
-    let acceptedSpawnNonce: string | undefined;
-    callMachineRpc.mockImplementation(async ({ method, request }) => {
-      if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
-        if (outcome === 'rejects') return { type: 'error', errorMessage: 'Test daemon rejected the resume' };
-        acceptedSpawnNonce = request.spawnNonce;
-        expect(acceptedSpawnNonce).toEqual(expect.any(String));
-        return { type: 'success', sessionId: 'sess_integration_123', spawnNonce: acceptedSpawnNonce };
-      }
-      if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
-        expect(request.spawnNonce).toBe(acceptedSpawnNonce);
-        return { status: 'success', sessionId: 'sess_integration_123' };
-      }
-      throw new Error(`Unexpected RPC: ${method}`);
-    });
-    const machineKeySeed = new Uint8Array(32).fill(8);
-    const launchForeground = vi.fn(async () => async () => {});
-
-    const args = outcome === 'accepts'
-      ? ['sess_integration_123', '--background']
-      : ['--background', 'sess_integration_123'];
-    const resume = handleResumeCommand(args, {
-      getAccountEncryptionCurrentnessFn: async () => createAccountEncryptionCurrentnessFixture(),
-      readCredentialsFn: async () => ({
-        token: 'token_test',
-        credentialProvenance: 'stored_session',
-        encryption: {
-          type: 'dataKey',
-          publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
-          machineKey: machineKeySeed,
-        },
-      }),
-      resolveAgentHandlerFn: launchForeground,
-      chdirFn: () => {},
-    });
-
-    if (outcome === 'accepts') {
-      await resume;
-      expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
-        method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
-      }));
-    } else {
-      await expect(resume).rejects.toThrow('Test daemon rejected the resume');
+describe('happier resume --background (integration)', () => {
+  it.each([
+    // Someone else's Machine runs it for this person only with an authorization Home signs for that Machine.
+    { where: 'on a Machine shared with this person', machineOwner: 'account-machine-owner', path: '/v1/actions/session.open/execution-authorization',
+      read: (request: unknown) => (request as { envelope: unknown }).envelope },
+    { where: 'on their own Machine', machineOwner: undefined, path: '/v1/actions/session.open', read: (request: unknown) => request },
+  ])('asks Home to reopen the Session as this person $where', async ({ machineOwner, path, read }) => {
+    const sessionId = 'sess_background_resume';
+    const home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', ...(machineOwner ? { machineOwner } : {}),
+      answer: () => ({ ok: false, errorCode: 'FORBIDDEN', error: 'Forbidden' }) });
+    try {
+      const { handleResumeCommand } = await import('./resume');
+      const claims = { sub: 'account-integration-1', session: 'sign-in-1', tokenEpoch: 0,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+      const launchForeground = vi.fn(async () => async () => {});
+      // This Home refuses, as after a share has ended: its own reason reaches the person and nothing starts here.
+      await expect(handleResumeCommand(['--background', sessionId], {
+        readCredentialsFn: async () => ({ credentialProvenance: 'stored_session', encryption: null,
+          token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig` }),
+        resolveAgentHandlerFn: launchForeground,
+        chdirFn: () => {},
+      })).rejects.toThrow(/credential_scope_denied/u);
+      expect(home.actionRequests.map((asked) => asked.path)).toEqual([path]);
+      expect(read(home.actionRequests[0]!.request)).toMatchObject({ target: { kind: 'machine', machineId: SESSION_MACHINE_ID },
+        input: { sessionId, intent: 'resume' } });
+      // The Machine is never asked around Home: there this person may be only a guest.
+      expect(home.calls).toEqual([]);
+      expect(launchForeground).not.toHaveBeenCalled();
+    } finally {
+      await home.stop();
     }
-
-    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
-      machineId: 'resume-machine',
-      method: RPC_METHODS.SPAWN_HAPPY_SESSION,
-      request: expect.objectContaining({
-        type: 'resume-session',
-        sessionId: 'sess_integration_123',
-        executionAuthorization: expect.objectContaining({ provenance: 'user_request' }),
-      }),
-    }));
-    expect(launchForeground).not.toHaveBeenCalled();
   });
 });

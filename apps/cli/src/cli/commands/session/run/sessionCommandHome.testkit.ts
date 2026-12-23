@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Mock } from 'vitest';
+import tweetnacl from 'tweetnacl';
 
 import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -32,6 +33,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   sessionId: string;
   mode?: 'e2ee' | 'plain';
   active?: boolean;
+  /** Another person's Account that owns the Session's Machine; the signed-in person is its guest. */
+  machineOwner?: string;
   actions?: Readonly<Record<string, unknown>>;
   answer: (call: SessionRpcCall) => unknown;
 }>) {
@@ -49,6 +52,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     /** What the Session or its Machine was asked to do, without the Machine's Agents read. */
     calls: [] as SessionRpcCall[],
     answer: options.answer,
+    /** Actions this Home was asked to admit or authorize. It refuses each, as for a share that has ended. */
+    actionRequests: [] as Readonly<{ path: string; request: unknown }>[],
     credentialReads: 0,
     active: options.active ?? false,
     settings: (encrypted ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
@@ -85,18 +90,23 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey, machineId: SESSION_MACHINE_ID, share: null,
   });
   const machine = ExternalActionMachineBootstrapV1Schema.parse({
-    id: SESSION_MACHINE_ID, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+    id: SESSION_MACHINE_ID, kind: 'persistent', ...(options.machineOwner ? { installationId: 'installation-integration-1' } : {}), active: true, revokedAt: null, replacedByMachineId: null,
     dataEncryptionKey: dataEncryptionKey ?? MACHINE_PLAIN_DATA_KEY_MARKER,
-    access: { custodian: { accountId: ACCOUNT_ID, displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
+    access: { custodian: { accountId: options.machineOwner ?? ACCOUNT_ID, displayName: 'Owner' }, role: options.machineOwner ? 'use' : 'manage', resourceMode: mode, accessState: 'ready' },
   });
   const read = (route: string): unknown => {
     switch (route) {
+      // Only an authorization for someone else's Machine names this Home.
+      case 'GET /v1/features': case 'GET /v1/features/authenticated': return options.machineOwner
+        ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_command_home' } } } : undefined;
       case 'GET /v2/account/settings': return { version: 1, content: home.settings };
       case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
       case 'GET /v1/account/encryption/currentness':
         return createAccountEncryptionCurrentnessFixture({ mode, version: 1, updatedAt: 1 });
       case 'GET /v1/machines': return [machine];
-      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine };
+      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine: { ...machine,
+        // A request to someone else's Machine is sealed for its installation.
+        ...(options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
       case 'POST /v2/sessions/lookup-by-tags': return { sessions: [] };
       // List rows leave the documents out; only the Session's own read carries them.
       case 'GET /v2/sessions': return { sessions: [{ ...session(), documents: 'omitted', metadataAudience: 'owner',
@@ -107,8 +117,17 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       default: return undefined;
     }
   };
-  const server = createServer((request, response) => {
-    const body = read(`${request.method} ${new URL(request.url ?? '/', 'http://home.test').pathname}`);
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url ?? '/', 'http://home.test').pathname;
+    if (request.method === 'POST' && path.startsWith('/v1/actions/')) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      home.actionRequests.push({ path, request: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      response.writeHead(403, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: 'credential_scope_denied' }));
+      return;
+    }
+    const body = read(`${request.method} ${path}`);
     response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'application/json' });
     response.end(body === undefined ? undefined : JSON.stringify(body));
   });
