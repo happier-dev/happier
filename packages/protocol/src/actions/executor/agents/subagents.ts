@@ -156,6 +156,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           const {
             teamCredentialSessionBindingConsent: _teamCredentialSessionBindingConsent,
             secretReferenceOverlay: _secretReferenceOverlay,
+            requiredMachineSecretNames: _requiredMachineSecretNames,
             approvalProfileId: _approvalProfileId,
             ...runIntentInput
           } = data;
@@ -218,6 +219,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(data.secretReferenceOverlay
                     ? { secretReferenceOverlay: data.secretReferenceOverlay }
                     : {}),
+                  ...(data.requiredMachineSecretNames ? { requiredMachineSecretNames: data.requiredMachineSecretNames } : {}),
                   ...(!data.intent || data.intent === intent
                     ? intent === 'voice_agent'
                       // Voice owns a closed two-role input; generic launch fields are not its intent data.

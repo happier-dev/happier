@@ -425,6 +425,38 @@ it.each([
     .toBe(0);
 });
 
+it.each([
+  { name: 'missing on the own Machine', requester: 'account-a', value: undefined, starts: false },
+  { name: 'empty on the own Machine', requester: 'account-a', value: '', starts: false },
+  { name: 'present on another person\'s Machine', requester: 'account-b', value: 'machine-owner-value', starts: false },
+  { name: 'present on the own Machine', requester: 'account-a', value: 'own-value', starts: true },
+])('starts a Run only when its Preset\'s required secret is supplied: $name', async ({ requester, value, starts }) => {
+  vi.stubEnv('PRESET_REQUIRED_KEY', value);
+  const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime({
+    onSendPrompt: async () => {}, onWaitForTurnCompletion: async () => {},
+  }));
+  const manager = createExecutionRunManager({
+    parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {}, runtimeAccountId: 'account-a',
+  });
+  const start = manager.start({
+    sessionId: 'parent_session_1', intent: 'delegate', instructions: 'deploy',
+    backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    admittedAccountId: requester, requiredMachineSecretNames: ['PRESET_REQUIRED_KEY'],
+  });
+  try {
+    if (starts) await manager.stop((await start).runId);
+    else {
+      await expect(start).rejects.toMatchObject({ code: 'provider_secret_missing', details: {
+        executionRunStart: { v: 1, runCreation: 'noRunCreated' }, providerError: { savedSecretReason: 'reference_missing' },
+      } });
+      expect(createRuntime).not.toHaveBeenCalled();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it('denies a Run before effects when operation refresh observes a missed shared revocation', async () => {
   const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime());
   const manager = createExecutionRunManager({

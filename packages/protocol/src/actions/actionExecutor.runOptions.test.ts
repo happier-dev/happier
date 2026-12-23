@@ -126,13 +126,13 @@ const RUN_START_BASE = {
 } as const;
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only'; crewId?: string; model?: false;
-  connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' }>) {
+  connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
       const { agentTargetKey, permission, crewId, model, connectedAccounts, secret } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [],
-        secretBindings: secret ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
+        secretBindings: secret && secret !== 'unbound' ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
         definition: { kind: 'inline', profile: {
           v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checklist', createdAt: 1, updatedAt: 1,
           ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
@@ -437,7 +437,7 @@ it.each([
 ] as const)('$actionId (Session $sessionId) uses the account and Saved Secret its Preset names, or refuses', async ({ actionId, sessionId }) => {
   const presetId = 'client-work';
   const account = { service: PRESET_ACCOUNT_SERVICE, accountId: 'client-account' };
-  const start = async (preset: Readonly<{ connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' }>,
+  const start = async (preset: Readonly<{ connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>,
     options: Readonly<{ reader?: false; caller?: Record<string, unknown> }> = {}) => {
     const deps = createDeps({
       profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', ...preset })),
@@ -482,7 +482,13 @@ it.each([
     const started = await start({ secret });
     expect(started.result, JSON.stringify(started.result)).toMatchObject({ ok: true });
     expect(started.requests).toMatchObject([{ secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: reference } } }]);
+    expect(started.requests[0]).not.toHaveProperty('requiredMachineSecretNames');
   }
+
+  // Only the Machine knows whether its environment has a secret the Preset requires and does not store.
+  const unbound = await start({ secret: 'unbound' });
+  expect(unbound.requests).toMatchObject([{ requiredMachineSecretNames: ['DEPLOY_KEY'] }]);
+  expect(unbound.requests[0]?.intentInput ?? {}).not.toHaveProperty('requiredMachineSecretNames');
 });
 
 it.each([undefined, 'read_only', 'yolo'] as const)('retains the admitted caller ceiling for Voice with %s', async permissionMode => {

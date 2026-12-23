@@ -473,6 +473,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   profileSourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
   /** Value-free Saved Secret binding overrides for this launch only. */
   secretReferenceOverlay: zMini.optional(SecretReferenceOverlayV1Schema),
+  /** Secret names the Preset requires without a Saved Secret: the starter's own Machine has them, or the Run is refused. */
+  requiredMachineSecretNames: z.optional(z.array(z.string().check(z.minLength(1)))),
   initialContext: z.optional(z.string()),
   initialContextMode: z.optional(z.enum(['bootstrap', 'first_turn'])),
   bootstrapMode: z.optional(z.enum(['none', 'ready_handshake'])),

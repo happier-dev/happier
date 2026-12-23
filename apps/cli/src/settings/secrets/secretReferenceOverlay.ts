@@ -1,6 +1,7 @@
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { isProfileSecretEnvironmentValuePresent, resolveProfileSecretRequirementSourceV1 } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -74,6 +75,15 @@ export function materializeSavedSecretReferenceBinding(params: Readonly<{
     );
   }
   return null;
+}
+
+/** Refuses a Preset's required secret that has no Saved Secret and that the starter's own Machine lacks. */
+export function assertRequiredMachineSecrets(names: readonly string[], machineEnvironment: NodeJS.ProcessEnv | undefined): void {
+  for (const name of names) {
+    const { kind } = resolveProfileSecretRequirementSourceV1({ savedReference: undefined, required: true,
+      machineEnvironmentReady: isProfileSecretEnvironmentValuePresent(machineEnvironment?.[name]) });
+    if (kind === 'missing') throw attachLaunchSecretReferenceOverlayProviderError(new LaunchSecretReferenceOverlayError('reference_missing', name));
+  }
 }
 
 export type SecretReferenceOverlayEnvironmentInput = Readonly<{

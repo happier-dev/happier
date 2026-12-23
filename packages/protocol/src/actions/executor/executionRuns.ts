@@ -92,7 +92,13 @@ async function selectRunPresetV1(
   if (selected?.ok === false) return { ok: false as const, errorCode: selected.refusal.code, error: selected.refusal.code, details: selected.refusal };
   const fields = selected?.fields;
   const connectedServices = selected?.connected.bindings;
-  return { ok: true as const, role, fields, connectedServices, secretReferenceOverlay: secrets.overlay,
+  const admittedSecrets = opened.context.admittedPresetSecretBindingsV1;
+  const requiredMachineSecretNames = admittedSecrets?.requirements.flatMap(({ name, required }) =>
+    required && !Object.hasOwn(admittedSecrets.bindings, name) ? [name] : []) ?? [];
+  return { ok: true as const, role, fields, connectedServices,
+    // Only the launch knows the Machine's environment, so it settles what no Saved Secret supplies.
+    secrets: { ...(secrets.overlay ? { secretReferenceOverlay: secrets.overlay } : {}),
+      ...(requiredMachineSecretNames.length > 0 ? { requiredMachineSecretNames } : {}) },
     // Like a Crew row, a choice without a model or account of its own runs that Agent's default.
     agentDefault: Boolean(fields) && !authored.backendTarget && !explicitModel && !explicitRoute
       && !fields?.modelSelection && connectedServices === undefined,
@@ -174,7 +180,7 @@ async function prepareExecutionRunPresetV1(
     ...authored,
     launchProfileId: presetId,
     ...(role ? { roleId: role.roleId } : {}),
-    ...(selected.secretReferenceOverlay ? { secretReferenceOverlay: selected.secretReferenceOverlay } : {}),
+    ...selected.secrets,
     ...(fields ? {
       backendTarget: authored.backendTarget ?? fields.agentTarget,
       permissionMode: selected.permissionMode,
@@ -207,7 +213,7 @@ async function prepareIntentRunPresetV1(intent: 'delegate' | 'voice_agent', inpu
     permissionMode: selected.permissionMode ?? defaultExecutionRunPermissionMode(intent),
     ...(selected.model && input.childSelection === undefined ? selected.model : {}),
     ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
-    ...(selected.secretReferenceOverlay ? { secretReferenceOverlay: selected.secretReferenceOverlay } : {}),
+    ...selected.secrets,
     ...(fields?.approvalProfileId !== undefined ? { approvalProfileId: fields.approvalProfileId } : {}),
   } };
 }

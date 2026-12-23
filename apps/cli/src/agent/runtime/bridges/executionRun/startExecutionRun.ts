@@ -714,7 +714,7 @@ async function startAdmittedExecutionRunInWorkspace(
   await assertStructuredAnalysisModelAllowed(args.params);
   let initialSecretReferenceEnvironment:
     Readonly<Record<string, string>> | undefined;
-  if (args.params.secretReferenceOverlay) {
+  if (args.params.secretReferenceOverlay || args.params.requiredMachineSecretNames?.length) {
     if (!args.admitSecretReferenceOverlay) {
       throw markExecutionRunStartFailure(
         Object.assign(new Error('Execution-run Saved Secret admission is unavailable'), {

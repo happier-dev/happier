@@ -196,8 +196,10 @@ import { ExecutionRunQuestionOfferSchema, isExecutionRunActive } from '@happier-
 import {
   LaunchSecretReferenceOverlayError,
   attachLaunchSecretReferenceOverlayProviderError,
+  assertRequiredMachineSecrets,
   resolveSecretReferenceOverlayEnvironment,
 } from '@/settings/secrets/secretReferenceOverlay';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -3149,7 +3151,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         // choice. A failed fresh read cannot inherit a predecessor default.
         preparedParams = { ...preparedParams, runReportPolicy: FollowPolicyV1Schema.parse(await this.resolveRunReportPolicy(params.signal)) };
       }
-      const secretReferenceOverlay = preparedParams.secretReferenceOverlay;
+      const { secretReferenceOverlay, requiredMachineSecretNames } = preparedParams;
       let runInteractionStore = preparedParams.getPermissionRequestStore?.() ?? null;
       const startsDetachedInput = preparedParams.sessionId === null
         && preparedParams.initialInput?.kind !== 'deferred_session_pending';
@@ -3302,9 +3304,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         sendAcp: this.sendAcp,
         streamedTranscriptSession: this.streamedTranscriptSession,
         createRuntime: runtimeSnapshot.createRuntime,
-        ...(secretReferenceOverlay
+        ...(secretReferenceOverlay || requiredMachineSecretNames?.length
           ? {
               admitSecretReferenceOverlay: async () => {
+                assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], isInstalledAccountExecutionRun({
+                  run: { ...preparedParams, executionAuthorization: preparedParams.requesterExecutionAuthorization },
+                  launch: preparedParams.projectLaunchContext, installedAccountId: this.runtimeAccountId,
+                }) ? sessionProcessEnvironment() : undefined);
+                if (!secretReferenceOverlay) return {};
                 let snapshot: ActiveAccountSettingsSnapshot | null;
                 try {
                   snapshot = await accountSnapshotResolver?.({

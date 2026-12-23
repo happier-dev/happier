@@ -171,6 +171,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
    */
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
+  /** Preset secrets left to the starter's own Machine; checked once before the Run exists. */
+  requiredMachineSecretNames?: readonly string[];
   /**
    * Host-only active-turn authority for this initial launch. It is purposely
    * absent from persisted run state, so a later resume cannot inherit a stale
