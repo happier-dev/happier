@@ -242,6 +242,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   const resumeCtrl: ExecutionRunBackendController = {
     kind: 'backend',
     ...(args.profileCatalog ? { profileCatalog: args.profileCatalog } : {}),
+    // The Workflow that started this Run goes on observing it after the process that held it is gone.
+    ...(args.run.originWorkflowRunId ? { workflowRunId: args.run.originWorkflowRunId } : {}),
     readNativeOfferedModel: args.readNativeOfferedModel,
     nativeModelRegistry: args.nativeModelRegistry,
     controllerOccurrenceId,
