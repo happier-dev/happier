@@ -77,17 +77,11 @@ function mapApprovalDecision(
     allowAccept?: boolean;
     allowSessionPersistence?: boolean;
   }>,
-): 'accept' | 'acceptForSession' | 'decline' | 'cancel' {
-  const outcome = approvalOutcome(result);
-  if (outcome === 'approve_for_session' && options?.allowSessionPersistence === false) return 'decline';
-  if (outcome === 'approve_once' && options?.allowAccept === false) return 'decline';
-  return mapApprovalOutcomeToNativeDecision(outcome);
-}
-
-function mapApprovalOutcomeToNativeDecision(outcome: CodexApprovalOutcome): 'accept' | 'acceptForSession' | 'decline' | 'cancel' {
-  switch (outcome) {
-    case 'approve_once': return 'accept';
-    case 'approve_for_session': return 'acceptForSession';
+): 'accept' | 'decline' | 'cancel' {
+  switch (approvalOutcome(result)) {
+    case 'approve_once': return options?.allowAccept === false ? 'decline' : 'accept';
+    // The host owns the Session answer. Codex would repeat its own without asking, also in Read only and Plan.
+    case 'approve_for_session': return options?.allowSessionPersistence ? 'accept' : 'decline';
     case 'deny': return 'decline';
     case 'cancel': return 'cancel';
   }
@@ -428,10 +422,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     async (raw, signal) => {
       if (!matchesCurrentThread(raw, params.getThreadId)) return { decision: 'decline' };
       const nativeChoices = buildCodexPermissionChoices(randomUUID(), raw.availableDecisions);
-      const availability = {
-        accept: nativeChoices.choices.some(choice => choice.decision === 'approved'),
-        acceptForSession: nativeChoices.choices.some(choice => choice.decision === 'approved_for_session'),
-      };
+      const allowAccept = nativeChoices.choices.some(choice => choice.decision === 'approved');
       if (nativeChoices.choices.length === 0) {
         return { decision: 'decline' };
       }
@@ -449,15 +440,11 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
           ...(cwd ? { cwd } : {}),
           ...(reason ? { reason } : {}),
         },
-        allowSessionPersistence: availability.acceptForSession,
       }, signal);
       const selected = result.nativeChoice
         ? nativeChoices.choices.find(choice => choice.id === result.nativeChoice!.choiceId) : undefined;
       return {
-        decision: selected ? resolveCodexNativeCommandDecision(selected) : mapApprovalDecision(result, {
-          allowAccept: availability.accept,
-          allowSessionPersistence: availability.acceptForSession,
-        }),
+        decision: selected ? resolveCodexNativeCommandDecision(selected) : mapApprovalDecision(result, { allowAccept }),
       };
     },
   );
@@ -470,11 +457,12 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       const grantRoot = readString(raw.grantRoot);
       const itemKey = toolItemKey(raw, readString(raw.itemId));
       const subjectInput = readRecord(itemKey ? approvalSubjectsByItem.get(itemKey)?.input : null) ?? {};
+      // A request for a whole folder is a different question than the files in it.
+      const sessionExtent = grantRoot ? [] : readCodexFileChangeExtent(subjectInput.changes);
+      const allowSessionPersistence = sessionExtent.length > 0;
       const result = await requestApproval(params.ui, {
         title: 'Allow Codex file changes?',
-        // A request for a whole folder is a different question than the files in it.
-        nativeChoices: buildCodexPermissionChoices(randomUUID(), undefined,
-          grantRoot ? [] : readCodexFileChangeExtent(subjectInput.changes)),
+        nativeChoices: buildCodexPermissionChoices(randomUUID(), undefined, sessionExtent),
         ...(reason ? { description: reason } : {}),
         toolName: 'Patch',
         toolCallId: readString(raw.itemId),
@@ -483,11 +471,9 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
           ...(grantRoot ? { grantRoot } : {}),
           ...(reason ? { reason } : {}),
         },
-        allowSessionPersistence: true,
+        allowSessionPersistence,
       }, signal);
-      // The host owns the Session answer. Codex would repeat its own without asking, also in Read only and Plan.
-      const decision = mapApprovalDecision(result);
-      return { decision: decision === 'acceptForSession' ? 'accept' : decision };
+      return { decision: mapApprovalDecision(result, { allowSessionPersistence }) };
     },
   );
 
@@ -502,19 +488,14 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         ...(requestedPermissions?.network ? { network: toJsonValue(requestedPermissions.network) } : {}),
         ...(requestedPermissions?.fileSystem ? { fileSystem: toJsonValue(requestedPermissions.fileSystem) } : {}),
       };
-      const replyForOutcome = (outcome: CodexApprovalOutcome) => (
-        outcome === 'approve_once' || outcome === 'approve_for_session'
-          ? { permissions, scope: outcome === 'approve_for_session' ? 'session' : 'turn' }
-          : { permissions: {}, scope: 'turn' }
-      );
       const result = await requestApproval(params.ui, {
         title: 'Allow additional Codex permissions?',
         ...(readString(raw.reason) ? { description: readString(raw.reason)! } : {}),
         toolName: 'codex_permissions',
         params: raw,
-        allowSessionPersistence: true,
       }, signal);
-      return replyForOutcome(approvalOutcome(result));
+      // Codex adds permissions kept for the Session to every later command, so they end with the turn.
+      return { permissions: approvalOutcome(result) === 'approve_once' ? permissions : {}, scope: 'turn' };
     },
   );
 

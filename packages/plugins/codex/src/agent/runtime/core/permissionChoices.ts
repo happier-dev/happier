@@ -2,14 +2,14 @@ import { posix, win32 } from 'node:path';
 
 import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 
-type NativeCommandDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
+type NativeCommandDecision = 'accept' | 'decline' | 'cancel'
   | { acceptWithExecpolicyAmendment: { execpolicy_amendment: string[] } };
 
 /** The Codex producer owns the translation to its native response codec. */
 export function buildCodexPermissionChoices(
   requirementId: string,
   availableDecisions?: unknown,
-  /** What the Session answer covers, when Happier repeats it instead of Codex. */
+  /** What a Session answer would cover. Without it none is offered: Happier could not recognise a repeat. */
   sessionExtent?: readonly string[],
 ): NativePermissionChoicesV1 {
   const available = Array.isArray(availableDecisions)
@@ -17,8 +17,8 @@ export function buildCodexPermissionChoices(
   const choices: NativePermissionChoicesV1['choices'][number][] = [];
   for (const [index, value] of available.entries()) {
     if (value === 'accept') choices.push({ id: value, label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } });
-    else if (value === 'acceptForSession') choices.push({ id: value, label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
-      response: { approved: true, decision: 'approved_for_session', ...(sessionExtent?.length ? { allowedTools: [...sessionExtent] } : {}) } });
+    else if (value === 'acceptForSession' && sessionExtent?.length) choices.push({ id: value, label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+      response: { approved: true, decision: 'approved_for_session', allowedTools: [...sessionExtent] } });
     else if (value === 'decline') choices.push({ id: value, label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } });
     else if (value === 'cancel') choices.push({ id: value, label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } });
     else if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -49,7 +49,8 @@ export function resolveCodexNativeCommandDecision(choice: NativePermissionChoice
   switch (choice.decision) {
     case 'approved_execpolicy_amendment':
       return { acceptWithExecpolicyAmendment: { execpolicy_amendment: choice.response.execPolicyAmendment!.command } };
-    case 'approved_for_session': return 'acceptForSession';
+    // Codex would keep its own Session answer without asking again; the host repeats it instead.
+    case 'approved_for_session':
     case 'approved': return 'accept';
     case 'denied': return 'decline';
     case 'abort': return 'cancel';

@@ -115,7 +115,7 @@ describe('Session permission offered choices', () => {
         const claude = (tool: string, toolInput: unknown = {}) => buildClaudePermissionChoices({ requestId: 'claude-1', toolName: tool, toolInput, mcpTool });
         const offers = {
             codex: buildCodexPermissionChoices('codex-1', ['accept', 'acceptForSession',
-                { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'push'] } }, 'decline', 'cancel']),
+                { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'push'] } }, 'decline', 'cancel'], ['Patch(/repo/a.txt)']),
             openCode: buildOpenCodePermissionApprovalRequest({ requestId: 'open-1', providerSessionId: null, permission: 'bash', patterns: ['*'] }).nativeChoices!,
             pi: piChoices,
             muse: { ...museChoices, choices: [
@@ -157,7 +157,7 @@ describe('Session permission offered choices', () => {
         });
     });
     it.each([
-        [buildCodexPermissionChoices('codex-approval'), 'acceptForSession', ['accept', 'acceptForSession', 'mcp_always_allow', 'decline', 'cancel']],
+        [buildCodexPermissionChoices('codex-approval', undefined, ['Patch(/repo/a.txt)']), 'acceptForSession', ['accept', 'acceptForSession', 'mcp_always_allow', 'decline', 'cancel']],
         [buildOpenCodePermissionApprovalRequest({ requestId: 'native-permission/opaque', providerSessionId: null, permission: toolName,
             patterns: ['*'] }).nativeChoices!, 'allow_session', ['allow', 'allow_session', 'mcp_always_allow', 'deny', 'stop']],
         [piChoices, 'allow_session', ['allow', 'allow_session', 'mcp_always_allow', 'deny', 'stop']],

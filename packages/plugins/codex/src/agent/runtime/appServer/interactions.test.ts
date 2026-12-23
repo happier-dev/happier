@@ -130,8 +130,8 @@ describe('Codex app-server canonical interaction bridge', () => {
       input: { availableDecisions: [{ acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'fetch'] } }, 'decline'] },
       reply: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'fetch'] } } } },
     { method: 'item/fileChange/requestApproval', choiceId: 'cancel', input: {}, reply: { decision: 'cancel' } },
-    { method: 'item/permissions/requestApproval', choiceId: 'acceptForSession', input: { permissions: { network: { enabled: true } } },
-      reply: { permissions: { network: { enabled: true } }, scope: 'session' } },
+    { method: 'item/permissions/requestApproval', choiceId: 'accept', input: { permissions: { network: { enabled: true } } },
+      reply: { permissions: { network: { enabled: true } }, scope: 'turn' } },
     // Positional id of 'Approve this Session'; the native label never becomes a routing id.
     { method: 'item/tool/requestUserInput', choiceId: 'option:1', input: { questions: [{
       id: 'mcp_tool_call_approval_wire', header: 'Approve app tool call?', question: 'Allow this action?',
@@ -166,11 +166,32 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(requestApproval.mock.calls[0]?.[0]).toMatchObject({
       nativeChoices: { requirementId: expect.any(String), source: 'codex', choices: [
         expect.objectContaining({ id: 'accept', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } }),
-        expect.objectContaining({ id: 'acceptForSession', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session' } }),
         expect.objectContaining({ id: 'decline', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } }),
         expect.objectContaining({ id: 'cancel', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } }),
       ] },
     });
+  });
+
+  // Codex would keep these answers itself, and their requests don't show enough for Happier to recognise a repeat.
+  it.each([
+    ['a command without a list of answers', 'item/commandExecution/requestApproval', { command: 'git status' }],
+    ['network access', 'item/commandExecution/requestApproval', {
+      networkApprovalContext: { host: 'example.com', protocol: 'https' },
+      availableDecisions: ['accept', 'acceptForSession', 'cancel'] }],
+    ['extra permissions', 'item/permissions/requestApproval', { permissions: { fileSystem: { write: ['/tmp/export'] } } }],
+    ['a file change whose files are unknown', 'item/fileChange/requestApproval', {}],
+  ])('offers a single yes and the refusals, but no Session answer, for %s', async (_case, method, input) => {
+    const fixture = createFixture();
+    const requestApproval = vi.fn<PluginInteractions['requestApproval']>(async () => approvalResult('approved', 'once'));
+    registerCodexAppServerInteractionHandlers({ client: fixture.client,
+      ui: createUi({ requestApproval }), getThreadId: () => 'thread-1' });
+    const reply = await fixture.invoke(method, { threadId: 'thread-1', turnId: 'turn-1', itemId: 'once', ...input });
+    const request = requestApproval.mock.calls[0]?.[0];
+    expect(request?.nativeChoices?.choices.filter(choice => choice.scope !== 'once')).toEqual([]);
+    expect(request?.nativeChoices?.choices.map(choice => choice.decision)).toEqual(expect.arrayContaining(['approved', 'abort']));
+    expect(request?.allowSessionPersistence ?? false).toBe(false);
+    expect(reply).toEqual(method === 'item/permissions/requestApproval'
+      ? { permissions: { fileSystem: { write: ['/tmp/export'] } }, scope: 'turn' } : { decision: 'accept' });
   });
 
   it('returns the selected native exec-policy amendment without reducing it to allow-once', async () => {
@@ -350,7 +371,7 @@ describe('Codex app-server canonical interaction bridge', () => {
   it('maps current app-server approvals into canonical tool subjects', async () => {
     const fixture = createFixture();
     const requestApproval = vi.fn()
-      .mockResolvedValueOnce(approvalResult('approved', 'session'))
+      .mockResolvedValueOnce(approvalResult('approved', 'once'))
       .mockResolvedValueOnce(approvalResult('declined'))
       .mockResolvedValueOnce(approvalResult('approved', 'once'))
       .mockResolvedValueOnce(approvalResult('approved', 'once'));
@@ -378,7 +399,7 @@ describe('Codex app-server canonical interaction bridge', () => {
       command: 'git fetch origin',
       cwd: '/workspace',
       availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
-    })).resolves.toEqual({ decision: 'acceptForSession' });
+    })).resolves.toEqual({ decision: 'accept' });
     const patchChanges = [
       {
         path: 'src/example.ts',
@@ -457,7 +478,7 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(requestApproval).toHaveBeenCalledTimes(4);
   });
 
-  it('prompts for a session-only command decision and never emits a disallowed accept-once', async () => {
+  it('never answers a command with a yes it did not offer', async () => {
     const fixture = createFixture();
     const requestApproval = vi.fn()
       .mockResolvedValueOnce(approvalResult('approved', 'once'))
@@ -488,7 +509,8 @@ describe('Codex app-server canonical interaction bridge', () => {
       'item/commandExecution/requestApproval',
       request,
       'session-only-session',
-    )).resolves.toEqual({ decision: 'acceptForSession' });
+    )).resolves.toEqual({ decision: 'decline' });
+    expect(requestApproval.mock.calls[1]?.[0].nativeChoices.choices.map((choice: { id: string }) => choice.id)).toEqual(['decline']);
     const acceptOnlyRequest = {
       ...request,
       itemId: 'accept-only-command',
