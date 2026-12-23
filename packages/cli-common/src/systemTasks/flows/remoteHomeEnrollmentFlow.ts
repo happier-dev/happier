@@ -203,7 +203,7 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
     : (() => {
       const binding = 'kind' in registration && registration.kind === 'hosted'
         ? MachineInstallationBindingV2Schema.safeParse(registration.installationBinding)
-        : MachineInstallationBindingV1Schema.safeParse(registration.installationBinding);
+        : MachineInstallationBindingV1Schema.safeParse('installationBinding' in registration ? registration.installationBinding : undefined);
       if (!binding.success || ('installationId' in registration && binding.data.installationId !== registration.installationId)
         || binding.data.homeId !== managedEnrollment.homeId) {
         throw new SystemTaskExecutionError('machine_identity_mismatch', 'Registration has no binding for the admitted guest.');
