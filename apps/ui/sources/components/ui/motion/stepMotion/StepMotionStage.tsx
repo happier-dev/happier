@@ -7,7 +7,7 @@ import type { GlyphSurfaceProps, GlyphSurfaceReadiness } from '@/components/atmo
 import { isHomeArrivalMotionPending, isWelcomeInFront, moveHomeArrival, subscribeHomeArrival, useArrivalWithoutHome } from '@/components/hub/homeArrival';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
-import { readHostActivelyFocused, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { readHostActivelyFocused, readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import { captureElementFlightRect } from '../rectFlight';
 import { readNativeStepAnchor } from './capturePressedElementHost';
@@ -534,8 +534,9 @@ function createStepMotionStage(
     }
 
     function observeInput() {
+        // Hiding ends the move; coming into view does not, since a desktop shows a window before it gives it the keyboard.
         const unwatchHost = subscribeToHostActivelyViewed(() => {
-            if (!readHostActivelyFocused()) settle();
+            if (!readHostActivelyViewed()) settle();
         });
         if (Platform.OS !== 'web') {
             const resize = Dimensions.addEventListener('change', settle);

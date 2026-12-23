@@ -82,6 +82,9 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
     };
     const reportWindowSize = () => window.dispatchEvent(new Event('resize'));
     giveWindowSize(0, 0);
+    // The presenter is prepared hidden and unfocused.
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     try {
         await act(async () => root.render(
             <SafeAreaProvider initialMetrics={{ frame, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
@@ -109,6 +112,11 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
         }));
         giveWindowSize(frame.width, frame.height);
         await act(async () => reportWindowSize());
+        // The desktop shows a window before it gives it the keyboard.
+        visibility.mockReturnValue('visible');
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+        focus.mockReturnValue(true);
+        await act(async () => { window.dispatchEvent(new Event('focus')); });
         expect(openingCalls()).not.toContain('desktop_first_open_overlay_unavailable');
         expect(box.textContent).toContain('Set up Happier');
         expect(box.textContent).toContain('Compact Welcome');
@@ -143,6 +151,8 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
         await act(async () => root.unmount());
         expect([...events.keys()].filter(event => event.startsWith('first_open:'))).toEqual([]);
         bounds.mockRestore();
+        visibility.mockRestore();
+        focus.mockRestore();
         box.remove();
         setReducedMotionPreferenceOverride(null);
         restoreGraphics();
