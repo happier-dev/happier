@@ -2894,7 +2894,8 @@ export async function runDirectFocusedValidation({ repo, toolingTree, request, s
   const { buildSshWorkerArgs } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const hosts = workers.length === 1 ? workers : await rankFocusedSlotWorkers(workers, async ({ connection }) => {
     const { out } = await runCaptureResult('ssh', buildSshWorkerArgs({ ...connection, ssh: connection.alias, platform: 'posix' }, {
-      remoteCommand: focusedSlotLoadScript(connection.focusedSlots), sshArgs: ['-F', connection.config, '-o', 'ConnectTimeout=20'], tty: false,
+      // A host that is down must not delay every run: nl3 cost each one 20 s while it hung (2026-12-23). A live host answers in under 1 s.
+      remoteCommand: focusedSlotLoadScript(connection.focusedSlots), sshArgs: ['-F', connection.config, '-o', 'ConnectTimeout=4'], tty: false,
     }), { env, signal, ownedProcessGroup: true });
     return out;
   });
