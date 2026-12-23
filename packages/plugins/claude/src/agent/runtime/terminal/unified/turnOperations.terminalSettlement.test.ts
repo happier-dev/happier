@@ -82,11 +82,24 @@ describe('Claude terminal native settlement', () => {
     } finally { await f.session.dispose(); }
   });
 
-  it('keeps a Send uncertain and holds later input when the terminal may already hold part of it', async () => {
+  it.each([
+    { outcome: 'clears its own leftover before typing later input', escapeClears: true, typed: ['explain the change', 'later input'] },
+    { outcome: 'holds later input while its own leftover stays', escapeClears: false, typed: ['explain the change'] },
+  ])('keeps a Send uncertain when the terminal may already hold it, and $outcome', async ({ escapeClears, typed }) => {
     const f = await createFixture();
-    vi.mocked(f.terminal.service.injectUserPrompt).mockResolvedValueOnce({
-      status: 'failed', reason: 'timeout', phase: 'after_write_before_enter', recoverable: true,
-      duplicateRisk: 'possible', observedAt: 1, hostKind: f.terminal.handle.kind, hostSessionName: f.terminal.handle.sessionName,
+    let composer = '';
+    const composerAtWrite: string[] = [];
+    vi.mocked(f.terminal.service.captureInputState).mockImplementation(async () => ({
+      stable: true, currentInput: `│ > ${composer} │`, observedAt: 1,
+    }));
+    vi.mocked(f.terminal.service.interruptTurn).mockImplementation(async () => { if (escapeClears) composer = ''; });
+    const submit = vi.mocked(f.terminal.service.injectUserPrompt).getMockImplementation()!;
+    vi.mocked(f.terminal.service.injectUserPrompt).mockImplementation(async (handle, input) => {
+      composerAtWrite.push(composer);
+      if (composerAtWrite.length > 1) return submit(handle, input);
+      composer += input.text;
+      return { status: 'failed', reason: 'timeout', phase: 'after_write_before_enter', recoverable: true,
+        duplicateRisk: 'possible', observedAt: 1, hostKind: handle.kind, hostSessionName: handle.sessionName };
     });
     try {
       await expect(f.send()).resolves.toMatchObject({ status: 'unavailable' });
@@ -95,7 +108,8 @@ describe('Claude terminal native settlement', () => {
       ]);
       await f.session.send({ inputIds: ['input-2'], input: { text: 'later input' },
         delivery: { kind: 'newTurn', turnId: 'next-turn' } });
-      expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(f.terminal.service.injectUserPrompt).mock.calls.map(([, input]) => input.text)).toEqual(typed);
+      expect(composerAtWrite).toEqual(typed.map(() => ''));
     } finally { await f.session.dispose(); }
   });
 
