@@ -210,7 +210,7 @@ function UsageSuppliedWidgetBody(
   const { authority, query, slice, pending, error, refresh } = props.facts;
   const model = React.useMemo((): UsageWidgetBodyModel => {
     const identity = { query, authority };
-    return { requestedQuery: identity, shownQuery: identity, slice, pending, error, freshness: 'fresh',
+    return { requestedQuery: identity, shownQuery: identity, slice, pending, error,
       updatingPreviousPeriod: false, refreshing: false, refresh: async () => { await refresh(); } };
   }, [authority, query, slice, pending, error, refresh]);
   return <UsageExactHistoryDemandContext.Provider value={NO_EXACT_HISTORY}>
