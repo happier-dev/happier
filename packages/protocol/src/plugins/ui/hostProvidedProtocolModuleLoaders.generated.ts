@@ -718,6 +718,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/activity/live/remoteUpdateCapabilities': () => require('@happier-dev/protocol/activity/live/remoteUpdateCapabilities'),
     '@happier-dev/protocol/activity/live/remoteUpdateKinds': () => require('@happier-dev/protocol/activity/live/remoteUpdateKinds'),
     '@happier-dev/protocol/activity/live/remoteUpdates': () => require('@happier-dev/protocol/activity/live/remoteUpdates'),
+    '@happier-dev/protocol/activity/liveToolOutput': () => require('@happier-dev/protocol/activity/liveToolOutput'),
     '@happier-dev/protocol/activity/parseJson': () => require('@happier-dev/protocol/activity/parseJson'),
     '@happier-dev/protocol/activity/shellCommand': () => require('@happier-dev/protocol/activity/shellCommand'),
     '@happier-dev/protocol/activity/usageNoticeArtifactV1': () => require('@happier-dev/protocol/activity/usageNoticeArtifactV1'),

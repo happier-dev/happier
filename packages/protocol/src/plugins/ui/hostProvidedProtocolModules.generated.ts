@@ -719,6 +719,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/activity/live/remoteUpdateCapabilities': () => import('../../activity/live/remoteUpdateCapabilities.js'),
     '@happier-dev/protocol/activity/live/remoteUpdateKinds': () => import('../../activity/live/remoteUpdateKinds.js'),
     '@happier-dev/protocol/activity/live/remoteUpdates': () => import('../../activity/live/remoteUpdates.js'),
+    '@happier-dev/protocol/activity/liveToolOutput': () => import('../../activity/liveToolOutput.js'),
     '@happier-dev/protocol/activity/parseJson': () => import('../../activity/parseJson.js'),
     '@happier-dev/protocol/activity/shellCommand': () => import('../../activity/shellCommand.js'),
     '@happier-dev/protocol/activity/usageNoticeArtifactV1': () => import('../../activity/usageNoticeArtifactV1.js'),

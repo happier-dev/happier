@@ -4978,6 +4978,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.date": "{date}, {time}",
   "plugins.social.when.today": "Hoje, {time}",
   "plugins.social.when.tomorrow": "Amanhã, {time}",
+  "plugins.telemetry.actions.capture.regressions.publish": "Comunicar a comparação de uma implantação",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Resolver incidentes após uma implantação",
   "plugins.telemetry.actions.events.delete-actor": "Excluir eventos de produto de um ator",
   "plugins.telemetry.actions.events.referral-channels": "Consultar canais de indicação",

@@ -4978,6 +4978,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.date": "{date}, {time}",
   "plugins.social.when.today": "Avui, {time}",
   "plugins.social.when.tomorrow": "Demà, {time}",
+  "plugins.telemetry.actions.capture.regressions.publish": "Informa de la comparació d'un desplegament",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Resol les incidències després d'un desplegament",
   "plugins.telemetry.actions.events.delete-actor": "Suprimeix els esdeveniments de producte d'un actor",
   "plugins.telemetry.actions.events.referral-channels": "Consulta els canals de referència",

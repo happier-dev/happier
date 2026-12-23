@@ -4978,6 +4978,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.when.date": "{date} {time}",
   "plugins.social.when.today": "今天 {time}",
   "plugins.social.when.tomorrow": "明天 {time}",
+  "plugins.telemetry.actions.capture.regressions.publish": "回報部署比較結果",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "結清部署後的故障事件",
   "plugins.telemetry.actions.events.delete-actor": "刪除指定主體的產品事件",
   "plugins.telemetry.actions.events.referral-channels": "查看流量來源管道",
