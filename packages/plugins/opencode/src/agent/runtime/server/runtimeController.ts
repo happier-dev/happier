@@ -1800,7 +1800,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         );
         reply = mapOpenCodeApprovalResultToReply(decision,
           approvalRequest.subject.kind === 'tool' && approvalRequest.subject.name.startsWith('mcp__'));
-        decisionStoppedTurn = decision.status === 'declined' || decision.status === 'cancelled';
+        decisionStoppedTurn = decision.status === 'declined' || decision.status === 'userCancelled';
         message = readOpenCodeApprovalReplyMessage(decision);
       } catch (error) {
         if (permissionDecisionSignal?.isAborted() || !permissionRequestIsStillCurrent()) return;

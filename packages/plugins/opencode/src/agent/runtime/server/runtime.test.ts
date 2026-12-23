@@ -173,6 +173,7 @@ function createContextFixture(options?: Readonly<{
             if (result.decision === 'approved') {
               return { status: 'approved' as const, persistence: 'once' as const };
             }
+            if (result.decision === 'userCancelled') return { status: 'userCancelled' as const };
             return {
               status: 'declined' as const,
               ...(result.rationale ? { rationale: result.rationale } : {}),
@@ -4933,11 +4934,12 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
   });
 
-  it('cancels the turn when OpenCode aborts the assistant message after a tool denial', async () => {
+  it.each([{ decision: 'denied', rationale: 'QA denied shell access' }, { decision: 'userCancelled' }] as const)(
+    'cancels the turn when OpenCode aborts the assistant message after a tool request was $decision', async (result) => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const { ctx, harness, runtimeEvents } = createContextFixture({
-      onPermissionDecision: async () => ({ decision: 'denied', rationale: 'QA denied shell access' }),
+      onPermissionDecision: async () => result,
     });
     const client = createClientFixture();
     vi.mocked(client.sessionPromptImplementation).mockResolvedValueOnce(undefined);
