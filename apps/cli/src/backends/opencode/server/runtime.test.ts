@@ -7263,12 +7263,14 @@ describe('createOpenCodeServerRuntime', () => {
           id: 'part_exhausted_1', type: 'text', sessionID: 'ses_1', messageID: messageId, text: 'TRUNC_1',
         } } },
       });
+      if (steered) client.sessionMessagesList.mockRejectedValueOnce(new Error('Settlement history temporarily unavailable'));
       await client.__emit({
         directory: '/tmp',
         payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
       });
       await advanceTimersAndFlush(5);
       expect(outcome.status).toBe('pending');
+      expect(started.onThinkingChange.mock.lastCall).toEqual([true]);
       expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
 
       if (steered) {
@@ -11284,6 +11286,12 @@ describe('createOpenCodeServerRuntime', () => {
         output: 'launch acknowledged', metadata: { sessionID: 'ses_child', status: 'running' } },
     } } } });
     const parentSettlement = observePromiseSettlement(promptPromise);
+    if (outcome === 'failed') {
+      await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'truncated-child', finish: 'length' });
+      expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: 'background-task' }),
+      ]));
+    }
     const normalized = normalizeOpenCodeV2Event(`session.execution.${outcome}`, {
       sessionID: 'ses_child', reason: 'user', error: { name: 'ProviderError', message: 'Child failed' },
     });
@@ -11383,6 +11391,16 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
     await promptPromise;
+    client.sessionMessagesList.mockImplementation(async ({ sessionId }) => sessionId === 'ses_child' ? [{
+      info: { id: 'child-truncated', role: 'assistant', sessionID: 'ses_child', finish: 'length', time: { created: 1_010, completed: 1_020 } },
+      parts: [{ id: 'child-truncated-text', type: 'text', text: 'Recovered child truncation' }],
+    }] : []);
+    await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'background-task' })
+      .some((row) => row.body.message === 'Recovered child truncation')).toBe(true);
+    expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'background-task' }),
+    ]));
     const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
     await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'child-message', completed: null });
     await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {

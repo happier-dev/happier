@@ -412,7 +412,8 @@ export function createOpenCodeServerRuntime(params: {
   const turnLiveKnownAssistantMessageIds = new Set<string>();
   const turnLiveKnownToolCallKeys = new Set<string>();
   let turnAssistantTranscriptActivitySeen = false;
-  let turnTerminalAssistantEvidence: 'length' | 'terminal' | null = null;
+  type TerminalAssistantEvidence = 'length' | 'terminal';
+  let turnTerminalAssistantEvidence: TerminalAssistantEvidence | null = null;
   let turnRequiresPostToolAssistantCompletion = false;
   let idleWithoutTerminalAssistantTimer: ReturnType<typeof setTimeout> | null = null;
   let idleSignal: 'idle' | 'failed-execution' | null = null;
@@ -1298,10 +1299,26 @@ export function createOpenCodeServerRuntime(params: {
   const openCodePrimarySessionHasActiveProviderWork = (): boolean =>
     foregroundToolTracker.hasActiveProviderWork() || compactionInProgress;
 
+  const isTerminalAssistantEvidence = (
+    evidence: TerminalAssistantEvidence | null,
+    apiGeneration?: 'v1' | 'v2',
+  ): boolean => evidence === 'terminal' || (evidence === 'length' && apiGeneration === 'v1');
+
+  const readSettlementApiGenerationBestEffort = (c: OpenCodeServerRuntimeClient | null | undefined, remoteSessionId: string) =>
+    c?.getApiGeneration().catch((error: unknown) => {
+      logger.debug('[OpenCodeServer] failed to confirm the provider generation for settlement (non-fatal)', {
+        sessionId: remoteSessionId,
+        error,
+      });
+      return undefined;
+    });
+
   const settleThinkingOnOpenCodeIdleSignal = (): void => {
     if (
       openCodePrimarySessionHasActiveProviderWork()
-      || (Boolean(turnDeferred) && (!turnTerminalAssistantEvidence || turnRequiresPostToolAssistantCompletion))
+      || (Boolean(turnDeferred) && (
+        !isTerminalAssistantEvidence(turnTerminalAssistantEvidence) || turnRequiresPostToolAssistantCompletion
+      ))
     ) {
       markOpenCodeSessionActive();
       return;
@@ -1315,7 +1332,7 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
     if (turnPromptActive) {
-      if (idleSignal && turnTerminalAssistantEvidence && !turnRequiresPostToolAssistantCompletion) {
+      if (idleSignal && isTerminalAssistantEvidence(turnTerminalAssistantEvidence) && !turnRequiresPostToolAssistantCompletion) {
         setThinking(false);
       }
       return;
@@ -1968,14 +1985,12 @@ export function createOpenCodeServerRuntime(params: {
 
       let c: OpenCodeServerRuntimeClient | undefined;
       let history: readonly unknown[] = [];
-      let isV2 = false;
       try {
         c = await ensureClient();
         if (!isStillOwnedTurn()) return;
         const rawMessages = c.sessionMessagesListRaw
           ? await c.sessionMessagesListRaw({ sessionId: ownedSessionId })
           : await c.sessionMessagesList({ sessionId: ownedSessionId });
-        isV2 = (await c.getApiGeneration()) === 'v2';
         if (Array.isArray(rawMessages)) history = rawMessages;
       } catch (error) {
         logger.debug('[OpenCodeServer] failed to read current-turn settlement history (non-fatal)', {
@@ -1983,6 +1998,8 @@ export function createOpenCodeServerRuntime(params: {
           error,
         });
       }
+      if (!isStillOwnedTurn() || !idleSignal) return;
+      const apiGeneration = await readSettlementApiGenerationBestEffort(c, ownedSessionId);
       if (!isStillOwnedTurn() || !idleSignal) return;
       if (completedProviderEventSequence < nextProviderEventSequence) return;
       if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
@@ -1995,18 +2012,18 @@ export function createOpenCodeServerRuntime(params: {
 
       const settlementSignal = idleSignal;
       const isStillSettling = () => isStillOwnedTurn() && idleSignal === settlementSignal;
-      const hasTerminalAssistantEvidence = () => turnTerminalAssistantEvidence === 'terminal'
-        || (!isV2 && turnTerminalAssistantEvidence === 'length');
+      const settlementGeneration = settlementSignal === 'failed-execution' ? 'v2' : apiGeneration;
+      const hasTerminalAssistantEvidence = () => isTerminalAssistantEvidence(turnTerminalAssistantEvidence, settlementGeneration);
       const needsTerminalEvidence = (
         !hasTerminalAssistantEvidence()
         || turnRequiresPostToolAssistantCompletion
         || turnStreamedAssistantMessageIds.size === 0
       );
-      const hasConfirmedExecution = isV2 || settlementSignal === 'failed-execution' || needsTerminalEvidence
+      const hasConfirmedExecution = settlementGeneration === 'v2' || needsTerminalEvidence
         ? await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventory({
             history,
             providerSessionId: ownedSessionId,
-            isV2,
+            apiGeneration: settlementGeneration,
             executionFailed: settlementSignal === 'failed-execution',
             needsTerminalEvidence,
             isStillSettling,
@@ -2137,6 +2154,20 @@ export function createOpenCodeServerRuntime(params: {
       ...(parentSidechainId ? { sidechainId: parentSidechainId } : {}),
     });
   };
+  const settleNativeChildFromAssistantInfo = async (remoteSessionId: string, info: Record<string, unknown>, c: OpenCodeServerRuntimeClient | null): Promise<void> => {
+    if (asRecord(info.time)?.completed === undefined) return;
+    if (info.error) return settleNativeChild(remoteSessionId, info.error);
+    const completion = classifyOpenCodeAssistantCompletion(info);
+    if (completion.kind !== 'terminal_success') return;
+
+    const child = sidechainIdByRemoteSessionId.get(remoteSessionId);
+    if (!child) return;
+    const evidence = completion.finish === 'length' ? 'length' : 'terminal';
+    const generation = evidence === 'length' ? await readSettlementApiGenerationBestEffort(c, remoteSessionId) : undefined;
+    if (sidechainIdByRemoteSessionId.get(remoteSessionId) !== child || !isTerminalAssistantEvidence(evidence, generation)) return;
+    return settleNativeChild(remoteSessionId);
+  };
+
   const sidechainStreamSeenBySidechainId = new Set<string>();
   const pendingTaskSidechainImportsBySidechainId = new Map<string, Promise<void>>();
   const pendingTaskChildSessionDiscoveryCallKeys = new Set<string>();
@@ -2273,9 +2304,8 @@ export function createOpenCodeServerRuntime(params: {
               const error = new Error(`OpenCode child ${latest.outcome}`);
               if (latest.outcome === 'interrupted') error.name = 'AbortError';
               await settleNativeChild(owned.remoteSessionId, error);
-            } else if (latest && asRecord(latest.time)?.completed !== undefined
-              && (latest.error || classifyOpenCodeAssistantCompletion(latest).kind === 'terminal_success')) {
-              await settleNativeChild(owned.remoteSessionId, latest.error);
+            } else if (latest) {
+              await settleNativeChildFromAssistantInfo(owned.remoteSessionId, latest, c);
             }
           }
           const items = buildSettledExternalTranscriptItems(raw);
@@ -2488,12 +2518,12 @@ export function createOpenCodeServerRuntime(params: {
   const reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventory = async (input: {
     history: readonly unknown[];
     providerSessionId: string;
-    isV2: boolean;
+    apiGeneration: 'v1' | 'v2' | undefined;
     executionFailed: boolean;
     needsTerminalEvidence: boolean;
     isStillSettling: () => boolean;
   }): Promise<boolean> => {
-    const { history, providerSessionId, isV2, executionFailed, needsTerminalEvidence, isStillSettling } = input;
+    const { history, providerSessionId, apiGeneration, executionFailed, needsTerminalEvidence, isStillSettling } = input;
     const prePromptMessageIds = turnPrePromptMessageIdsAll;
     if (!prePromptMessageIds || history.length === 0) return false;
 
@@ -2546,7 +2576,7 @@ export function createOpenCodeServerRuntime(params: {
       if (!message) continue;
       const info = asRecord(message.info);
       if (!info || normalizeString(info.sessionID) !== providerSessionId) continue;
-      if (isV2 || executionFailed) {
+      if (apiGeneration === 'v2') {
         if (info.role === 'user') {
           const userMessageId = readNonBlankOpaqueIdentifier(info.id);
           if (userMessageId === currentUserMessageId) inCurrentExecution = true;
@@ -2678,7 +2708,8 @@ export function createOpenCodeServerRuntime(params: {
     if (candidate.providerError !== null) {
       return await rejectTurnWithProviderError(candidate.providerError);
     }
-    if ((isV2 || executionFailed) && candidate.finish === 'length') return false;
+    const evidence = candidate.finish === 'length' ? 'length' : 'terminal';
+    if (!isTerminalAssistantEvidence(evidence, apiGeneration)) return false;
     if (candidate.text) {
       enableDurableCommitsForLiveMessageProjection(providerSessionId, messageId);
       applyInlinePartTextSnapshot({
@@ -3904,11 +3935,7 @@ export function createOpenCodeServerRuntime(params: {
           enableDurableCommitsForLiveMessageProjection(infoSessionId, childMessageId);
           flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: childMessageId });
         }
-        const completed = asRecord(info.time)?.completed;
-        if (completed !== undefined && (info.error || classifyOpenCodeAssistantCompletion(info).kind === 'terminal_success')) {
-          return settleNativeChild(infoSessionId, info.error);
-        }
-        return;
+        return settleNativeChildFromAssistantInfo(infoSessionId, info, client);
       }
       const projection = classifyOpenCodeMessageForProjection(info);
       const infoMessageId = projection.messageId || normalizeString(info.id);
