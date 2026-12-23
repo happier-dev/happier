@@ -74,7 +74,7 @@ import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projectio
 import { Modal, ModalProvider } from '@/modal';
 import { showStoreAppPreparation } from '@/components/store/StoreAppPreparation';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
-import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
+import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { isPluginMachineExecutionOriginCandidateSelectable } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import {
     readCurrentAppShellPluginUiExecutionOriginCandidates,
@@ -713,7 +713,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
 /** The measured 20-Machine cold fleet; only the Socket and HTTP transports are substituted. */
 async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; machineOnly?: boolean;
     channels?: boolean; writeAction?: boolean; reviewTask?: boolean; inventoryGate?: Promise<void>; projectionGate?: Promise<void>;
-    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean }> = {}) {
+    unrelatedStoreCatalog?: boolean; widgetPlacement?: boolean; firstMachineOffline?: boolean }> = {}) {
     const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
     const accountId = 'source-fleet-account';
     const reviewRoot = buildReviewCommentFixture({ id: 'cold-task-root', threadId: 'cold-task-root',
@@ -725,7 +725,8 @@ async function serveSourceFleet(options: Readonly<{ refuseProjection?: boolean; 
     const channelUiEntries = options.channels
         ? projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(CHANNELS_MANIFEST)) : {};
     const machines = Array.from({ length: options.widgetPlacement ? 1 : 20 }, (_, index) => createMachineFixture({ id: `fleet-${String(index).padStart(2, '0')}`,
-        activeAt: options.channels ? Date.now() : 0, storageMode: 'plain' }));
+        activeAt: options.channels ? Date.now() : 0, storageMode: 'plain',
+        ...(options.firstMachineOffline && index === 0 ? { active: false } : {}) }));
     const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId, machine }));
     // The Channels keeper consumes the shipped declaration, through the same
     // canonical fixture projector as every installed widget host test.
@@ -1424,6 +1425,68 @@ it('admits opened origin rows in a cold 20-Machine fleet without acquiring their
             expect(cached?.deferredProjection?.loadedSections).not.toContain('familiesById.inputTypes');
         }
     } finally {
+        if (tree) await act(async () => tree.unmount());
+        await home.dispose();
+    }
+});
+
+it('offers another Machine when the chosen one is offline, and opens there after the choice', async () => {
+    const { accountId, pluginId, machines, home, requestsByMachineId, projectionsByMachineId, widget } = await serveSourceFleet({ firstMachineOffline: true });
+    const [offline, next] = machines;
+    const priorTargets = readMachineAdministrationTargetPreferencesFixture();
+    const choose = (machineId: string) => storage.setState({ settings: { ...storage.getState().settings,
+        ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId,
+            projectionsByMachineId.get(machineId)!.installedPackagesById[pluginId]!.executionOrigin!)) } });
+    let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    let execution: ReturnType<typeof usePluginSurfaceExecutionOrigin> | undefined;
+    let openPicker: ((open: boolean) => void) | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        const serverId = home.homes.home!.id;
+        storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
+        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshPluginAccountAvailability();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        choose(offline!.id);
+        function OpenedSurface() {
+            const [open, setOpen] = React.useState(false);
+            openPicker = setOpen;
+            const read = React.useCallback(() => readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true }), []);
+            const projection = React.useSyncExternalStore(subscribeCommittedAppShellPluginUiProjection, read, read);
+            execution = usePluginSurfaceExecutionOrigin({ pluginId, projection, enabled: true,
+                entry: projection?.surfacePlacementsById[widget.id] ?? null });
+            // The Machine selector asks the Machines it lists only while it is open.
+            return open ? <PluginPresentedExecutionOriginProjectionDemand
+                targets={readPluginPresentedExecutionOriginProjectionTargets(execution.selection.candidates)} /> : null;
+        }
+        tree = await renderWithAppProviders(<AppShellPluginUiProjectionProvider>
+            <PluginSurfaceProjectionDemand pluginId={pluginId} accountScope={lifetime.scope} />
+            <OpenedSurface />
+        </AppShellPluginUiProjectionProvider>);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(execution?.selection.state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
+        });
+        await flushHookEffects({ cycles: 3 });
+        // The Account's installations name the other Machines; none of them had to be asked.
+        expect(execution!.selection.candidates).toHaveLength(machines.length);
+        expect([...requestsByMachineId.keys()]).toEqual([]);
+
+        await act(async () => openPicker!(true));
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(execution!.selection.candidates.filter(isPluginMachineExecutionOriginCandidateSelectable)).toHaveLength(machines.length - 1);
+        });
+        choose(next!.id);
+        await act(async () => openPicker!(false));
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(execution).toMatchObject({ loading: false, selectedSupply: { phase: 'current', interactionEnabled: true } });
+            expect(execution!.selection.selectedOrigin).toEqual(projectionsByMachineId.get(next!.id)!.installedPackagesById[pluginId]!.executionOrigin);
+        });
+    } finally {
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(priorTargets) } });
         if (tree) await act(async () => tree.unmount());
         await home.dispose();
     }

@@ -51,7 +51,7 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     const retainedTargets = React.useRef<readonly (readonly [string, MachineAdministrationTargetV1])[] | undefined>(undefined);
     const targets = React.useMemo(() => {
         const targets = new Map<string, MachineAdministrationTargetV1>();
-        if (presented && installed?.kind === 'available') {
+        if (presented && !selectedOrigin && installed?.kind === 'available') {
             for (const plugin of installed.plugins) {
                 if (props.pluginId !== undefined && plugin.pluginId !== props.pluginId) continue;
                 for (const installation of plugin.installations) {
@@ -71,7 +71,7 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
         }
         retainedTargets.current = retainDeep(retainedTargets.current, [...targets.entries()]);
         return retainedTargets.current;
-    }, [installed, owingRegistrySources, presented, props.accountScope?.serverId, props.pluginId, props.presents, readsRegistrySources]);
+    }, [installed, owingRegistrySources, presented, props.accountScope?.serverId, props.pluginId, props.presents, readsRegistrySources, selectedOrigin]);
     const sections = props.sections ?? (props.pluginId !== undefined ? pluginUiSections(props.pluginId) : PLUGIN_UI_SECTIONS);
     const hosted = useHostedDemands(targets, `presentation:${JSON.stringify(sections)}`);
     // Share a selection demand only between surfaces that asked for the same context.
