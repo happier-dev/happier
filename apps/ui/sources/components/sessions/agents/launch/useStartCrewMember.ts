@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { executeWithInPlaceApprovalReview } from '@/components/approvals/executeWithInPlaceApprovalReview';
@@ -13,13 +14,14 @@ import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
     resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
-import { executeSessionSpawnNewAction, type SessionSpawnNewActionResult } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { executeSessionSpawnNewAction, type SessionSpawnNewActionResult, type StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * Starts a Sessions row of this Session's own crew, under this Session and in its Machine and folder. The row decides
- * the Role and Setup, so none is sent. `null` while this Session's Machine cannot take a start.
+ * the Role and Setup, so none is sent. A row whose saved account can't be used offers the person's own for this one start.
+ * `null` while this Session's Machine cannot take a start.
  */
 export function useStartCrewMember(sessionId: string, serverId: string | null): ((crewRowId: string) => void) | null {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
@@ -33,7 +35,7 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
         return () => { open.current = false; };
     }, []);
 
-    const start = useEventCallback(async (crewRowId: string) => {
+    const start = useEventCallback(async (crewRowId: string, useOwnAccountForPurpose?: StrictSessionSpawnNewInput['useOwnAccountForPurpose']): Promise<void> => {
         if (!binding || !target) return;
         const { scope } = binding;
         const creationKey = creationKeys.current.get(crewRowId) ?? SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId());
@@ -45,7 +47,7 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
                 actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
                 onDismissed: () => { dismissed = true; },
                 execute: (executor, signal) => executeSessionSpawnNewAction({
-                    creationKey, crewRowId, manager: { sessionId },
+                    creationKey, crewRowId, ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}), manager: { sessionId },
                     executionTarget: { serverId: scope.serverId, machineId: target.machineId },
                     directory: { kind: 'path', path: target.basePath },
                 }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: creationKey, signal }, executor),
@@ -56,7 +58,15 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
         }
         if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) creationKeys.current.delete(crewRowId);
         if (dismissed) return;
-        if (!result.ok) return Modal.alert(t('newSession.failedToStart'), resolveSessionSpawnNewActionFailureMessage(result));
+        if (!result.ok) {
+            const message = resolveSessionSpawnNewActionFailureMessage(result);
+            const ownAccountPurpose = readSessionStartOwnAccountRecoveryV1(result.details);
+            if (!ownAccountPurpose) return Modal.alert(t('newSession.failedToStart'), message);
+            if (!await Modal.confirm(t('newSession.failedToStart'), message, { confirmText: t('newSession.startAs.useOwnAccount') })) return;
+            // Refused before anything was created, so the start on another account is a new one.
+            creationKeys.current.delete(crewRowId);
+            return start(crewRowId, ownAccountPurpose);
+        }
         if (result.result.type !== 'success') return Modal.alert(t('newSession.failedToStart'), resolveSessionSpawnNewResultFailureMessage(result.result));
         // It waits for its first message, so it opens, unless the person already went elsewhere.
         if (open.current && binding.isCurrent()) router.push(buildScopedSessionRouteHref({ sessionId: result.result.sessionId, serverId: scope.serverId }) as never);
