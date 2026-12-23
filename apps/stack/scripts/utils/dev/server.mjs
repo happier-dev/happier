@@ -2370,6 +2370,13 @@ export function createDevServerReloadExecutor({
         if (prepared?.sourceRuntimeLaunchSpec) preparedSourceRuntimeLaunchSpec = prepared.sourceRuntimeLaunchSpec;
         emitTransitionEvent('preflight_completed', { ...transition, disposition: 'succeeded' });
         const activeServer = serverProcRef?.current;
+        // A change outside the server graph prepares the generation already serving.
+        const servingIdentity = priorRuntimeServerLaunchSpec?.identity;
+        if (servingIdentity && prepared?.sourceRuntimeLaunchSpec?.identity === servingIdentity
+          && activeServer && !hasChildExited(activeServer)) {
+          logger.log(`[local] watch: the running server already serves source generation ${servingIdentity}; skipping restart.`);
+          return { ok: true, skipped: true, reason: 'server-source-already-active' };
+        }
         return {
           ok: true,
           ...(!activeServer || hasChildExited(activeServer)

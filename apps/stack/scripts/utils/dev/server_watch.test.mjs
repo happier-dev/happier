@@ -1543,3 +1543,29 @@ test('startDevServer keeps a ready server when listener-ownership discovery is i
     assert.equal(recorded?.wrapperPid, child.pid, 'the PID we actually spawned stays recorded so stop/restart remain complete');
   });
 });
+
+// ORCH-INFRA 2026-12-23: main-live restarted its Home every ~40 s while every reload
+// selected the same captured generation, dropping daemon sockets for no new code.
+test('a server reload that prepares the running source generation keeps the running server', async () => {
+  const running = { pid: 2101, exitCode: null, once() {}, off() {} };
+  const launch = identity => ({ identity, source: 'runtime', serverDir: '/tmp/server', migration: { mode: 'disabled' } });
+  let prepared = launch('gen-a');
+  const spawned = [];
+  const executor = createDevServerReloadExecutor({
+    enabled: true, stackMode: false, serverComponentName: 'happier-server-light', serverDir: '/tmp/server',
+    serverPort: 34567, internalServerUrl: 'http://127.0.0.1:34567', serverEnv: {}, runtimeStatePath: null,
+    stackName: 'watch-test', children: [running], serverProcRef: { current: running },
+    sourceRuntimeOptions: { stackBaseDir: '/tmp/watch-test', repoDir: '/tmp' }, sourceRuntimeLaunchSpec: launch('gen-a'),
+  }, {
+    preflightDevServerRestartImpl: async () => ({ sourceRuntimeLaunchSpec: prepared }),
+    spawnPriorRuntimeServerImpl: async () => { spawned.push(true); return running; },
+    logger: { log() {}, error() {} },
+  });
+  const unchanged = await executor.build({ generation: 2, changedDescriptors: ['shared:protocol'] });
+  assert.equal(unchanged.skipped, true);
+  assert.equal(spawned.length, 0);
+
+  prepared = launch('gen-b');
+  const changed = await executor.build({ generation: 3, changedDescriptors: ['server:app'] });
+  assert.notEqual(changed.skipped, true);
+});
