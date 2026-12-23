@@ -26,7 +26,8 @@ export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?
         quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
         ...(connectedServiceId ? { connectedServiceId } : {}),
       });
-      return { ...diagnostic, details: { ...diagnostic.details, usageLimitEvidence: 'terminal_text' } };
+      const details = isRecord(diagnostic.details) ? diagnostic.details : {};
+      return { ...diagnostic, details: { ...details, usageLimitEvidence: 'terminal_text' } };
     }
   }
   // Match a complete native diagnostic, never quoted examples or prose.
