@@ -414,6 +414,13 @@ it('offers no preview retry when the verification link itself is expired', async
     preview(null, false); await mountVerify(); await waitForId('native-auth-verify-invalid');
     expect(screen!.findByTestId('native-auth-verify-retry')).toBeNull(); expect(screen!.findByTestId('native-auth-verify-retry-home')).toBeNull(); expect(homes.requestsFor(PREVIEW)).toHaveLength(1);
 });
+it('says a mail link that arrived cut off no longer works, not that the Home is unreachable', async () => {
+    await mountVerify({ bearer: VERIFY.slice(0, -5) }); await waitForId('native-auth-verify-invalid');
+    expect(screen!.getTextContent()).toContain(t('settingsAccount.nativePassword.linkExpired'));
+    expect(screen!.findByTestId('native-auth-verify-retry')).toBeNull();
+    await screen!.unmount();
+    await mountReset(RESET.slice(0, -5)); await waitForId('native-auth-reset-request-new-link');
+});
 it.each(['the Home', 'another machine'])('asks who answers before a reset sends the new password and its code (%s answers)', async (answers) => {
     const identity = 'srv_plain_http_home';
     const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });

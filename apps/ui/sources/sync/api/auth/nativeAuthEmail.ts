@@ -121,10 +121,13 @@ export async function previewNativeEmailVerification(
     request: ServerFetch,
     token: string,
 ): Promise<NativeEmailVerifyPreviewResponseV1> {
+    // A mail client can cut a link: a token that can't be one is the same answer as an expired one.
+    const input = NativeAuthBearerPreviewRequestV1Schema.safeParse({ v: 1, token });
+    if (!input.success) return { v: 1, valid: false, maskedDestination: null, continuation: null };
     return NativeEmailVerifyPreviewResponseV1Schema.parse(await post(
         request,
         NATIVE_AUTH_EMAIL_VERIFY_PREVIEW_PATH_V1,
-        NativeAuthBearerPreviewRequestV1Schema.parse({ v: 1, token }),
+        input.data,
     ));
 }
 
@@ -132,10 +135,13 @@ export async function previewNativePasswordReset(
     request: ServerFetch,
     token: string,
 ): Promise<NativePasswordResetPreviewResponseV1> {
+    // A mail client can cut a link: a token that can't be one is the same answer as an expired one.
+    const input = NativeAuthBearerPreviewRequestV1Schema.safeParse({ v: 1, token });
+    if (!input.success) return { v: 1, valid: false };
     return NativePasswordResetPreviewResponseV1Schema.parse(await post(
         request,
         NATIVE_AUTH_PASSWORD_RESET_PREVIEW_PATH_V1,
-        NativeAuthBearerPreviewRequestV1Schema.parse({ v: 1, token }),
+        input.data,
     ));
 }
 
