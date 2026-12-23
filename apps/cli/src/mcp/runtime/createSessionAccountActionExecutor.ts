@@ -111,8 +111,10 @@ export function createSessionAccountActionExecutor(params: Readonly<{
               ? { expectedContributorOccurrenceId: boundContext.expectedContributorOccurrenceId } : {}) };
           context = boundContext;
         }
-        // Client handlers continue through their bound UI delivery path.
-        daemonContributedAction = actual.placement === 'account' || actual.placement === 'machine';
+        // The daemon delivers a client Action to the person's App and decides with
+        // this turn's admitted requester. Only the Session's own channel carries it.
+        daemonContributedAction = actual.placement === 'account' || actual.placement === 'machine'
+          || (actual.placement === 'client' && Boolean(path));
         if (daemonContributedAction) {
           actionId = 'action.invoke';
           input = invocation;

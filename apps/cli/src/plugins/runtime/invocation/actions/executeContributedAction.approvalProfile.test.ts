@@ -230,6 +230,8 @@ it.each([
         surface: 'agent', authority: 'account_automation', defaultSessionId: 'reviewer-session',
         actionCaller: { kind: 'session', sessionId: 'reviewer-session', starterDepth: 0, turnDepth: 0 },
         runtimeAccountId: 'reviewer', serverId: 'home', serverIdentityId: 'home',
+        actionRequestAttributionV1: { requestRef: 'reviewer-turn', requester: { serverId: 'home', accountId: 'reviewer' },
+          persona: { serverId: 'home', sessionId: 'reviewer-session' }, origin: null },
       };
       const restrictedContext = profileSource === 'outside Workflow default'
         ? { ...ordinaryContext, ...outsideWorkflowActionContext() }

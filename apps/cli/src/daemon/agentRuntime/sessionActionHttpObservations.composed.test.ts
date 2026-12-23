@@ -9,6 +9,7 @@ import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -629,6 +630,8 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
         ...(accountRelease && accountCurrentProcess ? { pluginActionExecutionOwner: 'current_process' as const,
           invokeContributedAction: createCommittedContributedActionInvoker() } : {}),
         ...(clientAction ? {
+          // As the installed daemon composes it: its own registry runs contributed Actions.
+          pluginActionExecutionOwner: 'current_process' as const,
           listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
             tryAcquireRuntimeRegistryLease: () => clientAction.runtime.lease,
           }),
@@ -1825,18 +1828,23 @@ it('keeps a real client descriptor readable without granting client invocation A
     expect(descriptor, JSON.stringify(descriptor)).toMatchObject({ ok: true, result: { actionSpec: { id, executionPlacement: 'client' } } });
     expect(await f.execute(f.operation('action.invoke', { action: clientAction.action, input: {} }),
       { sessionId, isCurrent: async () => true }))
-      .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'external_authorization_missing' } });
+      .toMatchObject({ ok: false, errorCode: 'client_not_available' });
+    // A turn that names no requester reaches nobody's App.
     expect(clientAction.effects()).toBe(0);
   } finally { await clientAction.runtime.dispose(); await f.close(); }
 });
 
-it('preserves an existing client Action at the credentialed native Agent entry', async () => {
+it.each([
+  { turn: 'the Account owner', requester: 'owner', delivered: true },
+  { turn: 'a contributor to the shared Session', requester: 'contributor', delivered: false },
+] as const)('runs a client Action from the native Agent only for its own Account: $turn', async ({ requester, delivered }) => {
   await withTempDir('credentialed-agent-client-', async homeDir => {
     const previousEnv = process.env;
     process.env = { ...previousEnv, HAPPIER_HOME_DIR: homeDir };
     reloadConfiguration();
     const clientAction = await admittedClientActionFixture();
-    const f = await fixture(1, undefined, false, true, true, clientAction);
+    // With the installed Home authorization, so the refusal is the requester's and not a missing proof.
+    const f = await fixture(1, undefined, false, false, true, clientAction);
     const terminalCredentials = { token: await auth.createToken(storage.account.id, undefined,
       { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } }), encryption: null };
     await writeStoredCredentialsForServerId(serverId, terminalCredentials);
@@ -1847,7 +1855,11 @@ it('preserves an existing client Action at the credentialed native Agent entry',
       capabilities: { serverIdentity: { serverIdentityId: storage.state.homeId } } });
     vi.stubGlobal('fetch', async () => Response.json(features));
     const witness = { ...f.operation('action.invoke', {}).witness, turnId: 'native-client-turn',
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' } };
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' },
+      // Home stamps who sent the message; the Session, its Machine and the App stay the owner's.
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
+        requester: { serverId, accountId: requester === 'owner' ? storage.account.id : storage.otherAccount.id },
+        persona: { serverId, sessionId }, origin: null }) };
     const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
       execute: operation => f.execute(operation, { sessionId, isCurrent: async () => true }),
     });
@@ -1862,8 +1874,10 @@ it('preserves an existing client Action at the credentialed native Agent entry',
       const outcome = await runtime.executeTool({ toolName: 'action_execute', args: {
         actionId: 'action.invoke', input: { action: clientAction.action, input: {} },
       } });
-      expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { v: 1, kind: 'createTask', draftId: 'client-draft' } });
-      expect(clientAction.effects()).toBe(1);
+      expect(outcome, JSON.stringify(outcome)).toMatchObject(delivered
+        ? { ok: true, result: { v: 1, kind: 'createTask', draftId: 'client-draft' } }
+        : { ok: false, errorCode: 'client_not_available', error: expect.stringContaining('Session owner') });
+      expect(clientAction.effects()).toBe(delivered ? 1 : 0);
     } finally {
       await runtime.mcp.close(); await daemon.close(); await clientAction.runtime.dispose(); await f.close();
       process.env = previousEnv; reloadConfiguration();
@@ -2025,6 +2039,8 @@ it('executes an authored Account Action through restricted Agent capability cust
     stubUndiciFetch(async (_url: unknown, init?: RequestInit) => {
       if (!init?.body) return Response.json(features);
       const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init.body)));
+      if (request.operation.kind === 'agent_start.policy.read') return Response.json({ ok: true, result: { kind: 'agent_start.policy',
+        policy: projectRequesterAgentStartPolicyV1(accountSettingsParse({})) } });
       capabilities.push(request);
       expect(request.context).toEqual({ token: 'B'.repeat(43), sessionId });
       if (request.operation.kind !== 'action.execute') throw new Error('Expected Action capability');
@@ -2033,6 +2049,8 @@ it('executes an authored Account Action through restricted Agent capability cust
     });
     const witness = { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], callerPermissionMode: 'default',
       causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' },
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
+        requester: { serverId, accountId: storage.account.id }, persona: { serverId, sessionId }, origin: null }),
       agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
     const runtime = createHappierMcpServer({ sessionId,
       getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
@@ -2056,8 +2074,9 @@ it('executes an authored Account Action through restricted Agent capability cust
       } });
       expect(clientOutcome, JSON.stringify(clientOutcome)).toMatchObject({ ok: true, result: { v: 1, kind: 'createTask', draftId: 'client-draft' } });
       expect(clientAction.effects()).toBe(1);
-      expect(capabilities.slice(clientStart).every(request => request.operation.kind === 'action.execute'
-        && request.operation.actionId === 'action.spec.get')).toBe(true);
+      // The daemon decides with the turn's admitted requester, so the call keeps the Session's own channel.
+      expect(capabilities.slice(clientStart).map(request => request.operation.kind === 'action.execute' && request.operation.actionId))
+        .toEqual(['action.spec.get', 'action.invoke']);
       current = false;
       expect(await invoke()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     } finally {

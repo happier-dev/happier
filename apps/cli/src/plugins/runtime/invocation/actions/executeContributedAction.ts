@@ -64,7 +64,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
-import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import { checkManagedProviderOperationCustody, isAdmittedManagedProviderCustodyCurrent, type AdmittedManagedProviderOperationExecutionRequest,
   type AdmittedConnectedAccountPurposeBindingExecutionRequest } from './managedProviderCustody';
 export type { AdmittedManagedProviderOperationExecutionRequest, AdmittedConnectedAccountPurposeBindingExecutionRequest } from './managedProviderCustody';
@@ -739,6 +739,8 @@ export async function executeContributedAction(params: Readonly<{
     return { matched: true, result: admittedTargetedOperationInvalid() };
   }
   if (clientTarget) {
+    const requesterRefusal = readClientActionRequesterRefusal(params.approvalContext);
+    if (requesterRefusal) return { matched: true, result: actionHandlerNotStartedFailure(requesterRefusal.errorCode, requesterRefusal.error) };
     const currentOccurrenceId = runtimeRegistry?.readPluginOccurrenceId?.(pluginId);
     const contributorOccurrenceId = expectedContributorOccurrenceId ?? currentOccurrenceId;
     if (!contributorOccurrenceId || await readExpectedPluginMismatch({

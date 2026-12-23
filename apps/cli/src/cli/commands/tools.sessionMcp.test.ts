@@ -123,6 +123,8 @@ async function openSessionMcpBoundary(useHappierOwner = false, actionExecutor?: 
         executor: { execute: (actionId, input, context) => actionExecutor.execute(actionId, input, {
           ...context, serverId: 'home', runtimeAccountId: 'owner',
           actionCaller: { kind: 'session', sessionId: actionSessionId, starterDepth: 0, turnDepth: 0 },
+          actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId: 'home', accountId: 'owner' },
+            persona: { serverId: 'home', sessionId: actionSessionId }, origin: null },
         }) } });
       const inventory = createHappierToolInventory({ surface: 'agent' });
       registerHappierMcpBuiltInTools(mcp, { sessionId: actionSessionId, surface: 'agent',

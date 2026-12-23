@@ -7790,6 +7790,12 @@ advertises contributed delivery only for a Machine supplying a current client
 Action; an app without such a declaration is not an answering receiver. Equivalent
 projection updates do not replace that Machine binding; the contributed receiver
 reads the current committed projection at invocation.
+An agent's call runs only on its own Account's turn. The Session sends it over its
+authenticated daemon channel, which keeps the Session caller and the turn's admitted
+requester. When someone else in a shared Session sent the message, or the turn names no
+requester, the daemon answers `client_not_available` before it reaches an App. Built-in
+current-context Actions use the same rule. A Workflow or schedule that the Account's own
+person started carries that person as the requester.
 The root invocation's approval-origin record does not make it a daemon replay:
 the answering app rechecks the declared caller surface, current plugin occurrence,
 Action settings and required approval before running the client handler. Plugin

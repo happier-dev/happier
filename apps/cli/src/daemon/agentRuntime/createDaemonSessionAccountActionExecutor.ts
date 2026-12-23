@@ -437,9 +437,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         request => reader.execute('action.spec.get', request, context));
       if (!actual) return { ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
       if (!actual.ok) return actual.failure;
-      // Account custody is the sole new override. In particular, a client
-      // contribution retains the wrapper's incumbent Machine authorization.
-      if (actual.placement === 'account') executionPlacement = 'account';
+      // A client contribution runs in the person's App under this turn's own caller and
+      // requester, as built-in client Actions do; a Machine root cannot be delivered there.
+      if (actual.placement === 'account' || actual.placement === 'client') executionPlacement = actual.placement;
     }
     // Origin-required Session RPCs retain the authenticated source Machine
     // channel. Wrapping them in an external root loses native Session authority
@@ -625,7 +625,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           || ACTION_ID_FAMILIES_V1.todo_session_link.some(id => id === operation.actionId)
           || ACTION_ID_FAMILIES_V1.list_reorder.some(id => id === operation.actionId)
           || operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1))
-        && !(operation.actionId === 'action.invoke' && executionPlacement === 'account')
+        && !(operation.actionId === 'action.invoke' && executionPlacement !== 'machine')
         && !requesterAppReview
         ? await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.authorization',
           () => readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? null
