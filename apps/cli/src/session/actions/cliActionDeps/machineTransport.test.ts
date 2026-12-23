@@ -822,3 +822,17 @@ describe('Machine capability observation during unsigned approval replay', () =>
     },
   );
 });
+
+
+it('does not eagerly re-resolve Action specs on every createCliMachineActionTransport construction', async () => {
+  const actionSpecs = await import('@happier-dev/protocol/actions/actionSpecs');
+  const getSpecSpy = vi.spyOn(actionSpecs, 'getActionSpec');
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      createCliMachineActionTransport({ credentials: { token: 't', encryption: null, credentialProvenance: 'stored_session' } });
+    }
+    expect(getSpecSpy).not.toHaveBeenCalled();
+  } finally {
+    getSpecSpy.mockRestore();
+  }
+});

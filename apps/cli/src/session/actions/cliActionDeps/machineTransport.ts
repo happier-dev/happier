@@ -154,6 +154,81 @@ export function createCliMachineActionServerScopeCurrent(
   };
 }
 
+let cachedBaseAuthenticatedMachineIngressMethods: ReadonlySet<string> | null = null;
+let cachedCredentialedAuthenticatedMachineIngressMethods: ReadonlySet<string> | null = null;
+
+// Resource handlers require current Machine admission even on this daemon.
+// Derive every Action method from the canonical families once lazily per process;
+// watches share that ingress.
+function getAuthenticatedMachineIngressMethods(hasCredentials: boolean): ReadonlySet<string> {
+  if (!cachedBaseAuthenticatedMachineIngressMethods) {
+    const base = new Set<string>([
+      // Marker disclosure uses the caller stamped by Machine admission, including on this daemon.
+      getActionSpec('machines.runs.list').bindings!.rpcMethod!,
+      RPC_METHODS.MACHINES_SECURITY_INSPECT,
+      ...[
+        ...ACTION_ID_FAMILIES_V1.machine_agent_isolation,
+        ...ACTION_ID_FAMILIES_V1.machine_admin_access,
+        ...ACTION_ID_FAMILIES_V1.machine_work_summary,
+        ...ACTION_ID_FAMILIES_V1.machine_vitals,
+        ...ACTION_ID_FAMILIES_V1.machine_resources,
+        ...ACTION_ID_FAMILIES_V1.machine_reachability,
+        ...ACTION_ID_FAMILIES_V1.machine_processes,
+        ...ACTION_ID_FAMILIES_V1.machine_storage,
+        ...ACTION_ID_FAMILIES_V1.machine_guard,
+        ...ACTION_ID_FAMILIES_V1.machine_reboot,
+        ...ACTION_ID_FAMILIES_V1.usage_sources,
+      ].flatMap(actionId => {
+        const method = getActionSpec(actionId).bindings?.rpcMethod;
+        return method ? [method] : [];
+      }),
+      // The command Action's installed transport uses the legacy shell method.
+      RPC_METHODS.BASH,
+      // Session folder preflight selects native requester custody. An owner
+      // Workflow's local Action context carries no receiving Machine admission.
+      RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+      RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH,
+      RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
+      RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES,
+      RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET,
+      // Native account reads use the daemon custodian’s Account. Enter Home's
+      // custodian-only route unless the exact receiver admission is retained.
+      CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
+      CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+      // Native browser stores belong to the OS user. Always spend authenticated
+      // Machine ingress so a shared-Machine Use requester cannot bypass Manage locally.
+      RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES,
+      RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ,
+      RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY,
+      RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY,
+      RPC_METHODS.DAEMON_VITALS_WATCH, RPC_METHODS.DAEMON_PROCESSES_WATCH, RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1,
+      RPC_METHODS.DAEMON_STORAGE_WATCH, RPC_METHODS.DAEMON_GUARD_WATCH,
+      // Issuer-side approval has no receiving Machine stamp. Open's ordinary
+      // Account replay must pass authenticated ingress, like resource effects.
+      RPC_METHODS.PROJECTS_OPEN,
+    ]);
+    cachedBaseAuthenticatedMachineIngressMethods = base;
+    cachedCredentialedAuthenticatedMachineIngressMethods = new Set<string>([
+      ...base,
+      // Configured-Agent jobs require receiving Machine admission, which local
+      // approval replay does not carry. Direct-only hosts can still install
+      // bundled tools; configured definitions remain refused without admission.
+      // Entry history spends Home's installed Machine admission, including on
+      // the caller's own daemon where a direct Action otherwise lacks that stamp.
+      RPC_METHODS.SCM_HISTORY_ENTRIES,
+      // Workflow materialization also observes the same Machine after durable
+      // approval replay. Native detection needs fresh Home admission, not the
+      // unadmitted direct hop available to this host-local executor.
+      RPC_METHODS.CAPABILITIES_DETECT,
+      RPC_METHODS.DAEMON_AGENTS_INSTALL_START,
+      RPC_METHODS.DAEMON_AGENTS_INSTALL_READ,
+      RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST,
+      RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL,
+    ]);
+  }
+  return hasCredentials ? cachedCredentialedAuthenticatedMachineIngressMethods! : cachedBaseAuthenticatedMachineIngressMethods;
+}
+
 export function createCliMachineActionTransport(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverId' | 'serverIdentityId' | 'serverHttpBaseUrl' | 'machineActionDirectTargetTransport' | 'externalActionMachineRequestPrivateKey' | 'externalActionMachineInstallationId'>,
 ): Readonly<{ callMachineAction: CliMachineActionCall; dispatchOriginalAccountMachineAction: CliOriginalAccountMachineActionDispatch;
@@ -193,69 +268,6 @@ export function createCliMachineActionTransport(
       ...(input.foreignTargetOnly ? { foreignTargetOnly: true as const } : {}),
       ...(input.signal ? { signal: input.signal } : {}) });
   };
-  // Resource handlers require current Machine admission even on this daemon.
-  // Derive every Action method from the canonical families; watches share that ingress.
-  const authenticatedMachineIngressMethods = new Set<string>([
-    // Marker disclosure uses the caller stamped by Machine admission, including on this daemon.
-    getActionSpec('machines.runs.list').bindings!.rpcMethod!,
-    RPC_METHODS.MACHINES_SECURITY_INSPECT,
-    ...[
-      ...ACTION_ID_FAMILIES_V1.machine_agent_isolation,
-      ...ACTION_ID_FAMILIES_V1.machine_admin_access,
-      ...ACTION_ID_FAMILIES_V1.machine_work_summary,
-      ...ACTION_ID_FAMILIES_V1.machine_vitals,
-      ...ACTION_ID_FAMILIES_V1.machine_resources,
-      ...ACTION_ID_FAMILIES_V1.machine_reachability,
-      ...ACTION_ID_FAMILIES_V1.machine_processes,
-      ...ACTION_ID_FAMILIES_V1.machine_storage,
-      ...ACTION_ID_FAMILIES_V1.machine_guard,
-      ...ACTION_ID_FAMILIES_V1.machine_reboot,
-      ...ACTION_ID_FAMILIES_V1.usage_sources,
-    ].flatMap(actionId => {
-      const method = getActionSpec(actionId).bindings?.rpcMethod;
-      return method ? [method] : [];
-    }),
-    // The command Action's installed transport uses the legacy shell method.
-    RPC_METHODS.BASH,
-    // Session folder preflight selects native requester custody. An owner
-    // Workflow's local Action context carries no receiving Machine admission.
-    RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
-    RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH,
-    RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS,
-    RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES,
-    RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET,
-    // Native account reads use the daemon custodian’s Account. Enter Home's
-    // custodian-only route unless the exact receiver admission is retained.
-    CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD,
-    CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
-    // Native browser stores belong to the OS user. Always spend authenticated
-    // Machine ingress so a shared-Machine Use requester cannot bypass Manage locally.
-    RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES,
-    RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ,
-    RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY,
-    RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY,
-    RPC_METHODS.DAEMON_VITALS_WATCH, RPC_METHODS.DAEMON_PROCESSES_WATCH, RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1,
-    RPC_METHODS.DAEMON_STORAGE_WATCH, RPC_METHODS.DAEMON_GUARD_WATCH,
-    // Issuer-side approval has no receiving Machine stamp. Open's ordinary
-    // Account replay must pass authenticated ingress, like resource effects.
-    RPC_METHODS.PROJECTS_OPEN,
-    // Configured-Agent jobs require receiving Machine admission, which local
-    // approval replay does not carry. Direct-only hosts can still install
-    // bundled tools; configured definitions remain refused without admission.
-    ...(params.credentials ? [
-      // Entry history spends Home's installed Machine admission, including on
-      // the caller's own daemon where a direct Action otherwise lacks that stamp.
-      RPC_METHODS.SCM_HISTORY_ENTRIES,
-      // Workflow materialization also observes the same Machine after durable
-      // approval replay. Native detection needs fresh Home admission, not the
-      // unadmitted direct hop available to this host-local executor.
-      RPC_METHODS.CAPABILITIES_DETECT,
-      RPC_METHODS.DAEMON_AGENTS_INSTALL_START,
-      RPC_METHODS.DAEMON_AGENTS_INSTALL_READ,
-      RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST,
-      RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL,
-    ] : []),
-  ]);
   const callMachineAction: CliMachineActionCall = async (input) => {
     if (!await isMachineActionServerScopeCurrent(input)) {
       throw new RpcError('server_scope_mismatch', 'server_scope_mismatch');
@@ -493,7 +505,7 @@ export function createCliMachineActionTransport(
     const canInvokeDirect = !requiresScmSessionIngress && !requiresWorkflowStopIngress
       && direct?.machineId === input.machineId && (!externalRequest || admittedWorkflowPreflight || retainedLocalRequester
         || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
-      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand
+      && (!getAuthenticatedMachineIngressMethods(Boolean(params.credentials)).has(input.method) || admittedProcessRead || admittedLocalCommand
         || admittedLocalDirectoryPreflight || admittedLocalAction);
     const needsOwnAccountAdmission = canInvokeDirect && !externalRequest
       && (ownAccountAutomation || signedCustodianPreview)
