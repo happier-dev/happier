@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { NormalizedMessage } from "../raw/index.js";
+import { RawRecordSchema, normalizeRawMessage, type NormalizedMessage } from "../raw/index.js";
 import { createReducer, projectSidechainMessages, reducer } from "./index.js";
 
 function toolMessage(params: Readonly<{
@@ -55,6 +55,23 @@ describe('reducer runtime tool snapshots', () => {
     reducer(state, [command('live', 9_200, 'late')], null);
     const card = state.messages.get(state.toolIdToMessageId.get('call-1')!);
     expect(card?.tool).toMatchObject({ state: 'completed', result: { stdout: 'all' } });
+  });
+
+  it('publishes every output update of a command as it arrives on the wire', () => {
+    const state = createReducer();
+    reducer(state, [toolMessage({ id: 'stored-row', input: { command: 'build' } })], null);
+    const outputs = ['one', 'one two', 'one two three'];
+    const shown = outputs.map((text) => {
+      const record = RawRecordSchema.parse({
+        role: 'agent',
+        content: { type: 'acp', provider: 'codex', data: { type: 'tool-call', callId: 'call-1', id: 'acp-call-v1:one-card', name: 'Bash', input: liveOutput(text) } },
+        meta: { source: 'runtime', runtimeEventKind: 'tool-progress', runtimeTurnId: 'turn-1', runtimeToolSnapshotV1: { v: 1, mode: 'full' } },
+      });
+      const message = normalizeRawMessage('acp-call-v1:one-card', 'acp-call-v1:one-card', 1_000, record);
+      if (!message) throw new Error('expected a readable update');
+      return reducer(state, [message], null).messages.map((row) => row.kind === 'tool-call' ? row.tool.input : null);
+    });
+    expect(shown).toMatchObject(outputs.map((text) => [liveOutput(text)]));
   });
 
   it.each(['call first', 'output first'] as const)('grows the output of one command inside a Run (%s)', (order) => {

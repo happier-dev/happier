@@ -196,6 +196,8 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       is_sidechain: zod.optional(zod.unknown()),
       isThinking: zod.optional(zod.unknown()),
       runtimeEventKind: zod.optional(zod.unknown()),
+      // Marks a full tool snapshot, so its later live updates replace the row instead of counting as repeats.
+      runtimeToolSnapshotV1: zod.optional(zod.unknown()),
       runtimeIssueCode: zod.optional(zod.unknown()),
       // Display-only host failure evidence travels with the readable transcript,
       // including for collaborators without the owner's Session metadata.
