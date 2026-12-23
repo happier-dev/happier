@@ -159,10 +159,11 @@ export function createPluginInteractionsService(params: InvocationInteractionPar
         const activeTurnPermissionContext = readActiveTurnPermissionContext(params);
         const requireExplicitApproval = options?.requireExplicitApproval === true;
         const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
-            || options?.lifetime !== undefined || requireExplicitApproval
+            || options?.lifetime !== undefined || options?.toolCallId !== undefined || requireExplicitApproval
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
                 ...(options?.lifetime ? { lifetime: options.lifetime } : {}),
+                ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: 'provider' as const } : {}),
                 ...(activeTurnPermissionContext !== undefined
                     ? {

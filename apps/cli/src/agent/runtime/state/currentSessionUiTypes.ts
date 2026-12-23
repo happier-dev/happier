@@ -52,6 +52,8 @@ export type HostSessionInteractionOptions = Readonly<{
         origin?: AcpPermissionCallContext['origin'];
         owner?: PermissionRequestOwner;
         lifetime?: 'turn' | 'occurrence';
+        /** The native tool call that asks a question; an approval names its call in its subject. */
+        toolCallId?: string;
         /** Exact active turn, stamped by the invocation host rather than a plugin. */
         turnId?: string | null;
         /** Immutable authority carried from the exact admitted input, if any. */

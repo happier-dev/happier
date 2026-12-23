@@ -2,6 +2,7 @@ import type { OpenCodeToolPart } from './foregroundToolTracker.js';
 import { formatMcpToolWireNameV1, type AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isOpenCodeBackgroundLaunchAcknowledgement, isTerminalOpenCodeToolPartStatus } from './foregroundToolTracker.js';
 import { asRecord, normalizeString } from './openCodeParsing.js';
+import { projectOpenCodeQuestionTool } from './openCodeQuestions.js';
 import { readOpenCodeToolCallKey, type OpenCodeServerRuntimeState } from './state.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import type { OpenCodeRuntimeScope } from './runtimeEvents.js';
@@ -93,6 +94,8 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   const emittedAtMs = params.nowMs?.() ?? Date.now();
   const toolInput = params.part.state.input ?? {};
 
+  const question = projectOpenCodeQuestionTool(params.part);
+
   const publish = (toolName: string): void => {
     // Alias reads may settle after the parent turn ended or changed. Do not
     // publish its evidence or mutate the successor turn's reused dedupe sets.
@@ -100,14 +103,16 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     if (!params.state.currentTurnPublishedToolCallKeys.has(callKey)) {
       // The first published call is permanent. Pending observations can precede the Action id.
       if (isHappierActionExecuteTool(toolName) && !isTerminal && (status === 'pending' || !normalizeString(asRecord(toolInput)?.actionId))) return;
+      // The same holds for the questions of a question.
+      if (params.part.tool === 'question' && !isTerminal && !question) return;
       params.state.currentTurnPublishedToolCallKeys.add(callKey);
       params.publishRuntimeEvent({
         kind: 'tool-call',
         ...projectOpenCodeRuntimeScope(params.scope),
         ...outputScope,
         toolCallId: params.part.callID,
-        toolName,
-        toolInput,
+        toolName: question?.toolName ?? toolName,
+        toolInput: question?.toolInput ?? toolInput,
         emittedAtMs,
       });
     }
@@ -119,12 +124,13 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
       if (params.state.publishedLaunchAcknowledgementKeys.has(callKey)) return;
       params.state.publishedLaunchAcknowledgementKeys.add(callKey);
     } else params.state.currentTurnPublishedToolResultKeys.add(callKey);
+    const output = buildOpenCodeToolResultOutput({ ...params.part, tool: toolName });
     params.publishRuntimeEvent({
       kind: 'tool-result',
       ...projectOpenCodeRuntimeScope(params.scope),
       ...outputScope,
       toolCallId: params.part.callID,
-      output: buildOpenCodeToolResultOutput({ ...params.part, tool: toolName }),
+      output: question?.answers ? { ...asRecord(output), answers: question.answers } : output,
       emittedAtMs,
       ...(status === 'completed' ? {} : { isError: true }),
     });

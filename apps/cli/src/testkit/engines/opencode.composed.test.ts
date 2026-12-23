@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { describeEngine } from './engineContract';
@@ -115,6 +117,44 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }));
   }
 });
+
+it('shows a question as one row with its answer, live and after reopening', () => withOpenCodeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  const live = createReducer();
+  let read = 0;
+  /** The question's rows as the open App has them, and as one that opens this Session now. */
+  const questionRows = () => {
+    const { rows, agentState } = conversation.readTranscriptSources();
+    reducer(live, rows.slice(read), agentState);
+    read = rows.length;
+    const reopened = createReducer();
+    reducer(reopened, rows, agentState, [], { mainHistoryStartLoaded: true });
+    return [live, reopened].map(({ messages }) => [...messages.values()].flatMap(({ tool }) => tool ? [tool] : []));
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const told = vendor.askQuestions([{ header: 'Target', question: 'Where should it go?', options: [
+      { label: 'Preview', description: 'For the team' }, { label: 'Production', description: 'For everybody' }] }]);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 });
+    for (const tools of questionRows()) {
+      expect(tools).toMatchObject([{ name: 'AskUserQuestion', state: 'running', permission: { status: 'pending' },
+        input: { questions: [{ question: 'Where should it go?', options: [{ label: 'Preview' }, { label: 'Production' }] }] } }]);
+    }
+    await conversation.answerQuestions(['Production']);
+    expect(await told).toEqual([['Production']]);
+    await vendor.say('On its way');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    for (const tools of questionRows()) {
+      expect(tools).toMatchObject([{ name: 'AskUserQuestion', state: 'completed', permission: { status: 'approved' } }]);
+      const { id } = (tools[0]!.input as { questions: { id: string }[] }).questions[0]!;
+      expect(tools[0]!.result).toMatchObject({ answers: { [id]: ['Production'] } });
+    }
+  } finally {
+    await conversation.dispose();
+  }
+}));
 
 it.each([
   ['the connection closes without a response', 'dropNextPromptResponse'],

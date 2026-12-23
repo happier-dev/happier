@@ -223,7 +223,7 @@ async function presentBoundPermissionRequest(
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
     try {
         result = await params.permissionHandler.handleToolCall(
-            request.kind === 'approval' ? request.subject.toolCallId ?? request.requestId : request.requestId,
+            (request.kind === 'approval' ? request.subject.toolCallId : permissionContext?.toolCallId) ?? request.requestId,
             toolName,
             toPermissionInput(request),
             {

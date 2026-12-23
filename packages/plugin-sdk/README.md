@@ -926,7 +926,8 @@ results carry `requestId` and the matching `kind`:
   status. An approval can carry `persistence: 'once' | 'session'`, but `session`
   is possible only when the author allowed it;
 - `askQuestions({ kind: 'questions', title?, questions })` returns `answered`
-  with typed answers, or a terminal status;
+  with typed answers, or a terminal status. An Agent whose own tool call asks passes
+  that call's id as the `toolCallId` option, so the transcript shows one row;
 - `confirm({ kind: 'confirmation', title?, message })` returns `approved`,
   `declined`, or a terminal status—it is not a boolean;
 - `approvals.request/get/list/watch` accesses the host-stamped canonical

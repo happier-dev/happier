@@ -1,4 +1,4 @@
-import { asRecord, normalizeString } from './openCodeParsing.js';
+import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 
 /**
  * Released OpenCode V2 (v2.0.15) replaced the question routes/events with forms
@@ -27,7 +27,13 @@ export type OpenCodeV2FormFieldBinding = Readonly<{
 
 export type OpenCodeV2FormProjection = Readonly<{
   /** Shaped for `parseQuestionRequest`. */
-  request: Readonly<{ id: string; sessionID: string; questions: ReadonlyArray<Record<string, unknown>> }>;
+  request: Readonly<{
+    id: string;
+    sessionID: string;
+    questions: ReadonlyArray<Record<string, unknown>>;
+    /** The tool call that asks; a form from an MCP server has none. */
+    tool?: Readonly<{ callID: string }>;
+  }>;
   /** One binding per asked question, positionally aligned with `request.questions`. */
   bindings: ReadonlyArray<OpenCodeV2FormFieldBinding>;
   /** Fields excluded from the interactive prompt but still submitted from their declared default. */
@@ -214,7 +220,8 @@ export function projectOpenCodeV2Form(rawForm: unknown): OpenCodeV2FormProjectio
   }
 
   if (questions.length === 0 && hiddenBindings.length === 0) return null;
-  return { request: { id, sessionID, questions }, bindings, hiddenBindings, unrepresentable };
+  const callID = readNonBlankOpaqueIdentifier(asRecord(asRecord(form.metadata)?.tool)?.id);
+  return { request: { id, sessionID, questions, ...(callID ? { tool: { callID } } : {}) }, bindings, hiddenBindings, unrepresentable };
 }
 
 function coerceAnswerValue(

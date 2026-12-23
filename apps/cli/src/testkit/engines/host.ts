@@ -1,5 +1,6 @@
 import { accountSettingsParse, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
 
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -148,6 +149,10 @@ const MCP_TOOLS: McpToolPolicyContext = {
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. */
 export async function openSession(engine: SimulatedEngine, text: string, stored?: Metadata): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
+  /** What the App builds this Session's transcript from. */
+  readTranscriptSources(): Readonly<{ rows: NormalizedMessage[]; agentState: AgentState }>;
+  /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
+  answerQuestions(labels: readonly string[]): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
 }> {
   const { agent, pluginId, backend } = readAgent(engine);
@@ -310,6 +315,20 @@ export async function openSession(engine: SimulatedEngine, text: string, stored?
     },
     shown: () => JSON.stringify(written),
     readMetadata: () => session.getMetadataSnapshot(),
+    readTranscriptSources: () => ({ agentState: structuredClone(readState()), rows: written.flatMap((row, index) => {
+      if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
+      const normalized = normalizeRawMessage(`row-${index}`, null, index + 1, { role: 'agent', content: { type: 'acp', agentId: row[0], data: row[1] } } as never);
+      return normalized ? [{ ...normalized, seq: index + 1 }] : [];
+    }) }),
+    async answerQuestions(labels) {
+      const { requestId: id } = await readAnswer(readState, 'approved');
+      const form = readState().requests![id]!.arguments as { questions: readonly { id: string; options: readonly { id: string; label: string }[] }[] };
+      const answers = Object.fromEntries(form.questions.map((question, index) => [question.id,
+        [question.options.find(({ label }) => label === labels[index])!.id]]));
+      const result = await rpc.handlers.get('session.user_action.answer')!({ id, approved: true, answers });
+      if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
+      answered++;
+    },
     chooseEffort: async effort => {
       const updatedAt = Date.now();
       await session.updateMetadata(metadata => metadata && applySessionConfigOptionOverridesToMetadata(metadata,

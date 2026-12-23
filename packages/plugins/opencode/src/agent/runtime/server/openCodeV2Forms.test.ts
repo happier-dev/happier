@@ -22,6 +22,13 @@ describe('openCodeV2Forms released contract', () => {
     expect(answer).toEqual({ k: '  ' });
   });
 
+  it('keeps the tool call that asks, and none for a form without one', () => {
+    const form = { id: 'frm_1', sessionID: 'ses_1', fields: [{ key: 'q0', type: 'string', title: 'K', options: [{ value: 'a', label: 'A' }] }] };
+    const metadata = { kind: 'question', tool: { messageID: 'msg_1', id: 'call_1' } };
+    expect(projectOpenCodeV2Form({ ...form, metadata })!.request.tool).toEqual({ callID: 'call_1' });
+    expect(projectOpenCodeV2Form(form)!.request).not.toHaveProperty('tool');
+  });
+
   it('evaluates a hidden conditional default after the earlier visible field it depends on', () => {
     const projection = projectOpenCodeV2Form({
       id: 'frm_1',

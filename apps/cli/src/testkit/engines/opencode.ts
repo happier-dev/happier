@@ -28,7 +28,10 @@ export type OpenCodeVendor = SimulatedVendor & {
   /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
   refuseFiles(by: 'server' | 'model'): void;
   readonly refusedFiles: number;
+  /** The model asks the person; resolves with the labels OpenCode was given, or null for a dismissal. */
+  askQuestions(questions: readonly OpenCodeQuestion[]): Promise<readonly (readonly string[])[] | null>;
 };
+export type OpenCodeQuestion = Readonly<{ header: string; question: string; multiple?: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
 
 /** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
 export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>) => withTempDir('happier-engine-opencode-', async cwd => {
@@ -36,6 +39,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
   const answers = new Map<string, (reply: string, message?: string) => void>();
+  const questionAnswers = new Map<string, (labels: string[][] | null) => void>();
   let turn: Turn | null = null;
   let status: Row = { type: 'idle' };
   let stops = 0;
@@ -190,6 +194,10 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
         answers.get(id!)?.(reply, message);
         return answer(true);
       }
+      if (area === 'question' && action) {
+        questionAnswers.get(id!)?.(action === 'reply' ? read<{ answers: string[][] }>().answers : null);
+        return answer(true);
+      }
       if (path === '/provider') return answer(CATALOG);
       if (path === '/agent') return answer([{ name: 'build', mode: 'primary' }]);
       if (path === '/global/config') return answer({});
@@ -239,6 +247,25 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
           running.assistant = beginAnswer(running.server, running.sessionID, running.user, running.model);
         }
         return reply === 'always' ? 'allowed from now on' : allowed ? 'allowed' : 'refused';
+      },
+      async askQuestions(questions) {
+        const running = readTurn();
+        const id = nextId('que');
+        const callID = nextId('call');
+        // The call is there before its arguments are.
+        const part = putPart(running, { type: 'tool', callID, tool: 'question', state: { status: 'pending', input: {}, raw: '' } });
+        putPart(running, { id: part.id, state: { status: 'running', input: { questions } } });
+        const labels = await new Promise<string[][] | null>(resolve => {
+          questionAnswers.set(id, resolve);
+          running.server.emit('question.asked', { id, sessionID: running.sessionID, questions, tool: { messageID: running.assistant.info.id, callID } });
+        });
+        putPart(running, { id: part.id, state: { input: { questions }, ...(labels
+          ? { status: 'completed', title: `Asked ${questions.length} question`, metadata: { answers: labels },
+            output: `User has answered your questions: ${questions.map(({ question }, index) => `"${question}"="${labels[index]!.join(', ')}"`).join(', ')}.` }
+          : { status: 'error', error: 'The user dismissed this question' }) } });
+        closeAnswer(running, { finish: 'tool-calls' });
+        running.assistant = beginAnswer(running.server, running.sessionID, running.user, running.model);
+        return labels;
       },
       refuseStart(reason) { refusal = reason; },
       loseNextAnswer() { answerLost = true; },

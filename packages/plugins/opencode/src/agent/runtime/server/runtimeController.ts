@@ -68,6 +68,7 @@ import {
   extractOpenCodeProjectedText,
 } from './transcript/projection/index.js';
 import { publishOpenCodeToolPartRuntimeEvents } from './toolEvents.js';
+import { buildOpenCodeHostQuestions } from './openCodeQuestions.js';
 import {
   buildOpenCodeProviderSessionMessageKey,
   buildOpenCodeRuntimeTranscriptLocalId,
@@ -1593,38 +1594,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return;
     }
 
-    const hostQuestions = questions.map((question, questionIndex) => {
-      const id = `${requestId}:${questionIndex}`;
-      const prompt = normalizeString(question.question)
-        || normalizeString(question.header);
-      const options = Array.isArray(question.options)
-        ? question.options.map(asRecord).filter(
-            (option): option is Readonly<Record<string, unknown>> => (
-              option !== null && normalizeString(option.label).length > 0
-            ),
-          )
-        : [];
-      if (options.length === 0) {
-        return { id, prompt, type: 'text' as const, required: true };
-      }
-      return {
-        id,
-        prompt,
-        type: question.multiple === true ? 'multipleChoice' as const : 'singleChoice' as const,
-        required: true,
-        choices: options.map((option, optionIndex) => ({
-          id: `${id}:choice:${optionIndex}`,
-          label: normalizeString(option.label),
-          ...(normalizeString(option.description)
-            ? { description: normalizeString(option.description) }
-            : {}),
-        })) as [
-          { id: string; label: string; description?: string },
-          ...{ id: string; label: string; description?: string }[],
-        ],
-        allowCustom: question.multiple !== true,
-      };
-    });
+    const toolCallId = readNonBlankOpaqueIdentifier(asRecord(properties.tool)?.callID);
+    const hostQuestions = buildOpenCodeHostQuestions(toolCallId ?? requestId, questions);
     if (
       hostQuestions.some((question) => !question.prompt)
       || hostQuestions.length === 0
@@ -1676,7 +1647,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const result = await params.ctx.ui.askQuestions({
         kind: 'questions',
         questions: hostQuestions as [typeof hostQuestions[number], ...typeof hostQuestions[number][]],
-      }, childAttention ? { lifetime: 'occurrence', signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : undefined)
+      }, { ...(toolCallId ? { toolCallId } : {}),
+        ...(childAttention ? { lifetime: 'occurrence' as const, signal: params.ctx.abort.compose([params.ctx.abort.signal, childAttention.signal]) } : {}) })
         .catch(() => undefined);
       if (!questionIsStillCurrent()) return;
       if (result?.status === 'userCancelled') {
