@@ -46,6 +46,16 @@ describe('resolveSessionMessageModel', () => {
       modelSelectionInput: { providerConnectionId: null, modelId: 'next' } }).selection?.ref)
       .toEqual({ agentTargetKey: ref.agentTargetKey, providerConnectionId: null, modelId: 'next' });
   });
+  it.each([true, false])('keeps the shared Team account for a message model named by id alone (active=%s)', sessionActive => {
+    const ref = { source: 'team_resource' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model',
+      resourceId: 'resource', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'brokered' as const };
+    const metadata = { flavor: 'codex', modelSelectionIntentV2: { v: 2, updatedAt: 12, ref } };
+    expect(resolveSessionMessageModel({ metadata, sessionActive, modelSelectionInput: { modelId: 'next' }, nowMs: 42 }))
+      .toEqual({ modelId: 'next', selection: { v: 2, updatedAt: 42, ref: { ...ref, modelId: 'next' } } });
+    expect(resolveSessionMessageModel({ metadata, sessionActive, nowMs: 42,
+      modelSelectionInput: { providerConnectionId: null, modelId: 'next' } }).selection?.ref)
+      .toEqual({ agentTargetKey: ref.agentTargetKey, providerConnectionId: null, modelId: 'next' });
+  });
   it.each(['canonical', 'legacy'])('omits a persisted native default on an inactive Session (%s)', shape => {
     const metadata = { flavor: 'codex', ...(shape === 'canonical'
       ? { modelSelectionIntentV1: { v: 1, updatedAt: 20,

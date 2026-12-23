@@ -199,7 +199,7 @@ describe('setSessionModel caller constraints at the effective selection boundary
     await runWithServerHttpBaseUrl('https://home.example.test', async () => {
       const input = { credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, permissionMode: 'yolo' as const };
       await expect(setSessionPermissionMode({ ...input, callerInputConstraints: { models: null, permissionModes: ['default'] } }))
-        .resolves.toMatchObject({ ok: false, code: 'permission_mode_not_granted' });
+        .resolves.toMatchObject({ ok: false, reason: 'permission_mode_not_granted' });
       expect(network.patch).not.toHaveBeenCalled();
       await expect(setSessionPermissionMode(input)).resolves.toMatchObject({ ok: true });
     });
