@@ -1540,6 +1540,24 @@ export function createOpenCodeServerRuntime(params: {
     return parts.join(', ');
   };
 
+  // Check when the caller uses the read, since a provider frame can arrive across any await.
+  const captureProviderStatusRead = (targetSessionId: string): (() => boolean) => {
+    const targetTurn = turnDeferred;
+    const eventSequence = nextProviderEventSequence;
+    const observedIdleSignal = idleSignal;
+    return () => sessionId === targetSessionId && turnDeferred === targetTurn
+      && idleSignal === observedIdleSignal && eventSequence === nextProviderEventSequence
+      && completedProviderEventSequence >= eventSequence;
+  };
+
+  const readProviderSessionStatus = async (targetSessionId: string) => {
+    const c = await ensureClient();
+    const statuses = asRecord(await c.sessionStatusList());
+    const raw = statuses?.[targetSessionId];
+    const record = asRecord(raw);
+    return { type: normalizeString(record?.type), record, missing: raw == null, hasStatusMap: statuses !== null };
+  };
+
   const probeFinalTurnLivenessBeforeDeadlockAbort = async (): Promise<FinalTurnLivenessProbeResult> => {
     // Generation-aware: orphaned work from a replaced managed server must not early-exit the probe.
     const providerWork = hasLiveProviderWorkForCurrentGeneration();
@@ -1568,16 +1586,15 @@ export function createOpenCodeServerRuntime(params: {
     let status = 'not_checked';
     let statusError: string | undefined;
     if (sessionId) {
+      const targetSessionId = sessionId;
+      const isCurrent = captureProviderStatusRead(targetSessionId);
+      const superseded = { active: true, diagnostics: 'final liveness probe: status=superseded' };
+      if (!isCurrent()) return superseded;
       try {
-        const c = await ensureClient();
-        const statuses = await c.sessionStatusList();
-        const map = statuses && typeof statuses === 'object' && !Array.isArray(statuses)
-          ? (statuses as Record<string, unknown>)
-          : null;
-        const rec = map ? map[sessionId] : null;
-        const statusType = normalizeString(asRecord(rec)?.type);
-        status = statusType || (rec == null ? 'missing' : 'unknown');
-        if (statusType === 'idle' || (map && rec == null)) providerObservedBusy = false;
+        const { type: statusType, record, missing, hasStatusMap } = await readProviderSessionStatus(targetSessionId);
+        if (!isCurrent()) return superseded;
+        status = statusType || (missing ? 'missing' : 'unknown');
+        if (statusType === 'idle' || (hasStatusMap && missing)) providerObservedBusy = false;
         if (statusType === 'busy') {
           observeProviderBusy();
           statusPollBusySeen = true;
@@ -1595,8 +1612,8 @@ export function createOpenCodeServerRuntime(params: {
             }),
           };
         }
-        if (statusType === 'retry' && rec && typeof rec === 'object' && !Array.isArray(rec)) {
-          failActiveTurnOnRetryStatus(rec as Record<string, unknown>);
+        if (statusType === 'retry' && record) {
+          failActiveTurnOnRetryStatus(record);
           return {
             active: true,
             diagnostics: buildFinalTurnLivenessProbeDiagnostics({
@@ -1611,6 +1628,7 @@ export function createOpenCodeServerRuntime(params: {
           };
         }
       } catch (error) {
+        if (!isCurrent()) return superseded;
         status = 'error';
         statusError = extractOpenCodeErrorText(error) ?? String(error);
       }
@@ -1915,30 +1933,35 @@ export function createOpenCodeServerRuntime(params: {
     rejectTurn(error ?? new Error('OpenCode permission request could not be validated'));
   };
 
+  const observeProviderIdle = (): void => {
+    providerObservedBusy = false;
+    if (turnPromptActive) idleSignal ??= { kind: 'idle' };
+    settleThinkingOnOpenCodeIdleSignal();
+  };
+
   const pollIdleStatusFromControlPlaneBestEffort = async (): Promise<void> => {
     if (!statusPollEnabled) return;
-    if (!sessionId) return;
-    if (!turnPromptActive) return;
-    if (idleSignal) return;
-    const c = await ensureClient();
-    let statuses: unknown;
+    if (!sessionId || !turnDeferred || !turnPromptActive || idleSignal) return;
+    const polledSessionId = sessionId;
+    const isCurrent = captureProviderStatusRead(polledSessionId);
+    if (!isCurrent()) return;
+    let status: Awaited<ReturnType<typeof readProviderSessionStatus>>;
     try {
-      statuses = await c.sessionStatusList();
+      status = await readProviderSessionStatus(polledSessionId);
     } catch (error) {
       logger.debug('[OpenCodeServer] best-effort status fallback failed; waiting for SSE or the inactivity guard', {
-        sessionId,
+        sessionId: polledSessionId,
         error,
       });
       return;
     }
-    const map = statuses && typeof statuses === 'object' && !Array.isArray(statuses) ? (statuses as any as Record<string, unknown>) : null;
-    const rec = map ? map[sessionId] : null;
-    const statusType = normalizeString(asRecord(rec)?.type);
+    if (!isCurrent() || !turnPromptActive) return;
+    const { type: statusType, record, missing } = status;
 
     // OpenCode (>= 1.2.17) only returns *busy* sessions from /session/status. When the session becomes idle
     // it is omitted from the response map, so interpret "missing entry" as idle once we have evidence
     // that the turn had activity (or we observed it as busy at least once).
-    const missingImpliesIdle = rec == null && (statusPollBusySeen || turnActivitySeen);
+    const missingImpliesIdle = missing && (statusPollBusySeen || turnActivitySeen);
     if (statusType === 'busy') {
       observeProviderBusy();
       statusPollBusySeen = true;
@@ -1946,14 +1969,12 @@ export function createOpenCodeServerRuntime(params: {
       markOpenCodeSessionActive();
       return;
     }
-    if (statusType === 'retry' && rec && typeof rec === 'object' && !Array.isArray(rec)) {
-      failActiveTurnOnRetryStatus(rec as Record<string, unknown>);
+    if (statusType === 'retry' && record) {
+      failActiveTurnOnRetryStatus(record);
       return;
     }
     if (statusType !== 'idle' && !missingImpliesIdle) return;
-    providerObservedBusy = false;
-    idleSignal ??= { kind: 'idle' };
-    settleThinkingOnOpenCodeIdleSignal();
+    observeProviderIdle();
   };
 
   const maybeResolveTurnOnIdleSignal = async () => {
@@ -1966,7 +1987,9 @@ export function createOpenCodeServerRuntime(params: {
     const ownedSessionId = sessionId;
     const isStillOwnedTurn = () => isActiveSubmission(ownedTurn, ownedSessionId) && turnPromptActive;
     const settlementSignal = idleSignal;
-    const isStillSettling = () => isStillOwnedTurn() && idleSignal === settlementSignal;
+    // Received events can still be queued behind earlier asynchronous handlers.
+    const isStillSettling = () => isStillOwnedTurn() && idleSignal === settlementSignal
+      && completedProviderEventSequence >= nextProviderEventSequence;
     let observedEventSequence = completedProviderEventSequence;
     resolvingIdleForTurn = ownedTurn;
     try {
@@ -1986,7 +2009,6 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       if (!isStillSettling()) return;
-      if (completedProviderEventSequence < nextProviderEventSequence) return;
       observedEventSequence = completedProviderEventSequence;
 
       let c: OpenCodeServerRuntimeClient | undefined;
@@ -2007,7 +2029,6 @@ export function createOpenCodeServerRuntime(params: {
       if (!isStillSettling()) return;
       const apiGeneration = await readSettlementApiGenerationBestEffort(c, ownedSessionId);
       if (!isStillSettling()) return;
-      if (completedProviderEventSequence < nextProviderEventSequence) return;
       if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
       refreshCurrentTurnForegroundToolStateFromHistory(history);
       if (foregroundToolTracker.hasActiveProviderWork()) {
@@ -4175,13 +4196,13 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
-    if (type === 'session.status') {
+    if (type === 'session.status' || type === 'session.idle') {
       const rec = asRecord(props);
       if (!rec) return;
       const sessionID = identity?.sessionId ?? '';
       if (!sessionID || sessionID !== sessionId) return;
       const statusRec = asRecord(rec.status);
-      const statusType = normalizeString(statusRec?.type);
+      const statusType = type === 'session.idle' ? 'idle' : normalizeString(statusRec?.type);
       if (statusType === 'busy') {
         observeProviderBusy();
         clearIdleWithoutTerminalAssistantTimer();
@@ -4193,33 +4214,12 @@ export function createOpenCodeServerRuntime(params: {
         return;
       }
       if (statusType === 'idle') {
-        providerObservedBusy = false;
-        if (turnPromptActive) {
-          idleSignal ??= { kind: 'idle' };
-          void maybeResolveTurnOnIdleSignal();
-        } else {
-          settleThinkingOnOpenCodeIdleSignal();
+        observeProviderIdle();
+        if (!turnPromptActive) {
           return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
         }
-        settleThinkingOnOpenCodeIdleSignal();
-      }
-      return;
-    }
-
-    if (type === 'session.idle') {
-      const rec = asRecord(props);
-      if (!rec) return;
-      const sessionID = identity?.sessionId ?? '';
-      if (!sessionID || sessionID !== sessionId) return;
-      providerObservedBusy = false;
-      if (turnPromptActive) {
-        idleSignal ??= { kind: 'idle' };
         void maybeResolveTurnOnIdleSignal();
-      } else {
-        settleThinkingOnOpenCodeIdleSignal();
-        return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
       }
-      settleThinkingOnOpenCodeIdleSignal();
       return;
     }
 

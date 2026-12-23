@@ -10612,10 +10612,71 @@ describe('createOpenCodeServerRuntime', () => {
     );
   });
 
-  it('restarts pending idle settlement when a native execution becomes busy during the diff read', async () => {
+  it('ignores a status poll response that predates a newer native execution', async () => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    client.__setStatusType('busy');
+    client.sessionStatusList.mockReturnValueOnce(status.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1' },
+    });
+    const outcome = observePromiseSettlement(promptPromise);
+    try {
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await emitAssistantMessageUpdated(client, { messageId: 'msg_before_new_execution', finish: 'stop' });
+      const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+      await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      status.resolve({ ses_1: { type: 'idle' } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      status.resolve({ ses_1: { type: 'busy' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('ignores a watchdog status response that predates a newer idle event', async () => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    const diff = createDeferred<unknown[]>();
+    client.sessionStatusList.mockReturnValueOnce(status.promise);
+    client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    try {
+      const probe = runtime.probeTurnLiveness();
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_after_watchdog_read' });
+      await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      status.resolve({ ses_1: { type: 'busy' } });
+      await probe;
+      diff.resolve([]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      await expect(promptPromise).resolves.toBeUndefined();
+    } finally {
+      status.resolve({ ses_1: { type: 'idle' } });
+      diff.resolve([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it.each(['handled', 'queued'])('restarts pending idle settlement on a %s busy event during the diff read', async (delivery) => {
     const client = createFakeClient();
     const diff = createDeferred<unknown[]>();
     client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const providers = createDeferred<Awaited<ReturnType<typeof client.providersList>>>();
     const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
       client,
       env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
@@ -10624,16 +10685,26 @@ describe('createOpenCodeServerRuntime', () => {
     try {
       await emitTerminalAssistantAndIdle(client, { messageId: 'msg_before_new_execution' });
       await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      if (delivery === 'queued') {
+        const previousProviderReads = client.providersList.mock.calls.length;
+        client.providersList.mockReturnValueOnce(providers.promise);
+        void client.__emit({ directory: '/tmp', payload: { type: 'provider.updated', properties: {} } });
+        await expect.poll(() => client.providersList.mock.calls.length).toBe(previousProviderReads + 1);
+      }
       const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
-      await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      const eventDelivery = client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      if (delivery === 'handled') await eventDelivery;
       diff.resolve([]);
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(outcome.status).toBe('pending');
       expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      providers.resolve([]);
+      await eventDelivery;
       await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
       await expect(promptPromise).resolves.toBeUndefined();
       expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
     } finally {
+      providers.resolve([]);
       diff.resolve([]);
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
