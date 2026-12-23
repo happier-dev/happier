@@ -369,8 +369,12 @@ describe('CodeBlockView (web)', () => {
         await pressTestInstanceAsync(screen.findByProps({ accessibilityLabel: 'toolView.showNextPart' }), 'show the next part');
         expect(drawn()).toBe(400_000);
 
+        // The same block keeps what the person opened when its end arrives.
+        await screen.update(<CodeBlockView code={code + '\nmore'} showHeaderRow={false} />);
+        expect(drawn()).toBe(400_000);
+
         // Another value starts from its beginning.
-        await screen.update(<CodeBlockView code={code.slice(1)} showHeaderRow={false} />);
+        await screen.update(<CodeBlockView code={'xy' + code.slice(2)} showHeaderRow={false} />);
         expect(drawn()).toBe(200_000);
 
         const start = 700_000;

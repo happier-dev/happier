@@ -11,6 +11,7 @@ import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { CopyIconButton, COPY_ICON_BUTTON_SIZE } from '@/components/ui/copy/CopyIconButton';
 import { resolveHappierCodeBlockLayout } from '@happier-dev/plugin-ui/presentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { readFocusReturnTarget, restoreFocusToBestTarget } from '@/keyboard/focusReturn';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import type { DrawnCode } from './useDrawnCode';
@@ -64,6 +65,17 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
     children,
 }) => {
     const { theme } = useUnistyles();
+    const blockRef = React.useRef<React.ElementRef<typeof View>>(null);
+    // The last press removes its own button. The block takes the focus first and stays able to hold it, so Tab goes on
+    // from here and not from the top of the page.
+    const [holdsFocus, setHoldsFocus] = React.useState(false);
+    const showNextPart = () => {
+        if (rest?.last) {
+            setHoldsFocus(true);
+            restoreFocusToBestTarget({ current: readFocusReturnTarget(blockRef.current) });
+        }
+        rest?.showMore();
+    };
     // The bands stand behind the code, reaching across the code's padding, so the marked line reads as one strip.
     const marked = !wrap && markedLines?.length ? (
         <View pointerEvents="none" style={styles.markedLines}>
@@ -122,6 +134,8 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
 
     return (
         <View
+            ref={blockRef}
+            {...((rest?.last || holdsFocus) && Platform.OS === 'web' ? { tabIndex: -1 as const } : {})}
             // Selection sources (Ask about a transcript code block) find the block they sit in.
             {...{ dataSet: { ...themeSurfaceDataSet('code-block', 'root', 'default'), ...(Platform.OS === 'web' ? { happierCodeBlock: 'true' } : {}) } }}
             style={[
@@ -157,7 +171,7 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
                     <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
                         {t('toolView.partShown', { shown: formatWithCachedNumberFormatter(rest.shown), total: formatWithCachedNumberFormatter(rest.total) })}
                     </Text>
-                    <TextLinkButton size="meta" label={t('toolView.showNextPart')} onPress={rest.showMore} />
+                    <TextLinkButton size="meta" label={t('toolView.showNextPart')} onPress={showNextPart} />
                 </View>
             ) : null}
         </View>

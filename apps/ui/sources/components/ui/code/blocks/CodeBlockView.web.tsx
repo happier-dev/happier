@@ -55,7 +55,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     markedLines,
     growing = false,
 }) => {
-    const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges, growing);
+    const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges);
     const { theme } = useUnistyles();
     const isDark = theme.dark === true;
     // Tokens are spans of the block's one app Text: resolve their ink here, once, as that Text resolves its own.
