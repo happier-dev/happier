@@ -22,6 +22,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Typography } from '@/constants/Typography';
 import { useHomeAccountDetail } from '@/hooks/home/useHomeAccountDetail';
 import { Modal } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -41,7 +42,8 @@ import {
     signOutHomeAccountEverywhere,
     type HomeGovernanceMutationOutcome,
 } from '@/sync/ops/home/homeGovernanceOperations';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { HomeActivityRow } from './HomeAdministrationActivityScreen';
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -334,6 +336,24 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             />
             {props.banners}
 
+            <ItemGroup title={t('homeGovernance.accountSection')}>
+                <Item
+                    testID="home-account-id"
+                    title={t('settingsAccount.accountIdLabel')}
+                    detail={detail.accountId}
+                    detailStyle={Typography.mono()}
+                    copy={detail.accountId}
+                    showChevron={false}
+                />
+                <Item
+                    testID="home-account-created"
+                    title={t('homeGovernance.person.created')}
+                    detail={formatCalendarDate(detail.createdAt, getPreferredLanguage(), now)}
+                    mode="info"
+                    showChevron={false}
+                />
+            </ItemGroup>
+
             {actions.setRole.state === 'available' ? (
                 <ItemGroup title={t('homeGovernance.roleSheetTitle')}>
                     <SegmentedChoiceItem<HomeRoleV1>
@@ -570,7 +590,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             </ItemGroup>
 
             {accessActions.length === 0 ? null : accessActionsAllBlocked ? (
-                <ItemGroup title={t('homeGovernance.accountSection')}>
+                <ItemGroup>
                     <Item
                         testID="home-account-access-unavailable"
                         title={t('homeGovernance.person.disableOrDelete')}

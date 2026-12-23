@@ -8557,6 +8557,7 @@ const pt: typeof en = {
         teamArchived: 'Team arquivado',
         teamSuspended: 'suspenso',
         access: 'Acesso',
+        created: 'Criada',
         accessDescription: 'Sessão iniciada nos seus dispositivos — as sessões não são registadas individualmente.',
         machines: 'Máquinas',
         apiTokens: 'Tokens de API',

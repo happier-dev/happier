@@ -29,13 +29,14 @@ export async function readApprovalPrincipalName(reference: ApprovalActionReferen
             ...(signal ? { signal } : {}),
         });
         if (!account.ok || signal?.aborted || isCurrent?.() === false) return null;
-        return formatAccountDisplayName(account.value.profile);
+        // The person was read: without a name of their own, the whole ID is what tells them apart.
+        return formatAccountDisplayName(account.value.profile) ?? account.value.accountId;
     }
     if (reference?.kind === 'teamMembership') {
         const member = await getTeamMember({ scope, address: { serverId: scope.serverId, teamId: reference.teamId },
             membershipId: reference.id, signal });
         if (member.kind !== 'succeeded' || signal?.aborted || isCurrent?.() === false) return null;
-        return formatAccountDisplayName(member.value.account);
+        return formatAccountDisplayName(member.value.account) ?? member.value.accountId;
     }
     const subject = approvalPrincipal(reference);
     if (!subject) return null;

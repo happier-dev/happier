@@ -277,6 +277,18 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(ids).toContain('home-account-activity-all');
     });
 
+    it('identifies the Account by its whole ID and the day it was created', async () => {
+        const accountId = 'c3770489-b2a9-43a4-ab3b-e1609d10ddf5';
+        const home = await addAdministeredHome({ detail: homeAccountDetailFixture(accountId, { createdAt: Date.UTC(2024, 2, 9, 12) }) });
+
+        const screen = await renderAccount(home, accountId);
+
+        const text = screen.getTextContent();
+        expect(text).toContain(accountId);
+        expect(text).toContain('homeGovernance.person.created');
+        expect(text).toContain('2024');
+    });
+
     it('signs the person out everywhere through the exact Home after an explicit confirmation', async () => {
         const home = await addAdministeredHome();
         harness.answer(home, SIGN_OUT_PATH, { body: homeAccountRowFixture('ada') });

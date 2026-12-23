@@ -8574,6 +8574,7 @@ const de: typeof en = {
         teamArchived: 'archiviertes Team',
         teamSuspended: 'gesperrt',
         access: 'Zugriff',
+        created: 'Erstellt',
         accessDescription: 'Auf ihren Geräten angemeldet — Sitzungen werden nicht einzeln erfasst.',
         machines: 'Rechner',
         apiTokens: 'API-Tokens',

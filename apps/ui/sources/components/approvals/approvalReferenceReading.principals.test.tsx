@@ -234,8 +234,7 @@ describe('approval principal names', () => {
             actionArgs: { v: 1, teamId: member.teamId, membershipId: member.id } }).rows.find(row => row.path === 'membershipId');
         const reference = row?.kind === 'value' ? row.reference : undefined;
         const hook = await renderHook(() => useApprovalReferenceReading(reference, member.id, home), { flushOptions: { cycles: 25 } });
-        await flushHookEffects({ cycles: 25 });
-        expect(hook.getCurrent()).toMatchObject({ text: 'Ada', named: true });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ text: 'Ada', named: true }), { timeout: 5_000 });
         const reads = harness.requestsFor('/v1/teams/members/get').length;
         expect(reads).toBe(1);
         await hook.rerender();
@@ -249,6 +248,20 @@ describe('approval principal names', () => {
         await hook.unmount();
     });
 
+    it('names a Team member without a name by the whole Account ID', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://unnamed-member.test',
+            accountId: 'viewer', serverIdentityId: 'srv_unnamed_member' });
+        const accountId = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+        const fixture = teamMembershipFixture({ id: 'membership-unnamed', teamId: 'team-design', accountId });
+        harness.answer(home, '/v1/teams/members/get', { body: { ...fixture,
+            account: { ...fixture.account, name: null, firstName: null, lastName: null, username: null } } });
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            expect(await readApprovalReferenceForConfirmation({ kind: 'teamMembership', id: fixture.id, teamId: fixture.teamId }, account))
+                .toMatchObject({ text: accountId, named: true });
+        } finally { account.dispose(); }
+    });
+
     it.each([403, 404])('keeps an unreadable membership literal when its Home refuses the name (%s)', async status => {
         const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://unreadable-member.test',
             accountId: 'viewer', serverIdentityId: 'srv_unreadable_member' });
@@ -257,8 +270,7 @@ describe('approval principal names', () => {
             actionArgs: { v: 1, teamId: 'team-design', membershipId: 'membership-private' } }).rows.find(row => row.path === 'membershipId');
         const reference = row?.kind === 'value' ? row.reference : undefined;
         const hook = await renderHook(() => useApprovalReferenceReading(reference, 'membership-private', home), { flushOptions: { cycles: 25 } });
-        await flushHookEffects({ cycles: 25 });
-        expect(hook.getCurrent()).toMatchObject({ text: 'membership-private', named: false });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ text: 'membership-private', named: false }), { timeout: 5_000 });
         expect(hook.getCurrent().resolving).not.toBe(true);
         const account = await captureLazyActionAccountContext(home);
         try { expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject({ text: 'membership-private', named: false }); }

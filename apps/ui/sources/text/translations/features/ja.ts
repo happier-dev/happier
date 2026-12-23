@@ -8519,6 +8519,7 @@ const ja: typeof en = {
         teamArchived: 'アーカイブ済みのチーム',
         teamSuspended: '停止中',
         access: 'アクセス',
+        created: '作成日',
         accessDescription: '各デバイスでサインイン中 — セッションは個別には記録されません。',
         machines: 'マシン',
         apiTokens: 'API トークン',

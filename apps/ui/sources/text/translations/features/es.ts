@@ -8458,6 +8458,7 @@ const es: typeof en = {
         teamArchived: 'Team archivado',
         teamSuspended: 'suspendida',
         access: 'Acceso',
+        created: 'Creada',
         accessDescription: 'Sesión iniciada en sus dispositivos — las sesiones no se registran una a una.',
         machines: 'Máquinas',
         apiTokens: 'Tokens de API',

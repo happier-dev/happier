@@ -8459,6 +8459,7 @@ const zhHans: typeof en = {
         teamArchived: '已归档的团队',
         teamSuspended: '已暂停',
         access: '访问',
+        created: '创建时间',
         accessDescription: '已在其设备上登录 — 不单独跟踪会话。',
         machines: '机器',
         apiTokens: 'API 令牌',

@@ -8570,6 +8570,7 @@ const it: typeof en = {
         teamArchived: 'Team archiviato',
         teamSuspended: 'sospeso',
         access: 'Accesso ai dispositivi',
+        created: 'Creato',
         accessDescription: 'Accesso eseguito sui suoi dispositivi — le sessioni non sono tracciate singolarmente.',
         machines: 'Macchine',
         apiTokens: 'Token API',

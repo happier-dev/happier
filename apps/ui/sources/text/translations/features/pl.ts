@@ -8590,6 +8590,7 @@ const pl: typeof en = {
         teamArchived: 'zarchiwizowany Team',
         teamSuspended: 'zawieszone',
         access: 'Dostęp',
+        created: 'Utworzono',
         accessDescription: 'Zalogowano na jej urządzeniach — sesje nie są śledzone pojedynczo.',
         machines: 'Maszyny',
         apiTokens: 'Tokeny API',

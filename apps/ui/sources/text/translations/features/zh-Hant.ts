@@ -8479,6 +8479,7 @@ const zhHant: typeof en = {
         teamArchived: '已封存的團隊',
         teamSuspended: '已暫停',
         access: '存取',
+        created: '建立時間',
         accessDescription: '已在其裝置上登入 — 不會個別追蹤工作階段。',
         machines: '機器',
         apiTokens: 'API 權杖',

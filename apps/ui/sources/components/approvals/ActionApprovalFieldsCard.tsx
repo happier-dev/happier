@@ -193,6 +193,8 @@ type ApprovalStructuredEntries = NonNullable<ApprovalValueRow['entries']>;
 /** What core reads to name a value: the reference, the approval's Home, and whether the page settles it by one exact read. */
 type ApprovalValueSource = Readonly<{ reference: ApprovalReference; serverId: string | null; exactRead: boolean;
     plainUnavailable?: boolean;
+    /** The whole ID of a person an irreversible Action acts on, shown when that person can't be read here. */
+    accountIdentity?: string;
     referenceText?: (name: string) => string }>;
 
 /**
@@ -595,7 +597,7 @@ const ApprovalReferenceResolve: HappierApprovalFieldResolve<ApprovalValueSource>
     const reading = useApprovalReferenceReading(props.source.reference, props.value, props.source.serverId,
         props.source.exactRead ? EXACT_READ : undefined);
     return <>{props.children({ label: reading.label ?? nameApprovalReferenceLabel(props.label, props.source.reference),
-        value: !props.source.plainUnavailable && isUnnamedApprovalReference(props.source.reference, reading) ? UNNAMED_REFERENCE_VALUE
+        value: !props.source.plainUnavailable && isUnnamedApprovalReference(props.source.reference, reading) ? props.source.accountIdentity ?? UNNAMED_REFERENCE_VALUE
             : readableApprovalReferenceText(props.source.reference, reading, props.source.referenceText), named: reading.named })}</>;
 };
 
@@ -666,7 +668,9 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
         // An exact literal with no name reads in the code face, as the page's value does.
         ...(row.valueFormat === 'code' ? { format: 'code' as const } : {}),
         ...(row.reference ? { source: { reference: scopeApprovalReferenceToHome(row.reference, serverId, homeAlias), serverId,
-            exactRead, referenceText: row.referenceText, ...(plainUnavailable ? { plainUnavailable } : {}) } } : {}) };
+            exactRead, referenceText: row.referenceText, ...(plainUnavailable ? { plainUnavailable } : {}),
+            ...(row.reference.kind === 'homeAccount' && actionId && findActionSpec(actionId)?.irreversible
+                ? { accountIdentity: row.reference.id } : {}) } } : {}) };
 }
 
 function isGovernancePrincipal(reference: ApprovalReference | undefined): boolean {
@@ -791,7 +795,7 @@ function ApprovalValueItem(props: Readonly<{
     const note = unnamed ? [t('approvals.referenceNameUnavailable'), extras.note].filter(Boolean).join('\n') : extras.note;
     const title = (
         <FieldLayout label={label} columns={columns}>
-            <FieldValue value={unnamed ? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}
+            <FieldValue value={unnamed ? source?.accountIdentity ?? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}
                 names={extras.names} note={note} singleLine={extras.singleLine}
                 code={!reading.named && extras.kind === 'value' && extras.valueFormat === 'code'} />
         </FieldLayout>

@@ -311,6 +311,7 @@ export const en = {
         teamArchived: 'archived Team',
         teamSuspended: 'suspended',
         access: 'Access',
+        created: 'Created',
         accessDescription: 'Signed in on their devices — sessions aren’t tracked individually.',
         machines: 'Machines',
         apiTokens: 'API tokens',

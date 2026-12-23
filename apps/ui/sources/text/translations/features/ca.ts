@@ -8563,6 +8563,7 @@ const ca: typeof en = {
         teamArchived: 'Team arxivat',
         teamSuspended: 'suspès',
         access: 'Accés',
+        created: 'Creat',
         accessDescription: 'Sessió iniciada als seus dispositius — les sessions no es registren una a una.',
         machines: 'Màquines',
         apiTokens: 'Tokens d’API',

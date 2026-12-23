@@ -8599,6 +8599,7 @@ const ru: typeof en = {
         teamArchived: 'архивный Team',
         teamSuspended: 'приостановлено',
         access: 'Доступ',
+        created: 'Создан',
         accessDescription: 'Выполнен вход на его устройствах — сеансы не отслеживаются по отдельности.',
         machines: 'Машины',
         apiTokens: 'API-токены',
