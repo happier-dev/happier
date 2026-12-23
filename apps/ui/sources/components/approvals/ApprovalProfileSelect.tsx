@@ -149,7 +149,7 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     inherited?: boolean;
     /** A field whose unset value is no choice: these words stand for it, with no row checked. */
     unsetLabel?: string;
-    /** An unset chip's own words, when its host knows what really applies and where from. */
+    /** A chip's own words, when its host knows that something else applies than the value names. */
     inheritedLabel?: string;
     /** The chip presentation: set for this subject rather than inherited, so it is bordered and names its field. */
     changed?: boolean;
@@ -197,7 +197,7 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     const chip = props.presentation === 'chips' || props.presentation === 'selects' ? approvalProfileChipLabel({ value: props.value,
         profiles: displayProfiles, machineDefault, ready: displayReady, ...(props.inherited === true ? { inherited: true } : {}) }) : null;
     const row = props.presentation === 'row';
-    const chipLabel = chip === null ? '' : props.changed !== true && props.inheritedLabel !== undefined ? props.inheritedLabel : chip.label;
+    const chipLabel = chip === null ? '' : props.inheritedLabel ?? chip.label;
     // A chip keeps its own width wherever it is placed; only the field presentation spans its row.
     return <View style={chip ? styles.chipHost : undefined}>
         <DropdownMenu testID={props.testID} open={open}

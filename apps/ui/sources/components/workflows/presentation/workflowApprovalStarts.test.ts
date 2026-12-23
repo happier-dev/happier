@@ -105,6 +105,12 @@ describe('every way an edited Workflow can start', () => {
         const fromWorkflow = { profileId: careful, from: 'workflow' };
         expect(savedBy('person')).toEqual({ kind: 'one', outcome: fromWorkflow });
         expect(savedBy('agent')).toEqual({ kind: 'byStart', outside: restricted, otherwise: fromWorkflow });
+        const onStep = (kind: 'person' | 'agent') => readWorkflowApprovalReading({ step: careful, starts: readWorkflowApprovalStarts({
+            ...set([watch, nightly]) as object, target: { kind: 'workflow', ref: '22222222-2222-4222-8222-222222222222' },
+            sourceSavedBy: { kind, accountId: 'account-a' } } as never, EMPTY_WORKFLOW_TRIGGER_DRAFT) });
+        const fromStep = { profileId: careful, from: 'step' };
+        expect(onStep('person')).toEqual({ kind: 'one', outcome: fromStep });
+        expect(onStep('agent')).toEqual({ kind: 'byStart', outside: restricted, otherwise: fromStep });
     });
 
     it('never guesses what was chosen on an Event trigger it could not open, unless all triggers share one choice', () => {

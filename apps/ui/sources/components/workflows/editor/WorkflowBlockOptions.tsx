@@ -969,7 +969,7 @@ function WorkflowActionApprovalGroup(props: Pick<WorkflowInspectorProps, 'draft'
                         overriddenFields={own === undefined ? NO_OVERRIDDEN_FIELDS : ACTION_APPROVAL_OVERRIDDEN}
                         overriddenAccessibilityHint={t('workflows.page.changedForStep')}
                         // Without its workflow's triggers, only the field's name is true.
-                        inheritedApprovalLabel={inheritedApproval?.label ?? (draft.defaults.approvalProfileId === undefined
+                        inheritedApprovalLabel={inheritedApproval?.label ?? (own === undefined && draft.defaults.approvalProfileId === undefined
                             ? t('workflows.triggers.guided.profile.title') : undefined)}
                         resetOverride={{ label: t('workflows.page.useWorkflowsValue'), onResetField: () => setProfile(undefined) }}
                         onChangeField={(_field, value) => setProfile(value as string | null | undefined)}

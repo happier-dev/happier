@@ -34,7 +34,7 @@ export type WorkflowApprovalStarts = Readonly<{
     machineDefaultName: string | null;
 }>;
 
-/** Which approval profile a step without its own gets, over every way its Workflow can start. */
+/** Which approval profile a step gets, over every way its Workflow can start. */
 export type WorkflowApprovalReading =
     | Readonly<{ kind: 'followsSession' }>
     | Readonly<{ kind: 'one'; outcome: Outcome }>
@@ -61,27 +61,29 @@ function readOnlyOutcome(outcomes: readonly Outcome[]): Outcome | null {
 
 /**
  * Asks the Protocol's own decisions once per start and only compares the answers; it decides nothing itself.
- * `starts` is null when a trigger could not be read: then only a Workflow choice, which wins over theirs, is known.
+ * `starts` is null when a trigger could not be read: then only a step or Workflow choice, which wins over theirs, is known.
  */
 export function readWorkflowApprovalReading(input: Readonly<{
+    step?: string | null;
     workflow?: string | null;
     starts: readonly WorkflowApprovalStart[] | null;
     /** The step writes into a Session that existed before the Run, as the Protocol's lineage reads it. */
     writesIntoExistingSession?: boolean;
 }>): WorkflowApprovalReading | null {
-    if (input.starts === null || input.starts.length === 0) return input.workflow === undefined ? null
-        : { kind: 'one', outcome: resolveWorkflowApprovalProfileSelectionV1({ workflow: input.workflow }) };
+    const saved: Pick<Selection, 'step' | 'workflow'> = { step: input.step, workflow: input.workflow };
+    if (input.starts === null || input.starts.length === 0) return saved.step === undefined && saved.workflow === undefined ? null
+        : { kind: 'one', outcome: resolveWorkflowApprovalProfileSelectionV1(saved) };
     const existing = input.writesIntoExistingSession === true;
     const outside: Outcome[] = [];
     const otherwise: Outcome[] = [];
     let keepsSession = 0;
     for (const start of input.starts) {
         const comesFromOutside = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: start.sourceKind }) !== undefined;
-        const workflow = comesFromOutside && start.workflowSavedBy !== undefined
-            ? readOutsideStartWorkflowApprovalProfileV1(input.workflow, start.workflowSavedBy) : input.workflow;
-        const { profileId, from } = resolveWorkflowApprovalProfileSelectionV1({ ...start, workflow });
-        // Only the Workflow's choice, or one shared by every trigger, is known to win over the one that can't be read.
-        if (start.triggerUnread && from !== 'workflow' && from !== 'trigger') return { kind: 'varies' };
+        const counts = (profileId: string | null | undefined) => comesFromOutside && start.workflowSavedBy !== undefined
+            ? readOutsideStartWorkflowApprovalProfileV1(profileId, start.workflowSavedBy) : profileId;
+        const { profileId, from } = resolveWorkflowApprovalProfileSelectionV1({ ...start, step: counts(saved.step), workflow: counts(saved.workflow) });
+        // Only the step's or Workflow's choice, or one shared by every trigger, is known to win over the one that can't be read.
+        if (start.triggerUnread && from !== 'step' && from !== 'workflow' && from !== 'trigger') return { kind: 'varies' };
         // An existing Session keeps its own profile when this start gives it none.
         if (existing && (profileId === undefined || !workflowApprovalProfileReachesStepV1(from, true))) {
             keepsSession += 1;

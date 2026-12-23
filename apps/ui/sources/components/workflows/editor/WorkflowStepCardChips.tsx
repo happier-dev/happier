@@ -201,7 +201,7 @@ export function WorkflowStepOptionChips(
     label: t('workflows.page.useWorkflowsValue'),
     onResetField: (field: SessionAuthoringFieldId) => latest.current?.(field, undefined),
   }), []);
-  const inheritedApproval = useInheritedWorkflowStepApproval(props.draft, props.step);
+  const inheritedApproval = useInheritedWorkflowStepApproval(props.draft, props.step, props.effective.approvalProfileId);
   return (
     <View style={workflowEditorStyles.stepOptionChips}>
       <View style={workflowEditorStyles.stepOptionChipList}>

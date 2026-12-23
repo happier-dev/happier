@@ -602,6 +602,25 @@ it('says on a step that its approval profile depends on how the Workflow starts,
     expect(unread).not.toContain(`${COPY}.applies.`);
 });
 
+it.each(['step', 'workflow'] as const)('does not name a profile an Agent saved on the %s as the one outside events get', async (level) => {
+    const harness = await loadHarness();
+    const COPY = 'workflows.triggers.guided.profile.applies';
+    const base = buildDraft(harness);
+    const own = { approvalProfileId: 'profile-own' };
+    const draft = level === 'step'
+        ? { ...base, defaults: { ...base.defaults, approvalProfileId: 'builtin:read_only' }, blocks: base.blocks.map((block, index) => index === 0 && block.kind === 'step' ? { ...block, execution: { ...block.execution, ...own } } : block) }
+        : { ...base, defaults: { ...base.defaults, ...own } };
+    const textWith = async (kind: 'person' | 'agent') => {
+        const screen = await renderBody(harness, { draft, approvals: { profiles: [{ id: 'profile-own', name: 'Own' }], machineDefaultName: null, starts: [
+            { sourceKind: 'interactive' }, { sourceKind: 'external_channel', workflowSavedBy: { kind, accountId: 'account-a' } }] } });
+        const text = screen.getTextContent();
+        await screen.unmount();
+        return text;
+    };
+    expect(await textWith('agent')).toContain(`${COPY}.dependsOnStart`);
+    expect(await textWith('person')).not.toContain(`${COPY}.dependsOnStart`);
+});
+
 /** A phone's step card: its press target, with the words a reader hears and sees. */
 function phoneStepCard(screen: Awaited<ReturnType<typeof renderScreen>>, rowId: string) {
     const card = screen.findByTestId(`workflow-editor-${rowId}-open`);
