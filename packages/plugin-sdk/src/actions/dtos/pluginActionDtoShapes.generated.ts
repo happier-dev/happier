@@ -7395,6 +7395,12 @@ export type ActionDtoShape_1de3a0c498c6c197 = [
 export type ActionDtoShape_1dee742bedec05c0 = [
     undefined | ActionDtoShape_09711cecb89ef9b4 | ActionDtoShape_8cc3a13d84048095
 ][0];
+export type ActionDtoShape_1def70669219195e = [
+    {
+        id: string;
+        deviceLabel: null | string;
+    }
+][0];
 export type ActionDtoShape_1e00cda677c8e326 = [
     undefined | ActionDtoShape_e203e4c00594e34d
 ][0];
@@ -32662,38 +32668,6 @@ export type ActionDtoShape_85ed4658c58152d1 = [
         clientId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_8600846a22ec6db8 = [
-    {
-        input: JsonValue;
-        kind: 'plugin_target_action';
-        v: 1;
-        status: 'approved' | 'canceled' | 'executed' | 'executing' | 'failed' | 'open' | 'outcome_unknown' | 'rejected';
-        summary: string;
-        sourceCustody: ActionDtoShape_d23aeab3e1dbcbf2;
-        createdAtMs: number;
-        updatedAtMs: number;
-        createdBy: ActionDtoShape_3d618f20d09cda76;
-        requestedSurface: string;
-        qualifiedActionId: string;
-        policyFingerprint: string;
-        subjectFingerprint: string;
-        detail?: string | undefined;
-        accountId?: string | undefined;
-        resourceId?: string | undefined;
-        approvalInputCustody?: 'live_only' | undefined;
-        secretInputPaths?: string[] | undefined;
-        inputFields?: ActionDtoShape_bfe25501f8617431;
-        deciderRequirement?: 'person' | undefined;
-        environmentApprovalScope?: ActionDtoShape_795aa193a4bdbed8;
-        requesterConfirmation?: ActionDtoShape_0279048094abc5b6;
-        secretInputLabels?: Record<string, string> | undefined;
-        replayPlacement?: ActionDtoShape_18db9b121b0bdc4e;
-        executionOriginV1?: ActionDtoShape_b32645c570689a44;
-        decision?: ActionDtoShape_8c99b676bb58b6cc;
-        execution?: ActionDtoShape_bc761dbc89f5ecc1;
-        automaticChecks?: ActionDtoShape_b27ea75caff993f2;
-    }
-][0];
 export type ActionDtoShape_860da6393559cd58 = [
     {
         support: 'login_terminal' | 'manual_only' | 'status_only' | 'unsupported';
@@ -42429,6 +42403,39 @@ export type ActionDtoShape_ae6a2a5b02c95a04 = [
         expectedRevision: number;
         operations: (ActionDtoShape_d03658c6fd3d6b86)[];
         kind: 'composerApply';
+    }
+][0];
+export type ActionDtoShape_ae6ce24a78afc2ed = [
+    {
+        input: JsonValue;
+        kind: 'plugin_target_action';
+        v: 1;
+        status: 'approved' | 'canceled' | 'executed' | 'executing' | 'failed' | 'open' | 'outcome_unknown' | 'rejected';
+        summary: string;
+        sourceCustody: ActionDtoShape_d23aeab3e1dbcbf2;
+        createdAtMs: number;
+        updatedAtMs: number;
+        createdBy: ActionDtoShape_3d618f20d09cda76;
+        requestedSurface: string;
+        qualifiedActionId: string;
+        policyFingerprint: string;
+        subjectFingerprint: string;
+        detail?: string | undefined;
+        accountId?: string | undefined;
+        resourceId?: string | undefined;
+        approvalInputCustody?: 'live_only' | undefined;
+        secretInputPaths?: string[] | undefined;
+        inputFields?: ActionDtoShape_bfe25501f8617431;
+        deciderRequirement?: 'person' | undefined;
+        environmentApprovalScope?: ActionDtoShape_795aa193a4bdbed8;
+        requesterConfirmation?: ActionDtoShape_0279048094abc5b6;
+        answeringApp?: ActionDtoShape_e7305ee466354d5c;
+        secretInputLabels?: Record<string, string> | undefined;
+        replayPlacement?: ActionDtoShape_18db9b121b0bdc4e;
+        executionOriginV1?: ActionDtoShape_b32645c570689a44;
+        decision?: ActionDtoShape_8c99b676bb58b6cc;
+        execution?: ActionDtoShape_bc761dbc89f5ecc1;
+        automaticChecks?: ActionDtoShape_b27ea75caff993f2;
     }
 ][0];
 export type ActionDtoShape_ae6d3d3336d5e33f = [
@@ -56002,6 +56009,9 @@ export type ActionDtoShape_e72de921961444dd = [
         image: string;
         port: number;
     }
+][0];
+export type ActionDtoShape_e7305ee466354d5c = [
+    undefined | ActionDtoShape_1def70669219195e
 ][0];
 export type ActionDtoShape_e735eadd241f009d = [
     null | ActionDtoShape_cd8d9e8b348f20f4
