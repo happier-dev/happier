@@ -12,6 +12,7 @@ import {
 } from '../../firstPartyRuntime/componentCatalog.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
+import { buildLinuxGuestCliLibrarySetupCommand } from './remoteBootstrapCommandBuilder.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import {
   buildRemoteFirstPartyPromotionCommand,
@@ -149,6 +150,9 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     'tar -xf "$archive_path" -C "$extract_root" || exit $?',
     'payload_root="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)" || exit $?',
     'if [ -z "$payload_root" ]; then echo "release payload root not found" >&2; exit 1; fi',
+    ...(managedGuestStaged && params.os === 'linux'
+      ? [`if [ "$(id -u)" -eq 0 ]; then ${buildLinuxGuestCliLibrarySetupCommand()}; fi`]
+      : []),
     buildRemoteFirstPartyPromotionCommand({
       layout,
       payloadRootExpression: '"$payload_root"',

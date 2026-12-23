@@ -71,6 +71,16 @@ describe('managed guest CLI source supplier', () => {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
       await mkdir(home);
+      const libatomic = join(root, 'libatomic.so.1');
+      if (transport === 'native' && noDownloader) {
+        const executable = join(fixture.payloadRoot, 'happier');
+        const payload = await readFile(executable, 'utf8');
+        await writeFile(executable, [
+          '#!/bin/sh',
+          `test -f ${safeBashSingleQuote(libatomic)} || { echo "error while loading shared libraries: libatomic.so.1" >&2; exit 127; }`,
+          payload,
+        ].join('\n'));
+      }
       await writeFile(join(fixture.payloadRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.0' }), { mode: 0o444 });
       await chmod(fixture.payloadRoot, 0o555);
       await exec('tar', ['-czf', archivePath, '-C', dirname(fixture.payloadRoot), basename(fixture.payloadRoot)]);
@@ -83,8 +93,21 @@ describe('managed guest CLI source supplier', () => {
         // The loaded ubuntu:24.04 guest has ordinary shell/archive tools but no
         // HTTP client. Keep the real shell, verification and payload installer.
         for (const name of await readdir('/usr/bin')) {
-          if (name !== 'curl' && name !== 'wget' && name !== 'tar') await symlink(join('/usr/bin', name), join(tools, name));
+          if (!['curl', 'wget', 'tar', 'id', 'ldconfig', 'apt-get'].includes(name)) await symlink(join('/usr/bin', name), join(tools, name));
         }
+        await writeFile(join(tools, 'id'), '#!/bin/sh\nprintf "0\\n"\n', { mode: 0o755 });
+        await writeFile(join(tools, 'ldconfig'), [
+          '#!/bin/sh',
+          `test -f ${safeBashSingleQuote(libatomic)} && printf "libatomic.so.1\\n"`,
+        ].join('\n'), { mode: 0o755 });
+        await writeFile(join(tools, 'apt-get'), [
+          '#!/bin/sh',
+          'case "$1" in',
+          '  update) exit 0 ;;',
+          `  install) test "$*" = "install -y --no-install-recommends libatomic1" && touch ${safeBashSingleQuote(libatomic)} ;;`,
+          '  *) exit 1 ;;',
+          'esac',
+        ].join('\n'), { mode: 0o755 });
       }
       await writeFile(join(tools, 'tar'), [
         '#!/bin/sh',
@@ -172,6 +195,7 @@ describe('managed guest CLI source supplier', () => {
         const installRoot = join(home, '.happier/cli');
         expect.soft(await installBoots()).toEqual([]);
         expect(await readFile(extraction, 'utf8')).toMatch(`${installRoot}/bootstrap-extract.`);
+        if (transport === 'native' && noDownloader) await expect(access(libatomic)).resolves.toBeUndefined();
         if (transport !== 'slow-open-ssh') expect(branches).toEqual(['shell']);
         expect(await readlink(join(installRoot, 'current'))).toBe(`versions/local-${sha256}`);
         expect(await readlink(join(home, '.happier/bin/happier'))).toBe('../cli/current/happier');
@@ -189,6 +213,7 @@ describe('managed guest CLI source supplier', () => {
         expect(branches).toEqual([]);
         await expect(access(join(home, '.happier/cli/current/happier'))).rejects.toThrow();
         await expect(access(extraction)).rejects.toThrow();
+        if (transport === 'native' && noDownloader) await expect(access(libatomic)).rejects.toMatchObject({ code: 'ENOENT' });
       }
       if (transport === 'native') {
         expect((await readdir(join(home, '.happier'))).filter(name => name.startsWith('bootstrap-'))).toEqual([]);
