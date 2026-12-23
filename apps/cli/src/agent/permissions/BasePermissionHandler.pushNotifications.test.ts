@@ -1,14 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHmac } from 'node:crypto';
+import credentialAxios from '@/api/client/credentialAxios';
 import * as pinnedHttp from '@/network/pinnedHttp';
+import * as persistence from '@/persistence';
+import { createSecretUseMaterialFixture } from '@/plugins/runtime/fetch/secretUseMaterial.testkit';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createNotificationAccountSnapshotFixture } from '@/testkit/notificationAccountSnapshot';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-
-
-import {
-  sealSavedSecretResourceStoredContentV1,
-} from '@happier-dev/protocol';
 
 import { BasePermissionHandler, type PermissionResult } from './BasePermissionHandler';
 import type { AgentState } from '@/api/types';
@@ -107,11 +106,17 @@ describe('BasePermissionHandler push notifications', () => {
     // Push is fire-and-forget; flush microtasks to observe the async send.
     await vi.waitFor(() => expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1));
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Fix prod issue',
-      'Codex asks permission to use Write\nFile: /tmp/x',
+      'Session session-',
+      'Codex asks for permission',
       expect.objectContaining({ sessionId: 'session-test', requestId: 'perm-1' }),
-      { sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' },
+      {
+        sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent',
+        onPushSettlementPending: expect.any(Function),
+        protection: { encryptedContentOnly: false, previewBehavior: 'status_only', topic: 'permission_request' },
+      },
     );
+    // Push hides content by default: neither the Session title nor the tool's input leaves with it.
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toMatch(/Fix prod issue|\/tmp\/x/);
 
     // Resolve to avoid dangling pending promises.
     const rpc = session.rpcHandlerManager.handlers.get('permission');
@@ -251,19 +256,18 @@ describe('BasePermissionHandler push notifications', () => {
       status: 200, headers: {}, contentLength: 0, read: async () => null, cancel: () => {},
     });
 
-    const resourceDataKey = new Uint8Array(32).fill(9);
+    // The secret is read from the Home at delivery, with the stored sign-in.
+    const { credentials, resources } = createSecretUseMaterialFixture('e2ee', {
+      accountId: 'notification-fixture-account', resourceId: 'webhook-signing', value: 'qa-signing-secret', revision: 1,
+    });
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    vi.spyOn(credentialAxios, 'get').mockImplementation(async url => {
+      if (!String(url).endsWith('/v1/account/saved-secrets/resources/materials')) throw new Error(`Unexpected request ${url}`);
+      return { status: 200, data: resources };
+    });
     const session = new FakeSession();
     const settings = admitNotificationSettings({
-      savedSecretCatalogState: 'ready',
-      savedSecretResources: [{
-        resourceId: 'webhook-signing', ownerAccountId: 'notification-fixture-account', displayName: 'Webhook signing',
-        kind: 'token', encryptionMode: 'e2ee', revision: 1, materialStatus: 'ready', resourceDataKey,
-        storedContent: sealSavedSecretResourceStoredContentV1({
-          resourceId: 'webhook-signing', mode: 'e2ee', resourceDataKey,
-          content: { v: 1, name: 'Webhook signing', kind: 'token', value: 'qa-signing-secret' },
-          randomBytes: length => new Uint8Array(length).fill(7),
-        }),
-      }],
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
       channels: [
         {
           v: 1,
