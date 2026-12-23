@@ -98,6 +98,14 @@ describe('activate', () => {
             pageTranscript: expect.any(Function),
             readAfterTranscript: expect.any(Function),
             readAccounting: expect.any(Function),
+            localHistory: {
+              storage: 'files',
+              resolveRoots: expect.any(Function),
+              findCandidates: expect.any(Function),
+              describeLogs: expect.any(Function),
+            },
+            nativeImport: { importSession: expect.any(Function) },
+            resolveNativeImportSource: expect.any(Function),
           },
           externalSessionTakeover: { resolveLaunch: expect.any(Function) },
           externalSessionHooks: {
@@ -112,7 +120,6 @@ describe('activate', () => {
           },
         }),
       );
-      expect(agent?.providerBinding).not.toBe(CODEX_PROVIDER_BINDING_ADAPTER_V1);
       expect(agent?.externalSessions).not.toBe(codexExternalSessionsContribution);
       expect(agent?.externalSessionTakeover).not.toBe(
         codexExternalSessionTakeoverContribution,
@@ -129,11 +136,14 @@ describe('activate', () => {
       expect(Object.keys(agent?.externalSessions ?? {}).sort()).toEqual([
         'hydrateCandidates',
         'listCandidates',
+        'localHistory',
+        'nativeImport',
         'pageTranscript',
         'readAccounting',
         'readAfterTranscript',
         'resolveLinkIdentity',
         'resolveLinkedIdentity',
+        'resolveNativeImportSource',
         'resolveSource',
       ]);
       expect(Object.keys(
@@ -160,7 +170,8 @@ describe('activate', () => {
       if (!discovery) throw new Error('Missing Codex MCP discovery registration');
       // Native config discovery publishes detected rows, including stdio;
       // docs/plugin-platform.md defines the detectedServers contract.
-      await expect(Reflect.apply(discovery, undefined, [{}])).resolves.toEqual({
+      const exec = { readEnvironment: () => ({ CODEX_HOME: codexHome }) };
+      await expect(Reflect.apply(discovery, undefined, [{}, { services: { exec } }])).resolves.toEqual({
         items: [],
         detectedServers: [{
           provider: 'codex',

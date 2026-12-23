@@ -33,7 +33,7 @@ describe('Codex B.5 surface declarations', () => {
         },
       },
       catalog: { inactive: ['vendorPlugins', 'skills'] },
-      usageLimitRecovery: { inactive: ['checkNow'] },
+      usageLimitRecovery: { inactive: ['checkNow', 'consumeResetCredit'] },
     });
   });
 
@@ -41,12 +41,17 @@ describe('Codex B.5 surface declarations', () => {
     expect(getCodexBackend().surfaces?.externalSession?.sources).toEqual([
       {
         sourceKind: 'codexHome',
+        nativeImportFrom: [
+          { agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, sourceKind: 'claudeConfig' },
+          { agent: { pluginId: 'happier.agent.cursor', localId: 'cursor' }, sourceKind: 'cursorHome' },
+        ],
         contentSearch: true,
         schema: {
           fields: [
             { name: 'kind', kind: 'literal', value: 'codexHome' },
             { name: 'home', kind: 'enum', values: ['user', 'connectedService'] },
             { name: 'homePath', kind: 'string', min: 1, optional: true },
+            { name: 'rolloutPath', kind: 'string', min: 1, optional: true },
             { name: 'connectedServiceId', kind: 'string', min: 1, optional: true },
             { name: 'connectedServiceProfileId', kind: 'string', min: 1, optional: true },
             { name: 'connectedServiceGroupId', kind: 'string', min: 1, optional: true },
