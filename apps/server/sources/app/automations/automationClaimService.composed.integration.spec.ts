@@ -29,6 +29,7 @@ import { AutomationValidationError } from "./automationValidation";
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
 import { deleteAutomationTrigger, inspectAutomationAccountEncryptionTransitionInTx } from './automationCrudService';
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
@@ -205,6 +206,24 @@ function frozenRunAssignments(machineIds: readonly string[]) {
     return {
         create: machineIds.map((machineId) => ({ machineId, priority: 0 })),
     };
+}
+
+async function sealAutomationClaimSnapshotFixture(params: {
+    accountId: string; machineId: string; runId: string; text: string;
+}): Promise<string> {
+    const { accountId, machineId, runId, text } = params;
+    const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: "wait", id: "answer", document: { text, references: [], attachments: [] }, result: { kind: "text" } },
+        ] },
+        context: { source: { kind: "inline" }, inputs: {}, machineId, executionTarget: { kind: "session" },
+            workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+            authorization: { principal: { kind: "host" } } },
+    });
+    return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: "e2ee", runDataKey: new Uint8Array(32).fill(7), randomBytes: tweetnacl.randomBytes,
+        binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot,
+    }));
 }
 
 /**
@@ -794,9 +813,10 @@ describe("automationClaimService (integration)", () => {
         await db.machine.update({ where: { id: machineId }, data: { installationId: machineInstallationId } });
         const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Reclaim" });
         const definitionEnvelope = JSON.stringify({ t: "encrypted", c: "frozen-definition" });
-        const acceptedEnvelope = JSON.stringify({ t: "encrypted", c: "admitted-snapshot" });
+        const runId = randomUUID();
+        const acceptedEnvelope = await sealAutomationClaimSnapshotFixture({ accountId, machineId, runId, text: "Admitted snapshot" });
         const run = await db.automationRun.create({ data: {
-            automationId: automation.id, ...scheduleRunCause(automation.triggerId), accountId, linkedAccountId: accountId,
+            id: runId, automationId: automation.id, ...scheduleRunCause(automation.triggerId), accountId, linkedAccountId: accountId,
             state: "queued", scheduledAt: new Date(Date.now() - 1_000), dueAt: new Date(Date.now() - 1_000),
             executionInputEnvelope: definitionEnvelope, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
             workflowCheckpointEnvelope: JSON.stringify({ t: "encrypted", c: "root-checkpoint" }),
@@ -809,9 +829,9 @@ describe("automationClaimService (integration)", () => {
             id: run.id, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
         } });
         const receipt = await readSignedClaimReceiptRow({ accountId, machineId });
-        expect(receipt.claimResultJson).not.toContain("admitted-snapshot");
+        expect(receipt.claimResultJson).not.toContain(JSON.stringify(acceptedEnvelope));
         // Receipt replay reads the canonical sidecar, not a private receipt copy.
-        const currentEnvelope = JSON.stringify({ t: "encrypted", c: "current-admitted-snapshot" });
+        const currentEnvelope = await sealAutomationClaimSnapshotFixture({ accountId, machineId, runId, text: "Current admitted snapshot" });
         await db.automationRun.update({ where: { id: run.id }, data: { workflowAcceptedSnapshotEnvelope: currentEnvelope } });
         expect(toAutomationV3WorkerClaimResponse(await claim(false))).toMatchObject({ run: {
             id: run.id, attempt: 1, workflowAcceptedSnapshotEnvelope: currentEnvelope,
@@ -827,6 +847,73 @@ describe("automationClaimService (integration)", () => {
             leaseDurationMs: 30_000, recipeFeaturePolicy: { workflowsEnabled: true },
             claimRequest: { ...claimRequest, nonce: "workflow-reclaim-nonce-2" },
         }))).toMatchObject({ run: { id: run.id, attempt: 2, workflowAcceptedSnapshotEnvelope: currentEnvelope } });
+    });
+
+    it.each([
+        { machineKind: "current", hasFrozenInstallation: true },
+        { machineKind: "paired on 0.2", hasFrozenInstallation: false },
+    ])("reclaims a running retained Automation Workflow on a Machine $machineKind", async ({ hasFrozenInstallation }) => {
+        const machineId = "machine-retained-workflow-reclaim";
+        const machineInstallationId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId);
+        await db.machine.update({ where: { id: machineId }, data: {
+            installationId: machineInstallationId,
+            signInId: hasFrozenInstallation ? randomUUID() : null,
+        } });
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Retained Workflow reclaim" });
+        const cause = scheduleRunCause(automation.triggerId);
+        const executionInputEnvelope = JSON.stringify(AutomationRunExecutionInputV1Schema.parse({
+            kind: "happier_automation_run_execution_input_v1",
+            targetType: "existing_session",
+            templateVersion: 1,
+            templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+            origin: { kind: "scheduled", scheduledFor: cause.causeScheduledFor.getTime() },
+        }));
+        const runId = randomUUID();
+        const acceptedEnvelope = await sealAutomationClaimSnapshotFixture({ accountId, machineId, runId, text: "Resume the adopted Workflow" });
+        const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: "e2ee", runDataKey: new Uint8Array(32).fill(7), randomBytes: tweetnacl.randomBytes,
+            binding: { v: 1, purpose: "checkpoint", accountId, runId },
+            checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: "root", nextSequence: "2",
+                frontier: { nextBlockOrdinal: 1, paused: false } },
+        }));
+        const leaseExpiresAt = new Date(cause.causeScheduledFor.getTime() + 30_000);
+        // The adopted predecessor keeps its original input alongside Workflow custody.
+        await db.automationRun.create({ data: {
+            id: runId, accountId, linkedAccountId: accountId, automationId: automation.id, ...cause,
+            state: "running", scheduledAt: cause.causeScheduledFor, dueAt: cause.causeScheduledFor,
+            attempt: 1, revision: 3, claimedByMachineId: machineId, claimedAt: cause.causeScheduledFor,
+            startedAt: cause.causeScheduledFor, leaseExpiresAt, executionInputEnvelope,
+            workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+            workflowCheckpointEnvelope: checkpointEnvelope,
+            assignments: { create: {
+                machineId, priority: 0,
+                admittedMachineInstallationId: hasFrozenInstallation ? machineInstallationId : null,
+                admittedMachineRole: hasFrozenInstallation ? "manage" : null,
+            } },
+        } });
+        const claim = async (nonce = randomUUID()) => AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(
+            await claimAutomationRun({ accountId, machineId, scope: "workflow", leaseDurationMs: 30_000,
+                recipeFeaturePolicy: { workflowsEnabled: true },
+                claimRequest: { machineInstallationId, nonce, expiresAt: new Date(Date.now() + 300_000) } }),
+        ));
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(leaseExpiresAt.getTime() - 1);
+            await expect(claim()).resolves.toMatchObject({ run: null });
+            vi.setSystemTime(leaseExpiresAt);
+            const nonce = randomUUID();
+            const reclaimed = await claim(nonce);
+            expect(reclaimed.run).toMatchObject({ id: runId, attempt: 2, revision: 4, workflowAcceptedSnapshotEnvelope: acceptedEnvelope });
+            await expect(claim(nonce)).resolves.toMatchObject({ run: {
+                id: runId, attempt: 2, revision: 4, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+            } });
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: {
+                workflowCheckpointEnvelope: true, executionInputEnvelope: true,
+            } })).resolves.toEqual({ workflowCheckpointEnvelope: checkpointEnvelope, executionInputEnvelope });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it.each(['workflow', 'execution'] as const)("claims and replays admitted direct Workflow custody through %s scope", async scope => {

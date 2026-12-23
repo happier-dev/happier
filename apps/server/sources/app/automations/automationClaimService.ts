@@ -367,8 +367,10 @@ function hasClaimableFrozenRecipe(params: {
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>;
 }): boolean {
-    if (params.originKind === "direct") {
-        if (typeof params.workflowAcceptedSnapshotEnvelope !== "string") return false;
+    const acceptedSnapshot = params.workflowAcceptedSnapshotEnvelope;
+    // Adoption freezes the Workflow recipe even when its original trigger input keeps the retained format.
+    if (params.originKind === "direct" || (params.workflowCustodyState === "pending" && acceptedSnapshot != null)) {
+        if (acceptedSnapshot == null) return false;
         return validateWorkflowStoredEnvelopeOuterForModeV1({
             mode: params.accountCurrentness.mode,
             binding: {
@@ -377,7 +379,7 @@ function hasClaimableFrozenRecipe(params: {
                 accountId: params.accountId,
                 runId: params.runId,
             },
-            serializedEnvelope: params.workflowAcceptedSnapshotEnvelope,
+            serializedEnvelope: acceptedSnapshot,
         }).kind === "available";
     }
 
