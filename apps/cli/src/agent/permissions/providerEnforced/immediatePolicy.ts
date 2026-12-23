@@ -64,6 +64,8 @@ export function readToolPermissionFacts(input: Readonly<{
   toolName: string;
   context?: ToolPermissionCallContext;
   currentMode: PermissionMode;
+  /** The Session's Agent is in its own Plan mode, which can leave the permission mode as it was. */
+  sessionModeKind?: 'plan' | null;
   run?: RunToolPolicy;
   readMcpToolContext: () => McpToolPolicyContext | null;
 }>) {
@@ -90,7 +92,7 @@ export function readToolPermissionFacts(input: Readonly<{
     ? resolveMcpToolIdentity({ toolName: input.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
         permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
     : null;
-  return { effective, runMode, mcpContext, mcpTool, managedTransport };
+  return { effective, runMode, sessionModeKind: input.sessionModeKind ?? null, mcpContext, mcpTool, managedTransport };
 }
 
 export function denyWithReasonCode(reasonCode: string, detail?: string): PermissionResult {
@@ -106,10 +108,11 @@ export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
  * choice, so there it covers only calls known to read; anything else asks until the Session leaves the mode.
  */
 export function sessionGrantCountsNow(
-  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'runMode'>, toolName: string, toolInput: unknown,
+  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'runMode' | 'sessionModeKind'>, toolName: string, toolInput: unknown,
 ): boolean {
   if (!facts.effective.ok) return false;
-  const mode = facts.runMode?.ok ? facts.runMode.effectiveMode : facts.effective.effectiveMode;
+  // A Run has its own mode; the Session's Agent mode doesn't govern it.
+  const mode = facts.runMode?.ok ? facts.runMode.effectiveMode : facts.sessionModeKind ?? facts.effective.effectiveMode;
   if (!deniesHostMediatedFsWrites(mode)) return true;
   const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
   return command ? isReadOnlyWorkspaceShellCommand(command)

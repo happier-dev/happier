@@ -8,6 +8,8 @@
  * the ACP filesystem bridge.
  */
 
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+
 import { logger } from '@/ui/logger';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
@@ -207,6 +209,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   private readToolPermissionFacts(toolName: string, context?: ToolPermissionCallContext) {
     return readToolPermissionFacts({
       toolName, context, currentMode: this.currentPermissionMode, readMcpToolContext: this.getMcpToolContext,
+      sessionModeKind: resolveSessionModeKind(this.session.getMetadataSnapshot?.()),
     });
   }
 

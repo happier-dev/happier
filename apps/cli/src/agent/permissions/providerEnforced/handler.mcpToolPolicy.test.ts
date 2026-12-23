@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { McpServerToolPolicyV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -118,6 +120,28 @@ describe('live MCP policy at the session permission owner', () => {
       void ask('guest', guest);
       expect(f.session.__getAgentState().requests?.guest).toBeDefined();
       await expect(ask('back')).resolves.toMatchObject({ decision: 'approved_for_session' });
+    } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+  it("asks again while the Agent itself is in its Plan mode, and uses the Session answer again in Build", async () => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const setAgentMode = (modeId: string, updatedAt: number) => f.session.__setMetadata(applyAcpSessionModeIntentSessionMetadata(
+      createTestMetadata({ agentId: 'opencode' }), { modeId, updatedAt }));
+    const ask = (id: string, command = 'touch notes.txt') => {
+      const result = f.handler.handleToolCall(id, 'shell', { command });
+      void result.catch(() => {});
+      return result;
+    };
+    const asks = (id: string) => f.session.__getAgentState().requests?.[id] !== undefined;
+    try {
+      setAgentMode('build', 1);
+      const first = ask('first');
+      await f.answer('first', { decision: 'approved_for_session' });
+      await first;
+      setAgentMode('plan', 2);
+      void ask('plan');
+      expect(asks('plan')).toBe(true);
+      setAgentMode('build', 3);
+      await expect(ask('build')).resolves.toMatchObject({ decision: 'approved_for_session' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it.each([

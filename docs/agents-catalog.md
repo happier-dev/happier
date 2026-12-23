@@ -1421,7 +1421,8 @@ without a correlated MCP item receive a unique per-call subject; completed items
 release the correlation. The host permission handler remains the grant owner. It reapplies a grant
 through an Agent's own offered choices only for an exact MCP server and tool. A server in the MCP
 catalog must also resolve there at that moment; while it doesn't, the tool asks again. In Read only and
-Plan no Session grant counts, except for calls known to only read; it counts again after leaving the mode. A server's request
+Plan no Session grant counts, except for calls known to only read; it counts again after leaving the mode. Plan is
+meant either way: as the permission mode or as the Agent's own mode (`resolveSessionModeKind`). A server's request
 to open a link is a new question each time: it offers no Session answer, and no grant or mode approves it.
 
 Only the host remembers a Session answer. The Agent hears a single yes, because one that remembers by itself
