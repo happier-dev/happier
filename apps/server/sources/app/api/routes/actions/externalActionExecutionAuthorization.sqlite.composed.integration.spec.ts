@@ -342,6 +342,7 @@ import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAcc
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -10474,6 +10475,67 @@ describe("external Action execution authorization", () => {
             expect(denied.statusCode, denied.body).toBe(409);
             expect(denied.json()).toMatchObject({ code: 'target_unavailable' });
         } finally { vi.unstubAllEnvs(); await app.close(); }
+    });
+
+    it('lets the Agent of a person signed in from their own computer end work on the Machine its Session runs on, and nowhere else', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const accountId = fixture.account.id;
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const machineFor = (ownerId: string) => db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: ownerId, installationId: crypto.randomUUID(),
+            installationPublicKey: fixture.machine.installationPublicKey, metadata: fixture.machine.metadata,
+            dataEncryptionKey: fixture.machine.dataEncryptionKey,
+        } });
+        const [shared, otherShared] = [await machineFor(custodian.id), await machineFor(custodian.id)];
+        for (const { id: machineId } of [shared, otherShared]) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
+                principal: { kind: 'account', accountId }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        }
+        // The person's CLI sign-in is bound to their own computer and travels with the Session they start.
+        const token = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId: (await auth.verifyToken(token))?.signIn?.id } });
+        const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            active: true, lastActiveAt: new Date() } });
+        await db.accessKey.create({ data: { accountId, sessionId: session.id, machineId: shared.id, data: 'opaque-session-key' } });
+        const { app } = await createApp(fixture.team.id, false, async () => shared.id);
+        const source = { machineId: shared.id, installationId: shared.installationId! };
+        const targets = [{ ref: 'other-work', expect: { level: 'proven' } }];
+        const mint = async (machineId: string, actionId: ActionId = 'machines.processes.stop',
+            input: Record<string, unknown> = { machineId, targets }) => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId }, input });
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId!, sourceTurnId: 'stop-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+            const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                payload: { version: 1, accountId, ...source, externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId,
+                    requestId: envelope.requestId!, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+            return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId, envelope, installationProof, sessionActionOrigin: origin, sessionActionSource: source } });
+        };
+        try {
+            const elsewhere = await mint(otherShared.id);
+            expect(elsewhere.statusCode, elsewhere.body).toBe(403);
+            expect(elsewhere.json()).toMatchObject({ code: 'machine_reach_denied' });
+            for (const [actionId, input] of [
+                ['execution.run.start', { machineId: shared.id }],
+                ['machines.command.run', { machineId: shared.id, command: 'true' }],
+            ] satisfies ReadonlyArray<readonly [ActionId, Record<string, unknown>]>) {
+                const other = await mint(shared.id, actionId, input);
+                expect(other.json().code, `${actionId} ${other.body}`).toBe('machine_reach_denied');
+            }
+            for (const [actionId, input] of [
+                ['machines.processes.stop', { machineId: shared.id, targets }],
+                ['machines.processes.kill', { machineId: shared.id, targets, tree: false }],
+                ['machines.processes.leftBehind.cleanUp', { machineId: shared.id, refs: ['other-work'] }],
+            ] satisfies ReadonlyArray<readonly [ActionId, Record<string, unknown>]>) {
+                const own = await mint(shared.id, actionId, input);
+                expect.soft(own.statusCode, `${actionId} ${own.body}`).toBe(200);
+            }
+            // The Machine's own limit still applies there.
+            await db.machine.update({ where: { id: shared.id }, data: { driveReach: { kind: 'machines', machineIds: [otherShared.id] } as never } });
+            const limited = await mint(shared.id);
+            expect(limited.json(), limited.body).toMatchObject({ code: 'machine_reach_denied' });
+        } finally { await app.close(); }
     });
 
     it('carries signed CLI quota Switch from an admitted Agent through the authenticated socket to the active Session', async () => {

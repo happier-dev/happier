@@ -9390,7 +9390,11 @@ new Machine a managed preset acquires, before any approval prompt. An approved
 replay consumes that decision and Run admission does not decide it again.
 `outside` covers a Stop or cancel of the requester's existing work and Home's
 own Session records (notes, archive, Boards, update posts). Stopping work that is not the requester's own,
-such as a managed service on another Machine, drives that Machine. A Machine
+such as a managed service on another Machine, drives that Machine. Ending processes
+(`machines.processes.stop`, `kill` and `leftBehind.cleanUp`) on the Machine the
+Session runs on is decided by that Machine's own rule, also when the Session
+carries the sign-in of its person's other computer (`readMachineDriveCallerId`).
+The daemon there ends only the requester's own work. A Machine
 RPC method without an Action carries the same fact on its governance row
 (`governanceV1.ts`): plain reads and Stop or cancel methods for the requester's
 own work are declared outside and every other method drives, so a new method is

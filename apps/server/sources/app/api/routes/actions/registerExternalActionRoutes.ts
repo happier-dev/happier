@@ -112,6 +112,7 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
 import { projectExternalActionMachineReachDeniedV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { readExternalActionMachineReachTargetV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { endsMachineProcessesActionV1 } from '@happier-dev/protocol/actions/specs/machineProcessesActionIdsV1';
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
 import { readAutomationRunNowMachineReachRefusalInTx } from '@/app/automations/automationRunAdmissionService';
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
@@ -151,6 +152,11 @@ function readExternalActionRouteRequestId(body: unknown): string | undefined {
     const envelope = ExternalActionRequestEnvelopeSchema.safeParse(body && typeof body === 'object'
         && 'envelope' in body ? body.envelope : body);
     return envelope.success ? envelope.data.requestId : undefined;
+}
+
+/** The Machine on which this Action ends running work. The daemon there decides whose work it is. */
+function readEndedWorkMachineId(actionId: string, target: ReturnType<typeof readExternalActionMachineReachTargetV1>): string | null {
+    return target?.kind === 'machine' && endsMachineProcessesActionV1(actionId) ? target.machineId : null;
 }
 
 /** Both public dispatch and proof issuance consume the same installed Session provenance. */
@@ -1117,11 +1123,14 @@ export function registerExternalActionRoutes(
                         ...(body.data.sessionActionSource ? { sessionActionSource: body.data.sessionActionSource } : {}),
                         ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                     }))) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+            const readDriveTarget = () => readExternalActionMachineReachTargetV1(actionId.data, body.data.envelope,
+                { kind: 'machine', machineId: receivingMachineId });
             const driveCallerMachineId = !continuation && !handoffContinuation && !handoffPreflight && !workflowAdmission
-                ? readMachineDriveCallerId(request, 'sessionActionOrigin' in principal ? body.data.sessionActionSource?.machineId : undefined)
+                ? readMachineDriveCallerId(request, 'sessionActionOrigin' in principal ? body.data.sessionActionSource?.machineId : undefined,
+                    () => readEndedWorkMachineId(actionId.data, readDriveTarget()))
                 : undefined;
             const driveTarget = driveCallerMachineId === undefined ? null
-                : readExternalActionMachineReachTargetV1(actionId.data, body.data.envelope, { kind: 'machine', machineId: receivingMachineId });
+                : readDriveTarget();
             const drivesReceivingMachine = driveTarget?.kind === 'machine' && driveTarget.machineId === receivingMachineId;
             if (driveTarget && !drivesReceivingMachine && driveCallerMachineId !== undefined) {
                 const accountId = principal.accountId;
@@ -1680,9 +1689,11 @@ export function registerExternalActionRoutes(
             }
 
             if (!admittedRoot && !continuation && !workflowAdmission) {
+                const readDriveTarget = () => readExternalActionMachineReachTargetV1(actionId.data, envelope);
                 const callerMachineId = readMachineDriveCallerId(request,
-                    'sessionActionOrigin' in principal && wrapped.success ? wrapped.data.sessionActionSource?.machineId : undefined);
-                const driveTarget = callerMachineId === undefined ? null : readExternalActionMachineReachTargetV1(actionId.data, envelope);
+                    'sessionActionOrigin' in principal && wrapped.success ? wrapped.data.sessionActionSource?.machineId : undefined,
+                    () => readEndedWorkMachineId(actionId.data, readDriveTarget()));
+                const driveTarget = callerMachineId === undefined ? null : readDriveTarget();
                 if (driveTarget && callerMachineId !== undefined) {
                     const accountId = principal.accountId;
                     const denied = await inReadSnapshot(tx => driveTarget.kind === 'session'
