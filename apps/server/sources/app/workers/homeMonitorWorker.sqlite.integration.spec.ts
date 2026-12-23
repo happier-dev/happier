@@ -247,7 +247,7 @@ it('admits five Cloud Plus uptime checks, reports their usage and parks them on 
     }
 });
 
-it.each(['plain', 'e2ee'] as const)('parks quietly and admits one durable Run per transition on a %s Account', async encryptionMode => {
+it.each(['plain', 'e2ee'] as const)('parks quietly and starts one durable Run per failure on a %s Account', async encryptionMode => {
     await db.account.createMany({ data: Array.from({ length: 3 }, () => ({ publicKey: randomUUID(), encryptionMode: 'plain' })) });
     const account = await db.account.create({ data: {
         ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : { publicKey: randomUUID() }), encryptionMode,
@@ -325,12 +325,19 @@ it.each(['plain', 'e2ee'] as const)('parks quietly and admits one durable Run pe
         await db.automationAssignment.updateMany({ where: { automationId: automation.id, machineId }, data: { enabled: false } });
         await advance();
         expect(await readRuns()).toEqual([]);
-        expect(await readStoredState()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 2 });
+        // The check page reads why nothing started from the trigger it already opens.
+        expect(await readStoredState()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 2,
+            pending: { dueMs: expect.any(Number), status: 'down', reason: 'noEnabledAssignment' } });
+        const failedAt = (await readStoredState()).pending.dueMs;
         await db.automationAssignment.updateMany({ where: { automationId: automation.id, machineId }, data: { enabled: true } });
         await advance();
-        expect(await readStoredState()).toMatchObject({ previousStatus: 'down', consecutiveFailures: 2 });
+        const alerted = await readStoredState();
+        expect(alerted).toMatchObject({ previousStatus: 'down', consecutiveFailures: 2 });
+        expect(alerted.pending).toBeUndefined();
         expect(await readRuns()).toEqual([{ causeKind: 'trigger', causeEventLocalId: HOME_MONITOR_EVENT_REFS_V1.failed.localId, state: 'queued' }]);
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id } });
+        // The Run is about the failure as it was seen, not about the later look that could start it.
+        expect(run.causeOccurredAt?.getTime()).toBe(failedAt);
         const currentness = await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, account.id));
         const recipe = AutomationRunExecutionRecipeV1ReadSchema.parse(JSON.parse(run.executionInputEnvelope!));
         expect(recipe.triggerEvidence).toMatchObject({ t: 'plain', v: { payload: {
@@ -351,22 +358,41 @@ it.each(['plain', 'e2ee'] as const)('parks quietly and admits one durable Run pe
         })).toMatchObject({ kind: 'available', target: { kind: 'contributedAction', input: {
             transition: 'failed', monitorKind: 'http',
         } } });
+        const change = () => db.accountChange.findFirstOrThrow({ where: { accountId: account.id, kind: 'automation', entityId: automation.id },
+            select: { cursor: true } });
+        const beforeRecovery = (await change()).cursor;
         responseStatus = 200;
         await advance();
+        expect((await change()).cursor).toBeGreaterThan(beforeRecovery);
         await advance();
         expect(await readStoredState()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
-        expect(probes).toBe(7);
+        expect(probes).toBe(8);
+        // Recovery is the check's own state, not something to investigate.
         expect(await readRuns()).toEqual([
             { causeKind: 'trigger', causeEventLocalId: HOME_MONITOR_EVENT_REFS_V1.failed.localId, state: 'queued' },
-            { causeKind: 'trigger', causeEventLocalId: HOME_MONITOR_EVENT_REFS_V1.recovered.localId, state: 'queued' },
         ]);
+        // A failure that is over before its Run could start is forgotten: the Home keeps looking while the alert waits.
+        await db.automationAssignment.updateMany({ where: { automationId: automation.id, machineId }, data: { enabled: false } });
+        responseStatus = 503;
+        await advance();
+        await advance();
+        expect(await readStoredState()).toMatchObject({ previousStatus: 'up', pending: { status: 'down', reason: 'noEnabledAssignment' } });
+        responseStatus = 200;
+        await advance();
+        const recovered = await readStoredState();
+        expect(recovered).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
+        expect(recovered.pending).toBeUndefined();
+        await db.automationAssignment.updateMany({ where: { automationId: automation.id, machineId }, data: { enabled: true } });
+        await advance();
+        expect(await readRuns()).toHaveLength(1);
+        expect(probes).toBe(12);
         const placed = await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { templateVersion: true } });
         expect(placed.templateVersion).toBe(2);
         expect(await setHomeMonitor({ accountId: account.id, input: {
             placement: 'disabled', automationId: automation.id, triggerId, expectedRevision: 0,
         } })).toEqual({ ok: true, placement: 'disabled', revision: 1 });
         await worker.settled();
-        expect([timers.size, probes]).toEqual([0, 7]);
+        expect([timers.size, probes]).toEqual([0, 12]);
         await expect(updateAutomationTrigger({ accountId: account.id, automationId: automation.id,
             triggerId, expectedRevision: 1, enabled: true })).rejects.toThrow('Home monitor placement');
         const machinePlacement = await setHomeMonitor({ accountId: account.id, input: {
@@ -470,15 +496,13 @@ it.each(['daemon_offline', 'http'] as const)('settles %s through Home admission'
             } } });
             await db.machine.update({ where: { id: machine.id }, data: { lastActiveAt: new Date(now) } });
             await advance();
-            expect((await runs()).map(value => value.causeEventLocalId)).toEqual([
-                HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId, HOME_MONITOR_EVENT_REFS_V1.recovered.localId,
-            ]);
+            expect(await runs()).toHaveLength(1);
             await db.machine.update({ where: { id: machine.id }, data: { active: false, lastActiveAt: new Date(now + 60_000) } });
             await advance();
-            expect(await runs()).toHaveLength(2);
+            expect(await runs()).toHaveLength(1);
             await advance();
             expect((await runs()).at(-1)?.causeEventLocalId).toBe(HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId);
-            expect(await runs()).toHaveLength(3);
+            expect(await runs()).toHaveLength(2);
             expect(http).not.toHaveBeenCalled();
         }
     } finally {
@@ -539,7 +563,9 @@ it('admits a durable failure on heartbeat expiry and recovers after a new accept
         expect(await readEvents()).toEqual([HOME_MONITOR_EVENT_REFS_V1.failed.localId]);
         await inTx(tx => persistPluginWebhookHeartbeatReceiptV1(tx, { endpointId: endpoint.id, receivedAt: new Date(now) }));
         await advance();
-        expect(await readEvents()).toEqual([HOME_MONITOR_EVENT_REFS_V1.failed.localId, HOME_MONITOR_EVENT_REFS_V1.recovered.localId]);
+        expect(await readEvents()).toEqual([HOME_MONITOR_EVENT_REFS_V1.failed.localId]);
+        expect(JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope!))
+            .toMatchObject({ previousStatus: 'up' });
     } finally {
         await worker.stop();
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });

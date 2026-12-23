@@ -110,23 +110,23 @@ export async function admitCloudSeoDeployInTx(params: {
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
 }
 
-/** Enter the same durable Event admission owner with Home-authored status metadata.
+/** Enter the same durable Event admission owner with Home-authored status metadata. Only a failure starts a Run.
  * The worker calls this after its conditional write on the due trigger has won. */
-export async function admitHomeMonitorTransitionInTx(params: {
+export async function admitHomeMonitorFailureInTx(params: {
     tx: Tx; accountId: string; trigger: {
         id: string; automationId: string; kind: string; eventPluginId: string | null;
         eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
-    }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; transition: 'failed' | 'recovered'; due: Date; now: Date;
+    }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; due: Date; now: Date;
 }) {
-    const { tx, accountId, trigger, definition, transition, due, now } = params;
-    if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor transition requires a Home trigger');
-    const eventRef = transition === 'failed' && definition.kind === 'daemon_offline'
-        ? HOME_MONITOR_EVENT_REFS_V1.daemonOffline : HOME_MONITOR_EVENT_REFS_V1[transition];
+    const { tx, accountId, trigger, definition, due, now } = params;
+    if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor failure requires a Home trigger');
+    const eventRef = definition.kind === 'daemon_offline'
+        ? HOME_MONITOR_EVENT_REFS_V1.daemonOffline : HOME_MONITOR_EVENT_REFS_V1.failed;
     const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
     const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
         eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
         occurrenceId: `${trigger.revision}:${due.getTime()}`,
-        occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, transition),
+        occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, 'failed'),
     });
     const [result] = await admitAutomationRunsTx({
         tx, accountId, admissions: [{ automationId: trigger.automationId, now,

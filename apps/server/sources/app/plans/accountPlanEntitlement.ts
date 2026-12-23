@@ -1004,7 +1004,6 @@ export async function admitServerMonitorProbeInTx(
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
-    monitor: Readonly<{ pendingTransition?: boolean }> = {},
 ): Promise<HostedCapAdmissionResult & Readonly<{ park?: true }>> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
@@ -1017,7 +1016,7 @@ export async function admitServerMonitorProbeInTx(
     if (monitorsAllowance.kind === 'disabled') {
         return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
     }
-    if (monitor.pendingTransition || hosted.limits.serverMonitorProbesPerMonth === undefined) {
+    if (hosted.limits.serverMonitorProbesPerMonth === undefined) {
         return { ok: true, allowance: monitorsAllowance };
     }
     const allowance = hosted.allowances.serverMonitorProbesPerMonth;

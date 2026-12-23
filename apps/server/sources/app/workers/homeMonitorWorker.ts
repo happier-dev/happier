@@ -4,14 +4,15 @@ import { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/h
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
-import { admitHomeMonitorTransitionInTx } from '@/app/automations/automationEventAdmissionService';
+import { markAutomationChangedTx } from '@/app/automations/automationCrudService';
+import { admitHomeMonitorFailureInTx } from '@/app/automations/automationEventAdmissionService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
@@ -152,8 +153,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         // Self-hosted servers (no paid plans configured) admit in 0 DB queries.
         if (!selfHostedUnlimited) {
             const probeAdmission = await inTx(async tx => {
-                const result = await admitServerMonitorProbeInTx(tx, accountId, waveEnv, new Date(checkedAt),
-                    { pendingTransition: state.pending !== undefined });
+                const result = await admitServerMonitorProbeInTx(tx, accountId, waveEnv, new Date(checkedAt));
                 if (!result.ok && result.park) {
                     await tx.automationTrigger.updateMany({ where: claimed, data: { scheduledAt: null } });
                 }
@@ -161,7 +161,14 @@ export function startHomeMonitorWorker(options: Readonly<{
             });
             if (!probeAdmission.ok) return { parked: probeAdmission.park === true };
         }
-        const settle = async (pending: NonNullable<StoredHomeMonitor['pending']>, failures: number) => {
+        // A page that shows this check re-reads it when what it says changes.
+        const saveChanged = async (tx: Tx, next: StoredHomeMonitor) => {
+            const saved = await tx.automationTrigger.updateMany({ where: claimed, data: { definitionEnvelope: JSON.stringify(next) } });
+            if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId });
+        };
+        const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number) => {
+            // A failure still waiting for its Run keeps the time it was first seen, so it starts one Run.
+            const pending = { dueMs: due.getTime(), ...state.pending, status };
             await inTx(async tx => {
                 await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
                 const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
@@ -169,11 +176,15 @@ export function startHomeMonitorWorker(options: Readonly<{
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0 || fence.status !== 'ready') return;
-                const result = await admitHomeMonitorTransitionInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
-                    due: new Date(pending.dueMs), transition: pending.transition, now: new Date(checkedAt) });
+                const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
+                    due: new Date(pending.dueMs), now: new Date(checkedAt) });
                 if (!result || result.kind === 'ineligible') {
                     if (!state.pending) warn({ module: 'home-monitor', triggerId: trigger.id,
                         reason: result?.reason }, 'Home monitor transition awaiting Automation admission');
+                    const reason = result?.reason ?? pending.reason;
+                    if (reason !== state.pending?.reason || status !== state.pending?.status) {
+                        await saveChanged(tx, { ...retained, pending: { ...pending, reason } });
+                    }
                     return;
                 }
                 await tx.automationTrigger.updateMany({ where: claimed, data: {
@@ -181,10 +192,6 @@ export function startHomeMonitorWorker(options: Readonly<{
                 } });
             });
         };
-        if (state.pending) {
-            await settle(state.pending, state.consecutiveFailures);
-            return { parked: false };
-        }
         const { definition } = state;
         let lastAcceptedAt: Date | null | undefined;
         let machinePresence: Parameters<typeof probeHomeMonitor>[1]['machinePresence'];
@@ -206,13 +213,18 @@ export function startHomeMonitorWorker(options: Readonly<{
         });
         const failures = Math.min(change.consecutiveFailures, threshold);
         const previousStatus = change.settled ? status : state.previousStatus;
-        if (change.transition) {
-            await settle({ dueMs: due.getTime(), transition: change.transition, status }, failures);
+        if (change.transition === 'failed') {
+            await alert(status, failures);
             return { parked: false };
         }
-        if (failures === state.consecutiveFailures && previousStatus === state.previousStatus) return { parked: false };
+        // A recovery starts nothing: it is the check's new result, and ends an alert that could not start.
+        if (previousStatus !== state.previousStatus || (change.settled && state.pending)) {
+            await inTx(tx => saveChanged(tx, { ...state, previousStatus, consecutiveFailures: failures, pending: undefined }));
+            return { parked: false };
+        }
+        if (failures === state.consecutiveFailures) return { parked: false };
         await db.automationTrigger.updateMany({ where: claimed,
-            data: { definitionEnvelope: JSON.stringify({ ...state, previousStatus, consecutiveFailures: failures }) } });
+            data: { definitionEnvelope: JSON.stringify({ ...state, consecutiveFailures: failures }) } });
         return { parked: false };
     }
 
