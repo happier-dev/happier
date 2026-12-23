@@ -1255,17 +1255,17 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       ?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue;
     const baseContextWindow = readBaseModel()?.contextWindowTokens;
     try {
-      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
+      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBeNull();
       await operations.sendProviderTurnPrompt('continue');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       expect(exec.spawnClient.mock.calls[0]?.[0].launch.args).toEqual(expect.arrayContaining(['--model', requestedModel, '--effort', 'low']));
-      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
+      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBeNull();
       const update = operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'medium' } });
       await acknowledgeSdkFlagSettings(exec, { effortLevel: 'medium' });
       await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
       await exec.emit({ type: 'system', subtype: 'init', model: runtimeModel, session_id: 'sdk-effort-native' });
       expect(modelSource?.read().currentModelId).toBeNull();
-      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBe('high');
+      expect(readBaseModel()?.modelOptions?.find(option => option.id === 'reasoning_effort')?.currentValue).toBeNull();
       await exec.emit({ type: 'assistant', uuid: 'replayed-model', isReplay: true, message: {
         role: 'assistant', model: 'old-model', content: [{ type: 'text', text: 'historical' }],
       } });
@@ -1277,13 +1277,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(readBaseModel()?.contextWindowTokens).toBe(baseContextWindow);
       expect(modelSource?.read().observedAt).toBe(0);
       // A different model-only observation retires the active effort witness. Returning without
-      // effort evidence must retain the catalog fallback, not a previous model's applied overlay.
+      // effort evidence must leave the applied value unset.
       for (const model of ['claude-opus-4-8', runtimeModel]) {
         await exec.emit({ type: 'assistant', uuid: `model-only-${model}`, message: {
           role: 'assistant', model, content: [{ type: 'text', text: 'ready' }],
         } });
       }
-      await vi.waitFor(() => expect(readEffort()).toBe('high'));
+      await vi.waitFor(() => expect(readEffort()).toBeNull());
     } finally { await session.dispose(); }
   });
 
