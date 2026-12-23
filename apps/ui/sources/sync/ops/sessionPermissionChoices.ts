@@ -123,6 +123,59 @@ type SessionPermissionChoicesInput = Readonly<{
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
 }>;
 
+type NativeChoice = NativePermissionChoicesV1['choices'][number];
+
+/** Labels that say nothing beyond the answer itself: its decision and scope name it. */
+const PLAIN_GRANT = /^(?:allow(?: once| always| for this session| for session)?|always allow|approve(?: once)?|yes)$/i;
+const PLAIN_REFUSAL: Readonly<Record<string, () => string>> = {
+    deny: () => t('notifications.actions.deny'), 'deny once': () => t('notifications.actions.deny'), no: () => t('common.no'),
+    reject: () => t('tools.exitPlanMode.reject'), 'reject once': () => t('tools.exitPlanMode.reject'),
+    stop: () => t('common.stop'), cancel: () => t('common.cancel'),
+};
+
+/** The answers Happier's own Agent plugins and MCP host offer that say more than their decision and scope. */
+function resolveHappierGrantLabel(choice: NativeChoice): string | null {
+    const { decision, label, response, rulePreview, scope } = choice;
+    if (scope === 'once') {
+        if (label === 'Allow network once') return t('capabilities.session.offered.networkOnce');
+        const step = /^Run (.+) once \((\d+\/\d+)\)$/.exec(label);
+        return step ? t('capabilities.session.offered.runStepOnce', { command: step[1]!, step: step[2]! }) : null;
+    }
+    if (scope === 'localPersistent') {
+        if (choice.followUp && label === 'Always allow for this Account') return t('capabilities.session.offered.forAccount');
+        if (decision === 'approved_execpolicy_amendment' && label === 'Allow this command rule') return t('capabilities.session.offered.commandRule');
+        const agent = /^Always allow in (\S+)$/.exec(label);
+        return agent ? t('capabilities.session.offered.alwaysIn', { agent: agent[1]! }) : null;
+    }
+    if (response.mode !== undefined && label === `Approve plan (${response.mode})`) {
+        const mode = response.mode === 'default' ? null : response.mode === 'acceptEdits' ? t('agentInput.permissionMode.acceptEdits')
+            : response.mode === 'bypassPermissions' ? t('agentInput.permissionMode.bypassPermissions') : response.mode;
+        return mode === null ? t('tools.exitPlanMode.approve') : `${t('tools.exitPlanMode.approve')} (${mode})`;
+    }
+    if (response.mode === 'acceptEdits' && label === 'Allow all edits for this session') return t('capabilities.session.offered.allEdits');
+    // The rule itself names what is allowed ("Bash", "Bash(git push:*)"); a name it does not carry stays the producer's.
+    const name = /^Allow (.+) for this session$/.exec(label)?.[1];
+    return name && (rulePreview === name || rulePreview?.endsWith(`(${name}:*)`)) ? t('capabilities.session.offered.namedForSession', { name }) : null;
+}
+
+/**
+ * An offered answer in the App's words when its meaning is one the App knows, whichever Agent sent it. An answer the
+ * Agent worded itself keeps its words. Only the label: what a press sends is the offered choice's id.
+ */
+export function presentNativePermissionChoiceLabel(choice: NativeChoice): string {
+    const label = choice.label.trim();
+    if (choice.decision === 'denied' || choice.decision === 'abort') {
+        const plain = label.toLowerCase();
+        return choice.scope !== 'localPersistent' && Object.hasOwn(PLAIN_REFUSAL, plain) ? PLAIN_REFUSAL[plain]!() : toSentenceCase(choice.label);
+    }
+    // A "once" that also changes the Session's mode does more than the App's word says.
+    if (PLAIN_GRANT.test(label) && !(choice.scope === 'once' && choice.response.mode !== undefined)) {
+        return choice.scope === 'once' ? t('settingsDesktop.overlay.notchAllowOnce')
+            : choice.scope === 'session' ? t('capabilities.session.ask.allowSession') : t('settingsDesktop.overlay.notchAlwaysAllow');
+    }
+    return resolveHappierGrantLabel({ ...choice, label }) ?? toSentenceCase(choice.label);
+}
+
 /** The producer's words, in the sentence case every Happier label uses (an ACP agent may name its options in lowercase). */
 function toSentenceCase(label: string): string {
     const first = label.charAt(0);
@@ -137,13 +190,17 @@ export function resolveSessionPermissionChoices(input: SessionPermissionChoicesI
         const { requirementId, choices } = native.data;
         const availability = new Map(input.nativeChoiceAvailability?.map(value => [value.choiceId, value]));
         const hasCatalogOffer = input.mcpTool && choices.some(choice => choice.followUp && choice.scope === 'localPersistent');
+        // Two answers the App would name the same keep the Agent's words, which tell them apart.
+        const known = choices.map(presentNativePermissionChoiceLabel);
+        const labels = new Map(choices.map((choice, index) => [choice.id,
+            known.indexOf(known[index]!) === known.lastIndexOf(known[index]!) ? known[index]! : toSentenceCase(choice.label)]));
         const grants: SessionPermissionChoice[] = [];
         const refusals: SessionPermissionChoice[] = [];
         for (const choice of choices) {
             const sessionToolOffer = hasCatalogOffer && choice.scope === 'session'
                 && (choice.decision === 'approved_for_session'
                     || (choice.response.allowedTools?.length === 1 && choice.response.allowedTools[0] === input.toolName));
-            const label = sessionToolOffer ? t('capabilities.session.ask.allowSession') : toSentenceCase(choice.label);
+            const label = sessionToolOffer ? t('capabilities.session.ask.allowSession') : labels.get(choice.id)!;
             const projected: SessionPermissionChoice = {
                 id: choice.id, label, decision: choice.decision, scope: choice.scope,
                 ...(choice.rulePreview !== undefined ? { rulePreview: choice.rulePreview } : {}),

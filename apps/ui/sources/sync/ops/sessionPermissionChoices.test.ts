@@ -8,6 +8,8 @@ vi.mock('@/text', () => createTextModuleMock());
 import { resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from './sessionPermissionChoices';
 import { answerSessionPermission, resolveSessionPermissionBehavior } from './sessionPermissionAnswers';
 import { createClaudePermissionEngine, type ClaudePermissionContext } from '../../../../../packages/plugins/claude/src/agent/permissions/createClaudePermissionEngine';
+import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
+import { createMcpPermissionChoices } from '../../../../cli/src/mcp/runtime/mcpPermissionChoices';
 import { buildCodexPermissionChoices } from '../../../../../packages/plugins/codex/src/agent/runtime/core/permissionChoices';
 import { buildOpenCodePermissionApprovalRequest } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/permissionBridge';
 
@@ -52,19 +54,49 @@ describe('Session permission offered choices', () => {
                 response: { approved: true } },
         ] };
         expect(resolveSessionPermissionChoices({ toolName: 'Bash', permissionBehavior, nativeChoices }))
-            .toEqual([{ id: 'muse:once', label: 'Allow once', decision: 'approved', scope: 'once',
+            .toEqual([{ id: 'muse:once', label: 'settingsDesktop.overlay.notchAllowOnce', decision: 'approved', scope: 'once',
                 response: { nativeChoice: { requirementId: 'muse-approval', choiceId: 'muse:once' } } }]);
     });
     // QA-DESIGN-R3 R5: an ACP agent (Grok) names its options in lowercase; every presenter shows them in sentence case.
-    it('presents a native choice label in sentence case and keeps its words', () => {
+    it('names an answer whose meaning the App knows and keeps the words an agent chose itself, in sentence case', () => {
         const nativeChoices = { requirementId: 'acp-1', source: 'acp', choices: [
             { id: 'always', label: 'always allow', decision: 'approved' as const, scope: 'localPersistent' as const, response: { approved: true } },
             { id: 'once', label: 'allow once', decision: 'approved' as const, scope: 'once' as const, response: { approved: true } },
             { id: 'reject', label: 'reject once', decision: 'denied' as const, scope: 'once' as const, response: { approved: false } },
+            { id: 'always-other', label: 'allow, and use the staging key', decision: 'approved' as const, scope: 'once' as const, response: { approved: true } },
             { id: 'cmd', label: 'Always allow `npm test`', decision: 'approved' as const, scope: 'localPersistent' as const, response: { approved: true } },
         ] };
         expect(resolveSessionPermissionChoices({ toolName: 'Bash', nativeChoices }).map(choice => choice.label))
-            .toEqual(['Always allow', 'Allow once', 'Always allow `npm test`', 'Reject once']);
+            .toEqual(['settingsDesktop.overlay.notchAlwaysAllow', 'settingsDesktop.overlay.notchAllowOnce',
+                'Allow, and use the staging key', 'Always allow `npm test`', 'tools.exitPlanMode.reject']);
+    });
+    it('keeps the agent’s words for two answers the App would name the same', () => {
+        const choice = (id: string, label: string) => ({ id, label, decision: 'approved' as const, scope: 'once' as const, response: { approved: true } });
+        expect(resolveSessionPermissionChoices({ toolName: 'Bash', nativeChoices: { requirementId: 'acp-2', source: 'acp',
+            choices: [choice('a', 'allow'), choice('b', 'allow once')] } }).map(({ label }) => label)).toEqual(['Allow', 'Allow once']);
+    });
+    it('shows every answer Happier writes for an Agent in the App’s words and sends the offered choice unchanged', () => {
+        const claude = (tool: string, toolInput: unknown = {}) => buildClaudePermissionChoices({ requestId: 'claude-1', toolName: tool, toolInput, mcpTool });
+        const offers = {
+            codex: buildCodexPermissionChoices('codex-1', ['accept', 'acceptForSession',
+                { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'push'] } }, 'decline', 'cancel']),
+            openCode: buildOpenCodePermissionApprovalRequest({ requestId: 'open-1', providerSessionId: null, permission: 'bash', patterns: ['*'] }).nativeChoices!,
+            pi: piChoices,
+            muse: { ...museChoices, choices: [
+                { ...museChoices.choices[0]!, label: 'Run git once (1/3)' }, { ...museChoices.choices[1]!, id: 'network', label: 'Allow network once', scope: 'once' as const },
+                { ...museChoices.choices[2]!, label: 'Always allow in Muse' }, museChoices.choices[3]!] },
+            claudeBash: claude('Bash', { command: 'git push origin' }),
+            claudeEdit: claude('Edit'), claudePlan: claude('ExitPlanMode'), claudeMcp: claude(toolName),
+            mcpHost: createMcpPermissionChoices('codex', mcpTool),
+        };
+        for (const [agent, native] of Object.entries(offers)) {
+            const choices = resolveSessionPermissionChoices({ toolName: 'Bash', nativeChoices: native });
+            expect(choices.map(choice => choice.id).sort(), agent).toEqual(native.choices.map(choice => choice.id).sort());
+            for (const choice of choices) {
+                expect(choice.label, `${agent} ${choice.id}`).toMatch(/^(settingsDesktop|capabilities|notifications|common|tools)\.[\w.]+/);
+                expect(choice.response).toEqual({ nativeChoice: { requirementId: native.requirementId, choiceId: choice.id } });
+            }
+        }
     });
     it('keeps the existing catalog consent reachable for a live external Claude MCP request', async () => {
         // The plugin's host permission service is the external SDK boundary.
@@ -98,7 +130,7 @@ describe('Session permission offered choices', () => {
         expect(choices.map(choice => choice.id)).toEqual(expectedIds);
         expect(choices.find(choice => choice.scope === 'session')?.label).toBe('capabilities.session.ask.allowSession');
         expect(choices.find(choice => choice.followUp)).toMatchObject({
-            label: 'Always allow for this Account',
+            label: 'capabilities.session.offered.forAccount',
             response: { nativeChoice: { requirementId: native.requirementId, choiceId: 'mcp_always_allow' } },
             followUp: { actionId: 'mcp.servers.tools.set', input: { serverId: 'docs-id', tools: { mutate: 'allow' } } },
         });
@@ -109,7 +141,7 @@ describe('Session permission offered choices', () => {
         const choices = resolveSessionPermissionChoices({ toolName, mcpTool, canWriteCatalog: true, nativeChoices });
         expect(choices.filter(choice => choice.scope === 'localPersistent')).toMatchObject([
             { id: 'allow_local_mcp_tool', label: 'Always allow this MCP tool', rulePreview },
-            { id: 'mcp_always_allow', label: 'Always allow for this Account', followUp: { actionId: 'mcp.servers.tools.set' } },
+            { id: 'mcp_always_allow', label: 'capabilities.session.offered.forAccount', followUp: { actionId: 'mcp.servers.tools.set' } },
         ]);
     });
     it('retains a native persistent rule when the catalog does not cover that rule', () => {
