@@ -52,7 +52,7 @@ it.each([
         capabilities: teamCapabilitiesFixture({}),
     })], nextCursor: null } });
     const shared = TeamCredentialResourceCatalogEntryV1Schema.parse({
-        id: 'shared-claude', teamId: 'team-1', displayName: 'Team Claude', resourceRevision: 0,
+        id: 'shared-claude', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Team Claude' }, recipientEnvelope: null }, resourceRevision: 0,
         readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
         directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
         connectedServiceSelections: [],

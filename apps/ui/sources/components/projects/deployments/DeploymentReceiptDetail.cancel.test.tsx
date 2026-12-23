@@ -220,7 +220,7 @@ describe('Receipt → Cancel is the primary only while the work runs (PAGE-ACCEP
       const header = screen.findAllByType(PageHeader).find(node => node.props.testID === 'project-deployments.receipt.header');
       expect(header).toBeDefined();
       expect(React.isValidElement(header!.props.menu)).toBe(true);
-      expect((header!.props.menu as React.ReactElement).type).toBe(PageHeaderMenu);
+      expect(screen.findAllByType(PageHeaderMenu)).toHaveLength(1);
       expect(header!.props.actions).toBeUndefined();
     } finally { await screen.unmount(); controller.retire(); }
   });
