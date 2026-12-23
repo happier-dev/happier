@@ -82,6 +82,7 @@ export type StoreCommunityTranslation = Readonly<{
       listing_unavailable: string;
       not_found: string;
       too_large: string;
+      home_not_linked: string;
       failed: string;
       quota_exceeded: (params: Quota) => string;
     }>;
@@ -249,6 +250,8 @@ const en: StoreCommunityTranslation = {
       listing_unavailable: 'This listing can’t take changes right now.',
       not_found: 'Publishing to the Store is off on this Home.',
       too_large: 'This is too large to publish.',
+      home_not_linked:
+        'This Home isn’t linked to the account you publish with. Link it in Settings, under Account, then try again.',
       failed: 'Publishing didn’t finish. Try again.',
       quota_exceeded: ({ used, limit }) =>
         `Publishing needs more storage than you have left (${used} of ${limit} used).`,
@@ -417,6 +420,8 @@ const ca: StoreCommunityTranslation = {
       listing_unavailable: 'Aquest anunci no pot rebre canvis ara mateix.',
       not_found: 'La publicació a la Store està desactivada en aquest Home.',
       too_large: 'És massa gran per publicar-lo.',
+      home_not_linked:
+        'Aquest Home no està enllaçat amb el compte amb què publiques. Enllaça’l a Configuració, a Compte, i torna-ho a provar.',
       failed: 'La publicació no s’ha completat. Torna-ho a provar.',
       quota_exceeded: ({ used, limit }) =>
         `Publicar necessita més espai del que et queda (${used} de ${limit} en ús).`,
@@ -584,6 +589,8 @@ const de: StoreCommunityTranslation = {
       listing_unavailable: 'Dieser Eintrag kann gerade nicht geändert werden.',
       not_found: 'Das Veröffentlichen im Store ist in diesem Home deaktiviert.',
       too_large: 'Das ist zu groß zum Veröffentlichen.',
+      home_not_linked:
+        'Dieses Home ist nicht mit dem Konto verknüpft, mit dem du veröffentlichst. Verknüpfe es in den Einstellungen unter „Konto“ und versuche es erneut.',
       failed: 'Das Veröffentlichen wurde nicht abgeschlossen. Versuche es noch einmal.',
       quota_exceeded: ({ used, limit }) =>
         `Zum Veröffentlichen brauchst du mehr Speicher, als dir bleibt (${used} von ${limit} belegt).`,
@@ -751,6 +758,8 @@ const es: StoreCommunityTranslation = {
       listing_unavailable: 'Esta publicación no admite cambios ahora mismo.',
       not_found: 'Publicar en la Store está desactivado en este Home.',
       too_large: 'Es demasiado grande para publicarlo.',
+      home_not_linked:
+        'Este Home no está vinculado a la cuenta con la que publicas. Vincúlalo en Configuración, en Cuenta, y vuelve a intentarlo.',
       failed: 'La publicación no se completó. Inténtalo de nuevo.',
       quota_exceeded: ({ used, limit }) =>
         `Publicar necesita más espacio del que te queda (${used} de ${limit} en uso).`,
@@ -918,6 +927,8 @@ const fr: StoreCommunityTranslation = {
       listing_unavailable: 'Cette fiche ne peut pas être modifiée pour le moment.',
       not_found: 'La publication dans le Store est désactivée sur ce Home.',
       too_large: 'C’est trop volumineux pour être publié.',
+      home_not_linked:
+        'Ce Home n’est pas lié au compte avec lequel tu publies. Lie-le dans Réglages, sous Compte, puis réessaie.',
       failed: 'La publication ne s’est pas terminée. Réessayez.',
       quota_exceeded: ({ used, limit }) =>
         `La publication demande plus d’espace qu’il ne vous en reste (${used} utilisés sur ${limit}).`,
@@ -1085,6 +1096,8 @@ const it: StoreCommunityTranslation = {
       listing_unavailable: 'Questa scheda non può essere modificata in questo momento.',
       not_found: 'La pubblicazione nello Store è disattivata su questo Home.',
       too_large: 'È troppo grande per essere pubblicato.',
+      home_not_linked:
+        'Questo Home non è collegato all’account con cui pubblichi. Collegalo in Impostazioni, alla voce Account utente, poi riprova.',
       failed: 'La pubblicazione non è stata completata. Riprova.',
       quota_exceeded: ({ used, limit }) =>
         `Pubblicare richiede più spazio di quello che ti resta (${used} usati su ${limit}).`,
@@ -1252,6 +1265,8 @@ const ja: StoreCommunityTranslation = {
       listing_unavailable: 'この掲載は現在変更できません。',
       not_found: 'この Home では Store への公開がオフになっています。',
       too_large: 'サイズが大きすぎて公開できません。',
+      home_not_linked:
+        'このHomeは、公開に使うアカウントとリンクされていません。「設定」の「アカウント」でリンクしてから、もう一度お試しください。',
       failed: '公開が完了しませんでした。もう一度お試しください。',
       quota_exceeded: ({ used, limit }) =>
         `公開には残りの容量より多くのストレージが必要です（${limit} 中 ${used} 使用中）。`,
@@ -1419,6 +1434,8 @@ const pl: StoreCommunityTranslation = {
       listing_unavailable: 'Ten wpis nie przyjmuje teraz zmian.',
       not_found: 'Publikowanie w Store jest wyłączone w tym Home.',
       too_large: 'To jest zbyt duże, by opublikować.',
+      home_not_linked:
+        'Ten Home nie jest połączony z kontem, z którego publikujesz. Połącz go w Ustawieniach, w sekcji Konto, i spróbuj ponownie.',
       failed: 'Publikowanie nie zakończyło się. Spróbuj ponownie.',
       quota_exceeded: ({ used, limit }) =>
         `Publikowanie wymaga więcej miejsca, niż Ci zostało (wykorzystano ${used} z ${limit}).`,
@@ -1614,6 +1631,8 @@ const pt: StoreCommunityTranslation = {
       listing_unavailable: 'Esta listagem não aceita alterações agora.',
       not_found: 'A publicação na Store está desativada neste Home.',
       too_large: 'É grande demais para publicar.',
+      home_not_linked:
+        'Este Home não está vinculado à conta com que você publica. Vincule-o em Configurações, em Conta, e tente de novo.',
       failed: 'A publicação não foi concluída. Tente de novo.',
       quota_exceeded: ({ used, limit }) =>
         `Publicar precisa de mais espaço do que o que resta (${used} de ${limit} em uso).`,
@@ -1781,6 +1800,8 @@ const ru: StoreCommunityTranslation = {
       listing_unavailable: 'Эту публикацию сейчас нельзя менять.',
       not_found: 'Публикация в Store отключена в этом Home.',
       too_large: 'Слишком большой объём для публикации.',
+      home_not_linked:
+        'Этот Home не связан с аккаунтом, от имени которого вы публикуете. Свяжите его в настройках, в разделе «Аккаунт», и попробуйте снова.',
       failed: 'Публикация не завершилась. Попробуйте ещё раз.',
       quota_exceeded: ({ used, limit }) =>
         `Для публикации нужно больше места, чем у вас осталось (использовано ${used} из ${limit}).`,
@@ -1966,6 +1987,8 @@ const zhHans: StoreCommunityTranslation = {
       listing_unavailable: '此条目目前无法修改。',
       not_found: '此 Home 已关闭发布到 Store。',
       too_large: '内容太大，无法发布。',
+      home_not_linked:
+        '此 Home 尚未与你用于发布的账户关联。请在“设置”的“账户”中关联，然后重试。',
       failed: '发布未完成。请重试。',
       quota_exceeded: ({ used, limit }) =>
         `发布所需的存储空间超出了剩余额度（已用 ${used}，共 ${limit}）。`,
@@ -2123,6 +2146,8 @@ const zhHant: StoreCommunityTranslation = {
       listing_unavailable: '此項目目前無法修改。',
       not_found: '此 Home 已關閉發佈到 Store。',
       too_large: '內容太大，無法發佈。',
+      home_not_linked:
+        '此 Home 尚未與你用於發佈的帳戶連結。請在「設定」的「帳戶」中連結，然後再試一次。',
       failed: '發佈未完成。請再試一次。',
       quota_exceeded: ({ used, limit }) =>
         `發佈所需的儲存空間超出了剩餘額度（已用 ${used}，共 ${limit}）。`,

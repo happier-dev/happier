@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -130,6 +131,10 @@ async function open(
       if (request.path === '/v1/features') return Response.json(features);
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
+      }
+      // Signing in to the Account Service linked this Home to that identity; every change reads the link back.
+      if (remote && request.home === 'home' && request.path === buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) {
+        return Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: 'publisher-at-service' }));
       }
       if (!request.path.startsWith('/v1/community-index/')) return undefined;
       if (remote && (request.home !== 'community' || request.headers.get('authorization') !== 'Bearer community-publisher-credential')) {

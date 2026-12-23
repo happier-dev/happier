@@ -70,6 +70,9 @@ export function readStorePublishLicence(
 
 /** The Community Index's typed refusal in the person's words (Publish and My listings share it). */
 export function storePublishFailureMessage(failure: CommunityIndexPublisherFailure): string {
+  // Trying again cannot help here: the Home has to be linked first.
+  if (failure.code === 'action' && failure.failure.errorCode === 'directory_identity_not_linked')
+    return t('capabilities.store.community.publish.errors.home_not_linked');
   if (failure.code === 'action')
     return resolveActionExecutionErrorMessage(failure.failure, t('capabilities.store.community.publish.errors.failed'));
   if (failure.code === 'quota_exceeded')

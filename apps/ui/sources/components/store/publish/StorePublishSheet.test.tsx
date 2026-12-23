@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -421,7 +422,11 @@ describe('Publish to Store', () => {
     }
   });
 
-  it.each([false, true])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: %s)', async (republish) => {
+  it.each([
+    { republish: false, linked: true },
+    { republish: true, linked: true },
+    { republish: true, linked: false },
+  ])('publishes from a self-hosted Home to the selected or recorded Account Service (republish: $republish, linked: $linked)', async ({ republish, linked }) => {
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const cloudEndpoint = 'https://cloud.example.test';
     const cloudIdentityId = 'srv_cloud_community';
@@ -430,6 +435,7 @@ describe('Publish to Store', () => {
 
     const cloudRequests: Array<{ path: string; query: string; method: string; auth: string | null; body: unknown }> = [];
     const homePosts: ServedHomeRequest[] = [];
+    let linkReads = 0;
     served = await serveActionHomes({
       homes: [
         { key: 'cloud', serverUrl: cloudEndpoint, accountId, serverIdentityId: cloudIdentityId, currentAccount: true },
@@ -456,6 +462,12 @@ describe('Publish to Store', () => {
             return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
           }
           return undefined;
+        }
+        // Signing in to the Account Service linked this Home to that identity; publishing reads the link back.
+        if (request.path === buildAccountDirectoryLinkHttpPathV1(cloudIdentityId)) {
+          linkReads += 1;
+          return linked ? Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: accountId }))
+            : Response.json({ error: 'not_found' }, { status: 404 });
         }
         if (request.path === '/v1/community-index/publisher-preview') {
           return Response.json({ publicByline: 'Home Creator' });
@@ -509,6 +521,15 @@ describe('Publish to Store', () => {
       }
       await screen.pressByTestIdAsync('store.publish.primary');
 
+      if (!linked) {
+        // Trying again cannot help until the Home is linked, so the person is told that; nothing is published.
+        await vi.waitFor(() => expect(linkReads).toBe(1));
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.loading).not.toBe(true));
+        expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.home_not_linked'));
+        expect(cloudRequests.filter(({ path }) => path.startsWith('/v1/community-index/listings'))).toHaveLength(0);
+        expect(screen.findByTestId('store.publish.result')).toBeNull();
+        return;
+      }
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(homePosts).toHaveLength(0);
       expect(cloudRequests).toHaveLength(4);
