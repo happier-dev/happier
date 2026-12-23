@@ -2631,6 +2631,20 @@ describe('Account plugin Data storage host', () => {
             expect(staged, JSON.stringify(requests)).toBe(true);
             expect(promoted).toBe(true);
         });
+
+        it('says why a save had no writer when the claim before it could not reach Home', async () => {
+            const collection = claimingHost({
+                resolveReleaseLessDeclaration: () => declaredManifest,
+                scopeKey: () => 'account-a',
+                post: async (url) => url === CLAIM_URL
+                    ? { status: 503, data: {} }
+                    : url.endsWith('/v1/plugins/data/mutate')
+                        ? { status: 409, data: { error: 'collection_writer_contract_unavailable' } }
+                        : { status: 200, data: { row: null, absenceEpoch: 0 } },
+            })().collection(collectionDefinition);
+            await expect(collection.put({ id: 'task-1', status: 'open', privateNote: 'pending' }, { expectedRevision: 'absent' }))
+                .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable', retryable: true });
+        });
     });
 
     it('observes Collection absence immediately before an absent create and stamps that exact epoch', async () => {

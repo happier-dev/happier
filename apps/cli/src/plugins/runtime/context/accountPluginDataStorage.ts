@@ -622,13 +622,7 @@ function parseCollectionError(
     if (!parsed.success) return null;
     // A failed claim only explains this mutation once Home confirms there is
     // no matching writer. An existing writer may still admit the operation.
-    if (kind === 'mutation' && parsed.data.error === 'collection_writer_contract_unavailable' && writerRefusal
-        && (writerRefusal.code === 'plugin_intent_writable_collections_not_ready'
-            || isWriterClaimLayoutRefusal(writerRefusal.code)
-            || PluginCollectionCandidatePreparationErrorV1Schema.safeParse({
-                ...asJsonObject(writerRefusal.details ?? null),
-                error: writerRefusal.code,
-            }).success)) {
+    if (kind === 'mutation' && parsed.data.error === 'collection_writer_contract_unavailable' && writerRefusal) {
         return writerRefusal;
     }
     if (parsed.data.error === 'collection_update_required') {
