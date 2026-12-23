@@ -131,4 +131,14 @@ describe('redactProcessCommand', () => {
         expect(command).not.toContain('secret words');
         expect(command).toContain(long);
     });
+    it('hides a private first prompt after a flag-shaped operand', () => {
+        const prompt = 'Private first request\nwith a second line';
+        for (const promptArgs of [['--prompt', prompt], [`--prompt=${prompt}`]]) {
+            for (const precedingArgs of [[], ['--system-prompt', '--prompt']]) {
+                const sanitized = redactProcessCommand(['happier', ...precedingArgs, ...promptArgs]);
+                expect(sanitized.includes('Private first request')).toBe(false);
+                expect(sanitized.includes('with a second line')).toBe(false);
+            }
+        }
+    });
 });

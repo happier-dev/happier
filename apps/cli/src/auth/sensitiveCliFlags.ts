@@ -1,6 +1,7 @@
 /** One declaration of secret CLI flags and their supported stdin aliases. */
 export const SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS = Object.freeze([
   { flag: '--api-token' },
+  { flag: '--prompt' },
   { flag: '--password', stdinField: 'password' },
   { flag: '--current-password', stdinField: 'currentPassword' },
   { flag: '--new-password', stdinField: 'newPassword' },

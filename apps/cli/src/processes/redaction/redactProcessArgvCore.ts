@@ -72,7 +72,13 @@ export function redactProcessArgvWith(
   let secretValue = false;
   let containerValue = false;
   return command.map(argument => {
-    if (secretValue) { secretValue = false; return '[REDACTED]'; }
+    const hideValue = secretValue;
+    // A flag-shaped value may also be followed by a real secret value. Keep
+    // recognizing adjacent flag spellings even when this argument is hidden.
+    secretValue = SECRET_ARGUMENT_NAME.test(argument) || isSensitiveCliValueFlag(argument)
+      || (argument.trim().startsWith('-') && !argument.includes('=')
+        && isSensitiveProcessDiagnosticKey(argument.trim().replace(/^-+/u, '')));
+    if (hideValue) return '[REDACTED]';
     if (containerValue) { containerValue = false; if (isPrivateContainer(argument)) return '[REDACTED]'; }
     const assignmentIndex = argument.indexOf('=');
     if (assignmentIndex >= 0 && /^--(?:unit|job)$/u.test(argument.slice(0, assignmentIndex))
@@ -84,9 +90,6 @@ export function redactProcessArgvWith(
       || SECRET_ENV_ARGUMENT_NAME.test(argument.slice(0, assignmentIndex)))) {
       return `${argument.slice(0, assignmentIndex + 1)}[REDACTED]`;
     }
-    secretValue = SECRET_ARGUMENT_NAME.test(argument) || isSensitiveCliValueFlag(argument)
-      || (argument.trim().startsWith('-') && !argument.includes('=')
-        && isSensitiveProcessDiagnosticKey(argument.trim().replace(/^-+/u, '')));
     containerValue = argument === '--unit' || argument === '--job';
     return redactProcessTextWith(argument, isPrivateContainer);
   });
