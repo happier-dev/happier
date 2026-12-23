@@ -527,7 +527,7 @@ export const DeploymentReceiptDetail = React.memo(
       healthSaidByNotice: unchecked && notice !== null,
       serving,
       health: currentHealth,
-      retainPolicy: environmentValue?.content.retainPreviousDeployments,
+      retainPolicy: environmentValue?.content?.retainPreviousDeployments,
       // The failure card names the version that serves again; a second "Previous version" beside it would disagree.
       restoredSaid: deployment.state === 'failed' && restored,
     });
@@ -625,7 +625,7 @@ export const DeploymentReceiptDetail = React.memo(
           ? { production: { source: environmentValue.environment, create: props.onCreateProduction } } : {}),
         onChooseDestination: (chosen) => { promotionDestination.current = chosen; },
         sourceEnvironmentId: environmentId, sourceDeploymentId: deployment.id,
-        name: props.environmentName ?? environmentValue.content.name, version: sourceLabel ?? deployment.id,
+        name: props.environmentName ?? environmentValue.content?.name ?? environmentValue.environment.id, version: sourceLabel ?? deployment.id,
         promote, review: props.review,
         onOpenReceipt: (destinationId, deploymentId) => props.onOpenPromotionReceipt?.(destinationId, deploymentId),
       });
@@ -727,7 +727,7 @@ export const DeploymentReceiptDetail = React.memo(
               testID="project-deployments.receipt.header"
               // A removed Environment may have left the Project's list: its own record still names it.
               title={deploymentReceiptPageTitle(deployment, sourceLabel,
-                deploymentEnvironmentSubject(props.projectName, props.environmentName ?? environmentValue?.content.name))}
+                deploymentEnvironmentSubject(props.projectName, props.environmentName ?? environmentValue?.content?.name))}
               alwaysShowTitle
               // The commit's own subject says what this version is; a stored definition has none.
               description={facts.commitSubject ?? undefined}
@@ -868,7 +868,7 @@ export const DeploymentReceiptDetail = React.memo(
                 } } : {})}
                 // Running without a health check is fixed in the Compose file: a stored one is edited in Settings (lab d3d
                 // `unverified`); a repository's lives in its repository, so there is nothing here to open.
-                {...(unchecked && environmentValue?.content.definition.kind === 'stored'
+                {...(unchecked && environmentValue?.content?.definition.kind === 'stored'
                   && props.onOpenEnvironmentTab ? { action: {
                   label: t('projects.deployments.openComposeFile'),
                   icon: 'file-text' as const,
@@ -947,7 +947,7 @@ export const DeploymentReceiptDetail = React.memo(
             </ItemGroup> : null}
             {content.sourceIntent ? <DeploymentVersionComparison source={content.sourceIntent}
               revision={facts.source}
-              current={environmentValue?.content.definition ?? null} workspaceRef={props.workspaceRef}
+              current={environmentValue?.content?.definition ?? null} workspaceRef={props.workspaceRef}
               serverId={props.serverId} accountId={props.accountId} demand={props.demand} /> : null}
             {facts.source?.kind === 'repository'
               && (content.sourceIntent?.kind === 'repository' || content.sourceIntent?.kind === 'repositoryRef')

@@ -108,6 +108,31 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it('opens a Receipt whose Environment content this person cannot read', async () => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'Redacted', serverUrl: 'https://receipt-redacted.test',
+      serverIdentityId: homeId, accountId, currentAccount: true });
+    const readable = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ environmentId: readable.environment.id }) });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: { ...readable, content: null } }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={readable.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.succeeded'), value => value !== null); });
+      await screen.unmount();
+    } finally {
+      controller.retire();
+    }
+  });
+
   it('keeps the failed first activation and candidate cleanup beside a completed migration', async () => {
     const homeId = `srv_${'a'.repeat(32)}`;
     const accountId = 'account-owner';

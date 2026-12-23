@@ -57,7 +57,7 @@ export function useManagedWorkspaceStart(scope: WorkspaceScopeBase): Readonly<{
     const target = control.target?.creationState === 'active' ? control.target : null;
     const presentation = useManagedProvisionerPresentation({
         serverId, accountScope: target ? binding?.scope : null, purpose: 'mark',
-        controller: target?.controller, provider: target?.launch.provider, schemaVersion: target?.launch.schemaVersion,
+        controller: target?.controller, provider: target?.launch?.provider, schemaVersion: target?.launch?.schemaVersion,
     });
     const supported = target?.reviewedFacts?.retentionCapabilities.supportedIntents
         ?? presentation.descriptor?.retention.supportedIntents ?? [];
