@@ -75,12 +75,12 @@ it.each(['retained', 'revoked', 'replaced_process'] as const)('generates a repla
       connectedServices: { v: 2, bindingsByServiceId: {
         'acme.project-launch/upstream': { source: 'connected', selection: 'profile', profileId: ref.accountId },
       } }, conversation: { kind: 'fresh' } },
-      roles: [{ roleId: 'builder', name: 'Builder', instructions: '',
+      roles: [{ roleId: 'builder', name: 'Builder', instructions: [],
         engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
         runsAs: { kind: 'background_run', intent: 'task' } }],
       blocks: [{ kind: 'step', id: 'background', pauseForReview: true,
         document: { text: 'WORKFLOW_BACKGROUND_INPUT', references: [], attachments: [] }, input: [],
-        execution: { engine: { role: 'builder' } }, result: { kind: 'text' } }],
+        execution: { roleId: 'builder' }, result: { kind: 'text' } }],
     } } }, context);
   expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
   const firstWait = await executor.execute('workflow.run.wait', { runId, timeoutSeconds: 60 }, context);
@@ -173,12 +173,12 @@ it('finishes an owner background Role and keeps shared requester Run custody in 
         connectedServices: connected ? { v: 2 as const, bindingsByServiceId: {
           'acme.project-launch/upstream': { source: 'connected' as const, selection: 'profile' as const, profileId: 'guest-provider' },
         } } : null, conversation: { kind: 'fresh' as const },
-      }, roles: [{ roleId: 'builder', name: 'Builder', instructions: '',
+      }, roles: [{ roleId: 'builder', name: 'Builder', instructions: [],
         engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
         runsAs: { kind: 'background_run' as const, intent: 'task' as const } }],
       blocks: [
         { kind: 'step' as const, id: 'background', document: { text: 'WORKFLOW_BACKGROUND_INPUT', references: [], attachments: [] },
-          input: [], execution: { engine: { role: 'builder' } }, result: { kind: 'text' as const } },
+          input: [], execution: { roleId: 'builder' }, result: { kind: 'text' as const } },
       ] },
     } });
     const runId = randomUUID();
