@@ -5,7 +5,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
-import type { Metadata } from '@/api/types';
+import type { SessionMetadata } from '@happier-dev/protocol';
 import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthRequest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionCreation';
@@ -38,7 +38,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
-  metadata: Metadata;
+  metadata: SessionMetadata;
   signal?: AbortSignal;
 }>) {
   const { authorization, authority, token, metadata, signal } = input;

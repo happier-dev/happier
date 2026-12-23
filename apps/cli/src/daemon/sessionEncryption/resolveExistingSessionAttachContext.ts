@@ -141,10 +141,11 @@ function tryReadExistingSessionAgentState(params: Readonly<{
   if (!rawAgentState) return null;
 
   const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  const ctx = params.sessionCrypto ?? null;
+  const ctx = params.sessionCrypto;
   if (mode === 'e2ee' && !ctx) return undefined;
   try {
-    return readAttachAgentState(decryptStoredSessionPayload({ mode, ctx, value: rawAgentState }));
+    return readAttachAgentState(decryptStoredSessionPayload({
+      ...(ctx && mode === 'e2ee' ? { mode, ctx } : { mode: 'plain', ctx: null }), value: rawAgentState }));
   } catch {
     return undefined;
   }

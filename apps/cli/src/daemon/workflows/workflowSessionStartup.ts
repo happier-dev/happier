@@ -967,7 +967,7 @@ export async function runObservedWorkflowSessionStartup(
               throw new WorkflowSessionCompositionError('workflow_session_startup_unavailable');
             }
             return { ok: true, result: { sessionId: created.data.sessionId,
-              ...(created.data.agentUpdate ? { agentUpdate: created.data.agentUpdate } : {}) } };
+              ...('agentUpdate' in created.data && created.data.agentUpdate ? { agentUpdate: created.data.agentUpdate } : {}) } };
           } catch (error) {
             try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
             if (operation.signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };

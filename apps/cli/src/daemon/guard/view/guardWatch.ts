@@ -323,8 +323,9 @@ export function createGuardWatch(input: GuardWatchInput) {
       if (requester.serverId !== target.serverId) throw new GuardViewUnavailableError('wrong_target');
       // Reuse `observed` while observation is active, or when parking against the last observed revision.
       // A cold baseline (`since === undefined`) without an active observation still reads fresh and seeds `observed`.
-      let next: Read | undefined = observation || request.since !== undefined ? readReusableObserved() : undefined;
-      let revision = next?.revision ?? 0;
+      const reusable = observation || request.since !== undefined ? readReusableObserved() : undefined;
+      let next: Read | undefined = reusable;
+      let revision = reusable?.revision ?? 0;
       if (!next && request.since === undefined && !observation) {
         const baselineEpoch = activityEpoch;
         try {

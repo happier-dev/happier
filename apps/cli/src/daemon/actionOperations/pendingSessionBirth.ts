@@ -23,7 +23,8 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
       store.cancel(id);
       return;
     }
-    const failureCause = result.failureCause ?? result.launchError?.failureCause?.actionCause;
+    const failureCause = ('failureCause' in result ? result.failureCause : undefined)
+      ?? ('launchError' in result ? result.launchError?.failureCause?.actionCause : undefined);
     store.fail(id, { errorCode: result.code, error: result.code, ...(failureCause ? { failureCause } : {}) },
       failureCause ? { ...result, failureCause } : result);
   };

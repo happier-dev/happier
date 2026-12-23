@@ -114,7 +114,8 @@ export async function prepareInactiveSessionControlLaunchScope(
           }),
         });
     if (!profile.ok) {
-      const refusal = profile.result.type === 'error' ? profile.result.errorDetail : undefined;
+      const detail = profile.result.type === 'error' ? profile.result.errorDetail : undefined;
+      const refusal = detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR ? detail : undefined;
       if (refusal?.profileRefusal) {
         throw new InactiveSessionControlLaunchInputError(
           { code: refusal.code, message: refusal.message, profileRefusal: refusal.profileRefusal }, { cause: profile.result });
@@ -149,7 +150,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       admittedPresetEnvironment: profile.admittedEnvironment,
       daemonSpawnHooks, persistedProviderBinding: persisted.binding, normalizedExistingSessionId: adapterParams.sessionId,
       // The inactive adapter already retains this exact registry through cleanup.
-      pluginRuntimeLease: { currentRegistry: registry, acquire: async () => runtimeRegistryLease, async release() {} },
+      pluginRuntimeLease: { currentRegistry: registry, projectRefusals: undefined, acquire: async () => runtimeRegistryLease, async release() {} },
       launchResourceScope: resources, signal,
     });
     if (!provider.ok) {
@@ -164,6 +165,8 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (provider.attempt && !('materializeAfterHooks' in provider.attempt)) unavailable();
     await assertCurrent();
     let nativeIdentity: PreparedRequesterNativeIdentity | undefined;
+    const { activatePurposeBindings } = admission;
+    let purposeBindingLease: ReturnType<NonNullable<typeof activatePurposeBindings>> | undefined;
     const connected = await prepareDaemonConnectedServices({
       ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options,
       providerMaterialization: provider.attempt?.authorization.sessionBindingMetadata.materialization,
@@ -172,6 +175,10 @@ export async function prepareInactiveSessionControlLaunchScope(
         nativeIdentity = await admission.prepareAgentIsolationMember?.(request);
         return nativeIdentity;
       },
+      ...(activatePurposeBindings ? { activatePurposeBindings: request => {
+        purposeBindingLease = activatePurposeBindings(request);
+        return purposeBindingLease;
+      } } : {}),
       normalizedExistingSessionId: adapterParams.sessionId, requestedSessionId: '',
       effectiveResume: options.resume ?? '', catalogAgentId: agentId, pluginRuntimeRegistry: registry,
       isAccountRuntimeCurrent: async () => { await assertCurrent(); return true; },
@@ -184,7 +191,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     const purposes = connected.qualifiedPurposeBindingSnapshot;
     const exactPurposeBindingSubjectId = auth?.materializationPurposeLease?.subjectId;
     if (purposes?.purposes.length) {
-      const lease = auth?.materializationPurposeLease;
+      const lease = auth?.materializationPurposeLease && purposeBindingLease;
       if (!lease) {
         // The snapshot lists every purpose the Agent declares. A native login selects none, so it has no
         // lease to hold; any other saved selection without one must not fall back to the Machine's login.

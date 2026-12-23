@@ -421,7 +421,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     /** This Machine's environment for staging a release for the target (managed tools root, GitHub token); GitHub is the boundary. */
     agentCliInstall?: Readonly<{ env?: NodeJS.ProcessEnv; deps?: Parameters<typeof installAgentCliForTarget>[0]['deps'] }>;
     signal?: AbortSignal;
-}>): Promise<SessionTargetLaunch> {
+}>): Promise<SessionTargetLaunch & Required<Pick<SessionTargetLaunch, 'workspace'>>> {
     const signal = input.signal ?? new AbortController().signal;
     if (input.requestAuthMaterializedRoot) {
         throw refusal('connected_service_target_unsupported', 'This Agent credential is served on this Machine only and cannot reach a Session target');

@@ -439,7 +439,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             basis: ProviderRuntimeBindingBasisV1,
             metadata: NonNullable<NonNullable<typeof tracked.spawnOptions>['providerBindingMetadataV1']>,
             isCurrent: () => Promise<boolean>,
-            revalidateStart?: () => Promise<void>,
+            revalidateStart?: () => Promise<boolean>,
           ) => {
             if (basis.deployment.kind !== 'managedLocal' || created.lifetime !== 'sharedConsumer') {
               throw createManagedProviderAuthorityError('gateway_shared_custody');
@@ -982,6 +982,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               }) !== providerPluginHardRevocationRevisionAtAdmission) {
                 throw createManagedProviderAuthorityError('retained_hard_revocation');
               }
+              return true;
             };
             const sharedProjection = createdManagedProviderInvocation.lifetime === 'sharedConsumer'
               ? createSharedManagedProjection(

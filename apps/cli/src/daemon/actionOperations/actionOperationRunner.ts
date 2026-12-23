@@ -13,7 +13,7 @@ import type {
   ActionOperationCancelV1Response,
   ActionExecuteResult,
 } from '@happier-dev/protocol/actions';
-import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1Schema, ActionOperationObservationV1Schema,
+import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1ReadSchema, ActionOperationFailureV1Schema, ActionOperationObservationV1Schema,
   canRetainProjectSetupReviewV1, readActionOperationTerminalResultV1, projectDeploymentBackupFailureResultV1,
   type ActionOperationObservationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -102,11 +102,11 @@ function isFiniteProjectCommand(actionId: string): boolean {
   return actionId === 'projects.script.run' || actionId === 'projects.compute.exec' || actionId === 'projects.prepare';
 }
 
-function isUnconfirmedNativeOutcome(actionId: string, result: ActionExecuteResult | undefined): result is Extract<ActionExecuteResult, { ok: false }> {
-  return !!result && !result.ok && (result.errorCode === 'indeterminate'
+function readUnconfirmedNativeOutcome(actionId: string, result: ActionExecuteResult | undefined): Extract<ActionExecuteResult, { ok: false }> | null {
+  return result && !result.ok && (result.errorCode === 'indeterminate'
     || (actionId === 'machines.services.control' || actionId === 'machines.services.exec' || actionId === 'machines.reboot'
       || actionId === 'machines.storage.docker.prune') && result.errorCode === 'action_outcome_unknown'
-    || actionId === 'machines.agentIsolation.set' && result.errorCode === 'outcome_unknown');
+    || actionId === 'machines.agentIsolation.set' && result.errorCode === 'outcome_unknown') ? result : null;
 }
 
 function isUnconfirmedOwnedOutcome(actionId: string, result: ActionExecuteResult,
@@ -216,8 +216,8 @@ export function createActionOperationRunner(deps: Readonly<{
     const spawnInput = request.actionId === 'session.spawn_new' ? SessionSpawnNewActionInputV2Schema.safeParse(request.input) : null;
     const spawnSelection = spawnInput?.success ? admitSessionSpawnNewActionInputV2(spawnInput.data) : null;
     // Observation does not change executable input or the retained creation identity.
-    const { observeSessionCommit: _observer, ...spawnIdentity } = spawnSelection ?? {};
-    const terminalSpawnObserver = action.actionId === 'session.spawn_new' && spawnSelection?.observeSessionCommit !== true;
+    const { observeSessionCommit, ...spawnIdentity } = { observeSessionCommit: undefined, ...spawnSelection };
+    const terminalSpawnObserver = action.actionId === 'session.spawn_new' && observeSessionCommit !== true;
     const approvedDeploymentObserver = action.actionId === 'deployments.deploy' && Boolean(request.approvedActionReplay);
     const observeInvocation = async (operationId: string, invocation: Pick<ActiveInvocation, 'result' | 'acceptance'>): Promise<ActionExecuteResult> => {
       if (request.response === 'admission') {
@@ -473,11 +473,12 @@ export function createActionOperationRunner(deps: Readonly<{
           if (deps.store.get(request.scope, operationId)?.observation?.kind === 'review_required') {
             return executionResult;
           }
-          if (isUnconfirmedNativeOutcome(action.actionId, nativeOutcome)) {
+          const unconfirmedNative = readUnconfirmedNativeOutcome(action.actionId, nativeOutcome);
+          if (unconfirmedNative) {
             // A later handler failure is still returned intact, but cannot
             // turn an unconfirmed physical effect into known terminal evidence.
             deps.store.updateObservation(operationId, { kind: 'outcome_uncertain',
-              code: handlerResult.ok ? nativeOutcome.errorCode : handlerResult.errorCode });
+              code: handlerResult.ok ? unconfirmedNative.errorCode : handlerResult.errorCode });
             const receipt = action.actionId === 'machines.services.control' && handlerResult.ok
               ? MachineServiceControlResultV1Schema.safeParse(handlerResult.result) : null;
             if (receipt?.success && receipt.data.kind === 'outcome_unknown'
@@ -681,7 +682,7 @@ export function createActionOperationRunner(deps: Readonly<{
                     ?? DeploymentImageResolutionFailureV1Schema.safeParse(executionResult.details).data,
                 })
                 : null;
-            deps.store.fail(operationId, reviewedFailure?.success ? reviewedFailure.data : failure, failureResult);
+            deps.store.fail(operationId, reviewedFailure?.success ? reviewedFailure.data : ActionOperationFailureV1ReadSchema.parse(failure), failureResult);
             if (isHandoff) {
               const { details: _executorDetails, ...refusal } = executionResult;
               return { ...refusal, ...(failure.details ? { details: failure.details } : {}) };
@@ -690,8 +691,7 @@ export function createActionOperationRunner(deps: Readonly<{
           return executionResult;
         } catch (error) {
           const { ok: _ok, ...projected } = projectActionOperationFailure(error, 'action_operation_failed', action.actionId);
-          const nativeOutcome = ownerEvidence.outcome;
-          if (isUnconfirmedNativeOutcome(action.actionId, nativeOutcome)) {
+          if (readUnconfirmedNativeOutcome(action.actionId, ownerEvidence.outcome)) {
             deps.store.updateObservation(operationId, { kind: 'outcome_uncertain', code: projected.errorCode });
             throw error;
           }

@@ -331,8 +331,8 @@ export function createActionOperationStore(options?: Readonly<{
     if (snapshot.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 && 'mode' in backup) {
       if (backup.mode === 'prepare') return null;
       const receipt = snapshot.state === 'succeeded' ? DeploymentBackupRestoreResultV1Schema.safeParse(snapshot.result) : null;
-      if (receipt?.success && receipt.data.kind === 'prepared') return null;
       const restoreResult = receipt?.success ? receipt.data : undefined;
+      if (restoreResult?.kind === 'prepared') return null;
       const status: InstalledBackupOutcomeSlotV1['status'] = snapshot.state === 'succeeded'
         ? restoreResult?.kind === 'restored' && restoreResult.verified === true
           ? 'succeeded'
@@ -563,11 +563,12 @@ export function createActionOperationStore(options?: Readonly<{
     settleCombinedSetupRun(run: Pick<WorkflowRunSummaryV1, 'id' | 'ownerAccountId' | 'machineId' | 'state' | 'errorCode'>): void {
       const error = run.state === 'failed' && run.errorCode
         ? { errorCode: run.errorCode, error: run.errorCode, effectAttempted: true } : undefined;
-      if (run.state !== 'succeeded' && !error) return;
+      const { machineId } = run;
+      if (machineId === null || run.state !== 'succeeded' && !error) return;
       for (const [operationId, metadata] of invocationMetadata) {
         if (metadata.setupRunId !== run.id) continue;
         const current = snapshots.get(operationId);
-        if (!current || !inScope(current, { accountId: run.ownerAccountId, machineId: run.machineId })
+        if (!current || !inScope(current, { accountId: run.ownerAccountId, machineId })
           || current.state !== 'failed' || current.error?.errorCode !== 'action_outcome_unknown') continue;
         store.project({
           ...current,

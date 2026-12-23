@@ -15,7 +15,7 @@ export function createDaemonAgentIsolationEffects(input: Readonly<{
   getMachineClient(): Pick<ApiMachineClient, 'getMachineMetadataSnapshot' | 'compareAndSwapMachineMetadata' | 'publishAgentIsolationStatus' | 'getAgentIsolationSnapshot'> | null;
   adminAccess: Pick<DaemonMachineAdminAccessRoutes, 'target' | 'observer'>;
   readRoots: AgentIsolationEffectDependencies['readRoots'];
-  trackedSessions: ReadonlyMap<number, unknown>;
+  trackedSessions: Pick<ReadonlyMap<unknown, unknown>, 'size'>;
   sessionChanges?: Pick<LiveWorkProducerV1, 'subscribe'>;
   protectedRoots: readonly string[];
   privateRoots: readonly string[];

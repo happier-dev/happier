@@ -1614,7 +1614,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           requesterOwnedReview: !managedReviewedParent && Boolean(requesterContext?.invocation?.reviewedParent),
           context, actionId: actionId.data, actionInput: decodedInput,
           ...(input.machineAdmission ? { receivingAdmission: input.machineAdmission } : {}),
-          executeChild: (id, value, executionContext) => executor.execute(id, value, executionContext),
+          executeChild: async (id, value, executionContext) => {
+            const childActionId = SignedRootActionIdSchema.safeParse(id);
+            return childActionId.success ? executor.execute(childActionId.data, value, executionContext)
+              : { ok: false, errorCode: 'invalid_action', error: 'invalid_action' };
+          },
           execute });
         return reviewed ?? execute(decodedInput, context);
       }

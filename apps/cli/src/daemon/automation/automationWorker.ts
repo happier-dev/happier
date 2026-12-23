@@ -923,7 +923,7 @@ export function startAutomationWorker(params: {
       executionOwnsRequester = true;
       const admittedRequester = requester;
       const releaseClaimedScope = admittedRequester?.release;
-      const selectedActionExecutor = claimed.run.recipeKind === 'action-v1' ? createCliActionExecutorFromCredentials({
+      const selectedActionExecutor = claimed.run.automationId !== null && claimed.run.recipeKind === 'action-v1' ? createCliActionExecutorFromCredentials({
         ...actionExecutorOptions,
         credentials: executionCredentials,
         readCredentials: async () => executionCredentials,

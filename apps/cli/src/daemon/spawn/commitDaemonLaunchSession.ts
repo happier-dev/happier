@@ -318,7 +318,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         ...witness, credentials: input.credentials,
       })
     : await resolveExistingSessionAttachContext({
-        token: input.credentials.token, sessionId, credentials: input.credentials, signal,
+        token: input.credentials.token, sessionId, credentials: input.credentials,
       });
   const acceptedTeamModel = attach.ok ? attach.attachPayload.snapshot?.acceptedTeamCredentialBinding : null;
   const missingTeamModelWitness = requestedTeamResourceId !== undefined

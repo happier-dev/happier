@@ -24,7 +24,7 @@ export async function resolveDaemonSessionTerminalPresentation(
 /** Reuse the admitted runtime descriptor, never today's account runtime default. */
 export async function resolveTrackedSessionTerminalPresentation(
   tracked: TrackedSession,
-  hostKind: TerminalHostHandle['kind'] | 'plain',
+  hostKind: TerminalHostHandle['kind'] | 'plain' | 'windows_console',
 ): Promise<Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>> | null> {
   const metadata = tracked.happySessionMetadataFromLocalWebhook;
   const options = tracked.spawnOptions;
@@ -41,7 +41,8 @@ export async function resolveTrackedSessionTerminalPresentation(
   });
   return await resolveDaemonSessionTerminalPresentation(surfaces, {
     cwd: directory,
-    requestedHost: hostKind,
+    // One pty host serves several modes; the captured descriptor names the requested one.
+    requestedHost: hostKind === 'pty' ? undefined : hostKind,
     runtimeDescriptorV1: descriptor,
     launchEnvironment: { values: options?.environmentVariables ?? {}, unset: [] },
     configuration: {

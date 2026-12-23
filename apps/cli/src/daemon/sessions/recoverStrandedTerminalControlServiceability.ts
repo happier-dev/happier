@@ -57,7 +57,7 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   if (!currentMachineId) return null;
   const fetchSession = params.fetchSession ?? fetchSessionByIdCompat;
   await verifySessionMetadataMutationCurrentness(params.currentness);
-  const headers = params.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });
+  const headers = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: '/v1/account/encryption/currentness' });
   if (params.resolveAuthorizationHeaders && !headers) throw new Error('Terminal recovery Account authorization unavailable');
   const resolveAccountEncryptionMode = params.resolveAccountEncryptionMode
     ?? (async (token: string) => (await fetchAccountEncryptionCurrentness({ token,
@@ -162,10 +162,11 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
     if (lockPresence !== 'absent') {
       return incompleteStopSession(lockPresence === 'unknown' ? 'missing_topology_proof' : 'tracked_runner_absent');
     }
+    const terminalMode = terminal.mode;
     const retireAttachment = () => params.retireExactTerminalControlServiceability({
       sessionId: params.sessionId,
       attachmentId,
-      terminalMode: terminal.mode,
+      terminalMode,
       stoppedAt: params.stoppedAt,
       lifecycleStateReason: params.lifecycleStateReason,
       verifyStrandedEvidence: async current => {

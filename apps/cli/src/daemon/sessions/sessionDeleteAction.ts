@@ -22,7 +22,9 @@ export function createNativeSessionDeleteAction(input: Readonly<{
     nativeOperationRuntime: Pick<ApiMachineClient, 'prepareNativeOperation' | 'readMemberFolderOwner'>;
 }>): (request: NativeSessionDeleteRequest) => Promise<ActionExecuteResult> {
     return async request => {
-        const operation = requireProjectCheckoutRemovalOperation(request.context);
+        const operation = requireProjectCheckoutRemovalOperation({ ...request.context,
+            actionRequestId: request.context.actionRequestId ?? undefined,
+            resumeActionRequest: request.context.resumeActionRequest === true ? true : undefined });
         let runtime: Promise<ProjectFiniteActionRuntime | null> | undefined;
         let memberRuntime: Pick<ProjectFiniteActionRuntime, 'requesterIdentity' | 'agentIsolation'> | undefined;
         const directories = createManagedSessionDirectories({
@@ -36,7 +38,7 @@ export function createNativeSessionDeleteAction(input: Readonly<{
             const result = await request.deleteFromHome(async () => {
                 // A tracked successor must enter the original reviewed Stop child too.
                 if (await input.isSessionActive(request.input.sessionId)) return failure('session_active');
-                if (prepared) return;
+                if (prepared) return undefined;
                 prepared = await directories.prepareForSessionDeletion({ sessionId: request.input.sessionId,
                     sessionMetadata: request.sessionMetadata,
                     removalContext: { ingress: input.ingress, context: request.context, operation, skipCleanup: request.input.skipCleanup },
@@ -49,6 +51,7 @@ export function createNativeSessionDeleteAction(input: Readonly<{
                     },
                 });
                 // Home can report active once more; never replay prepared teardown.
+                return undefined;
             }, request.sessionMetadata);
             if (result.ok && prepared) for (const removal of await prepared.remove()) removal.settle('deleted');
             if (result.ok && !await input.retireRequesterCustody(request.input.sessionId)) {

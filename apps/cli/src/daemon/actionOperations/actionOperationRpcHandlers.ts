@@ -1,5 +1,5 @@
 import { ActionOperationCancelV1RequestSchema, ActionOperationCancelV1ResponseSchema, ActionOperationGetV1RequestSchema, ActionOperationGetV2RequestSchema, ActionOperationGetV1ResponseSchema, ActionOperationListV1RequestSchema, ActionOperationListV2RequestSchema, ActionOperationListV1ResponseSchema, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionOperationListV2Request } from '@happier-dev/protocol/actions/operations/v1';
+import type { ActionOperationGetV2Request, ActionOperationListV2Request } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionOperationCancelV1Response, ActionOperationGetV1Response, ActionOperationListV1Response, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -122,7 +122,7 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
   };
 
   const get = async (raw: unknown, context: ActionOperationRpcContext | undefined, version: 1 | 2): Promise<ActionOperationGetV1Response> => {
-      const request = (version === 2 ? ActionOperationGetV2RequestSchema : ActionOperationGetV1RequestSchema).parse(raw);
+      const request: ActionOperationGetV2Request = (version === 2 ? ActionOperationGetV2RequestSchema : ActionOperationGetV1RequestSchema).parse(raw);
       const scope = await resolveReadScope(context);
       const managedId = managedReadScope(context, scope, 'action.operations.get', request.operationId);
       const deploymentTokenOrigin = readDeploymentTokenOperationOrigin({ actionId: 'action.operations.get', scope, context });
@@ -162,7 +162,7 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
           assertReadActive(context);
           if (deps.owner?.() === domainOwner && fresh) deps.store.project(fresh);
         });
-        if (('refreshSetupReview' in request && request.refreshSetupReview) || request.includeSetupReview) {
+        if ((request.refreshSetupReview) || request.includeSetupReview) {
           // Human consent needs freshly measured effect facts before its decision.
           await refresh;
           assertReadActive(context);
@@ -177,8 +177,8 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
       const operation = request.waitForTerminal && waitForTerminal
         ? await waitForTerminal(scope, request.operationId, context?.signal,
           { ...(request.includeSetupReview ? { includeSetupReview: true } : {}),
-            ...('includeManagedPrompt' in request && request.includeManagedPrompt ? { includeManagedPrompt: true } : {}),
-            ...('sinceRevision' in request && request.sinceRevision !== undefined ? { sinceRevision: request.sinceRevision } : {}) })
+            ...(request.includeManagedPrompt ? { includeManagedPrompt: true } : {}),
+            ...(request.sinceRevision !== undefined ? { sinceRevision: request.sinceRevision } : {}) })
           .catch(error => {
             if (context?.signal?.aborted && error === context.signal.reason) {
               if (error instanceof RpcError) throw error;

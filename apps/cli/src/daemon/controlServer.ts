@@ -3040,11 +3040,13 @@ export function createDaemonControlApp({
           ...(result.failureCause ? { failureCause: result.failureCause } : {}),
         };
       }
-      const { ok, unsetEnvKeys, ...materialization } = result;
+      const { ok, unsetEnvKeys, producedConnectedAccountPurposes, secretValues, ...materialization } = result;
       return {
         ok,
         result: {
           ...materialization,
+          ...(producedConnectedAccountPurposes ? { producedConnectedAccountPurposes: [...producedConnectedAccountPurposes] } : {}),
+          ...(secretValues ? { secretValues: [...secretValues] } : {}),
           ...(unsetEnvKeys ? { unsetEnvKeys: [...unsetEnvKeys] } : {}),
         },
       };

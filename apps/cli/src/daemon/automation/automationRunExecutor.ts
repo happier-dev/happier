@@ -389,8 +389,9 @@ export async function executeClaimedRun(params: {
             machineId, claimed, accountEncryption: encryption, errorCode, errorMessage, failureCause,
           }), accountCurrentness: settlementCurrentness });
         };
-        const parsed = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
-        if (parsed.kind !== 'available') {
+        const { executionInputEnvelope } = claimed.run;
+        const parsed = parseAutomationRunExecutionRecipeV1(executionInputEnvelope);
+        if (executionInputEnvelope === null || parsed.kind !== 'available') {
           await fail('invalid_template', 'Automation Action recipe is invalid');
           return { custodySettled: isCurrent() };
         }
@@ -421,7 +422,7 @@ export async function executeClaimedRun(params: {
             await fail('invalid_input', 'Paid Automation Action input must be an object');
             return { custodySettled: isCurrent() };
           }
-          return await coordinateAutomationRun(claimed.run.executionInputEnvelope, {
+          return await coordinateAutomationRun(executionInputEnvelope, {
             actionId, input: materialized.target.input,
             triggerEvidence: openedContent?.triggerEvidence
               ?? (recipe.triggerEvidence?.t === 'plain' ? recipe.triggerEvidence.v : null),

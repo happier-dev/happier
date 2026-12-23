@@ -698,7 +698,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       && (contributedRoot || publicationActionId === 'discussion.post' || publicationActionId === 'discussion.reply' || publicationActionId === 'discussion.create')
       ? async (request, options) => {
           const input = docMutation?.input ?? operation.input;
-          const isCreate = 'operation' in request && request.operation === 'create';
+          const isCreate = 'operation' in request;
           let sameOperation = contributedRoot || input && typeof input === 'object' && (isCreate
             ? publicationActionId === 'discussion.create'
               && (!('creationLocalId' in input) || input.creationLocalId === undefined || request.request.creationLocalId === input.creationLocalId)

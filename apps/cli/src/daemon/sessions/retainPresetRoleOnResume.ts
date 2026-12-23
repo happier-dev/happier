@@ -36,7 +36,8 @@ export async function retainPresetRoleOnResume(input: Readonly<{
     } },
     currentness: signal ? { signal } : undefined,
   });
-  if (retained.mode === 'shared_editor') {
+  const ownerMetadata = retained.mode === 'owner' ? retained.value.ownerMetadata : undefined;
+  if (retained.mode === 'shared_editor' || (retained.mode === 'owner' && !ownerMetadata)) {
     throw Object.assign(new Error('Session role metadata is unavailable'), { code: 'metadata_privacy_upgrade_required' });
   }
   return { ...attach, snapshot: { ...attach.snapshot,
@@ -44,7 +45,7 @@ export async function retainPresetRoleOnResume(input: Readonly<{
     metadataVersion: retained.metadataVersion,
     agentState: retained.value.agentState,
     agentStateVersion: retained.agentStateVersion,
-    ...(retained.mode === 'owner' ? { metadataLayoutVersion: retained.metadataLayoutVersion,
-      ownerMetadata: retained.value.ownerMetadata, ownerMetadataEnvelope: retained.ownerMetadataEnvelope } : {}),
+    ...(retained.mode === 'owner' && ownerMetadata ? { metadataLayoutVersion: retained.metadataLayoutVersion,
+      ownerMetadata, ownerMetadataEnvelope: retained.ownerMetadataEnvelope } : {}),
   } };
 }

@@ -1,5 +1,5 @@
 import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
-import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute,
+import { resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncTransferRoute,
   type WorkspaceSyncChildMachineFacts } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { HandoffWorkspaceActionV1, WorkspaceRefV1, WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 
@@ -75,7 +75,7 @@ export function resolveSessionHandoffWorkspaceContext(
     ? null
     : exactRefByScope(workspaceRefs, serverId, targetMachineId, requestedTargetRoot);
   const targetCandidates = requestedTargetRoot === null
-    ? workspaceRefs.filter((ref) => ref.machineId.trim() === targetMachineId)
+    ? workspaceRefs.filter((ref) => ref.machineId?.trim() === targetMachineId)
     : requestedTarget ? [requestedTarget] : [];
   const relationships = input.relationships.map(validateWorkspaceSyncRelationship);
   const routeCandidates = targetCandidates.flatMap((target) => {
@@ -107,7 +107,7 @@ export function resolveSessionHandoffWorkspaceContext(
     targetWorkspaceRefId: target.id,
     sourceRootPath: sourceByScope.rootPath,
     targetRootPath,
-    controllerMachineId: route.kind === 'same_workspace' ? sourceEndpoint.endpoint.machineId : route.controllerMachineId,
+    controllerMachineId: route.kind === 'same_workspace' ? resolveWorkspaceSyncExecutionMachineIdV1(sourceEndpoint.endpoint) : route.controllerMachineId,
     ...(route.relationships[0] ? { contentSelection: route.relationships[0].contentPolicy.selection } : {}),
     relationshipIds: route.relationships.map(({ relationshipId }) => relationshipId),
     contentSelections: route.relationships.map(({ contentPolicy }) => contentPolicy.selection),

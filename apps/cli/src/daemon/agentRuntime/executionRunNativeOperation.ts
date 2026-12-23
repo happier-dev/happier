@@ -154,7 +154,7 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                     if (config?.kind === 'configFile' && initial) {
                         const paths = config.relativePaths.map(path => join(config.rootPath, path));
                         const selected = await selectRequiredAgentLaunchFiles({ runtimeHome: prepared.materialTarget.runtimeHome,
-                            args: paths, environment: initial.environment, selectedMaterials: [], requiredFiles: paths,
+                            args: paths, environment: initial.environment ?? {}, selectedMaterials: [], requiredFiles: paths,
                             signal: lifetime.signal });
                         material = { materializationKey: correlationId, environment: selected.environment, selectedMaterials: selected.selectedMaterials };
                     }

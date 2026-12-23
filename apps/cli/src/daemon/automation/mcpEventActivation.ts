@@ -6,10 +6,10 @@ import {
 } from '@/mcp/events/sep3415EventObserver';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
-type DaemonMcpEventRegistry = Pick<
+type DaemonMcpEventRegistry = Required<Pick<
   ResolvedExecutablePluginRuntimeRegistry,
   'registerMcpEventTransport' | 'reconcileMcpEventSubscriptions' | 'getMcpEventOpenConnectionCount'
->;
+>>;
 
 export type DaemonMcpEventActivationOwnerOptions = Readonly<{
   registry: DaemonMcpEventRegistry;

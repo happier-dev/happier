@@ -419,7 +419,7 @@ async function restartSessionRunnerOnCurrentRuntimeImpl(
   if (contextFailure?.reasonCode === 'non_destructive_refresh_unsupported'
     && input.request.reason === 'provider_binding_change_recovery'
     && 'v' in input.request && input.request.v === 2
-    && input.request.dryRun !== true && tracked && expectedRunnerProcessIdentity) {
+    && tracked && expectedRunnerProcessIdentity) {
     const refreshed = await refreshProviderRecoveryProcessWitness({
       tracked, expectedRunner: expectedRunnerProcessIdentity,
       readIdentity: input.readProcessIdentityByPidFn ?? readProcessIdentityByPid,

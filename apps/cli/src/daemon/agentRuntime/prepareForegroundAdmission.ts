@@ -874,7 +874,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
       } catch (error) {
         const failed = parseActionExecuteFailure(error);
         if (!failed) throw error;
-        return refusal({ kind: 'launch_error', code: failed.errorCode, message: failed.error, failureCause: failed.failureCause });
+        return refusal({ kind: 'launch_error', code: failed.errorCode, message: failed.error,
+          ...(failed.failureCause ? { failureCause: { phase: 'authentication', failureReason: 'unknown', actionCause: failed.failureCause } } : {}) });
       }
     }
     const start = preparedStart?.complete({ setupConnectedServiceFacts: facts });
@@ -912,7 +913,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
     const requestedPermissionMode = start?.ok ? start.fields.permissionMode
       : request.permissionMode ?? (profile && request.vendorResumeId && !request.nativeFork && !request.sessionBirth?.sessionCreationCorrespondence
-        ? resolveProfilePermissionModeSeed(profile, request.backendTarget) : undefined);
+        ? resolveProfilePermissionModeSeed(profile, request.backendTarget) ?? undefined : undefined);
     const organizationAdmission = admitOrganizationPolicyLaunch({
       policy: dependencies.organizationPolicy ?? configuration.organizationPolicy,
       agentId: selectedAgent?.id ?? null,
@@ -2141,8 +2142,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const credentialFailure = buildConnectedServiceCredentialSpawnErrorResult({ agentId: request.agentId, error });
     if (credentialFailure) {
       const detail = credentialFailure.errorDetail;
-      const launchError = detail?.kind === 'launch_error' ? detail : projectSessionSpawnFailure(credentialFailure).launchError;
-      if (launchError) return refusal(launchError);
+      if (detail?.kind === 'launch_error') return refusal(detail);
+      const failure = projectSessionSpawnFailure(credentialFailure);
+      if ('launchError' in failure && failure.launchError) return refusal(failure.launchError);
     }
     return refusal(projectForegroundPreparationException(
       error, 'foreground.admission',

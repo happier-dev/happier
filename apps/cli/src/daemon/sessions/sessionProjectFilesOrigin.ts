@@ -102,7 +102,7 @@ async function persistSessionRecipe(input: Readonly<{
     mutation: { kind: 'metadata', update: metadata => ({ ...metadata,
       sessionCreationCorrespondenceV1: input.update(
         SessionCreationCorrespondenceV1ReadSchema.parse(metadata.sessionCreationCorrespondenceV1)) }) } });
-  if (snapshot.mode !== 'owner') {
+  if (snapshot.mode !== 'owner' || !snapshot.value.ownerMetadata) {
     throw Object.assign(new Error('Private Project files origin is unavailable'), { code: 'metadata_privacy_upgrade_required' });
   }
   const { sharedMetadata, ownerMetadata, agentState } = snapshot.value;
