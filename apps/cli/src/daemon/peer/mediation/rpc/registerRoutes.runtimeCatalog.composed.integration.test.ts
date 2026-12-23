@@ -58,6 +58,16 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { mintDirectRouteGrantV2 } from '../../../../../../server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1';
 
+import { DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
+import { toActionDefinition } from '@/plugins/projection/registry/normalize/registry';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
 const installationStore = vi.hoisted(() => ({ identity: null as import('@happier-dev/protocol').MachineInstallationIdentityV1 | null }));
 // Installation key storage and Home HTTP are system boundaries; admission and dispatch remain real.
 vi.mock('@/daemon/identity/store', async importOriginal => ({
@@ -888,6 +898,232 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
         } finally {
             releaseAction();
             await settleWithin(client.awaitPendingRpcRequests(), 500);
+            await app.close().catch(() => undefined);
+            await client.shutdown().catch(() => undefined);
+            boundary.dispose();
+        }
+    });
+
+    it('keeps a confirmed mounted reschedule and its Workflow trigger on the same slot through signed direct ingress', async () => {
+        const pluginId = 'acme.social';
+        const localId = 'reschedule';
+        const actionId = `${pluginId}/${localId}`;
+        const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
+        const originalSlot = 1_798_000_000_000;
+        const proposedSlot = originalSlot + 60_000;
+        const automationId = 'automation_social';
+        const triggerId = 'trigger_social';
+        const manifest = normalizePluginManifestV2(createPluginManifestV2Fixture({ id: pluginId, contributes: {
+            ui: {
+                renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Social queue' } }],
+                views: [{ id: 'queue', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }],
+            },
+            actions: [{
+                id: localId,
+                title: 'Reschedule post',
+                scopes: ['global'],
+                surfaces: ['ui', 'plugin'],
+                dangerLevel: 'externalSideEffect',
+                placementBindings: [],
+                inputSchema: { type: 'object', properties: { scheduledAt: { type: 'integer' } },
+                    required: ['scheduledAt'], additionalProperties: false },
+                confirmation: { title: 'Reschedule this post?' },
+                execution: { target: 'daemon' },
+            }],
+        } }));
+        const sourceCustody = {
+            kind: 'account_release' as const,
+            pluginId,
+            version: manifest.version,
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+        };
+        const definition = manifest.contributes.actions.find(action => action.id === localId);
+        if (!definition) throw new Error('Expected the Social reschedule Action');
+
+        let triggerSlot = originalSlot;
+        let postSlot = originalSlot;
+        let revision = 1;
+        let requesterAccountId: string | null = null;
+        const persistApproval = vi.fn(async () => ({ artifactId: 'social-review' }));
+        const executor = createActionExecutor({
+            readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+                actions: { [WORKFLOW_TRIGGER_UPDATE_ACTION_ID]: { approvalRequiredSurfaces: ['plugin'] } } }),
+            approvalsCreate: persistApproval,
+            workflowAction: async request => {
+                if (request.actionId !== WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+                    || request.input.automationId !== automationId
+                    || request.input.triggerId !== triggerId
+                    || request.input.expectedRevision !== revision
+                    || request.input.patch.trigger?.kind !== 'schedule'
+                    || request.input.patch.trigger.schedule.kind !== 'once') {
+                    throw new Error('Expected the exact Social schedule update');
+                }
+                requesterAccountId = request.context.runtimeAccountId ?? null;
+                triggerSlot = request.input.patch.trigger.schedule.scheduledAt;
+                revision += 1;
+                return WorkflowTriggerWriteResultV1Schema.parse({
+                    set: { automationId, revision, enabled: true, health: 'available', triggers: [] },
+                    triggerId,
+                    triggerRevision: revision,
+                });
+            },
+        });
+        const owners = createProductionPluginInvocationServiceOwners({
+            actionExecutor: executor,
+            invokeContributedAction: async () => { throw new Error('Expected only the built-in Workflow Action'); },
+        });
+        const targetActionInvocations = createTargetActionInvocationRegistry({
+            actions: [{
+                pluginId,
+                pluginVersion: manifest.version,
+                localId,
+                occurrenceId,
+                sourceCustody,
+                definition,
+                handler: async (input, context) => {
+                    if (!input || typeof input !== 'object' || !('scheduledAt' in input)
+                        || typeof input.scheduledAt !== 'number') throw new Error('Expected the confirmed Social slot');
+                    const { scheduledAt } = input;
+                    const result = await context.services.actions.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
+                        automationId,
+                        triggerId,
+                        expectedRevision: revision,
+                        patch: { trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt },
+                            advanceRevision: true } },
+                    });
+                    if ('status' in result && result.status === 'approval_request_created') {
+                        return { status: result.status };
+                    }
+                    postSlot = scheduledAt;
+                    return { postSlot, triggerSlot, revision, requesterAccountId };
+                },
+            }],
+            readMachineLocalDatabaseAgentLevel: async () => undefined,
+            resolveAuthorizationFacts: target => ({
+                generation: {
+                    targetGeneration: target.occurrenceId,
+                    desiredGeneration: target.occurrenceId,
+                    appliedGeneration: target.occurrenceId,
+                },
+                resourceSelections: [],
+                scopedGrants: [],
+                operatingSystemAuthorization: [],
+            }),
+            createServices: owners.createServices,
+            resolveHostBinding: owners.resolveHostBinding,
+            readCurrentPluginOccurrenceId: currentPluginId => currentPluginId === pluginId ? occurrenceId : null,
+        });
+        const runtimeRegistry = {
+            readPluginOccurrenceId: (currentPluginId: string) => currentPluginId === pluginId ? occurrenceId : null,
+            readPluginSourceCustody: (currentPluginId: string) => currentPluginId === pluginId ? sourceCustody : null,
+            isPluginOccurrenceCurrent: (currentPluginId: string, currentOccurrenceId: string) => (
+                currentPluginId === pluginId && currentOccurrenceId === occurrenceId
+            ),
+            contributes: {
+                occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
+                actionsById: new Map([[actionId, { pluginId, definition: toActionDefinition(definition) }]]),
+            },
+            targetActionInvocations,
+        } as unknown as ResolvedExecutablePluginRuntimeRegistry;
+
+        const boundary = installPeerMachineBoundary();
+        const client = new ApiMachineClient('token', createMachine('plain'));
+        const handlerManager = (client as unknown as Readonly<{
+            rpcHandlerManager: RpcHandlerRegistrar;
+        }>).rpcHandlerManager;
+        registerDaemonContributionRegistryProjectionHandler(handlerManager, {
+            resolveRuntimeRegistry: async () => runtimeRegistry,
+            resolveGeneration: async () => 7,
+            resolveAccountPluginExecutionSelection: async currentPluginId => currentPluginId === pluginId
+                ? { kind: 'available', sourceCustody, manifest, custodyId: 'social-release', release: null }
+                : { kind: 'unavailable', code: 'plugin_account_execution_unavailable' },
+            resolvePluginProjectionExecutionOriginContext: () => ({
+                serverIdentityId: 'social-home',
+                machineId: 'machine_1',
+            }),
+        });
+        const peerHandlerManager = client.getPeerMediationMachineRpcHandlerManager();
+        const app = createApp({
+            nowMs: () => 2_000,
+            invokeLocal: async (method, params, options) => await peerHandlerManager.invokeLocal(method, params, options),
+        });
+        let nonceByte = 50;
+        const invoke = async (input: Readonly<{
+            requestId: string;
+            sourceCustody: typeof sourceCustody;
+        }>) => {
+            const method = RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE;
+            const ephemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(nonceByte));
+            const minted = mintDirectRouteGrantV2({
+                accountId: 'account_1',
+                machineId: 'machine_1',
+                callerAuthority: 'present_user',
+                flowKind: 'machine_rpc',
+                routeKind: 'loopback_direct',
+                scope: { kind: 'machine_rpc', rpcScopeId: `machine_1:${method}`, allowedMethods: [method], maxIdleMs: 30_000 },
+                endpointFingerprint: 'endpoint_1',
+                ephemeralPublicKeyBase64Url: toBase64Url(ephemeralKeyPair.publicKey),
+                nowMs: 1_000,
+                ttlMs: 2_000,
+                serverGateEnabled: true,
+                signingKey: { keyId: 'server_key_1', secretKey: serverKeyPair.secretKey },
+            });
+            if (!minted.ok) throw new Error(`Social route grant refused: ${minted.reasonCode}`);
+            const response = await app.inject({
+                method: 'POST',
+                url: PEER_MACHINE_RPC_DIRECT_PATH_V2,
+                payload: createRequest({
+                    requestId: input.requestId,
+                    grant: minted.grant,
+                    proof: createProof({ grant: minted.grant, ephemeralSecretKey: ephemeralKeyPair.secretKey, nonceByte: nonceByte++ }),
+                    method,
+                    params: {
+                        machineId: 'machine_1',
+                        expectedContributorOccurrenceId: occurrenceId,
+                        qualifiedActionId: actionId,
+                        input: { scheduledAt: proposedSlot },
+                        executionSurface: 'ui',
+                        presentUserIntent: 'confirmed',
+                        invocation: { kind: 'mountedPluginSurface', mountedBinding: {
+                            pluginId,
+                            contributionLocalId: 'queue',
+                            occurrenceId,
+                            sourceCustody: input.sourceCustody,
+                        } },
+                    },
+                }),
+            });
+            const directResult = PeerMachineRpcDirectResponseV2Schema.parse(response.json());
+            if (!directResult.ok) throw new Error(`Social direct route refused: ${directResult.reasonCode}`);
+            return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse(directResult.result);
+        };
+
+        try {
+            const mismatchedCustody = { ...sourceCustody, archiveDigestSha256: `sha256:${'b'.repeat(64)}` };
+            expect(await invoke({ requestId: 'social_mismatched_custody', sourceCustody: mismatchedCustody })).toMatchObject({
+                ok: false,
+                code: 'plugin_mounted_caller_unavailable',
+            });
+            expect({ postSlot, triggerSlot, revision, requesterAccountId }).toEqual({
+                postSlot: originalSlot,
+                triggerSlot: originalSlot,
+                revision: 1,
+                requesterAccountId: null,
+            });
+
+            const confirmed = await invoke({ requestId: 'social_confirmed', sourceCustody });
+            expect(confirmed.ok, confirmed.ok ? undefined : confirmed.code).toBe(true);
+            expect(confirmed).toEqual({
+                ok: true,
+                result: {
+                    postSlot: proposedSlot,
+                    triggerSlot: proposedSlot,
+                    revision: 2,
+                    requesterAccountId: 'account_1',
+                },
+            });
+            expect(persistApproval).not.toHaveBeenCalled();
+        } finally {
             await app.close().catch(() => undefined);
             await client.shutdown().catch(() => undefined);
             boundary.dispose();
