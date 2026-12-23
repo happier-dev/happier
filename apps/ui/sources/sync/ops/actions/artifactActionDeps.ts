@@ -1,4 +1,5 @@
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -661,6 +662,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
             return readActionFailureEnvelope({ ...(error && typeof error === 'object' ? error : {}),
                 ok: false, errorCode: code, error: error instanceof Error ? error.message : code,
+                ...(code === 'artifact_content_unavailable' && error instanceof HappyError && error.status !== undefined
+                    ? { failureCause: projectActionFailureCauseV1(error, actionId, { allowUnknownErrorCode: true }) } : {}),
                 ...(error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? { details: { reason: error.reason } } : {}) })!;
         }
     };

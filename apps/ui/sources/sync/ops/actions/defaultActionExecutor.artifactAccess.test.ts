@@ -88,6 +88,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
     let stored: Artifact | undefined;
     let access: 'owner' | 'edit' = 'owner';
     let grantStatus = 200;
+    let unavailableReadStatus: 409 | 503 | null = null;
     let envelopeFailures = 0;
     let censusCallerEnvelope: string | undefined;
     let makeMutationUnreadable = false;
@@ -175,6 +176,10 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         }
         if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
             artifactBatches.push(JSON.parse(String(init.body)));
+            const status = unavailableReadStatus;
+            if (status !== null) return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId => ({
+                artifactId, ok: false, error: 'artifact_content_unavailable', status, retryable: status === 503,
+            }));
             return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId => !stored || artifactId !== stored.id && !siblingArtifactIds.includes(artifactId)
                 ? { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }
                 : { artifactId, ok: true, artifact: { ...stored, id: artifactId, ownerAccountId: 'owner', access, encryptionMode: mode },
@@ -194,6 +199,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
                     headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion! + 1, seq: stored.seq + 1 };
                 return Response.json({ success: true, headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion });
             }
+            if (unavailableReadStatus !== null) return Response.json({ error: 'artifact_content_unavailable' }, { status: unavailableReadStatus });
             return Response.json({ ...stored, id: target.pathname.slice('/v1/artifacts/'.length), ownerAccountId: 'owner', access, encryptionMode: mode });
         }
         if (stored && target.pathname === '/v1/artifacts/document/revisions') return Response.json({ revisions, retentionCount: 10 });
@@ -259,6 +265,7 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         publicLinkBody: () => publicLinkBody,
         publicLinkUpdateBodies,
         home, homeId, stored: () => stored!, setAccess: (value: typeof access) => { access = value; },
+        setUnavailableReadStatus: (value: 409 | 503) => { unavailableReadStatus = value; },
         setGrantStatus: (value: number) => { grantStatus = value; }, setCensusCallerEnvelope: (value: string) => { censusCallerEnvelope = value; },
         failEnvelopePublications: (count: number) => { envelopeFailures = count; },
         setRestoreQuota: () => { restoreQuota = { error: 'quota_exceeded', budget: 'document', limitBytes: 10, usedBytes: 20 }; },
@@ -395,6 +402,21 @@ describe('UI mounted and retained Artifact package custody', () => {
 });
 
 describe('UI Artifact sharing Action front door', () => {
+    it.each([
+        [409, 'artifacts.contentUnavailable'],
+        [503, 'common.unavailable'],
+    ] as const)('presents an unavailable shared Artifact with HTTP status %i', async (status, messageKey) => {
+        const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+        const { t } = await import('@/text');
+        const f = await fixture('plain');
+        try {
+            f.setUnavailableReadStatus(status);
+            const result = await f.executor.execute('artifact.get', { artifactId: 'document' }, f.context);
+            expect(result).toMatchObject({ ok: false, errorCode: 'artifact_content_unavailable' });
+            expect(resolveActionExecutionFailureMessage(result, 'Fallback')).toBe(t(messageKey));
+        } finally { f.account.dispose(); }
+    });
+
     it('opens a granted Review title in the registered recipient source and emits no item for a nongrantee', async () => {
         const title = 'Sealed title for the requested reviewer';
         const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [{ ordinal: 1, state: 'completed',
