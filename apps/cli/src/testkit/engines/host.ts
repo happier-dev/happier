@@ -113,7 +113,12 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
       operations.beginTurnLifecycle?.();
       let cancelled = false;
       const unsubscribe = operations.subscribeRuntimeEvents(event => { cancelled ||= event.kind === 'turn-cancelled'; });
-      await operations.sendTurnPrompt(text, nextInput());
+      try {
+        await operations.sendTurnPrompt(text, nextInput());
+      } catch (error) {
+        turn = Promise.resolve({ status: 'failed', reason: error instanceof Error ? error.message : String(error) });
+        throw error;
+      }
       turn = operations.waitForTurnCompletion().then(
         () => ({ status: cancelled ? 'cancelled' as const : 'completed' as const, reason: '' }),
         (error: unknown) => ({ status: cancelled ? 'cancelled' as const : 'failed' as const, reason: error instanceof Error ? error.message : String(error) }),
@@ -239,6 +244,25 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
     dispose: () => host.dispose(),
   };
   return conversation;
+}
+
+/** The same engine, whose conversations throw when the host closes them. */
+export function withFailingClose(engine: SimulatedEngine): SimulatedEngine {
+  // The runtime objects are frozen, so the stand-in answers for them instead of wrapping them.
+  const failing = <T extends object>(target: T): T => new Proxy({} as T, { has: (_, key) => key in target, get(_, key) {
+    const value: unknown = Reflect.get(target, key, target);
+    if (typeof value !== 'function') return value;
+    return key !== 'dispose' ? value.bind(target) : async (...input: unknown[]) => {
+      await value.apply(target, input);
+      throw new Error('The engine could not clean up');
+    };
+  } });
+  const sessions = engine.runtime.sessions!;
+  const runs = sessions.executionRunContextV1;
+  return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions,
+    open: async (...input) => failing(await sessions.open(...input)),
+    ...(runs ? { executionRunContextV1: { ...runs, openConversation: async (...input) => failing(await runs.openConversation(...input)) } } : {}),
+  } } };
 }
 
 /** Whether the Agent's own declaration says that a message can join its running turn. */

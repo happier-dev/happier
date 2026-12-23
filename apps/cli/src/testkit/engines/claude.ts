@@ -27,6 +27,8 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
   let sessionId = '';
   let turnRunning = false;
   let started = false;
+  let refusal: string | null = null;
+  let answerLost = false;
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   let stops = 0;
@@ -54,11 +56,13 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
       const text = readText(record.message?.content);
       if (turnRunning) { steers.push(text); return; }
       turnRunning = true;
+      if (refusal !== null) { void sdk.exitWith({ exitCode: 1, signal: null, stderr: refusal }); return; }
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
         await acceptPrompt(text);
         await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model') });
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
+        if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();
     } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {
       stops += 1;
@@ -96,6 +100,8 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
       const { behavior, updatedPermissions } = answer.response?.response ?? {};
       return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
     },
+    refuseStart(reason) { refusal = reason; },
+    loseNextAnswer() { answerLost = true; },
     hitUsageLimit: () => result({ is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm (UTC)" }),
   } });
 });

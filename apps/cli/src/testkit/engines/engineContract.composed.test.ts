@@ -7,7 +7,7 @@ import { reloadConfiguration } from '@/configuration';
 import { withGeminiEngine, withKiloEngine } from './acp';
 import { withClaudeEngine } from './claude';
 import { withCodexEngine } from './codex';
-import { canSteer, openSession, startRun, type EngineConversation } from './host';
+import { canSteer, openSession, startRun, withFailingClose, type EngineConversation } from './host';
 import type { SimulatedEngine } from './types';
 
 // Isolate only the OS-user startup lock of the Codex client.
@@ -39,27 +39,29 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Codex, background Run: asks only once': 'A5: the lasting answer reaches Codex as a refusal',
   'Claude, background Run: adds a message': 'A11: the message waits although Claude can take it now',
   'Codex, background Run: adds a message': 'A11: the message waits although Codex can take it now',
+  'Claude, background Run: says why the vendor refused': 'A6: the person reads "Provider stream failed"',
+  'Codex, background Run: says why the vendor refused': 'A6, N18: the person reads "Provider session failed"',
+  'Codex, Session: says why the vendor refused': 'N18: the person reads "Agent startup was rejected by its native API"',
 };
 
 describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemini', withGeminiEngine], ['Kilo', withKiloEngine]] as const)('%s', (agent, withEngine) => {
   describe.each([['Session', openSession], ['background Run', startRun]] as const)('as a %s', (surface, start) => {
-    /** Starts the conversation with one message and waits until the vendor runs it. */
-    const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>) => {
+    const check = (name: string, act: (engine: SimulatedEngine) => Promise<void>) => {
       const fault = Object.entries(OPEN_FAULTS).find(([scenarioStart]) => `${agent}, ${surface}: ${name}`.startsWith(scenarioStart))?.[1];
-      return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name, async () => {
-        await withEngine(async engine => {
-          const conversation = await start(engine, 'First message');
-          try {
-            await vi.waitFor(async () => {
-              if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
-            }, { timeout: 5_000 });
-            await act(engine, conversation);
-          } finally {
-            await conversation.dispose();
-          }
-        });
-      });
+      return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name, () => withEngine(act));
     };
+    /** Starts the conversation with one message and waits until the vendor runs it. */
+    const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>) => check(name, async engine => {
+      const conversation = await start(engine, 'First message');
+      try {
+        await vi.waitFor(async () => {
+          if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
+        }, { timeout: 5_000 });
+        await act(engine, conversation);
+      } finally {
+        await conversation.dispose();
+      }
+    });
 
     scenario('sends the first message with the chosen model and effort and shows the answer', async ({ vendor, model, effort }, conversation) => {
       await vendor.say('Hello');
@@ -134,6 +136,52 @@ describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemin
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
+    });
+
+    scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation) => {
+      // Only a Run holds the message itself; a Session has its queue for it.
+      if (start === openSession || canSteer(engine)) return;
+      const sent = conversation.sendWhileBusy('Also this');
+      void sent.catch(() => undefined);
+      await engine.vendor.hitUsageLimit();
+      await expect(sent).rejects.toThrow(/limit/i);
+    });
+
+    check('says why the vendor refused to start', async engine => {
+      const reason = 'Your plan does not include this model.';
+      engine.vendor.refuseStart(reason);
+      const conversation = await start(engine, 'First message').catch((error: unknown) => error as Error);
+      if (conversation instanceof Error) expect(conversation.message).toContain(reason);
+      else {
+        try {
+          expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining(reason) });
+        } finally { await conversation.dispose(); }
+      }
+    });
+
+    check('keeps the reason of a failed turn when closing the engine fails too', async engine => {
+      const conversation = await start(withFailingClose(engine), 'First message');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await engine.vendor.hitUsageLimit();
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
+      await conversation.dispose().catch(() => undefined);
+    });
+
+    scenario('never sends a message twice when its answer is lost', async ({ vendor }, conversation) => {
+      await vendor.finishTurn();
+      await conversation.outcome();
+      vendor.loseNextAnswer();
+      await conversation.send('Do this once').catch(() => undefined);
+      expect((await conversation.outcome()).status).not.toBe('completed');
+      const reopened = await conversation.reopen('And now this');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts.at(-1)!.text).toContain('And now this'), { timeout: 5_000 });
+        await vendor.finishTurn();
+        expect(await reopened.outcome()).toEqual(COMPLETED);
+        expect(vendor.prompts.filter(prompt => prompt.text.includes('Do this once'))).toHaveLength(1);
+      } finally {
+        await reopened.dispose();
+      }
     });
 
     scenario('continues its own vendor conversation after closing and opening again', async ({ vendor, model, effort }, conversation) => {

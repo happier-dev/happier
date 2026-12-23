@@ -18,6 +18,8 @@ const acpEngine = (agentId: string, pluginId: string, createRuntime: AgentRuntim
     const prompts: VendorPrompt[] = [];
     let stops = 0;
     let calls = 0;
+    let refusal: string | null = null;
+    let answerLost = false;
     let conversations = 0;
     let live: { socket: Socket; sessionId: string; promptId: Message['id'] } | null = null;
     const answers = new Map<unknown, (result: any) => void>();
@@ -43,6 +45,7 @@ const acpEngine = (agentId: string, pluginId: string, createRuntime: AgentRuntim
         for (const { id, method, params, result } of lines.filter(line => line.trim()).map(line => JSON.parse(line) as Message)) {
           if (!method) { answers.get(id)?.(result); answers.delete(id); continue; }
           if (method === 'initialize') write(socket, { id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } });
+          else if (method === 'session/new' && refusal !== null) write(socket, { id, error: { code: -32000, message: refusal } });
           else if (method === 'session/new') write(socket, { id, result: { sessionId: `native-${++conversations}`, ...describe() } });
           else if (method === 'session/load' || method === 'session/resume') { resumed = params.sessionId; write(socket, { id, result: describe() }); }
           else if (method === 'session/set_config_option') { choices[params.configId] = params.value; write(socket, { id, result: describe() }); }
@@ -51,6 +54,7 @@ const acpEngine = (agentId: string, pluginId: string, createRuntime: AgentRuntim
             live = { socket, sessionId: params.sessionId, promptId: id };
             prompts.push({ text: params.prompt.flatMap((block: { type: string; text?: string }) => block.type === 'text' ? [block.text] : []).join(''),
               model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed });
+            if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
           } else if (method === 'session/cancel') { stops += 1; if (live) endTurn({ result: { stopReason: 'cancelled' } }); }
           else if (id !== undefined) write(socket, { id, result: {} });
         }
@@ -96,6 +100,8 @@ const acpEngine = (agentId: string, pluginId: string, createRuntime: AgentRuntim
             const { outcome } = await answered;
             return outcome?.optionId === 'always' ? 'allowed from now on' : outcome?.optionId === 'once' ? 'allowed' : 'refused';
           },
+          refuseStart(reason) { refusal = reason; },
+          loseNextAnswer() { answerLost = true; },
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
         } });
     } finally {

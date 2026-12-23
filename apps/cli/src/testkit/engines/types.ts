@@ -32,6 +32,10 @@ export interface SimulatedVendor {
   askForTool(tool: VendorTool): Promise<VendorAnswer>;
   /** End the running turn because the account has reached its usage limit. */
   hitUsageLimit(): Promise<void>;
+  /** From now on the vendor starts nothing and says why. */
+  refuseStart(reason: string): void;
+  /** Take the next message, but break the connection instead of confirming it. */
+  loseNextAnswer(): void;
 }
 
 export type SimulatedEngine = Readonly<{

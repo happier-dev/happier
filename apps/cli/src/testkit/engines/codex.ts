@@ -12,6 +12,8 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
 export const withCodexEngine: WithSimulatedEngine = async run => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
+  let refusal: string | null = null;
+  let answerLost = false;
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
@@ -57,6 +59,8 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
               availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } }));
           });
         },
+        refuseStart(reason) { refusal = reason; },
+        loseNextAnswer() { answerLost = true; },
         async hitUsageLimit() {
           endTurn({ status: 'failed', error: { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' } });
         },
@@ -65,6 +69,8 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: 'medium',
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
+    get threadStartFailure() { return refusal === null ? undefined : { code: -32000, message: refusal }; },
+    get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     // The app server confirms a steer with the message it added to the turn.
     beforeTurnSteerResponse: ({ socket, params }) => { socket.send(JSON.stringify({ method: 'item/completed', params: {
       threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
