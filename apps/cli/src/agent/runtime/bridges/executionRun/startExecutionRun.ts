@@ -818,6 +818,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? { runtimeDescriptorV1: args.params.runtimeDescriptorV1 }
       : {}),
     ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
+    ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
     ...(args.params.admittedRunPromptBehaviorOverrides !== undefined
       ? { codingPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides } : {}),
     ...(launchModelId ? { modelId: launchModelId } : {}),

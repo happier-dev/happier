@@ -3048,6 +3048,8 @@ export type ActionExecutorDeps = Readonly<{
     sessionId: string;
     input: import('../actionSpecs.js').AdmittedActionInputById[import('../actionIds.js').SessionWakeActionIdV1];
     requestId?: string;
+    /** The scheduling turn's person; the wake belongs to them. */
+    actionRequestAttributionV1?: import('../actionRequestAttributionSchemaV1.js').ActionRequestAttributionV1;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
   sessionExchangeControl?: (args: Readonly<{

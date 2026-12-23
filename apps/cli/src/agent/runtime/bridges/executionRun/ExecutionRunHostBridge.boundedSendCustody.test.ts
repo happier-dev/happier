@@ -72,12 +72,12 @@ function createBoundedSendHarness() {
   };
   bridgeState.runs.set(runId, run);
   bridgeState.controllers.set(runId, controller);
-  return { bridge, controller, runId };
+  return { bridge, controller, runId, retainedRun: () => bridgeState.runs.get(runId) };
 }
 
 describe('ExecutionRunHostBridge bounded send custody', () => {
   it('keeps the sender attached after the runner adopts a slow provider steer', async () => {
-    const { bridge, controller, runId } = createBoundedSendHarness();
+    const { bridge, controller, runId, retainedRun } = createBoundedSendHarness();
     vi.useFakeTimers();
 
     let settled = false;
@@ -95,6 +95,7 @@ describe('ExecutionRunHostBridge bounded send custody', () => {
     const adopted = controller.admittedLiveInterventions.shift();
     expect(adopted).toBeDefined();
     expect(adopted?.actionRequestAttributionV1).toEqual(attribution);
+    expect(retainedRun()?.launch?.actionRequestAttributionV1).toEqual(attribution);
 
     vi.advanceTimersByTime(120_001);
     await Promise.resolve();
@@ -102,6 +103,12 @@ describe('ExecutionRunHostBridge bounded send custody', () => {
 
     adopted!.resolve();
     await expect(send).resolves.toEqual({ ok: true });
+
+    // Input the Run refuses gives it no work, so its result still belongs to the person above.
+    await expect(bridge.send(runId, { message: 'Start over.', delivery: 'prompt',
+      actionRequestAttributionV1: { ...attribution, requester: { serverId: 'home', accountId: 'dave' } },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
+    expect(retainedRun()?.launch?.actionRequestAttributionV1).toEqual(attribution);
   });
 
   it('keeps an admitted intervention available until caller cancellation', async () => {

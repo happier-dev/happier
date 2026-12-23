@@ -27,7 +27,8 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
     }
     return completeActionResult(await deps.sessionWakeControl({ actionId, sessionId: caller.sessionId,
       input: parsed.data as import('../../actionSpecs.js').AdmittedActionInputById[typeof actionId],
-      requestId: ctx.actionRequestId ?? undefined, signal: ctx.signal }));
+      requestId: ctx.actionRequestId ?? undefined, signal: ctx.signal,
+      ...(ctx.actionRequestAttributionV1 ? { actionRequestAttributionV1: ctx.actionRequestAttributionV1 } : {}) }));
   }
 
 

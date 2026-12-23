@@ -2777,10 +2777,10 @@ async function runHostedSessionRuntime(
     takeContextOnlyInput: async (signal) => {
       if (startupInputRefusal) return null;
       const target = session;
-      await readScheduledWakes()?.flushDue((input) => {
+      await readScheduledWakes()?.flushDue(({ actionRequestAttributionV1, ...input }) => {
         if (target !== session || signal.aborted) return Promise.resolve({ status: 'held', localId: input.localId, code: 'session_input_target_unavailable' });
         return target.enqueueSessionUserMessageWithDisposition({ ...input,
-          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmission: buildTrustedHostSessionInputAdmissionV1(null),
+          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, actionRequestAttributionV1),
         });
       }, signal);
       const source = await readWorkflowInputPort()?.take(signal)
@@ -2788,6 +2788,7 @@ async function runHostedSessionRuntime(
       if (signal.aborted) return null;
       if (source) {
         const localId = source.kind === 'workflow_step' ? source.localInputId : source.localId;
+        const startedBy = source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {};
         const mode = {
           permissionMode: permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
           suppressUserEcho: true, providerPromptAlreadyResolved: true,
@@ -2800,7 +2801,7 @@ async function runHostedSessionRuntime(
           if (!admittedMode.ok) throw new PluginError({ code: admittedMode.reason, message: admittedMode.reason, retryable: false });
           await workflowStepWithdrawal.offerWorkflowStepInput({ localInputId: localId });
           return {
-            message: { text: source.text, localId, causalPermissionAuthority: source.causalPermissionAuthority, hostContextOnly: {
+            message: { text: source.text, localId, ...startedBy, causalPermissionAuthority: source.causalPermissionAuthority, hostContextOnly: {
               ...source, withdrawal: workflowStepWithdrawal,
               isWorkflowStepDeliverable: async (input) => await readWorkflowInputPort()?.isWorkflowStepDeliverable(input) ?? false,
               commitHostEvent: () => commitContextOnlyHostEvent(localId, { type: 'message', message: WORKFLOW_STEP_INPUT_EVENT_MESSAGE }),
@@ -2810,7 +2811,7 @@ async function runHostedSessionRuntime(
           };
         }
         return {
-          message: { text: '', localId, hostContextOnly: {
+          message: { text: '', localId, ...startedBy, hostContextOnly: {
             kind: source.kind, update: source.update, recheckAdmission: source.recheckAdmission,
             acknowledgeAccepted: source.acknowledgeAccepted,
             commitHostEvent: (events) => commitContextOnlyWorkerEvents(localId, events ?? [{ localId, update: source.update }], { type: 'worker-update', update: source.update }),

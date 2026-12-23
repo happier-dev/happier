@@ -63,15 +63,17 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     canInspect: run.retentionPolicy === 'resumable',
   });
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
+  const attribution = run.launch?.actionRequestAttributionV1;
+  const startedBy = attribution ? { actionRequestAttributionV1: attribution } : {};
   // Start has no addressed input reply obligation. Its own terminal occurrence
   // wakes the launching Session through the existing WorkerUpdate turn intake.
-  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, wakeParent: true };
+  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, ...startedBy, wakeParent: true };
   // Only retained predecessor runs lack a captured policy. New starts bind it
   // before any native effect; failure to read fresh defaults cannot reach here.
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
-  return { sessionId: run.sessionId, localId, update,
+  return { sessionId: run.sessionId, localId, update, ...startedBy,
     ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: delivery.session.wake };
 }
 

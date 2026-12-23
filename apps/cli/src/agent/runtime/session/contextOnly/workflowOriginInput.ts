@@ -43,6 +43,7 @@ type WorkerOffer = Readonly<{
   revision: number;
   attentionRequired: boolean;
   wake: boolean;
+  actionRequestAttributionV1?: HostContextOnlySourceInput['actionRequestAttributionV1'];
 }>;
 type WorkerRevision = Readonly<{
   runId: string;
@@ -166,6 +167,8 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         const source = record(raw);
         const encryption = await requireEncryption(WorkflowRunSummaryV1Schema.parse(source.run).id, signal);
         const { run, accepted } = openSnapshot(source, encryption);
+        const attribution = accepted.origin?.actionRequestAttributionV1;
+        const startedBy = attribution ? { actionRequestAttributionV1: attribution } : {};
         if (source.hasOriginInputCandidates === true && accepted.machineId === options.machineId) {
           let invocationCursor: string | undefined;
           do {
@@ -189,7 +192,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
                 ...(sourceAuthority ? { sourceAuthority: { kind: 'mediatedExternal', ...sourceAuthority, admittedPermissionCeiling } } : {}),
               });
               steps.push({ localInputId, text: authored.renderedText, causalPermissionAuthority,
-                workDepth: accepted.workDepth, workflowInvocation: { runId: run.id, invocationRecordId: row.index.id } });
+                workDepth: accepted.workDepth, workflowInvocation: { runId: run.id, invocationRecordId: row.index.id }, ...startedBy });
             }
             invocationCursor = typeof rowPage.nextCursor === 'string' ? rowPage.nextCursor : undefined;
           } while (invocationCursor && !signal.aborted);
@@ -212,7 +215,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
         if (!delivery?.selected) continue;
-        workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired, wake: delivery.session.wake });
+        workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired, wake: delivery.session.wake, ...startedBy });
       } catch (error) {
         if (signal.aborted) throw error;
         incomplete = true;
@@ -292,7 +295,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           options.onError(error);
         }
       }
-      for (const { update, revision, attentionRequired, wake } of page.workers) {
+      for (const { update, revision, attentionRequired, wake, actionRequestAttributionV1 } of page.workers) {
         const runId = update.workerId;
         if ((pendingAcks.get(runId) ?? 0) >= revision) continue;
         const worker = { localId: `workflow-run:${runId}:${revision}`, update,
@@ -300,7 +303,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           acknowledgeAccepted: () => { pendingAcks.set(runId, Math.max(pendingAcks.get(runId) ?? 0, revision)); },
         } satisfies PreparedWorkerContextItem;
         workers.push(worker);
-        if (wake && !wakeWorker) wakeWorker = worker;
+        if (wake && !wakeWorker) wakeWorker = { ...worker, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) };
       }
       cursor = page.nextCursor;
     } while (cursor && !signal.aborted);

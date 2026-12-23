@@ -180,7 +180,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
    * turn's admission ceiling.
    */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-  /** Host-private cause of this launch; never persisted as the Run's latest requester. */
+  /** Host-private cause of this launch. */
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   permissionMode: string;
   approvalProfileId?: string | null;
@@ -319,6 +319,8 @@ export type ExecutionRunState = Readonly<{
     acpSessionModeId?: string;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     launchOrigin?: ExecutionRunLaunchOrigin;
+    /** Whoever last gave this Run work; its finished update returns under their name. */
+    actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
     modelSelection?: PersonalSessionModelRef;
     runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;

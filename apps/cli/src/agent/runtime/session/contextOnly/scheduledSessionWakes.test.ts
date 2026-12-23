@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createScheduledSessionWakes } from './scheduledSessionWakes';
 
 let homeDir: string;
@@ -67,6 +68,35 @@ it('keeps the same due batch and exact Session across a restart after ambiguous 
   await expect(restarted.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
   await restarted.flushDue(accept, signal);
   expect(attempted).toHaveLength(2);
+});
+
+it('delivers each person’s due wakes separately and names who scheduled them, also after a restart', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const turnOf = (accountId: string) => ActionRequestAttributionV1Schema.parse({ requestRef: `turn-${accountId}`,
+    requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId }, origin: null });
+  const first = openWakes();
+  const schedule = (requestId: string, accountId: string) => first.control({ actionId: 'session.wake.schedule', sessionId, requestId,
+    input: { inMinutes: 1 }, actionRequestAttributionV1: turnOf(accountId) });
+  await expect(schedule('owner-one', 'alice')).resolves.toEqual({ wakeId: 'owner-one', scheduledAt: '2027-01-02T03:05:05.000Z' });
+  await schedule('contributor', 'bob');
+  await schedule('owner-two', 'alice');
+  const restarted = openWakes();
+  await expect(restarted.control({ actionId: 'session.wake.list', sessionId, input: {} }))
+    .resolves.toEqual({ wakes: ['owner-one', 'contributor', 'owner-two'].map(wakeId => ({ wakeId, scheduledAt: '2027-01-02T03:05:05.000Z' })) });
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+  const signal = new AbortController().signal;
+  const delivered: Array<{ person?: string; wakes: string[] }> = [];
+  while (delivered.length < 2) {
+    await expect(restarted.waitForDue(signal)).resolves.toBe(true);
+    await restarted.flushDue(async ({ localId, text, actionRequestAttributionV1 }) => {
+      expect(text).not.toContain('bob');
+      delivered.push({ person: actionRequestAttributionV1?.requester?.accountId,
+        wakes: JSON.parse(text.split('\n')[1]!).map((wake: { wakeId: string }) => wake.wakeId) });
+      return { status: 'accepted' as const, localId };
+    }, signal);
+  }
+  expect(delivered).toEqual([{ person: 'alice', wakes: ['owner-one', 'owner-two'] }, { person: 'bob', wakes: ['contributor'] }]);
 });
 
 it('arms the idle deadline and waits for cancellation instead of waking for an edited schedule', async () => {

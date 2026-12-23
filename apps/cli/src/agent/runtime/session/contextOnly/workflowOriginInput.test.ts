@@ -94,6 +94,27 @@ describe('origin workflow current-state pull', () => {
     expect(acknowledged).toBe(0);
   });
 
+  it('names the person whose turn started the Workflow in its wake', async () => {
+    const attribution = { requestRef: 'turn', requester: { serverId: 'home', accountId: 'contributor' },
+      persona: { serverId: 'home', sessionId: 'origin' }, origin: null };
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+    if (opened.kind !== 'available') throw new Error('Expected the plain snapshot');
+    const contributed = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      acceptedSnapshot: { ...opened.content, origin: { ...opened.content.origin!, actionRequestAttributionV1: attribution } } }));
+    const failed = { ...run, state: 'failed' as const };
+    const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      storage: { execute: async operation => {
+        if (operation.operation === 'run-key.census') return plainCensus;
+        if (operation.operation === 'delivery.pull') return { runs: [{ run: failed, acceptedEnvelope: contributed }] };
+        if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
+        throw new Error('unexpected source mutation');
+      } }, onError: error => { throw error; } });
+    expect(await port.take(new AbortController().signal)).toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution });
+  });
+
   it('pulls only after its own Session wakes, never per input pass or for a sibling Session', async () => {
     let pulls = 0;
     const wake = createSessionFollowWakeSignal(() => 'origin');

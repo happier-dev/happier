@@ -1,9 +1,10 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionScheduledWakeV1Schema } from '@happier-dev/protocol/actions/specs/session/control';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -50,6 +51,37 @@ describe('Session built-in Happier tools selection', () => {
       expect(wakeTools()).toEqual([]);
     } finally {
       inventory.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the person of the scheduling turn with the wake', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-wake-person-'));
+    const sessionId = 'wake-person-session';
+    const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'wake-input', requester: { serverId: 'home', accountId: 'contributor' },
+      persona: { serverId: 'home', sessionId }, origin: null });
+    const session: HappyMcpSessionClient = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata(), overrides: {
+      getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'wake-turn', inputId: 'wake-input', userMessageSeq: 1, userMessageSeqs: [1],
+        actionRequestAttributionV1: attribution, agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }) } });
+    const wakes = createScheduledSessionWakes({ homeDir: home, deviceKeyFile: join(home, 'device-key.json'), home: 'home', accountId: 'owner-account',
+      sessionId, connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; } });
+    session.sessionWakeControl = wakes.control;
+    const runtime = createHappierMcpServer(session, { authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
+      actionsSettingsProvider: createActionSettingsProvider() });
+    try {
+      const at = new Date(Date.now() + 60_000).toISOString();
+      expect(await runtime.executeTool({ toolName: 'action_execute', args: { actionId: 'session.wake.schedule', input: { at } } })).toMatchObject({ ok: true });
+      vi.setSystemTime(new Date(at));
+      const people: unknown[] = [];
+      await wakes.flushDue(async input => {
+        people.push(input.actionRequestAttributionV1?.requester);
+        return { status: 'accepted', localId: input.localId };
+      }, new AbortController().signal);
+      expect(people).toEqual([attribution.requester]);
+    } finally {
+      vi.useRealTimers();
+      await runtime.mcp.close();
       await rm(home, { recursive: true, force: true });
     }
   });

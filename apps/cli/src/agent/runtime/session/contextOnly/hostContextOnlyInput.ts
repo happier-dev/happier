@@ -1,11 +1,13 @@
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionInputCausalPermissionAuthorityV1, WorkerUpdateV1 } from '@happier-dev/protocol';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { SessionFollowPreparedContext } from '../follow/sessionFollowContextReconciler';
 import { measureSessionFollowUtf8Bytes } from '../follow/sessionFollowContextBudget';
 
 export type WorkflowInvocationIdentity = Readonly<{ runId: string; invocationRecordId: string }>;
 
-export type HostContextOnlySourceInput =
+/** Work a turn started returns under that turn's person. */
+export type HostContextOnlySourceInput = Readonly<{ actionRequestAttributionV1?: ActionRequestAttributionV1 }> & (
   | Readonly<{
       kind: 'worker_update'; localId: string; update: WorkerUpdateV1;
       recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
@@ -17,7 +19,8 @@ export type HostContextOnlySourceInput =
       causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
       workDepth: number;
       acknowledgeAccepted: () => void;
-    }>;
+    }>
+);
 
 export type PreparedWorkerContextItem = Readonly<{
   localId: string;

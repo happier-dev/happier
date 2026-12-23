@@ -1,6 +1,6 @@
 import { isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
@@ -2748,7 +2748,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           text: renderWorkerUpdatePromptBlockV1(input.update),
           recipient: { kind: 'execution_run', runId: input.parentRunId },
           requestedAction: { v: 1, kind: 'enqueue' },
-          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null),
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1),
         });
         if (result.status === 'accepted' || result.status === 'alreadyAccepted') {
           this.projectWorkerUpdate(input).acknowledgeAccepted();
@@ -2794,6 +2794,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private projectWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> {
     return {
       kind: 'worker_update', localId: input.localId, update: input.update,
+      ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
       recheckAdmission: async (signal) => !signal.aborted && this.workerUpdates.get(input.localId) === input,
       acknowledgeAccepted: () => {
         this.workerUpdateAcknowledgements = this.workerUpdateAcknowledgements.then(async () => {
@@ -3523,7 +3524,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }>,
   ): ReturnType<typeof sendBackendLongLivedRun> {
     // Every turn of a Run masks with the secrets its own launches registered (detached: in the daemon).
-    return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => this.sendInRunSecretScope(runId, params));
+    return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), async () => {
+      if (!params.admittedRun) await this.recoverRetainedRun(runId);
+      const previous = this.runs.get(runId)?.launch?.actionRequestAttributionV1;
+      const result = await this.sendInRunSecretScope(runId, params);
+      // Refused input gave the Run no work, so its finished update keeps the earlier person.
+      if (!result.ok && params.actionRequestAttributionV1) this.nameRunRequester(runId, previous);
+      return result;
+    });
+  }
+
+  private nameRunRequester(runId: string, actionRequestAttributionV1: ActionRequestAttributionV1 | undefined): void {
+    const run = this.runs.get(runId);
+    if (!run) return;
+    const { actionRequestAttributionV1: _previous, ...launch } = run.launch ?? {};
+    this.runs.set(runId, { ...run, launch: { ...launch, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } });
   }
 
   private async sendInRunSecretScope(
@@ -3532,13 +3547,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): ReturnType<typeof sendBackendLongLivedRun> {
     if (params.actionRequestAttributionV1) params = { ...params,
       actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) };
-    if (!params.admittedRun) await this.recoverRetainedRun(runId);
     this.ensurePermissionResponseTargetHandlerRegistered();
-    const run = this.runs.get(runId) ?? null;
-    if (!run || (params.admittedRun && run !== params.admittedRun)) {
+    const retained = this.runs.get(runId) ?? null;
+    if (!retained || (params.admittedRun && retained !== params.admittedRun)) {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
-    if (isSideQuestionForAnotherAccount(run, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
+    if (isSideQuestionForAnotherAccount(retained, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
+    if (params.actionRequestAttributionV1) this.nameRunRequester(runId, params.actionRequestAttributionV1);
+    const run = this.runs.get(runId) ?? retained;
     const accountSnapshotResolver = this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
     if (params.pendingInput && (run.sessionId === null || run.runClass !== 'bounded'
       || run.status !== 'failed' || params.resume !== true)) {

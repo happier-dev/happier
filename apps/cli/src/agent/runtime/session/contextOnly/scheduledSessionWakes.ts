@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod/mini';
 
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionScheduledWakeV1Schema, SessionWakeCancelInputV1Schema, SessionWakeScheduleInputV1Schema } from '@happier-dev/protocol/actions/specs/session/control';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -13,11 +14,14 @@ import { readProtectedLocalStateFile, writeProtectedLocalStateFileAtomic } from 
 type WakeControl = NonNullable<ActionExecutorDeps['sessionWakeControl']>;
 
 const StoreSchema = z.strictObject({
-  wakes: z.array(SessionScheduledWakeV1Schema),
+  wakes: z.array(z.extend(SessionScheduledWakeV1Schema, { actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema) })),
   batch: z.optional(z.strictObject({ localId: z.string(), wakeIds: z.array(z.string()) })),
 });
 type Store = z.infer<typeof StoreSchema>;
 const purpose = 'session_scheduled_wakes';
+/** The Agent sees its wake; who scheduled it stays with the host. */
+const agentWake = ({ actionRequestAttributionV1: _attribution, ...wake }: Store['wakes'][number]) => wake;
+const personOf = (wake: Store['wakes'][number]) => JSON.stringify(wake.actionRequestAttributionV1?.requester ?? null);
 
 export function createScheduledSessionWakes(options: Readonly<{
   homeDir: string;
@@ -67,13 +71,13 @@ export function createScheduledSessionWakes(options: Readonly<{
     return result;
   }
 
-  const control: WakeControl = async ({ actionId, sessionId, input, requestId, signal }) => {
+  const control: WakeControl = async ({ actionId, sessionId, input, requestId, signal, actionRequestAttributionV1 }) => {
     if (sessionId !== options.sessionId) return { ok: false, errorCode: 'not_authenticated' };
     return await serialize(async () => {
       signal?.throwIfAborted();
       const state = await read();
       signal?.throwIfAborted();
-      if (actionId === 'session.wake.list') return { wakes: state.wakes };
+      if (actionId === 'session.wake.list') return { wakes: state.wakes.map(agentWake) };
       if (actionId === 'session.wake.cancel') {
         const { wakeId } = SessionWakeCancelInputV1Schema.parse(input);
         if (state.batch?.wakeIds.includes(wakeId)) return { cancelled: false };
@@ -85,14 +89,14 @@ export function createScheduledSessionWakes(options: Readonly<{
       const request = SessionWakeScheduleInputV1Schema.parse(input);
       const wakeId = requestId ?? randomUUID();
       const existing = state.wakes.find(wake => wake.wakeId === wakeId);
-      if (existing) return existing;
+      if (existing) return agentWake(existing);
       const now = Date.now();
       const deadline = new Date('at' in request ? request.at : now + request.inMinutes * 60_000);
       if (!Number.isFinite(deadline.getTime()) || deadline.getTime() <= now) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'Wake time must be in the future' };
       }
       const wake = { wakeId, scheduledAt: deadline.toISOString(), ...(request.reason ? { reason: request.reason } : {}) };
-      const wakes = [...state.wakes, wake].sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+      const wakes = [...state.wakes, { ...wake, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }].sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
       await write({ ...state, wakes });
       return wake;
     });
@@ -139,7 +143,7 @@ export function createScheduledSessionWakes(options: Readonly<{
   }
 
   async function flushDue(
-    admit: (input: Readonly<{ localId: string; text: string }>) => Promise<SessionInputAdmissionResultV1>,
+    admit: (input: Readonly<{ localId: string; text: string; actionRequestAttributionV1?: ActionRequestAttributionV1 }>) => Promise<SessionInputAdmissionResultV1>,
     signal: AbortSignal,
   ): Promise<void> {
     await serialize(async () => {
@@ -149,8 +153,10 @@ export function createScheduledSessionWakes(options: Readonly<{
       let batch = state.batch;
       if (!batch) {
         const now = Date.now();
-        const wakeIds = state.wakes.filter(wake => Date.parse(wake.scheduledAt) <= now).map(wake => wake.wakeId);
-        if (wakeIds.length === 0) return;
+        const [first, ...later] = state.wakes.filter(wake => Date.parse(wake.scheduledAt) <= now);
+        if (!first) return;
+        // One turn acts for one person; the next pass delivers the others.
+        const wakeIds = [first, ...later.filter(wake => personOf(wake) === personOf(first))].map(wake => wake.wakeId);
         batch = { localId: `scheduled-session-wake:${randomUUID()}`, wakeIds };
         await write({ ...state, batch });
       }
@@ -159,7 +165,9 @@ export function createScheduledSessionWakes(options: Readonly<{
       const due = state.wakes.filter(wake => batchIds.has(wake.wakeId));
       const connectionEpoch = options.connection.readEpoch();
       try {
-        const result = await admit({ localId: batch.localId, text: `Scheduled Session wake\n${JSON.stringify(due)}` });
+        const actionRequestAttributionV1 = due[0]?.actionRequestAttributionV1;
+        const result = await admit({ localId: batch.localId, text: `Scheduled Session wake\n${JSON.stringify(due.map(agentWake))}`,
+          ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
         if (result.status !== 'accepted' && result.status !== 'alreadyAccepted') {
           failedAdmissionEpoch = connectionEpoch;
           options.onError(result.code);

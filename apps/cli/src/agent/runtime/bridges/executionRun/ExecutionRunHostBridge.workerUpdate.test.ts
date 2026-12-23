@@ -11,6 +11,7 @@ import { acknowledgeExecutionRunWorkerUpdate, isExecutionRunTerminalDeliveredToP
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { deriveExecutionRunWorkerUpdateLocalId } from './executionRunWorkerUpdate';
@@ -93,7 +94,8 @@ async function readNaturalWorkerUpdate(bridge: ExecutionRunHostBridge, signal: A
 /** Real terminal owner state and disk custody; no internal runtime factory is mocked. */
 async function retainTerminalRun(finalText: unknown = 'The requested change is implemented.', ciphertextOverride?: string,
   status: 'succeeded' | 'failed' = 'succeeded', runReportPolicy?: FollowPolicyV1,
-  runClass: ExecutionRunState['runClass'] = 'bounded', parentRunId?: string) {
+  runClass: ExecutionRunState['runClass'] = 'bounded', parentRunId?: string,
+  launch?: ExecutionRunState['launch']) {
   const run: ExecutionRunState = {
     runId: 'retained-run', callId: 'call-1', sidechainId: 'side-1', sessionId: 'parent_session', depth: 0,
     intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
@@ -102,6 +104,7 @@ async function retainTerminalRun(finalText: unknown = 'The requested change is i
     runClass, ioMode: 'request_response', notifyParentOnCompletion: true,
     ...(runReportPolicy ? { runReportPolicy } : {}),
     ...(parentRunId ? { parentRunId } : {}),
+    ...(launch ? { launch } : {}),
     status: 'running', startedAtMs: 1,
   };
   const runs = new Map([[run.runId, run]]);
@@ -363,6 +366,15 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     expect(JSON.stringify(notice)).not.toContain('Vendor diagnostic with private path');
     notice!.acknowledgeAccepted();
     expect(await bridge.takeWorkerUpdate(sessionId, signal)).toBeNull();
+  });
+
+  it('wakes its Session after a restart under the person whose turn started the Run', async () => {
+    const attribution = ActionRequestAttributionV1Schema.parse({ requestRef: 'turn', requester: { serverId: 'home', accountId: 'contributor' },
+      persona: { serverId: 'home', sessionId: 'parent_session' }, origin: null });
+    await retainTerminalRun(undefined, undefined, 'failed', undefined, undefined, undefined, { actionRequestAttributionV1: attribution });
+    const restarted = await createBridge();
+    expect(await restarted.takeWorkerUpdate('parent_session', new AbortController().signal))
+      .toMatchObject({ kind: 'worker_update', actionRequestAttributionV1: attribution });
   });
 
   it('keeps a completion addressed to its parent Run through sealed custody and away from the Session wake', async () => {
