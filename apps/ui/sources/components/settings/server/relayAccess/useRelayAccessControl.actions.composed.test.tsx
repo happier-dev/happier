@@ -23,7 +23,6 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const bridge = vi.hoisted(() => ({ specs: [] as SystemTaskSpec[], taskIds: [] as string[], sequence: 0, cancelled: [] as string[], desktopCalls: [] as string[], startError: undefined as unknown, responses: [] as { taskId: string; answer: unknown }[], listeners: new Map<string, SystemTaskBridgeListenerSet>(), extraRunnerKinds: new Set<string>(), statusRunner: null as ReturnType<typeof import('@happier-dev/cli-common/systemTasks').createSystemTasksRunner> | null }));
@@ -56,7 +55,6 @@ const cloudflareCredentialRefs = [{ purpose: 'tunnel.manage', credentialRef: { k
     account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-reference' } } }];
 const account = createProviderSettingsAccountHarness();
 const home = account.home;
-installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 beforeEach(async () => { await account.reset(); });
 
