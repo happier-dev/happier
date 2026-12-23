@@ -131,6 +131,11 @@ function seasonalityBucketKey(fromMs: number, seasonality: MetricAnomalyPolicy['
   return weekday * 24 + (((hours % 24) + 24) % 24);
 }
 
+/** Whether two periods occupy the same recurring slot, and so may be compared under this seasonality. */
+export function areComparableMetricPeriods(leftFromMs: number, rightFromMs: number, seasonality: MetricAnomalyPolicy['seasonality']): boolean {
+  return seasonalityBucketKey(leftFromMs, seasonality) === seasonalityBucketKey(rightFromMs, seasonality);
+}
+
 function insertSorted(sorted: number[], value: number): void {
   const len = sorted.length;
   if (len === 0 || value >= sorted[len - 1]!) {

@@ -1,6 +1,6 @@
 import type { z } from 'zod/mini';
 import type { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { areComparableMetricPeriods, deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
@@ -57,6 +57,19 @@ async function readProjection(
     }
 }
 
+/** Keep only the periods an alert compares with its latest one; an hourly six-week history is mostly other hours. */
+function selectComparablePeriods(read: AnalyticsReadResult, comparable: (from: number) => boolean): AnalyticsReadResult {
+    if (read.operation === 'trend') {
+        const buckets = read.projection.buckets.filter(({ at }) => comparable(at));
+        return { ...read, projection: { ...read.projection, buckets }, rowCount: buckets.length };
+    }
+    if (read.operation === 'funnel' && read.projection.conversionBuckets) {
+        const conversionBuckets = read.projection.conversionBuckets.filter(({ at }) => comparable(at));
+        return { ...read, projection: { ...read.projection, conversionBuckets }, rowCount: conversionBuckets.length };
+    }
+    return read;
+}
+
 /** Execute an authenticated analytics request against its independently authorized storage partition. */
 export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEffectInput): Promise<HostedDataViewEffectResult<AnalyticsProjection>> {
     const { view, source, signal, partition } = input;
@@ -96,19 +109,29 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     ]).finally(() => { if (onAbort) querySignal.removeEventListener('abort', onAbort); });
     if ('body' in read) return read;
 
-    const { projection, rowCount } = read;
-    const completeEventPeriods = projectionInput && measure === 'events'
-        ? Math.floor(projectionInput.range.to / projectionInput.bucketMs)
-            - Math.ceil(projectionInput.range.from / projectionInput.bucketMs)
-        : 0;
+    const { alertSeries } = input;
+    const comparable = (from: number) => !alertSeries || !projectionInput || areComparableMetricPeriods(
+        from, projectionInput.range.to - projectionInput.bucketMs, alertSeries.seasonality);
+    const selected = selectComparablePeriods(read, comparable);
+    const { projection, rowCount } = selected;
+    // Empty event periods are filled with zero below, so they count too.
+    let completeEventPeriods = 0;
+    if (projectionInput && measure === 'events') {
+        const { range: { from, to }, bucketMs } = projectionInput;
+        for (let at = Math.ceil(from / bucketMs) * bucketMs; at + bucketMs <= to && completeEventPeriods <= view.rowLimit; at += bucketMs) {
+            if (comparable(at)) completeEventPeriods += 1;
+        }
+    }
     if (Math.max(rowCount, completeEventPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
     if (hostedDataViewProjectionBytes({ sourceKind: 'analytics_view', projection }) > view.outputBytesLimit) {
         return refuse(413, 'data_view_output_limit_exceeded');
     }
-    const metricSeries = input.alertSeries && projectionInput && read.operation === 'funnel'
-        ? projectNativeAnalyticsConversionSeries({ ...projectionInput, result: read.projection })
-        : input.alertSeries && projectionInput && read.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')
-            ? projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: read.projection })
+    const series = alertSeries && projectionInput && selected.operation === 'funnel'
+        ? projectNativeAnalyticsConversionSeries({ ...projectionInput, result: selected.projection })
+        : alertSeries && projectionInput && selected.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')
+            ? projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: selected.projection })
             : undefined;
+    const metricSeries = series && !('unavailable' in series)
+        ? { ...series, periods: series.periods.filter(({ period }) => comparable(period.from)) } : series;
     return { status: 200, body: { ok: true, projection, rowCount, ...(metricSeries ? { metricSeries } : {}) } };
 }

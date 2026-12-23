@@ -771,6 +771,36 @@ describe('hosted analytics Data View source', () => {
         })).toMatchObject({ periodTo: scheduledFor, evaluation: { kind: 'anomaly', score: 'infinite' } });
         expect(await readAlertSeries({ ...view, rowLimit: 6 }))
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_row_limit_exceeded' } });
+        const hour = 3_600_000;
+        const latestHour = (Math.floor(Date.now() / hour) - 1) * hour;
+        const week = 7 * 24 * hour;
+        // Traffic halfway between two watched slots isn't comparable and must not count as history.
+        for (const { bucketMs, seasonality, recurrence } of [
+            { bucketMs: hour, seasonality: 'weekday_hour', recurrence: week },
+            { bucketMs: hour, seasonality: 'weekday', recurrence: week },
+            { bucketMs: 300_000, seasonality: 'hour', recurrence: 24 * hour },
+        ] as const) {
+            trendBuckets = [
+                ...Array.from({ length: 6 }, (_, index) => [
+                    { bucket: latestHour - (6 - index) * recurrence, events: 10 },
+                    { bucket: latestHour - (6 - index) * recurrence + recurrence / 2, events: 5_000 },
+                ]).flat(),
+                { bucket: latestHour, events: 900 },
+            ];
+            const seasonal = await read({
+                source: { operation: 'trend', input: { ...input, bucketMs }, measure: 'events' },
+                alertSeries: { scheduledFor: latestHour + bucketMs, seasonality },
+            });
+            if (!seasonal.body.ok || !seasonal.body.metricSeries || 'unavailable' in seasonal.body.metricSeries) {
+                throw new Error(`Expected a ${seasonality} series: ${JSON.stringify(seasonal.body)}`);
+            }
+            const { evaluation } = evaluateWorkflowMetricSeries(seasonal.body.metricSeries, {
+                robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality,
+            });
+            expect(evaluation.kind).toBe('anomaly');
+            expect(evaluation.comparableSamples).toBeGreaterThanOrEqual(6);
+            expect(seasonal.body.metricSeries.periods.some(({ value }) => value === 5_000)).toBe(false);
+        }
         trendBuckets = undefined;
         oversized = true;
         expect(await read())
