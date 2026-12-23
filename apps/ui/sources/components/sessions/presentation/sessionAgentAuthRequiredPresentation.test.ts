@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
-import { presentSessionRuntimeIssue } from './sessionRuntimeIssuePresentation';
+import { presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 
 /** The Provider-secret wording the host classifier writes for the closed Provider code. */
 const PROVIDER_PREVIEW = 'The Provider endpoint requires a credential. Add a Saved Secret to the Provider connection.';
@@ -69,6 +70,15 @@ describe('native Agent authentication required', () => {
             const presented = presentProviderError('provider_endpoint_auth_required');
             expect(presentSessionRuntimeIssue(provider).message).toBe(`${t(presented.titleKey)}\n${t(presented.descriptionKey)}`);
         }
+    });
+
+    it('never asks for a Provider secret when a start was refused for the Agent’s own sign-in and no issue came with it', () => {
+        const refused = presentSessionStartupFailureCause('provider_endpoint_auth_required', undefined,
+            { phase: 'client_start', failureReason: 'authentication_required' });
+        expect(refused).toBe(presentSessionStartupFailureCause(SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT));
+        // Without that reason the code is the Provider connection's own refusal.
+        const presented = presentProviderError('provider_endpoint_auth_required');
+        expect(presentSessionStartupFailureCause('provider_endpoint_auth_required')).toBe(`${t(presented.titleKey)}\n${t(presented.descriptionKey)}`);
     });
 
     it('leaves connected-account authentication and Agent-less issues alone', () => {

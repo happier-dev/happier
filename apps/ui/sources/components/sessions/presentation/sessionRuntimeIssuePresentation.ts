@@ -143,7 +143,9 @@ function resolveSessionStartupFailureCause(
         && failureCause?.failureReason === 'model_selection_required') return t('session.startFailure.modelSelectionRequired');
     const nativeAuth = presentSessionAgentAuthRequired(issue);
     if (nativeAuth) return nativeAuth.message;
-    const agentAvailability = readSessionAgentAvailabilityFailure(code);
+    // A refused start carries no issue; its reason says the Agent's own sign-in was refused, not a Provider key.
+    const agentAvailability = readSessionAgentAvailabilityFailure(!issue && code === 'provider_endpoint_auth_required'
+        && failureCause?.failureReason === 'authentication_required' ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : code);
     if (agentAvailability) return describeAgentReadinessCause({
         title: t('newSession.wizardSection.agent'), state: agentAvailability,
     });

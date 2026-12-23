@@ -2,6 +2,8 @@ export const FACTORY_CLOUD_ORIGIN = 'https://api.factory.ai';
 export const FACTORY_CLOUD_APP_URL = 'https://app.factory.ai';
 export const FACTORY_CLOUD_ACCOUNT = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' } as const;
 export const FACTORY_CLOUD_PURPOSE = 'factory-cloud';
+/** The same Factory API key signs the Droid CLI in on a computer. */
+export const FACTORY_NATIVE_PURPOSE = 'factory-api-key';
 export const FACTORY_CLOUD_QUALIFIED_PURPOSE = { consumer: { pluginId: FACTORY_CLOUD_ACCOUNT.pluginId, localId: 'droid' }, purpose: FACTORY_CLOUD_PURPOSE } as const;
 
 export type FactoryWorkspaceKind = 'environment' | 'computer';

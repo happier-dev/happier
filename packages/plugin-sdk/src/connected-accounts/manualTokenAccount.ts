@@ -39,6 +39,8 @@ export type ManualTokenConnectedAccountDefinition = Readonly<{
   codePrefix: string;
   headers: readonly ManualTokenHeaderBinding[];
   files?: Readonly<Record<string, (token: string) => Uint8Array>>;
+  /** Environment variables the vendor's own program reads this key from. */
+  environment?: readonly string[];
   probeFailurePhase?: string;
   probe: ManualTokenRequestProbe | Readonly<{
     verify: (context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext,
@@ -233,6 +235,11 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
           throw new PluginError({ code: 'credential_unavailable' });
         }
         if (!request.fileIds.length) return { kind: 'files', files: {} };
+      } else if (request.kind === 'environment') {
+        if (request.keys.some(key => !definition.environment?.includes(key))) {
+          throw new PluginError({ code: 'credential_unavailable' });
+        }
+        if (!request.keys.length) return { kind: 'environment', env: {} };
       } else {
         throw new PluginError({ code: 'credential_unavailable' });
       }
@@ -245,6 +252,7 @@ export function createManualTokenConnectedAccount(definition: ManualTokenConnect
           kind: 'files',
           files: Object.fromEntries(request.fileIds.map(id => [id, definition.files![id]!(token)])),
         };
+        if (request.kind === 'environment') return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, token])) };
         throw new PluginError({ code: 'credential_unavailable' });
       } catch (error) {
         signal.throwIfAborted();

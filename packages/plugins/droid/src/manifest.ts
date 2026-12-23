@@ -9,7 +9,7 @@ import { DROID_NATIVE_AUTH_ENV_KEY, DROID_PROVIDER_SECRET_ENV } from './agent/pr
 import { createDroidAgentRuntime } from './agent/runtime/factory.js';
 import { DROID_CONNECTED_ACCOUNT_PURPOSES, DROID_CONNECTED_ACCOUNT_LAUNCH, prepareDroidConnectedAccount } from './agent/runtime/connectedAccount.js';
 import { factoryCloudAccountDescriptor } from './connectedAccounts/cloudAccount.js';
-import { FACTORY_CLOUD_ACCOUNT, FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE } from './connectedAccounts/cloudIdentity.js';
+import { FACTORY_CLOUD_ACCOUNT, FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE, FACTORY_NATIVE_PURPOSE } from './connectedAccounts/cloudIdentity.js';
 
 
 export const DROID_PLUGIN = definePlugin({
@@ -34,6 +34,7 @@ export const DROID_PLUGIN = definePlugin({
       runtime: { kind: 'custom', cloud: true },
       connectedAccounts: [
         ...DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
+        { purpose: FACTORY_NATIVE_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, title: 'Factory API key', credentialKinds: ['token'], materializationKinds: ['environment'], required: false },
         { purpose: FACTORY_CLOUD_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, sessionSource: 'cloud', credentialKinds: ['token'], materializationKinds: ['httpHeaders'] },
       ],
       cli: {

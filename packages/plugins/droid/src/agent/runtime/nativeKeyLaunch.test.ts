@@ -18,6 +18,8 @@ import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime
 import { DROID_PLUGIN } from '../../manifest.js';
 import { DROID_PROVIDER_SECRET_ENV } from '../providerBinding/settings.js';
 import { createDroidAgentRuntime } from './factory.js';
+import { factoryCloudAccountDescriptor } from '../../connectedAccounts/cloudAccount.js';
+import { FACTORY_CLOUD_ACCOUNT } from '../../connectedAccounts/cloudIdentity.js';
 
 const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: 'selected-model', updatedAtMs: 1 }, permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
 const rows = [
@@ -132,6 +134,37 @@ describe('Droid selected native key launch', () => {
       const settings = await readFile(options.transport.args!.at(-1)!, 'utf8');
       expect(settings).not.toContain(row.key);
       expect(JSON.parse(settings).customModels[0]).toMatchObject({ baseUrl: row.base, provider: row.provider, model: 'selected-model' });
+    } finally { await opened.dispose(); }
+  });
+
+  it('signs a local Session in with the selected Factory account, without a custom model', async () => {
+    const signal = new AbortController().signal;
+    const account = { service: FACTORY_CLOUD_ACCOUNT, accountId: 'factory' };
+    const agent = DROID_PLUGIN.manifest.contributes.agents?.[0];
+    const local = agent?.connectedAccounts?.filter(row => row.sessionSource !== 'cloud') ?? [];
+    // Credential persistence and the host service are the boundary; the account's own runtime stays real.
+    const materializationContext = { account, signal, invokedAtMs: Date.now(), services: {},
+      configuration: { target: { kind: 'account', account, modeId: 'token' }, revision: 'r', values: {}, async getSecret() { return null; } },
+      credentials: { async get(key: string) { return key === 'token' ? 'fake-factory-key' : null; } },
+    } as Parameters<ConnectedAccountRuntime['materialize']>[1];
+    const connectedAccounts = {
+      getBinding: async (purpose: string) => local.some(row => row.purpose === purpose && typeof row.service === 'object'
+        && row.service.localId === FACTORY_CLOUD_ACCOUNT.localId)
+        ? { purpose, service: FACTORY_CLOUD_ACCOUNT, account, target: { kind: 'account' as const } } : null,
+      materialize: async (_purpose: string, request: Parameters<ConnectedAccountRuntime['materialize']>[0], options?: { signal?: AbortSignal }) =>
+        factoryCloudAccountDescriptor.runtime!.materialize(request, materializationContext, options),
+    };
+    const open = vi.fn(async (_request: AgentSessionOpenRequest, _options: AgentAcpRuntimeOptions) => ({ dispose() {} }) as never);
+    const runtime = await createDroidAgentRuntime({ plugin: { id: 'happier.agent.droid', version: '0.0.0' }, agent: { id: 'droid' }, signal });
+    const context = { signal, services: { connectedAccounts }, protocols: { acp: { open } } } as unknown as AgentSessionRuntimeContext;
+    const opened = await runtime.sessions!.open({ kind: 'create', cwd: '/workspace', sessionId: 'session',
+      configuration: { ...configuration, model: { value: 'default', updatedAtMs: 1 } },
+      launchEnvironment: { values: { AMBIENT: 'retained' }, unset: ['FACTORY_API_KEY'] } }, context);
+    try {
+      const [request, options] = open.mock.calls[0]!;
+      expect(request.launchEnvironment).toEqual({ values: { AMBIENT: 'retained', FACTORY_API_KEY: 'fake-factory-key' }, unset: [] });
+      if (options.transport.kind !== 'stdio') throw new Error('Expected stdio');
+      expect(options.transport.args).not.toContain('--settings');
     } finally { await opened.dispose(); }
   });
 });

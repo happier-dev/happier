@@ -1,5 +1,5 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { readNonBlankOpaqueIdentifier, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderAuthDiagnostic, readNonBlankOpaqueIdentifier, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { KILO_ACP_STDERR_RULES, KILO_ACP_TIMEOUTS, KILO_ACP_TOOL_NAME_INFERENCE } from './transport.js';
 
@@ -26,6 +26,12 @@ export const KILO_ACP_RUNTIME_DEFINITION = Object.freeze({
         || update.kind !== 'think' || !isRecord(update.rawInput) || typeof update.rawInput.subagent_type !== 'string') return null;
       // Kilo's ACP task mapper uses `think` and keeps the native task arguments in rawInput.
       return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
+    },
+    projectTerminalEvidence(evidence: AgentAcpTerminalEvidence) {
+      // Kilo 7.11 reports a model that needs a Kilo sign-in as an internal error with only this sentence.
+      const refusal = evidence.kind === 'request_error'
+        ? /\bYou need to sign in to use this model\b\.?/u.exec(evidence.message)?.[0] : undefined;
+      return refusal ? buildAgentProviderAuthDiagnostic(refusal) : null;
     },
   },
   mcp: { policy: 'pass_through' },

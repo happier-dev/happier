@@ -17,6 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { buildDroidModelSettings, droidSettingsCommandArgs, DROID_NATIVE_AUTH_ENV_KEY, DROID_PROVIDER_SECRET_ENV } from '../providerBinding/settings.js';
+import { FACTORY_NATIVE_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
 
 export const DROID_CHATGPT_PURPOSE = 'openai-codex';
 
@@ -38,15 +39,34 @@ export type DroidConnectedAccountLaunch<Request extends LaunchRequest> = Readonl
   dispose(): void;
 }>;
 
+type LaunchContext = Readonly<{ services: { connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }; signal?: AbortSignal }>;
+
+/** Droid needs a Factory login next to any model key; the selected Factory account supplies it. */
+async function withFactoryLogin<Request extends LaunchRequest>(request: Request, context: LaunchContext): Promise<Request> {
+  const selected = request.connectedAccounts?.find(selection => selection.purpose === FACTORY_NATIVE_PURPOSE)
+    ?? await context.services.connectedAccounts.getBinding(FACTORY_NATIVE_PURPOSE, { signal: context.signal });
+  if (!selected) return request;
+  const login = await context.services.connectedAccounts.materialize(FACTORY_NATIVE_PURPOSE,
+    { kind: 'environment', keys: [DROID_NATIVE_AUTH_ENV_KEY] }, { signal: context.signal, expectedAccount: selected.account });
+  if (login.kind !== 'environment' || !login.env[DROID_NATIVE_AUTH_ENV_KEY]?.trim()) {
+    throw new PluginError({ code: 'droid_connected_account_materialization_invalid', message: 'Droid requires the selected account credentials and native endpoint.' });
+  }
+  return { ...request, launchEnvironment: {
+    values: { ...request.launchEnvironment?.values, [DROID_NATIVE_AUTH_ENV_KEY]: login.env[DROID_NATIVE_AUTH_ENV_KEY] },
+    unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== DROID_NATIVE_AUTH_ENV_KEY),
+  } };
+}
+
 export async function prepareDroidConnectedAccount<Request extends LaunchRequest>(
-  request: Request,
-  context: Readonly<{ services: { connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize'> }; signal?: AbortSignal }>,
+  requested: Request,
+  context: LaunchContext,
   modelId?: string | null,
 ): Promise<DroidConnectedAccountLaunch<Request>> {
-  if (request.connectedAccounts?.some(selection => selection.purpose === DROID_CHATGPT_PURPOSE)) {
+  if (requested.connectedAccounts?.some(selection => selection.purpose === DROID_CHATGPT_PURPOSE)) {
     throw new PluginError({ code: 'droid_chatgpt_account_unsupported', retryable: false,
       message: 'Droid requires a Factory login or a provider API key; a ChatGPT account is not supported.' });
   }
+  const request = await withFactoryLogin(requested, context);
   const selections = await Promise.all(DROID_CONNECTED_ACCOUNT_PURPOSES.map(async declaration => {
     const admitted = request.connectedAccounts?.find(selection => selection.purpose === declaration.purpose);
     const binding = admitted ?? await context.services.connectedAccounts.getBinding(declaration.purpose, { signal: context.signal });

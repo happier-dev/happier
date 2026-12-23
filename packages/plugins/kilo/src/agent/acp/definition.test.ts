@@ -28,4 +28,15 @@ describe('Kilo ACP runtime definition', () => {
     expect(KILO_ACP_RUNTIME_DEFINITION.stderrRules.authenticationErrorDetail)
       .toBe('Authentication error. Configure Kilo credentials (for example: `kilo auth login`).');
   });
+
+  it('names a missing Kilo sign-in when Kilo refuses a model that needs one', () => {
+    const project = KILO_ACP_RUNTIME_DEFINITION.sessionUpdates.projectTerminalEvidence;
+    // Kilo 7.11.2, prompt answered with a paid model and no Kilo sign-in.
+    const refusal = { kind: 'request_error', code: -32603, message: 'Internal error: You need to sign in to use this model.',
+      data: { service: 'session', errorName: 'APIError' } } as const;
+    expect(project(refusal)).toMatchObject({ code: 'provider_endpoint_auth_required',
+      message: 'You need to sign in to use this model.',
+      details: { source: 'auth_error', failureCause: { failureReason: 'authentication_required' } } });
+    expect(project({ ...refusal, message: 'Internal error: model unavailable' })).toBeNull();
+  });
 });

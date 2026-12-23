@@ -1,6 +1,7 @@
 import { isRecord, type PluginAccountApi, type PluginConnectedAccountDefinition } from '@happier-dev/plugin-sdk';
 import { createManualTokenConnectedAccount, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import { DROID_NATIVE_AUTH_ENV_KEY } from '../agent/providerBinding/settings.js';
 import { FACTORY_CLOUD_ACCOUNT, FACTORY_CLOUD_ORIGIN } from './cloudIdentity.js';
 
 const title = 'Factory Cloud';
@@ -9,6 +10,7 @@ const { runtime, portableRuntime } = createManualTokenConnectedAccount({
   keyDescription: 'a Factory API key with access to hosted environments',
   codePrefix: 'factory_cloud',
   headers: [{ origin: FACTORY_CLOUD_ORIGIN, headerName: 'authorization', scheme: 'bearer' }],
+  environment: [DROID_NATIVE_AUTH_ENV_KEY],
   probe: {
     testConnection: true,
     request: { url: `${FACTORY_CLOUD_ORIGIN}/api/v0/environments`, method: 'GET' },
