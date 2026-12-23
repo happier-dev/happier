@@ -4670,6 +4670,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaign.running": "进行中",
   "plugins.social.campaign.scheduled": "已定时",
   "plugins.social.campaign.scheduled.none": "此活动没有其他定时内容。",
+  "plugins.social.campaign.site.error": "无法读取此活动的网站数据",
   "plugins.social.campaign.site.partial": "已统计 {measured} / {count} 条帖子",
   "plugins.social.campaign.site.tagged": "带标记的访问",
   "plugins.social.campaigns": "活动",

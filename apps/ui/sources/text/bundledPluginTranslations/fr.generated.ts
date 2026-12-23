@@ -4670,6 +4670,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaign.running": "En cours",
   "plugins.social.campaign.scheduled": "Programmées",
   "plugins.social.campaign.scheduled.none": "Rien d’autre n’est programmé pour cette campagne.",
+  "plugins.social.campaign.site.error": "Impossible de lire les chiffres du site pour cette campagne",
   "plugins.social.campaign.site.partial": "{measured} publications sur {count} mesurées",
   "plugins.social.campaign.site.tagged": "Visites taguées",
   "plugins.social.campaigns": "Campagnes",

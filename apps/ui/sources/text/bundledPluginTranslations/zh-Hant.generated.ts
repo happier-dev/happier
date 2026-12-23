@@ -4670,6 +4670,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaign.running": "進行中",
   "plugins.social.campaign.scheduled": "已排程",
   "plugins.social.campaign.scheduled.none": "此行銷活動沒有其他已排程的內容。",
+  "plugins.social.campaign.site.error": "無法讀取此活動的網站資料",
   "plugins.social.campaign.site.partial": "已衡量 {count} 則貼文中的 {measured} 則",
   "plugins.social.campaign.site.tagged": "已標記的造訪",
   "plugins.social.campaigns": "行銷活動",

@@ -4670,6 +4670,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaign.running": "実施中",
   "plugins.social.campaign.scheduled": "予約済み",
   "plugins.social.campaign.scheduled.none": "このキャンペーンには、ほかに予約された投稿はありません。",
+  "plugins.social.campaign.site.error": "このキャンペーンのサイトの数値を読み取れませんでした",
   "plugins.social.campaign.site.partial": "{count} 件中 {measured} 件の投稿を計測済み",
   "plugins.social.campaign.site.tagged": "タグ付きの訪問",
   "plugins.social.campaigns": "キャンペーン",

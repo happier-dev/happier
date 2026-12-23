@@ -4668,6 +4668,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.campaign.running'
     | 'plugins.social.campaign.scheduled'
     | 'plugins.social.campaign.scheduled.none'
+    | 'plugins.social.campaign.site.error'
     | 'plugins.social.campaign.site.partial'
     | 'plugins.social.campaign.site.tagged'
     | 'plugins.social.campaigns'
@@ -11186,6 +11187,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.campaign.running",
   "plugins.social.campaign.scheduled",
   "plugins.social.campaign.scheduled.none",
+  "plugins.social.campaign.site.error",
   "plugins.social.campaign.site.partial",
   "plugins.social.campaign.site.tagged",
   "plugins.social.campaigns",

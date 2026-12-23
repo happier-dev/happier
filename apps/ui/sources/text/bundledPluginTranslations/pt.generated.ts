@@ -4670,6 +4670,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaign.running": "Em andamento",
   "plugins.social.campaign.scheduled": "Agendadas",
   "plugins.social.campaign.scheduled.none": "Nada mais está agendado para esta campanha.",
+  "plugins.social.campaign.site.error": "Não foi possível ler os números do site desta campanha",
   "plugins.social.campaign.site.partial": "{measured} de {count} publicações medidas",
   "plugins.social.campaign.site.tagged": "Visitas marcadas",
   "plugins.social.campaigns": "Campanhas",

@@ -4670,6 +4670,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaign.running": "Идёт",
   "plugins.social.campaign.scheduled": "Запланировано",
   "plugins.social.campaign.scheduled.none": "Больше ничего не запланировано для этой кампании.",
+  "plugins.social.campaign.site.error": "Не удалось прочитать данные сайта для этой кампании",
   "plugins.social.campaign.site.partial": "Измерено {measured} из {count} публикаций",
   "plugins.social.campaign.site.tagged": "Переходы с метками",
   "plugins.social.campaigns": "Кампании",
