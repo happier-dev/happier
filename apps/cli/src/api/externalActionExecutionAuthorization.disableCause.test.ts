@@ -78,7 +78,7 @@ it('retains the selected Machine issuer when its requester retires after invento
       managedMachineRef: null, installationId: 'installation', active: false, revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage',
         resourceMode: 'plain', accessState: 'ready' } }],
-    accountId: 'requester', accountMode: 'plain', authenticationKind: 'account', authority: 'present_user',
+    accountId: 'requester', accountMode: 'plain', authenticationKind: 'account',
     credentialProvenance: 'stored_session', managedAdmission: true, isCurrent: async () => false });
   expect(result).toMatchObject({ kind: 'refused', execution: { ok: false, errorCode: 'target_unavailable',
     failureCause: { phase: 'dispatch.machine_selection', errorCode: 'target_unavailable' } } });

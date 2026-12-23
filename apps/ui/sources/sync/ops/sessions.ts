@@ -93,6 +93,8 @@ import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
 import { executeAccountHomeCloudAction, executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from './actions/requesterSessionSpawnPreparation';
 import { log } from '@/log';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
@@ -472,43 +474,39 @@ async function runResumeSession(
         let result: unknown;
         let actionFailure: ActionExecuteFailure | undefined;
         try {
-            const execution = await (async () => {
-                const account = await captureLazyActionAccountContext(serverId ?? getActiveServerSnapshot().serverId, cancellation.signal);
-                try {
-                    if (exactAccountLifetime && account.accountId !== exactAccountLifetime.scope.accountId) {
-                        throw new Error(`Session resume requires Account ${exactAccountLifetime.scope.accountId}`);
-                    }
-                    return await executeOriginalAccountMachineAction({ account, actionId: 'session.open',
+            const account = await captureLazyActionAccountContext(serverId ?? getActiveServerSnapshot().serverId, cancellation.signal);
+            try {
+                if (exactAccountLifetime && account.accountId !== exactAccountLifetime.scope.accountId) {
+                    throw new Error(`Session resume requires Account ${exactAccountLifetime.scope.accountId}`);
+                }
+                const execution = await executeOriginalAccountMachineAction({ account, actionId: 'session.open',
                     requestId: params.executionAuthorization?.requestId ?? params.spawnNonce ?? randomUUID(),
                     machineId, foreignTargetOnly: true, authority: options.executionAuthority,
                     input: { serverId: account.serverId, sessionId, intent: 'resume', resumeRequest: params },
                     ...(options.actionContext ? { requesterContext: options.actionContext } : {}),
                     ...(cancellation.signal ? { signal: cancellation.signal } : {}),
+                });
+                if (execution) {
+                    if (!execution.ok) actionFailure = execution;
+                    result = execution.ok ? { type: 'success', sessionId } : {
+                        type: 'error', errorCode: execution.errorCode, errorMessage: execution.error,
+                        errorDetail: execution.details && typeof execution.details === 'object'
+                            ? normalizeSpawnSessionErrorDetail(Reflect.get(execution.details, 'errorDetail')) : undefined,
+                    };
+                } else {
+                    const method = providerSafeRpcRequired
+                        ? RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE : RPC_METHODS.SPAWN_HAPPY_SESSION;
+                    result = await machineRpcWithServerScope<unknown, ResumeHappySessionRpcParams>({
+                        machineId, method,
+                        payload: proveMachineRpcAccountRequestV1({ machineId, method }, params, resolveAccountProofKeys(account.credentials)),
+                        serverId, accountId: account.accountId,
+                        timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
+                        ...(exactAccountLifetime ? { preferScoped: true, onIssued: assertExactAccountCurrent }
+                            : preferScopedMachineRpc ? { preferScoped: true } : {}),
+                        ...(cancellation.signal ? { signal: cancellation.signal } : {}),
                     });
-                } finally { account.dispose(); }
-            })();
-            if (execution && !execution.ok) actionFailure = execution;
-            // session.open owns the Action's opened outcome; its result is not
-            // a raw spawn RPC response with a type discriminator.
-            result = execution ? execution.ok ? { type: 'success', sessionId } : {
-                type: 'error', errorCode: execution.errorCode, errorMessage: execution.error,
-                errorDetail: execution.details && typeof execution.details === 'object'
-                    ? normalizeSpawnSessionErrorDetail(Reflect.get(execution.details, 'errorDetail')) : undefined,
-            } : await machineRpcWithServerScope<unknown, ResumeHappySessionRpcParams>({
-                machineId,
-                method: providerSafeRpcRequired
-                    ? RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
-                    : RPC_METHODS.SPAWN_HAPPY_SESSION,
-                payload: params,
-                serverId,
-                timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
-                ...(exactAccountLifetime ? {
-                    accountId: exactAccountLifetime.scope.accountId,
-                    preferScoped: true,
-                    onIssued: assertExactAccountCurrent,
-                } : preferScopedMachineRpc ? { preferScoped: true } : {}),
-                ...(cancellation.signal ? { signal: cancellation.signal } : {}),
-            });
+                }
+            } finally { account.dispose(); }
         } finally {
             cancellation.dispose();
             retirementSubscription?.dispose();

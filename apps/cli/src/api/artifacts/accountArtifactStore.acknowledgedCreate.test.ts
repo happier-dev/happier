@@ -149,11 +149,12 @@ describe('acknowledged Account Artifact creation', () => {
     const accountId = 'requester';
     const accountSecret = new Uint8Array(32).fill(5);
     const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret });
-    // A foreign custodian Machine receives the requester's content key and X-Wing public key, never its content root.
+    // Another person's Machine receives the requester's public X-Wing key and none of their private keys.
     const projected = decodeStoredCredentials(await encodeRequesterCredentials({ token: 'requester-token',
       encryption: { type: 'legacy', secret: accountSecret } }));
-    if (!projected?.encryption) throw new Error('Missing projected requester credentials');
-    const store = createAccountArtifactStore({ accountContent: { accountId, encryption: projected.encryption },
+    if (!projected?.accountXWingPublicKey) throw new Error('Missing projected requester credentials');
+    const store = createAccountArtifactStore({ accountContent: { accountId, encryption: null,
+      accountXWingPublicKey: projected.accountXWingPublicKey },
       serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
     mockGet.mockImplementation(async (url: string) => {
       const target = new URL(url);

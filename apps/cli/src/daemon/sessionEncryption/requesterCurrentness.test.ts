@@ -104,7 +104,7 @@ it('preserves requester custody across unavailable observations and recovers saf
   // Real TCP is required here: Fastify's inject adapter does not interrupt a
   // held response when Axios aborts the next admission's profile request.
   const serverOrigin = await home.listen({ host: '127.0.0.1', port: 0 });
-  const prepare = (signal?: AbortSignal) => prepareRequesterSessionBootstrap({ credentials: { token, encryption: null },
+  const prepare = (signal?: AbortSignal) => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token, encryption: null },
     attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
     boundary: { serverId: 'home', serverHttpBaseUrl: serverOrigin, happyHomeDir: directory },
     // Machine admission is the external authority boundary; Account reads,

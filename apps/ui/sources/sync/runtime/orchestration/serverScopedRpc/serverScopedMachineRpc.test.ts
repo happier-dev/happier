@@ -132,12 +132,12 @@ async function readMachineRows(home: HomeKey, body: unknown, headers: Headers): 
 }
 
 /** Home A is the applied one, as in the App; Home B is another saved Home. */
-async function openHomes(mode: Partial<Record<HomeKey, 'plain' | 'e2ee'>> = {}) {
+async function openHomes(mode: Partial<Record<HomeKey, 'plain' | 'e2ee'>> = {}, tokenOnly?: HomeKey) {
     // A background read can outlive its case. With no Home open it gets a refusal and never the real network.
     vi.stubGlobal('fetch', async () => Response.json({ error: 'not_found' }, { status: 404 }));
     credentials = { a: { token: createAccountTokenForTests('account-a', { currentAccount: true }) }, b: { token: createAccountTokenForTests('account-b') } };
     for (const key of ['a', 'b'] as const) {
-        if (mode[key] === 'e2ee') credentials[key] = { token: credentials[key].token, secret: Buffer.from(accountSecret[key]).toString('base64url') };
+        if (mode[key] === 'e2ee' && key !== tokenOnly) credentials[key] = { token: credentials[key].token, secret: Buffer.from(accountSecret[key]).toString('base64url') };
     }
     const spec = (key: HomeKey) => ({ key, serverUrl: URLS[key], serverIdentityId: `srv_server_${key}`, accountId: `account-${key}`,
         accountMode: mode[key] ?? 'plain', credentials: credentials[key],
@@ -607,7 +607,7 @@ describe('machineRpcWithServerScope', () => {
             .resolves.toEqual({ sources: [source] });
     });
 
-    it.each(['e2ee', 'plain'] as const)('keeps %s requester Account material installation-sealed on the existing Plain Machine carrier', async accountMode => {
+    it('keeps the requester sign-in installation-sealed on the existing Plain Machine carrier', async () => {
         const { b } = await openHomes();
         // RFC 8032 installation test vector; the real shared seal/open codec remains in the path.
         const installationPublicKey = '11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=';
@@ -618,27 +618,23 @@ describe('machineRpcWithServerScope', () => {
             access: { ...row.access, custodian: { accountId: 'account-a', displayName: 'Alice' } } };
         rows.b.set('machine-plain', installed);
         answer = () => ({ decoded: true });
-        const privateKey = Buffer.from(accountSecret.a).toString('base64');
         const request = { kind: 'requester_session_bootstrap_v1', input: {
             executionTarget: { serverId: b.id, machineId: 'machine-plain' },
             directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: {
-            token: credentials.b.token, ...(accountMode === 'e2ee' ? { encryption: { publicKey: privateKey, machineKey: privateKey } } : {}),
+            token: credentials.b.token,
         } } } as const;
         const send = (method: string, payload: unknown) => machineRpcWithServerScope({ machineId: 'machine-plain', method,
             payload, serverId: b.id, requireEncryptedPayload: true });
-        if (accountMode === 'plain') {
-            // Reach the ordinary public UI spawn sender, not an explicit private-transport flag.
-            const { dispatchSessionSpawnNewToMachine } = await import('@/sync/ops/actions/sessionSpawnNewAction');
-            await expect(dispatchSessionSpawnNewToMachine({ payload: request.input, requesterBootstrap: request.requesterBootstrap }))
-                .resolves.toEqual({ decoded: true });
-        } else await expect(send(RPC_METHODS.SESSION_SPAWN_NEW, request)).resolves.toEqual({ decoded: true });
+        // Reach the ordinary public UI spawn sender, not an explicit private-transport flag.
+        const { dispatchSessionSpawnNewToMachine } = await import('@/sync/ops/actions/sessionSpawnNewAction');
+        await expect(dispatchSessionSpawnNewToMachine({ payload: request.input, requesterBootstrap: request.requesterBootstrap }))
+            .resolves.toEqual({ decoded: true });
         const emitted = calls[0]!.params;
         expect(emitted).toMatchObject({ kind: request.kind, input: request.input,
             requesterBootstrap: { kind: 'installation_sealed_v1', installationId: 'installation' } });
         expect(JSON.stringify(emitted)).not.toContain(credentials.b.token);
-        expect(JSON.stringify(emitted)).not.toContain(privateKey);
         const { openSessionRequesterBootstrapRpcRequestV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
         expect(openSessionRequesterBootstrapRpcRequestV1({ request: emitted, machineId: 'machine-plain',
             installationId: 'installation', installationPrivateKey })).toEqual(request);
@@ -660,6 +656,22 @@ describe('machineRpcWithServerScope', () => {
         expect(calls).toHaveLength(2);
     });
 
+    it('uses the admitted Account mode before sending custody from a sign-in without local encryption material', async () => {
+        const { b } = await openHomes({ b: 'e2ee' }, 'b');
+        const row = plainRow('b', 'machine-plain');
+        rows.b.set('machine-plain', { ...row, accessClass: 'full', installationId: 'installation',
+            installationPublicKey: '11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=',
+            access: { ...row.access, custodian: { accountId: 'account-a', displayName: 'Alice' } } });
+        const payload = { kind: 'requester_session_bootstrap_v1', input: {
+            executionTarget: { serverId: b.id, machineId: 'machine-plain' },
+            directory: { kind: 'path', path: '/workspace' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: credentials.b.token } } } as const;
+        await expect(machineRpcWithServerScope({ machineId: 'machine-plain', method: RPC_METHODS.SESSION_SPAWN_NEW,
+            payload, serverId: b.id, requireEncryptedPayload: true })).rejects.toMatchObject({ code: 'pq_account_foreign_machine' });
+        expect(calls).toHaveLength(0);
+    });
+
     it.each(['restricted', undefined, 'unknown', null, 42, {}].flatMap(accessClass => [
         { accessClass, malformed: false }, { accessClass, malformed: true },
     ]))('fails closed on malformed E2EE private bootstrap and unknown recipient custody class before emission ($accessClass/$malformed)', async ({ accessClass, malformed }) => {
@@ -675,6 +687,10 @@ describe('machineRpcWithServerScope', () => {
             method: RPC_METHODS.SESSION_SPAWN_NEW, payload, serverId: b.id });
         rows.b.set(MACHINE, { ...row, accessClass: 'full' });
         await expect(send(request)).resolves.toEqual({ delivered: true });
+        expect(calls).toHaveLength(1);
+        // The same encrypted Account can't leave its sign-in on another person's Machine.
+        rows.b.set(MACHINE, { ...row, accessClass: 'full', access: { ...row.access, custodian: { accountId: 'account-a', displayName: 'Alice' } } });
+        await expect(send(request)).rejects.toMatchObject({ code: 'pq_account_foreign_machine' });
         expect(calls).toHaveLength(1);
         rows.b.set(MACHINE, { ...row, accessClass });
         const payload = malformed ? { kind: 'requester_session_bootstrap_v1', requesterBootstrap: {} } : request;

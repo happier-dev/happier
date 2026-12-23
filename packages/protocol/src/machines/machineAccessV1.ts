@@ -13,7 +13,6 @@ import { MachineInstallationPublicIdentityV1Schema } from './identity/installati
 import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, DataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceRecipientCensusRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 } from '../plugins/actions/daemonInvocationKindsV1.js';
-import { RpcError } from '../rpc/errorIdentity.js';
 
 /** Machine access wire epoch V1: every authority/mutation object is closed. */
 export const MACHINE_ACCESS_CLASS_READ_HEADER_V1 = 'x-happier-machine-access-class';
@@ -73,25 +72,6 @@ export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
 }));
 export const AccessibleMachineAccessStoredReadV1Schema = createStoredReadSchema(AccessibleMachineAccessV1Schema);
 export type AccessibleMachineAccessV1 = z.infer<typeof AccessibleMachineAccessV1Schema>;
-
-/** Decide before preparing or sealing Account sign-in material for a Machine.
- * Only explicitly Full persistent targets may hold requester custody, including
- * the requester's own Machine. Runners receive scoped Session material instead.
- * Missing/newer/malformed access classes fail closed before the own-Machine shortcut.
- * The existing Action error projection preserves this Machine access refusal.
- */
-export function requireMachineRequesterCustodyAccessV1(input: Readonly<{
-  requesterAccountId: string;
-  machine: Readonly<{ access?: AccessibleMachineAccessV1 | null; accessClass?: unknown;
-    kind?: 'persistent' | 'ephemeral_session_runner' }> | null | undefined;
-}>): 'unavailable' | 'local' | 'deliver' {
-  if (!input.machine) return 'unavailable';
-  if (input.machine.kind === 'ephemeral_session_runner' || input.machine.accessClass !== 'full') {
-    throw Object.assign(new RpcError('access_denied', 'access_denied'), { code: 'access_denied' as const });
-  }
-  if (input.machine.access?.custodian.accountId === input.requesterAccountId) return 'local';
-  return 'deliver';
-}
 
 export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
@@ -222,7 +202,9 @@ export type MachineAdmission =
   | Readonly<{ kind: 'denied'; code: 'machine_reach_denied'; details: MachineReachDenialDetailsV1; diagnostic?: never; requiredRole?: never }>
   | Readonly<{ kind: 'denied'; code: MachineAccessRefusalCode; diagnostic?: MachineAvailabilityDiagnosticV1;
       /** Internal admission evidence; public transports project it into their existing refusal envelope. */
-      requiredRole?: 'manage' }>;
+      requiredRole?: 'manage';
+      /** Internal evidence too: the encrypted Account hasn't upgraded, which is the person's next step. */
+      accountUpgradeRequired?: true }>;
 
 export const MachineRecipientKeyEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: z.string().check(z.minLength(1)), encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,

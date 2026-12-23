@@ -194,7 +194,7 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
   const requesterHost = host === 'requester_daemon' || host === 'requester_e2ee' || host === 'signed_daemon';
   const channel = requesterHost ? await createRequesterCurrentnessSocketHarness() : null;
   const directory = await mkdtemp(join(tmpdir(), 'template-agent-bootstrap-'));
-  const prepared = requesterHost ? await prepareRequesterSessionBootstrap({ credentials,
+  const prepared = requesterHost ? await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials,
     attribution: { serverId, accountId, machineId: 'template-machine', installationId: 'template-installation' },
     ...(home ? { homeServerIdentityId: 'srv_template_home' } : {}),
     boundSessionId: sessionId, boundary: { serverId, serverHttpBaseUrl: origin, happyHomeDir: directory },

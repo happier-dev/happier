@@ -37,6 +37,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRequesterAccountActionContext, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { dispatchOriginalAccountAction, prepareExternalActionHandoffPreflightAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createWorkspaceSyncRelationshipCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { recoverPrivateWorkspaceSyncExecutions } from './recoverPrivateWorkspaceSyncExecutions';
@@ -276,7 +277,7 @@ it.skipIf(process.platform !== 'linux').each(['requester', 'installed'] as const
     // The UI seals each Action's own root for its RPC. Reusing the creation
     // authorization or invoking a bare handler exercises a different owner.
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: wire,
-      purpose: { kind: 'machine_rpc', method, params }, credentials: await encodeRequesterCredentials(setup.credentials),
+      purpose: { kind: 'machine_rpc', method, params }, credentials: await encodeRequesterCredentials(setup.credentials), accountProofKeys: resolveAccountProofKeys(setup.credentials),
       installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
     return setup.rpc.handleRequest({ method: `${setup.installed.machineId}:${method}`, params,
       callerAuthority: 'present_user', callerInputAuthorization: authorization, machineAdmission: admission });
@@ -1499,7 +1500,7 @@ it.skipIf(process.platform !== 'linux').each([true, false])(
   }
   const { prepareRequesterAccountContext } = await setup.prepareActionIngress();
   const authorization = sealExternalActionRequesterAccountContextV1({ authorization: retirement,
-    purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(setup.credentials),
+    purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(setup.credentials), accountProofKeys: resolveAccountProofKeys(setup.credentials),
     invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
     installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
   const prepared = await prepareRequesterAccountContext({ authorization });

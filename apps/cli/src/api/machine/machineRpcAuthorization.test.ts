@@ -48,6 +48,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import * as installationStore from '@/daemon/identity/store';
 import { encodeRequesterCredentials, encodeStoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -480,7 +481,7 @@ describe('authorizeMachineRpcRequest', () => {
       const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
         purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
           recipient: { machineId: context.machineId, installationId: context.installationId } },
-        credentials: encodeStoredCredentials({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }),
+        credentials: { token: ({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }).token }, accountProofKeys: resolveAccountProofKeys({ token: 'requester-account', credentialProvenance: 'stored_session', encryption: null }),
         installationPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
       expectedAuthorization = sealed;
       expectedExecution = { ...workspaceSyncSourceExecution, externalActionExecution: {
@@ -585,7 +586,7 @@ describe('authorizeMachineRpcRequest', () => {
       authorization: root,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, params: job,
         recipient: { machineId: 'peer-nl3', installationId: 'peer-nl3-installation' } },
-      credentials: await encodeRequesterCredentials({ token: 'requester-bob', encryption }),
+      credentials: await encodeRequesterCredentials({ token: 'requester-bob', encryption }), accountProofKeys: resolveAccountProofKeys({ token: 'requester-bob', encryption }),
       installationPublicKey: peerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
     });
     const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, job, { method, callId: requestId });

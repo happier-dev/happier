@@ -5,12 +5,14 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import type { SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readProvenMachineRpcAccountRequestV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import nacl from 'tweetnacl';
 
 // Admit the network boundary before loading runtime consumers. Module transformation
@@ -464,6 +466,54 @@ describe('session resume and fork routing through the Home and Account boundary'
         await expect(ops.resumeSession(resumeOptions({ ...(modelSelection ? { modelSelection } : {}) })))
             .resolves.toEqual({ type: 'success', sessionId: 'session-1' });
         expect(resumeRequests()).toEqual([expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION })]);
+    });
+
+    it('sends an Account proof from a paired device with native Resume', async () => {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { socketRpcCodec } = await import('@happier-dev/sync-client');
+        const accountId = 'paired-resume-account';
+        const machineKey = new Uint8Array(32).fill(13);
+        const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        home = await boundary.addHome('https://paired-resume.example.test', accountId, {
+            encryptionMode: 'e2ee', credentials: {
+                token: createAccountTokenForTests(accountId), encryption: {
+                    publicKey: encodeBase64(publicKey, 'base64'),
+                    machineKey: encodeBase64(machineKey, 'base64'),
+                },
+            },
+        });
+        const accountEncryption = await Encryption.createFromContentKeyPair({ publicKey, machineKey });
+        const rpcKey = new Uint8Array(32).fill(17);
+        const plainRow = machineFixtures.createPlainMachineRowFixture({ id: 'machine-1', accountId });
+        const machine = {
+            ...plainRow, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+            dataEncryptionKey: encodeBase64(await accountEncryption.encryptEncryptionKey(rpcKey, { suite: 'legacy', purpose: 'machine' }), 'base64'),
+            access: { ...plainRow.access, resourceMode: 'e2ee' as const },
+        };
+        await accountEncryption.initializeMachines(new Map([[machine.id, rpcKey]]));
+        const cipher = accountEncryption.getMachineEncryption(machine.id);
+        if (!cipher) throw new Error('Missing fixture Machine encryption');
+        const content = { mode: 'e2ee' as const, cipher };
+        const ordinaryHttp = respondHttp;
+        boundary.setHttpResponder(createSessionReadBatchFetchBoundary(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/machines') return Response.json([machine]);
+            if (path === '/v1/machines/read-batch') return machineFixtures.createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
+            if (path === `/v1/machines/${machine.id}`) return Response.json({ machine });
+            return await ordinaryHttp(input, init);
+        }));
+        boundary.setRpcAckResponder(async request => {
+            const call = await socketRpcCodec.decodeRequestParams(content, request.payload, `${request.targetId}:${request.method}`);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, { type: 'success', sessionId: 'session-1' }, call.callId) };
+        });
+        setSession('session-1');
+        setMachine(machine.id);
+        await expect(ops.resumeSession(resumeOptions())).resolves.toEqual({ type: 'success', sessionId: 'session-1' });
+        expect(resumeRequests()).toEqual([expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION })]);
+        const request = resumeRequests()[0]!;
+        const call = await socketRpcCodec.decodeRequestParams(content, request.payload, `${request.targetId}:${request.method}`);
+        const proof = readProvenMachineRpcAccountRequestV1({ machineId: machine.id, method: request.method }, call.params);
+        expect(verifyRequesterAccountKeyProofV1({ ...proof, accepts: { contentKey: machineKey } })).toBe(true);
     });
 
     it('does not probe for an implicit persisted native model selection on resume', async () => {

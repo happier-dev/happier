@@ -8,7 +8,7 @@ it("tells a member what to do when another person's Machine doesn't have their k
       managedMachineRef: null, installationId: 'installation', active: true, revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'teammate', displayName: 'Teammate' }, role: 'use',
         resourceMode: 'e2ee', accessState: 'key_pending', reason: 'recipient_key_pending' } }],
-    accountId: 'member', accountMode: 'e2ee', authenticationKind: 'account', authority: 'present_user',
+    accountId: 'member', accountMode: 'e2ee', authenticationKind: 'account',
     credentialProvenance: 'stored_session', managedAdmission: false, isCurrent: async () => true });
   expect(result).toMatchObject({ kind: 'refused', execution: { ok: false, errorCode: 'recipient_key_pending',
     error: RECIPIENT_KEY_PENDING_MESSAGE, effectAttempted: false,

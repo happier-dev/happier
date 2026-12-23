@@ -34,61 +34,47 @@ identities are introduced; it does not imply automatic access to every
 credential in a member's Account. Removing access cannot retract bytes already
 obtained.
 
-This paragraph doesn't apply to a Session start by an Account with post-quantum
-enrollment. A person who starts a Session, Workflow or external Action on another
-person's Machine hands that Machine their device bearer and, for an E2EE Account, the
-Account content key pair (`encryption { publicKey, machineKey }`): the same shape
-a QR- or terminal-paired device holds. The host daemon persists exactly that in
-its `requester-session-credentials/` custody. A device that holds the Account
-recovery secret derives the content key from it through
-`resolveAccountContentSecretKey` before sending; the recovery secret itself never
-leaves the device, because it signs in as the Account, survives "Sign out
-everywhere" and has no rotation. The two producers are
-`serializeRequesterAccountCredentials` (app) and `encodeRequesterCredentials`
-(CLI). The content key still opens all of that person's E2EE content, and the
-bearer acts as that device until it is signed out. Historical content sealed
-directly with the recovery secret (envelope-less Sessions from recovery-secret
-CLIs, pre-0.2 fallback-key Settings secrets) does not open on another person's
-Machine, as for any paired device.
+Signed-in Actions and requester bootstraps that carry a sign-in use a
+credential containing the device bearer and optional Account public X-Wing
+key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredentials`
+(CLI) keep private Account material on the device. A daemon's private
+`requester-session-credentials/` custody retains that bearer while it is valid.
 
-The app and CLI project the bearer and predecessor content key pair for
-predecessor Session custody. The Account content root stays with the Account
-credential.
+- **Own encrypted Machine.** Signed-in Actions, requester bootstraps and raw
+  starts prove the exact request (`crypto/accountKeyProofV1.ts`). The daemon
+  identifies its Account from its installed sign-in and checks the proof with
+  the key it holds (`ownMachineAccountKeys.ts`). Before a recovery-key
+  replacement, 0.2-paired senders can use their existing content key. After
+  replacement, the current root is required. A missing or mismatched proof
+  asks the sender to update. A root proof received by a Machine that still
+  holds the predecessor key asks the person to pair that Machine again.
+- **Another person's Machine.** The encrypted Action transport uses a
+  one-request key sealed to the installation. Scoped Session and Review
+  starts seal only Session material and selected secrets. Encrypted Workflow
+  steps and background Runs that need Account content there return
+  `pq_account_foreign_machine`. An Account whose enrollment is incomplete
+  receives upgrade guidance. Plain Accounts can continue with either CLI
+  sign-in.
+- **Restricted credentials.** The sign-in transport lends no Account keys to
+  scoped or API-token credentials. API-token V1 inputs, the origin of
+  Workflow Runs and first messages using `own_content_root_v1` have their
+  existing admission rules.
 
-The CLI may carry a rotated credential's current content root and recovery
-locator in an installation-sealed `rotatedContent` envelope only when the
-destination installation is verified to belong to the same Account. When an
-Account with post-quantum enrollment starts a Session on another person's
-Machine, its bearer, content key pair, content root and recovery locator stay on
-its own devices. Its device seals that Session's data key, the Agent entry and
-the launch profile to the Machine's installation X-Wing key, and delivers
-selected secrets as Session secret grants. The Machine uses its own sign-in with
-the signed start. Handoff, Workflow, Agent-started, detached and other work there
-that needs Account content is refused with `pq_account_foreign_machine`. The sealer also refuses a
-missing or mismatched installation key pin. For rotated custody, the CLI
-authenticates the key through SELF-wrapped Machine content or, when the Machine
-DEK is OTHER-wrapped, through the Machine's `installationKeySelfBindingV1`.
-The Machine's daemon writes this optional binding when it registers at its start. It contains a SELF-sealed, versioned digest of the Home, Account,
+The daemon reopens its own admitted private records with the installed
+current keys. These records are separate from request credentials. A queued
+request proof has no age limit. Start and Action operation owners handle
+duplicate delivery under their existing identifiers.
+
+The Machine's daemon publishes an optional `installationKeySelfBindingV1` during
+registration. It contains a SELF-sealed, versioned digest of the Home, Account,
 Machine, installation and Ed25519 public key, under a dedicated wrapping purpose.
-The requester verifies it with its own content root and the exact seal recipient.
-Home clears the binding on installation key replacement or a switch to Plain.
-Missing or invalid OTHER bindings refuse with `installation_key_unbound`.
-Restart the Machine's daemon to publish its binding, then retry.
-
-A compromised Home can replay older SELF-wrapped Machine metadata under the
-same content root. If it names a replaced installation and someone still holds
-that installation's private key, the replay can direct a seal to that key
-even if the old installation never held the current root. Content-root
-rotation invalidates evidence sealed under the previous root.
+After key delivery, the fresh daemon can publish the binding during registration.
+See [Machine installation binding](#machine-installation-binding-unreleased-03)
+for its verification and retirement rules.
 
 The host refuses requester bootstrap and custody credentials that carry a
-recovery secret. Custody files from earlier 0.3 development builds can still
-contain that secret on disk. The host rejects those records when it opens them.
-Discovery skips those records and continues to find usable custody on the Machine.
-After the Machine owner removes a stale record, the requester can supply fresh
-credentials on the next Session or Action.
-The custody store removes the separate development-era records with a content
-root inside the predecessor key pair when it encounters them on a normal read.
+recovery secret. A private custody file that fails validation uses the existing
+requester-custody refusal.
 
 Before UI or CLI Workflow trigger authoring prepares or seals requester custody
 for another person's Machine, the shared Machine access owner requires an
@@ -166,8 +152,7 @@ root passes through the existing admission boundary.
 Home delivers the executor's installation key with the admission. Before
 sealing, the sealing owner compares that key with the expected fingerprint.
 It uses `installation_key_mismatch` and `installation_key_unbound` for pin
-failures. CLI dispatch of rotated custody authenticates the fingerprint with
-SELF-wrapped Machine content or the [installation binding](#machine-installation-binding-unreleased-03).
+failures.
 
 The non-rotated pin still reads the Machine's E2EE content. It detects a Home
 that changes only the delivered key, since Home cannot write content under

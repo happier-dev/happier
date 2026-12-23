@@ -2,7 +2,7 @@ import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1T
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { readCurrentMachineContentRootCredential, type StoredCredentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
@@ -73,7 +73,6 @@ export type PendingSessionResumePort = (options: SpawnSessionOptions,
 
 type PendingInactiveSessionActivationParams = Readonly<{
   credentials: StoredCredentials;
-  ownServerId?: string;
   machineId: string;
   sessionId: string;
   requestId: string;
@@ -264,17 +263,14 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       return { ok: false as const, reason: 'pending-resolved' as const };
     }
 
-    const credentials = ownSelfTarget && params.ownServerId
-      ? await readCurrentMachineContentRootCredential(params.ownServerId, params.credentials)
-      : params.credentials;
-    if (ownSelfTarget && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot) {
+    if (ownSelfTarget && params.credentials.encryption?.type === 'dataKey' && !params.credentials.encryption.contentRoot) {
       return { ok: false as const, reason: 'snapshot-stale' as const };
     }
     return {
       ok: true as const,
       finalRawSession,
       finalAuthorization,
-      metadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: finalRawSession, accountEncryptionMode: mode }),
+      metadata: tryDecryptSessionOwnerMetadataView({ credentials: params.credentials, rawSession: finalRawSession, accountEncryptionMode: mode }),
     };
   };
 

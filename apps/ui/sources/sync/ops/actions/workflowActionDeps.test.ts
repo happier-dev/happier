@@ -3018,7 +3018,19 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
-    it.each(['plain', 'e2ee'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {
+    it('refuses an encrypted Account\'s schedule on another person\'s Machine before anything is sent or saved', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true });
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            await expect(h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context))
+                .resolves.toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine' });
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(h.automationRows.size).toBe(0);
+        } finally { h.account.dispose(); }
+    });
+
+    it.each(['plain'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {
         const h = await createHarness(mode, { sharedMachine: true });
         machineRpc.mockResolvedValue({ ok: true });
         try {

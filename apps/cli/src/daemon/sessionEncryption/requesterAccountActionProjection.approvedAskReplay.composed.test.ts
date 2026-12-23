@@ -13,6 +13,7 @@ import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -71,7 +72,7 @@ it.each([
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
     const carried = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-      credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: 'owner' }),
+      credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
       transportMaterial, installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
     let admitted: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> | undefined;
     try {

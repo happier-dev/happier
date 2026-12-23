@@ -68,6 +68,7 @@ import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent,
   doesWorkspaceSyncTargetRequestMatchRouting, readWorkspaceSyncTargetMethod,
   doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting } from '@/api/machine/machineRpcAuthorization';
 import { encodeRequesterCredentials, readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { dispatchOriginalAccountAction, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
@@ -823,7 +824,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: wire,
       invocation: hostInvocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, params: invocation },
-      credentials: await encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
+      credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
       randomBytes: tweetnacl.randomBytes });
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: sealed,
       serverId: installed.serverId, serverIdentityId: installed.homeServerIdentityId, serverHttpBaseUrl: installed.serverHttpBaseUrl,

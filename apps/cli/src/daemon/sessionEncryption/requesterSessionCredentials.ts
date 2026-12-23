@@ -7,20 +7,22 @@ import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackin
 export { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, type RequesterSessionCredentialBinding, requesterSessionCredentialPath, readRequesterSessionCredentialsForChild } from './requesterSessionCustody';
 import { readRequesterHomeWithinActionLifetime, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterSessionCustodyRefusalCode } from './requesterCurrentness';
-import { restoreCustodianRequesterContentRoot } from './restoreLocalRequesterAccountContentRoot';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitOwnMachineAccount, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, type OwnMachineRequestEvidence } from './ownMachineAccountKeys';
+import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 import { basename, dirname, join } from 'node:path';
 import { readdir, rm } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { openSessionRequesterBootstrapRpcRequestV1, type ExternalActionRequesterInvocationV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readProvenSessionRequesterRequestV1, type ProvenRequesterRequestV1, openSessionRequesterBootstrapRpcRequestV1, type ExternalActionRequesterInvocationV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { encodeRequesterCustodyCredentials, bindRequesterSessionCredentialScope, decodeStoredCredentials, preserveStoredCredentialsHostContext, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -33,7 +35,7 @@ import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1 } from '@ha
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readPrivateOwnerFile, writePrivateOwnerFile, replacePrivateBearerFile, removePrivateBearerFile } from '../privateBearerFile';
-import { RequesterWorkAttributionV1Schema, isCustodianMachineAdmission, isCustodianRequesterAdmission, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { RequesterWorkAttributionV1Schema, isCustodianMachineAdmission, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { ApiClient } from '@/api/api';
@@ -45,14 +47,12 @@ import { createRequesterApprovalProfilePublication } from '@/settings/profiles/h
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { subscribeProtectedSessionLiveSettings, type ProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
-import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import type { RequesterAccountActionAuthorizationInput } from './requesterAccountActionProjection';
 import type { RequesterAccountActionContext } from './requesterAccountActionContext';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { readMachineRpcAdmissionCurrentOrThrow } from '@/api/machine/machineRpcAuthorization';
 import { listProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
@@ -456,7 +456,9 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
 
 export async function admitRequesterSessionBootstrap(input: Readonly<{
   bootstrap: SessionRequesterBootstrapV1;
-  boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string;
+  /** The opened request that carried the bootstrap, with its proof. */
+  provenRequest: ProvenRequesterRequestV1;
+  boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string; installedCredentials?: StoredCredentials;
     getObservedServerIdentityId?(): string | null | Promise<string | null> }>;
   context: RpcHandlerContext;
   /** Existing ordinary Session received by the host handoff ingress, never a creation recipe rewrite. */
@@ -474,6 +476,8 @@ export async function admitRequesterSessionBootstrap(input: Readonly<{
     accountId: admission.actorAccountId, machineId: admission.machineId, installationId: admission.installationId });
   const preparedSessionId = 'sessionId' in input.bootstrap ? input.bootstrap.sessionId : undefined;
   return await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ credentials, attribution, boundary: input.boundary,
+    ownRequestEvidence: { kind: 'request', proven: input.provenRequest },
+    ...(input.boundary.installedCredentials ? { readInstalledAccountCredentials: async () => input.boundary.installedCredentials ?? null } : {}),
     machineAdmission: admission, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
     verifyMachineAdmissionCurrent: verify, signal: input.context.signal,
     ...(input.existingSessionId ? { preparedSessionId: input.existingSessionId, boundSessionId: input.existingSessionId } : {}),
@@ -486,6 +490,10 @@ type RequesterSessionBootstrapInput = Readonly<{
   attribution: RequesterWorkAttributionV1;
   admittedAccount?: RequesterAccountActionContext;
   homeServerIdentityId?: string;
+  /** Incoming requests and private records supply evidence. Local callers carry an admission already made. */
+  ownRequestEvidence: OwnMachineRequestEvidence | Readonly<{ kind: 'admitted' }>;
+  /** This Machine's own stored sign-in; read from the boundary's Home when absent. */
+  readInstalledAccountCredentials?: () => Promise<StoredCredentials | null>;
   boundary: Readonly<{ serverId: string; serverHttpBaseUrl: string; happyHomeDir: string;
     getObservedServerIdentityId?(): string | null | Promise<string | null> }>;
   verifyMachineAdmissionCurrent(signal?: AbortSignal): Promise<boolean>;
@@ -512,7 +520,7 @@ async function prepareRequesterSessionBootstrapForAccount(
   // Session custody borrows the installed/parent credential. Its private
   // scope must not mutate that owner's identity, and an existing private
   // scope must remain binding on the borrowed copy.
-  const credentials = Object.defineProperties({ ...input.credentials }, Object.getOwnPropertyDescriptors(input.credentials));
+  let credentials = Object.defineProperties({ ...input.credentials }, Object.getOwnPropertyDescriptors(input.credentials));
   const machineAdmission = input.machineAdmission ? Object.freeze({
     actorAccountId: input.machineAdmission.actorAccountId, custodianAccountId: input.machineAdmission.custodianAccountId,
     role: input.machineAdmission.role,
@@ -546,7 +554,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       if (accountId !== attribution.accountId || !live || signal.aborted) return null;
       observation ??= acquireRequesterAccountEncryptionCurrentness(observationScope);
       const currentness = await observation.read(signal);
-      return (currentness.mode === 'plain' ? credentials.encryption === null : credentials.encryption !== null)
+      return (currentness.mode === 'e2ee' || credentials.encryption === null)
         && live && !signal.aborted
         && observation.isCurrent(currentness) ? currentness : null;
     });
@@ -580,6 +588,25 @@ async function prepareRequesterSessionBootstrapForAccount(
     const currentness = admittedCurrentness ?? await readAccountCurrentness(launchSignal);
     if (!currentness || !observation) return null;
     const accountObservation = observation;
+    const evidence = input.ownRequestEvidence;
+    const installed = evidence.kind !== 'admitted' && machineAdmission
+      ? await (input.readInstalledAccountCredentials?.() ?? readStoredCredentialsForServerId(input.boundary.serverId))
+      : null;
+    const ownMachine = !!machineAdmission && (evidence.kind === 'admitted'
+      ? isCustodianMachineAdmission(machineAdmission)
+      : admitOwnMachineAccount(installed, attribution.accountId, machineAdmission.custodianAccountId));
+    if (evidence.kind !== 'admitted' && ownMachine) {
+      await admitCliReportedAccountMode(currentness.mode, installed ?? { encryption: null });
+      if (currentness.mode === 'e2ee') {
+        credentials = await attachOwnMachineAccountKeys({ requester: credentials, requesterAccountId: attribution.accountId,
+          installed, evidence });
+        if (credentials.encryption && !await holdsCurrentAccountKeys(currentness, credentials, launchSignal)) {
+          throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+        }
+      }
+    }
+    if (currentness.mode === 'e2ee' && !credentials.encryption
+      && (!machineAdmission || ownMachine)) return null;
     bindRequesterSessionCredentialScope(credentials, { serverId: attribution.serverId,
       serverHttpBaseUrl: normalizeServerHttpBaseUrl(input.boundary.serverHttpBaseUrl) });
     let cleanup: (() => Promise<void>) | null = async () => undefined;
@@ -609,9 +636,8 @@ async function prepareRequesterSessionBootstrapForAccount(
     const readPreparationCurrentness = () => isCurrent(input.signal);
     if (!await readPreparationCurrentness()) return null;
     // Birth and recovery share this decision: another person's installation holds no key to these Settings.
-    const settingsWithheld = !!machineAdmission && !isCustodianMachineAdmission(machineAdmission)
-      && usesRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy: admitAccountWritePolicy({
-        mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }) });
+    const settingsWithheld = !!machineAdmission && !ownMachine
+      && currentness.mode === 'e2ee';
     const accountSettingsContext = settingsWithheld
       ? runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, () =>
         createWithheldRequesterAccountSettings(credentials, settingsVersionFloor ?? 0))
@@ -668,7 +694,7 @@ async function prepareRequesterSessionBootstrapForAccount(
         caller: 'custody_after_machine_binding',
         authenticatedAccountId: attribution.accountId,
       });
-      if (verified !== true) return null;
+      if (!verified || verified === 'session_absent') return null;
       return await createRequesterSessionCredentialCustody({ ...binding, happyHomeDir: input.boundary.happyHomeDir,
         ...(materializationKey ? { materializationKey } : {}),
         ...(machineAdmission ? { machineAdmission } : {}),
@@ -715,7 +741,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       });
     admitted = true;
     return { admitted: Object.freeze({ credentials, ...(preparedSessionId ? { preparedSessionId } : {}),
-      allowNativeAccountCredentials: isCustodianRequesterAdmission({ accountId: attribution.accountId, machineAdmission }),
+      allowNativeAccountCredentials: ownMachine && machineAdmission?.actorAccountId === attribution.accountId,
       attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
       ...(settingsWithheld ? { settingsWithheld: true as const } : {}),
@@ -971,25 +997,8 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
     const boundary = input.machineAdmissionBoundary;
     const signal = input.signal && boundary.signal
       ? AbortSignal.any([input.signal, boundary.signal]) : input.signal ?? boundary.signal;
-    let credentials = stored.credentials;
-    const readInstalled = input.readInstalledAccountCredentials;
-    if (readInstalled && credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot
-      && machineAdmission?.actorAccountId === input.attribution.accountId
-      && isCustodianMachineAdmission(machineAdmission) && boundary.getObservedServerIdentityId) {
-      const isCurrent = async () => await boundary.getObservedServerIdentityId?.() === stored.homeServerIdentityId
-        && !signal?.aborted && boundary.isHomeCurrent()
-        && boundary.readInstallation()?.installationId === input.attribution.installationId;
-      if (!await isCurrent()) return null;
-      credentials = await restoreCustodianRequesterContentRoot({
-        requester: credentials,
-        requesterAccountId: machineAdmission.actorAccountId,
-        readInstalledCredentials: readInstalled,
-        serverHttpBaseUrl: input.serverHttpBaseUrl,
-        ...(signal ? { signal } : {}),
-      });
-      if (!await isCurrent()) return null;
-    }
-    const result = await prepareRequesterSessionBootstrapForAccount({ credentials, attribution: input.attribution, machineAdmission,
+    const result = await prepareRequesterSessionBootstrapForAccount({ ownRequestEvidence: { kind: 'custody' }, credentials: stored.credentials, attribution: input.attribution, machineAdmission,
+      ...(input.readInstalledAccountCredentials ? { readInstalledAccountCredentials: input.readInstalledAccountCredentials } : {}),
       homeServerIdentityId: stored.homeServerIdentityId,
       boundary: { serverId: input.attribution.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       // Recovery already admitted this exact Machine above. Bootstrap consumes
@@ -1082,10 +1091,13 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
       attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal });
     if (!machineAdmission) return null;
     const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, machineAdmission,
-      homeServerIdentityId: target.homeId, boundary: { serverId: input.serverId,
+      ownRequestEvidence: { kind: 'request', proven: readProvenSessionRequesterRequestV1(opened) },
+      homeServerIdentityId: target.homeId, readInstalledAccountCredentials: input.readInstalledAccountCredentials,
+      boundary: { serverId: input.serverId,
         serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       preparedSessionId: input.sessionId, boundSessionId: input.sessionId, signal: input.signal,
-      verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; } });
+      verifyMachineAdmissionCurrent: async signal => { signal?.throwIfAborted(); return machineAdmission !== undefined; },
+    });
     if (!prepared) return null;
     try {
       if (!await prepared.admitted.bindExistingSession(input.sessionId)) {
@@ -1123,7 +1135,7 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
     if (!machineAdmission) return null;
     const verifyMachineAdmissionCurrent = (signal?: AbortSignal) => verifyRequesterSessionMachineAdmissionCurrent({ credentials,
       sessionId: input.sessionId, attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal });
-    const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, machineAdmission,
+    const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution, machineAdmission,
       homeServerIdentityId: retainedBirth.homeServerIdentityId,
       boundary: { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
       boundSessionId: input.sessionId, verifyMachineAdmissionCurrent, signal: input.signal });
@@ -1325,8 +1337,12 @@ export async function verifyRequesterSessionCredentialBinding(input: Readonly<{
   onSessionReadRefused?: () => void;
 }>, caller: 'direct_binding'
   | 'custody_after_machine_binding' | 'custody_recovery' = 'direct_binding'): Promise<boolean> {
-  return await readRequesterSessionCredentialBinding(input, { caller }) === true;
+  const binding = await readRequesterSessionCredentialBinding(input, { caller });
+  return !!binding && binding !== 'session_absent';
 }
+
+type RequesterCredentialBindingResult = Readonly<{ accountEncryptionMode: 'plain' | 'e2ee' }>
+  | 'session_absent' | null | undefined;
 
 async function readRequesterSessionCredentialBinding(
   input: Parameters<typeof verifyRequesterSessionCredentialBinding>[0],
@@ -1336,7 +1352,7 @@ async function readRequesterSessionCredentialBinding(
     observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot;
     authenticatedAccountId?: string;
   }> = {},
-): Promise<true | null | undefined | 'session_absent'> {
+): Promise<RequesterCredentialBindingResult> {
   // Workspace's Machine verifier throws unavailable reads and returns false
   // only for a definite refusal. Other callers' opaque false stays unknown.
   const readMachineCurrent = async (signal?: AbortSignal) => readMachineAdmissionCurrent
@@ -1348,7 +1364,7 @@ async function readRequesterSessionCredentialBinding(
     // This owner holds no operation identity; do not infer one from a detached
     // latency/materialization trace.
     caller, operationId: null };
-  return await timeWebLatencyPhase('requester.credential_binding', async (): Promise<true | null | undefined | 'session_absent'> => {
+  return await timeWebLatencyPhase('requester.credential_binding', async (): Promise<RequesterCredentialBindingResult> => {
     let sessionReadRefused = false;
     const observe = async <T>(phase: 'machine_before' | 'profile' | 'encryption' | 'session', work: () => Promise<T>): Promise<T> => {
       const startedAt = performance.now();
@@ -1390,8 +1406,10 @@ async function readRequesterSessionCredentialBinding(
             observe('encryption', () => readRequesterAccountEncryptionCurrentness({ accountId: input.attribution.accountId,
               token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl,
               retainCredentialReference: before === true ? undefined : true,
-              ...(input.signal ? { signal: input.signal } : {}) }, async (currentness): Promise<true | null | undefined | 'session_absent'> => {
+              ...(input.signal ? { signal: input.signal } : {}) }, async (currentness): Promise<RequesterCredentialBindingResult> => {
               const [accountId, session] = await correspondenceRead;
+              // Another person's custody holds no key here; a Plain Account never holds one.
+              const modeCurrent = currentness.mode === 'e2ee' || input.credentials.encryption === null;
               const ownedSession = readRequesterOwnedSessionRow(session, input.sessionId);
               let correspondence: ReturnType<typeof SessionCreationCorrespondenceV1Schema.safeParse> | undefined;
               if (input.expectedSessionCreationTag !== undefined && ownedSession) {
@@ -1416,17 +1434,16 @@ async function readRequesterSessionCredentialBinding(
               }
               const bound = accountId === input.attribution.accountId
                 && (input.scope !== undefined || ownedSession !== null)
-                && (currentness.mode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null)
+                && modeCurrent
                 && (input.expectedSessionCreationTag === undefined
                   || correspondence?.success === true && correspondence.data.sessionCreationTag === input.expectedSessionCreationTag
                     && correspondence.data.recipe.execution.machineId === input.attribution.machineId);
               if (input.signal?.aborted) return undefined;
               if (bound) {
                 if (ownedSession) observeAuthorizedSessionSnapshot?.({ session: ownedSession, accountEncryptionMode: currentness.mode });
-                return true;
+                return { accountEncryptionMode: currentness.mode };
               }
               // The requester's own Session is gone from its Home while this Machine still admits them.
-              const modeCurrent = currentness.mode === 'plain' ? input.credentials.encryption === null : input.credentials.encryption !== null;
               return !input.scope && session === null && accountId === input.attribution.accountId && modeCurrent
                 ? 'session_absent' : null;
             })),
@@ -1465,8 +1482,8 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
     ...(input.automationId ? { automationId: input.automationId } : {}),
     ...(input.automationScopePending ? { automationScopePending: true } : {}),
     attribution: input.attribution,
-    credentials: await encodeRequesterCredentials(input.credentials, { requesterAccountId: input.attribution.accountId,
-      targetOwnerAccountId: input.machineAdmission?.custodianAccountId }),
+    credentials: await encodeRequesterCustodyCredentials(input.credentials,
+      input.machineAdmission?.custodianAccountId === input.attribution.accountId),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.machineAdmission ? { machineAdmission: { custodianAccountId: input.machineAdmission.custodianAccountId,
       ...(input.machineAdmission.role ? { role: input.machineAdmission.role } : {}),
@@ -1581,7 +1598,13 @@ export async function resolveRequesterSessionCredentials(input: RequesterSession
   signal?: AbortSignal;
   onSessionReadRefused?: () => void;
 }>): Promise<StoredCredentials | null> {
-  return (await resolveRequesterSessionCustody(input))?.credentials ?? null;
+  return (await resolveRequesterSessionCredentialContext(input))?.credentials ?? null;
+}
+
+/** Keeps the Account mode that was admitted for this exact retained sign-in. */
+export async function resolveRequesterSessionCredentialContext(input: Parameters<typeof resolveRequesterSessionCredentials>[0]) {
+  const custody = await resolveRequesterSessionCustody(input);
+  return custody && { credentials: custody.credentials, accountEncryptionMode: custody.accountEncryptionMode };
 }
 
 type RequesterCustodyRecoveryCurrentness =
@@ -1641,7 +1664,7 @@ async function resolveRequesterSessionCustody(input: RequesterCredentialCustodyB
       caller: 'custody_recovery',
       observeAuthorizedSessionSnapshot: input.observeAuthorizedSessionSnapshot,
     });
-    if (current === true) return { ...stored, sourceAdmission };
+    if (current && current !== 'session_absent') return { ...stored, ...current, sourceAdmission };
     // Missing live Home evidence is not missing private custody. Preserve the
     // worker's existing retry/parking disposition instead of failing the Run.
     if (input.scope === 'workflow_trigger' && current === undefined && !input.signal?.aborted) {
@@ -1675,7 +1698,7 @@ export async function createWorkspaceSyncManagedTargetCredentialCustody(input: W
     scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
   const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
     sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
-    scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCredentials(input.credentials),
+    scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCustodyCredentials(input.credentials, false),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
   return await writeRequesterCredentialCustody({ ...binding,

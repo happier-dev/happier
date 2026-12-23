@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ApprovalExecutionOriginV1 } from '@happier-dev/protocol';
 import { projectWorkflowRequesterScopeTargets } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
@@ -8,7 +9,7 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
-import { readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -24,8 +25,8 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import { replacePrivateBearerFile } from '../privateBearerFile';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
-import { restoreCustodianRequesterContentRoot } from '../sessionEncryption/restoreLocalRequesterAccountContentRoot';
-import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { attachOwnMachineAccountKeys } from '../sessionEncryption/ownMachineAccountKeys';
+import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentialContext, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
   accountId?: string; homeServerIdentityId?: string; serverHttpBaseUrl?: string; signal?: AbortSignal }>;
@@ -545,12 +546,15 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
   } };
 }
 
-export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & Readonly<{ serverHttpBaseUrl: string }>, automationId?: string) {
+type WorkflowRequesterCredentialBoundary = Readonly<{ serverHttpBaseUrl: string; installedCredentials?: StoredCredentials }>;
+
+export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & WorkflowRequesterCredentialBoundary, automationId?: string) {
   const stored = await readBinding(input, automationId);
   if (!stored) return null;
-  let credentials = await resolveRequesterSessionCredentials({ ...stored.value, serverHttpBaseUrl: input.serverHttpBaseUrl,
+  const requester = await resolveRequesterSessionCredentialContext({ ...stored.value, serverHttpBaseUrl: input.serverHttpBaseUrl,
     verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
-  if (!credentials) return null;
+  if (!requester) return null;
+  let { credentials } = requester;
   // A Run claim fixes the occurrence's authority. The requester can still restrict
   // the installation from opening their retained Account custody for a new use.
   try {
@@ -567,21 +571,18 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
       || access.data.access.effectiveAccessClass !== 'full'
       || (stored.stored.machineAdmission && access.data.custodian.accountId !== stored.stored.machineAdmission.custodianAccountId)) return null;
-    // Retained custody never stores the Account content root. When Home names this requester as the Machine's
-    // custodian, their own sign-in here completes it. Another person's Run keeps its typed refusal.
-    if (access.data.custodian.accountId === stored.value.attribution.accountId) {
-      credentials = await restoreCustodianRequesterContentRoot({
-        requester: credentials,
-        requesterAccountId: stored.value.attribution.accountId,
-        readInstalledCredentials: () => readStoredCredentialsForServerId(input.serverId),
-        serverHttpBaseUrl: input.serverHttpBaseUrl,
-        ...(input.signal ? { signal: input.signal } : {}),
-      });
+    // A Full Machine route authorizes the Run's placement. Only the matching
+    // installed credential and retained Account proof can supply own content keys.
+    if (access.data.custodian.accountId === stored.value.attribution.accountId && requester.accountEncryptionMode === 'e2ee') {
+      credentials = await attachOwnMachineAccountKeys({ requester: credentials,
+        requesterAccountId: stored.value.attribution.accountId, evidence: { kind: 'custody' },
+        installed: input.installedCredentials });
       input.signal?.throwIfAborted();
     }
   } catch (error) {
     input.signal?.throwIfAborted();
     rethrowRequesterHomeReadFailure(error);
+    if (parseActionExecuteFailure(error)) throw error;
     return null;
   }
   return { credentials, attribution: stored.value.attribution,
@@ -591,7 +592,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
 }
 
 /** Manual Run now borrows the credential from its saved trigger set. The Run claim owns its role. */
-export async function acquireWorkflowAutomationRequesterCredentials(input: AutomationScopeBinding & Readonly<{ serverHttpBaseUrl: string }>) {
+export async function acquireWorkflowAutomationRequesterCredentials(input: AutomationScopeBinding & WorkflowRequesterCredentialBoundary) {
   for (const scopeId of await listAutomationRequesterScopeIds(input)) {
     const requester = await acquireWorkflowRequesterCredentials({ ...input, scopeId }, input.automationId);
     if (requester) return requester;
@@ -630,15 +631,15 @@ export function readAdmittedWorkflowApprovalRequester(
  * its requester bootstrap. Only a host-principal Run is a host Workflow requester.
  */
 export async function acquireWorkflowApprovalRequester(input: Readonly<{
-  requester: AdmittedWorkflowApprovalRequester; serverHttpBaseUrl: string; happyHomeDir: string; installationId: string; signal?: AbortSignal;
-}>): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
+  requester: AdmittedWorkflowApprovalRequester; happyHomeDir: string; installationId: string; signal?: AbortSignal;
+}> & WorkflowRequesterCredentialBoundary): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
   | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1'>
   & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; credentials: StoredCredentials;
   release(): Promise<void> }> | null> {
   const { serverId, machineId, runId, accountId, homeServerIdentityId, requestId, principal } = input.requester;
   const retained = await acquireWorkflowRequesterCredentials({ happyHomeDir: input.happyHomeDir, serverId,
     machineId, installationId: input.installationId, scopeId: runId, accountId, homeServerIdentityId,
-    serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
+    serverHttpBaseUrl: input.serverHttpBaseUrl, installedCredentials: input.installedCredentials, signal: input.signal });
   if (!retained) return null;
   const { role, encryptionMode } = retained.machineAdmission ?? {};
   if (!retained.machineAdmission || !role || !encryptionMode) { await retained.release(); return null; }
@@ -646,7 +647,7 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     machineId: retained.attribution.machineId, installationId: retained.attribution.installationId };
   // Origin currentness verified the exact admission. Replay follows its local cancellation signal.
   const verifyMachineAdmissionCurrent = async (signal?: AbortSignal) => !input.signal?.aborted && !signal?.aborted;
-  const bootstrap = await prepareRequesterSessionBootstrap({ credentials: retained.credentials,
+  const bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: retained.credentials,
     attribution: retained.attribution, homeServerIdentityId, machineAdmission, verifyMachineAdmissionCurrent,
     boundary: { serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
     ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await retained.release(); throw error; });

@@ -2959,7 +2959,7 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(hasSigner ? { externalActionMachineRequestPrivateKey: identity.privateKeyBase64,
         externalActionMachineInstallationId: identity.installationId } : {}),
     });
-    const guest = guestSession ? await prepareRequesterSessionBootstrap({ credentials, homeServerIdentityId: 'home',
+    const guest = guestSession ? await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, homeServerIdentityId: 'home',
       attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId },
       preparedSessionId: sessionId, boundSessionId: sessionId,
       boundary: { serverId: 'profile', serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: configuration.happyHomeDir },

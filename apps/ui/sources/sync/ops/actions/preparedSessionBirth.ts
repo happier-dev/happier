@@ -15,7 +15,7 @@ import { serializeSessionInputRequestEqualityIntentV1, SESSION_INPUT_REQUEST_MET
     SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { readMachineIsolationSnapshotFromMetadataV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -39,10 +39,10 @@ import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machin
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { proveSessionRequesterRequestV1, sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { buildRequesterSessionCreationContext, readRequesterAccountXWingPublicKey } from './requesterSessionSpawnPreparation';
+import { buildRequesterSessionCreationContext, readRequesterAccountXWingPublicKey, resolveAccountProofKeys } from './requesterSessionSpawnPreparation';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
@@ -133,7 +133,7 @@ export async function createUiPreparedSessionBirthV1(
             && Boolean(accountEncryption.identity?.rotatedContentKeyFingerprint)));
     const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
-    if (!writesSessionSelf) requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
+    if (!writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
     const modelSelection = readAuthoredSessionModelSelection(input) ?? undefined;
     const modelBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
@@ -266,6 +266,7 @@ export async function createUiPreparedSessionBirthV1(
             if (usesOwnRoot && !ownContentRootTarget) {
                 return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false };
             }
+            if (!usesOwnRoot && writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
             const onboarding = buildSessionHostOnboardingInputV1(continuation.hostOnboarding!);
             const record = StrictJsonValueSchema.parse({ role: 'user', content: { type: 'text', text: onboarding.initialInput.text },
                 meta: { ...onboarding.meta, source: 'ui', [SESSION_MESSAGE_PROVENANCE_META_KEY]: onboarding.inputAdmission.provenance,
@@ -300,14 +301,14 @@ export async function createUiPreparedSessionBirthV1(
             const requesterBootstrap = usesOwnRoot
                 ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
                 : (() => {
-                    requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
-                    return sealSessionRequesterBootstrapRpcRequestV1({ request: {
+                    const request = {
                         kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
-                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials,
-                            { requesterAccountId: account.accountId, destinationOwnerAccountId: machine?.access?.custodian.accountId },
-                            ownAccountXWingPublicKey),
+                        requesterBootstrap: { ...buildRequesterSessionCreationContext(account.credentials, ownAccountXWingPublicKey),
                             sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
-                    }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
+                    } as const;
+                    return sealSessionRequesterBootstrapRpcRequestV1({
+                        request: accountMode === 'e2ee' ? proveSessionRequesterRequestV1(request, resolveAccountProofKeys(account.credentials)) : request,
+                        installationId, installationPublicKey, randomBytes }).requesterBootstrap;
                 })();
             const body = SessionPendingTemplateOnboardingRequestV1Schema.parse({
                 request: { v: 1, sessionId: birth.sessionId,

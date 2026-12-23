@@ -42,6 +42,7 @@ import type { PrepareExternalActionRequesterAccountContext } from '@/daemon/exte
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -624,12 +625,13 @@ it.each(['scoped PAT', 'terminal', 'narrowed Account'] as const)(
   } finally { post.mockRestore(); }
 });
 
-it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody through the existing RPC carrier and real credential factory', async mode => {
+it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existing RPC carrier without sending Account keys', async mode => {
   const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
   const machineKey = new Uint8Array(32).fill(7);
   const credentials: StoredCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: mode === 'plain' ? null
     : { type: 'legacy', secret: new Uint8Array(32).fill(29) } };
-  const encodedCredentials = { ...await encodeRequesterCredentials(credentials), token: credentials.token };
+  const encodedCredentials = await encodeRequesterCredentials(credentials);
+  const accountProofKeys = resolveAccountProofKeys(credentials);
   const method = 'machine:machines.managed.list';
   const purposeMethod = 'machines.managed.list';
   const params = { homeId: 'home' };
@@ -644,7 +646,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
     target: { kind: 'machine', machineId: 'machine' },
   } };
   const seal = (root = authorization, payload = params, purposeMethod = 'machines.managed.list') => sealExternalActionRequesterAccountContextV1({ authorization: root,
-    credentials: encodedCredentials, invocation, purpose: { kind: 'machine_rpc', method: purposeMethod, params: payload },
+    credentials: encodedCredentials, accountProofKeys, invocation, purpose: { kind: 'machine_rpc', method: purposeMethod, params: payload },
     installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
   const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: mode === 'plain' ? 'plain' : 'encrypted' });
   let current = true;
@@ -676,17 +678,22 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
     prepareRequesterAccountActionContext({ authorization: root, purpose: purpose ?? { kind: 'external_action' },
       machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey,
       serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://bob-home.test', signal,
+      ownCredentials: credentials,
       isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: root,
         effectActionId: root.binding.actionId, target: root.binding.target, installationId: 'installation',
         privateKey: installation.secretKey, serverHttpBaseUrl: 'https://bob-home.test', signal }),
       createExecutor: admitted => {
         retired = admitted.isCurrent;
+        if (root.binding.custodianAccountId !== root.binding.accountId) {
+          expect(admitted.credentials.encryption).toBeNull();
+          if (mode === 'e2ee') expect(admitted.accountSettingsContext).toBeNull();
+        }
         return createCliActionExecutorFromCredentials({ credentials: admitted.credentials, serverId: 'profile',
           serverApiUrl: 'https://bob-home.test', serverIdentityId: 'home', machineId: 'machine',
           externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: installation.secretKey,
           readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
-          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
-            getAccountSettings: () => admitted.accountSettingsContext!.settings },
+          actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext?.settings.actionsSettingsV1),
+            getAccountSettings: () => admitted.accountSettingsContext?.settings ?? {} },
           // Native managed provider delivery is the external boundary; real policy and custody stay active.
           managedMachineAction: async request => {
             expect(request.context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId).toBe('bob');
@@ -713,9 +720,11 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
     const child = await root.requesterAccountProjection?.sealRequesterAccountContext?.({ authorization: root,
       purpose: { kind: 'machine_rpc', method: purposeMethod, params }, installationPublicKey: installation.publicKey });
     expect(child).not.toBeNull();
-    expect(openExternalActionRequesterAccountContextV1({ authorization: child!, purpose: { kind: 'machine_rpc', method: purposeMethod, params },
+    const opened = openExternalActionRequesterAccountContextV1({ authorization: child!, purpose: { kind: 'machine_rpc', method: purposeMethod, params },
       machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey,
-      includeInvocation: true })?.invocation).toEqual(invocation);
+      includeInvocation: true });
+    expect(opened?.invocation).toEqual(invocation);
+    expect(opened?.credentials).toEqual({ token: credentials.token });
     return await root.requesterAccountExecutor.execute('machines.managed.list', args, { surface: 'ui',
       authority: context?.callerAuthority, serverId: 'profile', runtimeAccountId: 'bob',
       externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target, actionRequestId: root.binding.requestId });
@@ -740,7 +749,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
     const transition = { ...authorization, binding: { ...authorization.binding, actionId: 'session.agent.transition' } };
     const freshSpawn = { type: 'spawn-session', directory: '/project' };
     const freshRoot = sealExternalActionRequesterAccountContextV1({ authorization: transition,
-      credentials: encodedCredentials, invocation,
+      credentials: encodedCredentials, accountProofKeys, invocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.SPAWN_HAPPY_SESSION, params: freshSpawn },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     const freshMethod = `machine:${RPC_METHODS.SPAWN_HAPPY_SESSION}`;
@@ -752,7 +761,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
     expect(freshSpawnEffects).toBe(0);
     const resume = { type: 'resume-session', sessionId: 'original-session', directory: '/project' };
     const resumeRoot = sealExternalActionRequesterAccountContextV1({ authorization: transition,
-      credentials: encodedCredentials, invocation,
+      credentials: encodedCredentials, accountProofKeys, invocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.SPAWN_HAPPY_SESSION, params: resume },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     const resumeResponse = await rpc.handleRequest({ method: freshMethod, requestId: 'resume-relay', machineAdmission,
@@ -769,7 +778,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
         authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
           ...transition, binding: { ...transition.binding, authentication: { kind, tokenEpoch: 1 },
             target: { kind: 'session', sessionId: 'original-session' } },
-        }), credentials: encodedCredentials, invocation,
+        }), credentials: encodedCredentials, accountProofKeys, invocation,
         purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, params: {} },
         installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes }));
       const response = await sessionRpc.handleRequest({ method: sessionMethod, requestId: `transition-${kind}`,
@@ -797,7 +806,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
           ? { runId: 'voice-run' } : { runId: 'voice-run', start: voiceStart };
         const runRoot = sealExternalActionRequesterAccountContextV1({ authorization: {
           ...authorization, binding: { ...authorization.binding, actionId, custodianAccountId: 'bob', target },
-        }, credentials: encodedCredentials, invocation: voiceInvocation,
+        }, credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
           purpose: { kind: 'machine_rpc', method: runMethod, params: runInput },
           installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
         const fullMethod = `original-session:${runMethod}`;
@@ -838,7 +847,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
         executionRunStart: async (_sessionId, start) => {
           const input = { ...start, sessionId: 'original-session' };
           const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
-            credentials: encodedCredentials, invocation: voiceInvocation,
+            credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
             purpose: { kind: 'machine_rpc', method: runMethod, params: input },
             installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
           const response = await sessionRpc.handleRequest({ method: fullMethod, requestId: `continued-${rootActionId}`,
@@ -865,7 +874,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
             : { ...voiceStart, sessionId: 'original-session' };
           const sealed = sealExternalActionRequesterAccountContextV1({ authorization: variant === 'foreign_credential'
             ? { ...root, binding: { ...root.binding, accountId: 'foreign-person' } } : root,
-            credentials: encodedCredentials, invocation: voiceInvocation,
+            credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
             purpose: { kind: 'machine_rpc', method, params: input },
             installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
           const fullMethod = `original-session:${method}`;
@@ -890,7 +899,7 @@ it.each(['plain', 'e2ee'] as const)('admits arbitrary %s requester custody throu
       const runInput = voiceStart;
       const method = `original-session:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
       const root = sealExternalActionRequesterAccountContextV1({ authorization: { ...authorization, binding },
-        credentials: encodedCredentials, invocation: voiceInvocation,
+        credentials: encodedCredentials, accountProofKeys, invocation: voiceInvocation,
         purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.EXECUTION_RUN_START, params: runInput },
         installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
       get.mockClear(); post.mockClear();

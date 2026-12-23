@@ -17,7 +17,6 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
-import type { savedProviderDescribeTargetV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import { projectDeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
@@ -109,13 +108,15 @@ type Material = ExternalActionEncryptionMaterialV2;
 
 export type ExternalActionInvocationMaterialV2 = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
 
-/** Foreign saved Describe uses an installation-sealed invocation even before the Account write switch. */
+/**
+ * Another person's installation gets an encrypted Action under a one-request key, never under an Account key. This
+ * doesn't ask whether the Account is enrolled: that answer comes from the Home.
+ */
 export function usesRecipientSealedExternalActionTransportV2(input: Readonly<{
   foreignCustodian: boolean;
-  writePolicy: AdmittedAccountWritePolicy;
-  savedProviderDescribe?: ReturnType<typeof savedProviderDescribeTargetV1>;
+  accountEncryptionMode: 'plain' | 'e2ee';
 }>): boolean {
-  return input.foreignCustodian && (input.writePolicy.writeRule === 'current' || input.savedProviderDescribe !== undefined);
+  return input.foreignCustodian && input.accountEncryptionMode === 'e2ee';
 }
 
 export function prepareRecipientSealedExternalActionTransportV2(

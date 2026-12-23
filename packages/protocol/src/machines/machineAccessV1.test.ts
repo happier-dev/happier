@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
-import { requireMachineRequesterCustodyAccessV1, MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
+import { MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
+import { requireMachineRequesterCustodyAccessV1 } from '../sessions/creation/requesterCustodyAccessV1.js';
 
 describe('Machine access V1 admission boundaries', () => {
   it('distinguishes the Machine class from a self-restricted viewer in the share projection', () => {
@@ -88,33 +89,45 @@ describe('Machine access V1 admission boundaries', () => {
 
 
 describe('requester custody admission', () => {
-  it.each([null, undefined])('keeps an absent Machine unavailable (%s)', machine => {
-    expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', machine })).toBe('unavailable');
+  it.each([null, undefined])('keeps an absent Machine unavailable (%s)', async machine => {
+    await expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', accountEncryptionMode: 'plain', machine })).resolves.toBe('unavailable');
   });
-  it('refuses a present row without access facts', () => {
-    expect(() => requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', machine: {} }))
-      .toThrow(expect.objectContaining({ code: 'access_denied' }));
+  it('refuses a present row without access facts', async () => {
+    await expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', accountEncryptionMode: 'plain', machine: {} }))
+      .rejects.toMatchObject({ code: 'access_denied' });
   });
-  it.each(['full', 'restricted', undefined, 'unknown', null, 42, {}])('qualifies foreign and own custody for class %s', effectiveAccessClass => {
+  it.each(['full', 'restricted', undefined, 'unknown', null, 42, {}])('qualifies foreign and own custody for class %s', async effectiveAccessClass => {
     const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
       role: 'use', resourceMode: 'plain', accessState: 'ready' });
-    const decide = (requesterAccountId: string) => requireMachineRequesterCustodyAccessV1({ requesterAccountId,
+    const decide = (requesterAccountId: string) => requireMachineRequesterCustodyAccessV1({ requesterAccountId, accountEncryptionMode: 'plain',
       machine: { access, accessClass: effectiveAccessClass } });
     if (effectiveAccessClass === 'full') {
-      expect(decide('custodian')).toBe('local');
-      expect(decide('requester')).toBe('deliver');
+      await expect(decide('custodian')).resolves.toBe('local');
+      await expect(decide('requester')).resolves.toBe('deliver');
     } else {
-      expect(() => decide('custodian')).toThrow(expect.objectContaining({ code: 'access_denied' }));
-      expect(() => decide('requester')).toThrow(expect.objectContaining({ code: 'access_denied' }));
+      await expect(decide('custodian')).rejects.toMatchObject({ code: 'access_denied' });
+      await expect(decide('requester')).rejects.toMatchObject({ code: 'access_denied' });
     }
   });
-  it('refuses ephemeral requester custody even with Full access and matching custodian', () => {
+  it.each([
+    { sessionStart: undefined, reason: 'account_upgrade_required' },
+    { sessionStart: 'scoped' as const, reason: undefined },
+  ])('refuses an encrypted Account\'s custody on another person\'s Machine (Home says $sessionStart)', async ({ sessionStart, reason }) => {
+    const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
+      role: 'use', resourceMode: 'e2ee', accessState: 'ready', ...(sessionStart ? { sessionStart } : {}) });
+    const decide = (requesterAccountId: string) => requireMachineRequesterCustodyAccessV1({ requesterAccountId,
+      accountEncryptionMode: 'e2ee', machine: { access, accessClass: 'full' } });
+    await expect(decide('custodian')).resolves.toBe('local');
+    await expect(decide('requester')).rejects.toMatchObject({ code: 'pq_account_foreign_machine', effectAttempted: false,
+      failureCause: expect.objectContaining(reason ? { nativeErrorReason: reason } : { errorCode: 'pq_account_foreign_machine' }) });
+  });
+  it('refuses ephemeral requester custody even with Full access and matching custodian', async () => {
     const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
       role: 'use', resourceMode: 'plain', accessState: 'ready' });
     for (const requesterAccountId of ['custodian', 'requester']) {
-      expect(() => requireMachineRequesterCustodyAccessV1({ requesterAccountId,
+      await expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId, accountEncryptionMode: 'plain',
         machine: { access, accessClass: 'full', kind: 'ephemeral_session_runner' } }))
-        .toThrow(expect.objectContaining({ code: 'access_denied' }));
+        .rejects.toMatchObject({ code: 'access_denied' });
     }
   });
 });

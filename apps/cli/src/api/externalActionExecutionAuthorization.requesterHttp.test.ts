@@ -55,9 +55,6 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 
 const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
@@ -81,79 +78,32 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
   },
 });
 
-it('requires an authenticated installation key for rotated custody on a prepared Machine', async () => {
+it('reads the installation key pin of an own Machine from its encrypted content', async () => {
   const contentRoot = new Uint8Array(32).fill(31);
   const dataKey = new Uint8Array(32).fill(47);
   const randomBytes = (length: number) => new Uint8Array(length).fill(59);
-  const kem = await loadXWingDraft11();
-  const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
-  const installationPublicKey = keys.publicKey;
-  const expected = { homeId: 'srv_bob_home', accountId: 'bob', machineId: 'bob-machine',
-    installationId: 'bob-installation', installationPublicKey };
   const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: dataKey });
   const machine = {
-    id: expected.machineId, installationId: expected.installationId, kind: 'persistent' as const,
+    id: 'bob-machine', installationId: 'bob-installation', kind: 'persistent' as const,
     revokedAt: null, replacedByMachineId: null, managedMachineRef: null, active: true,
     runnerClaim: null, runnerContentKeyBinding: null,
     metadata: codec.encodeStored({ host: 'prepared', platform: 'linux', happyCliVersion: '0.3.0',
       homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
-      installationPublicKey: Buffer.from(installationPublicKey).toString('base64url') }),
-    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', kem,
-      recipientPublicKey: recipient.publicKey, dataKey, randomBytes })).toString('base64'),
+      installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }),
+    dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine',
+      contentRoot, dataKey, randomBytes })).toString('base64'),
   };
-  const credentials = { token: accountToken, encryption: { type: 'rotatedContent' as const, contentRoot,
-    recoveryLocator: new Uint8Array(32) } };
-  const readPin = (row: Parameters<typeof executionAuthorizationOwner.readOwnInstalledExecutorKeyPin>[0]) =>
-    executionAuthorizationOwner.readOwnInstalledExecutorKeyPin(row, credentials, 'e2ee', expected);
-  await expect(readPin(machine)).resolves.toBeNull();
+  const pin = { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.publicKey) };
+  await expect(executionAuthorizationOwner.readOwnInstalledExecutorKeyPin(machine, { token: accountToken, encryption: {
+    type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } }, 'e2ee')).resolves.toEqual(pin);
 
-  const pin = { machineId: expected.machineId,
-    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) };
-  const binding = sealMachineInstallationKeySelfBindingV1({ target: expected, contentRoot, randomBytes });
-  await expect(readPin({ ...machine, installationKeySelfBindingV1: binding })).resolves.toEqual(pin);
-  await expect(readPin({ ...machine, installationKeySelfBindingV1: binding.replace(/=+$/u, '') })).resolves.toBeNull();
-
-  const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(14));
-  const currentBinding = sealMachineInstallationKeySelfBindingV1({
-    target: { ...expected, installationXWingPublicKey }, contentRoot, randomBytes,
-  });
-  const currentMachine = { ...machine, installationKeySelfBindingV1: currentBinding,
-    installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') };
-  await expect(readPin(currentMachine)).resolves.toEqual(pin);
-  await expect(readPin({ ...currentMachine,
-    installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') })).resolves.toBeNull();
-
-  for (const other of [
-    { ...expected, machineId: 'other-machine' },
-    { ...expected, installationId: 'other-installation' },
-    { ...expected, installationPublicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey },
-    { ...expected, accountId: 'other-account' },
-    { ...expected, homeId: 'srv_other_home' },
-  ]) {
-    const wrongBinding = sealMachineInstallationKeySelfBindingV1({ target: other, contentRoot, randomBytes });
-    await expect(readPin({ ...machine, installationKeySelfBindingV1: wrongBinding })).resolves.toBeNull();
-  }
-  const differentRoot = new Uint8Array(32).fill(52);
-  const unreadable = sealMachineInstallationKeySelfBindingV1({ target: expected, contentRoot: differentRoot, randomBytes });
-  await expect(readPin({ ...machine, installationKeySelfBindingV1: unreadable })).resolves.toBeNull();
-
-  const selfEnvelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine',
-    contentRoot, dataKey, randomBytes })).toString('base64');
-  // A DEK envelope under the wrong purpose is not an installation key binding.
-  await expect(readPin({ ...machine, installationKeySelfBindingV1: selfEnvelope })).resolves.toBeNull();
-  await expect(readPin({ ...machine, dataEncryptionKey: selfEnvelope })).resolves.toEqual(pin);
-
-  // Released predecessor pairing can legitimately publish a classical owner envelope
-  // and retain a Machine wrapping key with no Account root on the requesting terminal.
-  const predecessorMachineKey = new Uint8Array(32).fill(17);
-  const predecessorPublicKey = nacl.box.keyPair.fromSecretKey(predecessorMachineKey).publicKey;
-  const predecessor = { token: accountToken,
-    encryption: { type: 'dataKey' as const, publicKey: predecessorPublicKey, machineKey: predecessorMachineKey } };
-  const predecessorMachine = { ...machine,
+  // A Machine paired before the upgrade publishes a classical owner envelope.
+  const machineKey = new Uint8Array(32).fill(17);
+  const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+  await expect(executionAuthorizationOwner.readOwnInstalledExecutorKeyPin({ ...machine,
     dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine',
-      recipientPublicKey: predecessorPublicKey, dataKey, randomBytes })).toString('base64') };
-  await expect(executionAuthorizationOwner.readOwnInstalledExecutorKeyPin(predecessorMachine, predecessor, 'e2ee')).resolves.toEqual(pin);
-  await expect(executionAuthorizationOwner.readOwnInstalledExecutorKeyPin(predecessorMachine, predecessor, 'e2ee', expected)).resolves.toBeNull();
+      recipientPublicKey: publicKey, dataKey, randomBytes })).toString('base64') },
+  { token: accountToken, encryption: { type: 'dataKey', publicKey, machineKey } }, 'e2ee')).resolves.toEqual(pin);
 });
 
 describe('requester HTTP authority on the existing external Action carrier', () => {

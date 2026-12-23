@@ -27,6 +27,7 @@ import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsS
 import { emptyVitalsHistoryStore as historyStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import type { ProcessCensusInput, ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -90,15 +91,14 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
         actionId: 'machines.processes.list', requestId: 'agent-processes-request', target: { kind: 'machine' as const, machineId } };
     const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: signed, input, randomBytes: nacl.randomBytes,
-        ...prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy }, nacl.randomBytes)! });
+        ...prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, nacl.randomBytes)! });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'agent-processes-root', binding: {
         ...signed, custodianAccountId: 'alice', machineId, installationId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
         sessionActionSource: { machineId: 'bob-machine', installationId: 'bob-installation' } } });
     const purpose = { kind: 'machine_rpc' as const, method: RPC_METHODS.MACHINES_PROCESSES_LIST, params: input };
     const sealFor = async (credentials: StoredCredentials) => sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: root.binding.accountId,
-            targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(root, purpose) }),
+        credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
 
     census.read.mockImplementation(async () => ({ status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2, rows: [{ pid: 100, ppid: 1,

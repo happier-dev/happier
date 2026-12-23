@@ -207,14 +207,15 @@ function readPredecessorEnvelopeTag(dataEncryptionKey: string) {
   return envelope ? readEncryptedDataKeyEnvelopeV1Tag(envelope) : null;
 }
 
+type OwnAccountRecipientSource = ContentEncryption & Readonly<{ accountXWingPublicKey?: Uint8Array }>;
+
 /**
  * Whether these credentials can name their own Account's X-Wing key: from the content root,
  * or the public key a requester's own custody derived and carried to this Machine.
  */
-export function hasOwnAccountXWingPublicKey(credentials: ContentEncryption): boolean {
+export function hasOwnAccountXWingPublicKey(credentials: OwnAccountRecipientSource): boolean {
   const { encryption } = credentials;
-  return !!encryption && (encryption.type === 'legacy' || !!encryption.contentRoot
-    || (encryption.type === 'dataKey' && !!encryption.accountXWingPublicKey));
+  return !!credentials.accountXWingPublicKey || !!encryption && (encryption.type === 'legacy' || !!encryption.contentRoot);
 }
 
 /**
@@ -222,10 +223,9 @@ export function hasOwnAccountXWingPublicKey(credentials: ContentEncryption): boo
  * Projected requester credentials carry it instead of the root. Either way a seal uses it only
  * when the Home's signed proof names this exact key (requireOwnAccountSealRecipientV1).
  */
-export async function readOwnAccountXWingPublicKey(credentials: ContentEncryption): Promise<Uint8Array | null> {
+export async function readOwnAccountXWingPublicKey(credentials: OwnAccountRecipientSource): Promise<Uint8Array | null> {
   const { encryption } = credentials;
-  if (!encryption || !hasOwnAccountXWingPublicKey(credentials)) return null;
-  if (encryption.type === 'dataKey' && !encryption.contentRoot) return encryption.accountXWingPublicKey?.slice() ?? null;
+  if (!encryption || encryption.type === 'dataKey' && !encryption.contentRoot) return credentials.accountXWingPublicKey?.slice() ?? null;
   const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
   try {
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -239,7 +239,7 @@ export async function readOwnAccountXWingPublicKey(credentials: ContentEncryptio
 
 /** Seal to the caller's own Account only at the key its local custody holds; the Home supplies the proof. */
 export async function requireOwnAccountSealRecipient(params: Readonly<{
-  credentials: ContentEncryption;
+  credentials: OwnAccountRecipientSource;
   signedXWingRecipient: unknown;
   homeId: string;
   accountId: string;

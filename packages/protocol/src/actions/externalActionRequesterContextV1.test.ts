@@ -4,15 +4,10 @@ import * as requester from '../sessions/creation/sessionRequesterBootstrapV1.js'
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1,
   verifyExternalActionMachineRpcRequestV1 } from './externalActionExecutionAuthorization.js';
+import { verifyRequesterAccountKeyProofV1 } from '../crypto/accountKeyProofV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 
-function predecessorEncryption(seed: number) {
-  const machineKey = new Uint8Array(32).fill(seed);
-  return {
-    publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey).toString('base64'),
-    machineKey: Buffer.from(machineKey).toString('base64'),
-  };
-}
+const accountProofKeys = { contentRoot: new Uint8Array(32).fill(5) };
 
 describe('private requester Account context on an external Action', () => {
   it.each(['plain', 'e2ee'] as const)('rejects replacement of the installed-signed %s private invocation with an independently sealed host invocation', mode => {
@@ -23,11 +18,10 @@ describe('private requester Account context on an external Action', () => {
       actionId: 'session.agent.transition', requestId: 'request', target: { kind: 'machine' as const, machineId: 'machine' },
       requestEnvelopeDigest: 'a'.repeat(43),
     } };
-    const credentials = { token: 'private-account', ...(mode === 'e2ee'
-      ? { encryption: predecessorEncryption(8) } : {}) };
+    const credentials = { token: 'private-account' };
     const purpose = { kind: 'machine_rpc' as const, method: 'stop-session', params: { sessionId: 'session' } };
     const seal = (invocation: requester.ExternalActionRequesterInvocationV1) => requester.sealExternalActionRequesterAccountContextV1({
-      authorization, credentials, invocation, purpose, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
+      authorization, credentials, accountProofKeys, invocation, purpose, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
     });
     const original = seal({ caller: { kind: 'plugin', pluginId: 'acme.switch', contributionLocalId: 'switch' },
       surface: 'plugin', authority: 'account_automation', callerInputConstraints: { models: null, permissionModes: ['read-only'] } });
@@ -57,19 +51,22 @@ describe('private requester Account context on an external Action', () => {
       actionId: 'session.agent.transition', requestId: 'request', target: { kind: 'machine' as const, machineId: 'machine' },
       requestEnvelopeDigest: 'a'.repeat(43),
     } };
-    const credentials = { token: 'private-account', ...(mode === 'e2ee' ? { encryption: predecessorEncryption(8) } : {}) };
+    const credentials = { token: 'private-account' };
     const invocation = { caller: { kind: 'plugin' as const, pluginId: 'acme.switch', contributionLocalId: 'switch' },
       surface: 'plugin' as const, authority: 'account_automation' as const, callerPermissionMode: 'read-only' as const,
       callerInputConstraints: { models: null, permissionModes: ['read-only'] } } satisfies requester.ExternalActionRequesterInvocationV1;
-    const sealed = requester.sealExternalActionRequesterAccountContextV1({ authorization, credentials,
+    const sealed = requester.sealExternalActionRequesterAccountContextV1({ authorization, credentials, accountProofKeys,
       invocation, purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     const receive = { authorization: sealed, purpose: { kind: 'external_action' as const }, machineId: 'machine',
       installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey, includeInvocation: true as const };
-    expect(requester.openExternalActionRequesterAccountContextV1(receive)).toEqual({ credentials, invocation });
+    const { provenRequest, ...opened } = requester.openExternalActionRequesterAccountContextV1(receive)!;
+    expect(opened).toEqual({ credentials, invocation });
+    // An own encrypted request also proves that it came from a device of theirs.
+    expect(verifyRequesterAccountKeyProofV1({ ...provenRequest, proof: provenRequest.proof, accepts: accountProofKeys })).toBe(mode === 'e2ee');
     expect(JSON.stringify(sealed)).not.toContain('acme.switch');
     expect(requester.openExternalActionRequesterAccountContextV1({ ...receive,
       authorization: { ...sealed, binding: { ...sealed.binding, requestId: 'other' } } })).toBeNull();
-    expect(() => requester.sealExternalActionRequesterAccountContextV1({ authorization, credentials,
+    expect(() => requester.sealExternalActionRequesterAccountContextV1({ authorization, credentials, accountProofKeys,
       invocation: { ...invocation, authority: 'present_user' }, purpose: { kind: 'external_action' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes })).toThrow();
   });
@@ -88,8 +85,9 @@ describe('private requester Account context on an external Action', () => {
       actionId: 'projects.prepare', requestId: 'request', target: { kind: 'machine', machineId: 'guest' },
       requestEnvelopeDigest: 'a'.repeat(43),
     }, managedFiniteWake: { target, installationPublicKey: Buffer.from(controller.publicKey).toString('base64url') } };
-    const credentials = { token: 'private-bob', ...(mode === 'e2ee' ? { encryption: predecessorEncryption(12) } : {}) };
+    const credentials = { token: 'private-bob' };
     const guestCarrier = seal({ authorization, credentials, purpose: { kind: 'external_action' },
+      ...(mode === 'e2ee' ? { transportMaterial: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) } } : {}),
       installationPublicKey: guest.publicKey, randomBytes: tweetnacl.randomBytes });
     const controllerCarrier = seal({ authorization: guestCarrier, credentials, purpose: { kind: 'managed_finite_wake', target },
       installationPublicKey: controller.publicKey, randomBytes: tweetnacl.randomBytes });

@@ -24,7 +24,7 @@ import type {
   AutomationClaimRunResponse,
 } from './automationTypes';
 import type { Update } from '@/api/types';
-import { readCurrentMachineContentRootCredential, readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -234,7 +234,6 @@ export function startAutomationWorker(params: {
   };
   const capacityWaiters = new Set<() => void>();
   const wakeCapacityWaiters = () => { for (const wake of capacityWaiters) wake(); };
-  const installedServerId = params.requesterWorkAttributionV1?.serverId ?? configuration.activeServerId;
   const actionExecutorOptions = {
     machineId: params.machineId,
     isAutomationRunCurrent: (caller) => {
@@ -530,6 +529,7 @@ export function startAutomationWorker(params: {
     const homeServerIdentityId = params.requesterHomeServerIdentityId;
     if (!host || !homeServerIdentityId) return null;
     const binding = { happyHomeDir: configuration.happyHomeDir, serverId: host.serverId, machineId: params.machineId,
+      installedCredentials: params.credentials,
       installationId: host.installationId, homeServerIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: workerCancellation.signal };
     return scope.kind === 'automation'
       ? acquireWorkflowAutomationRequesterCredentials({ ...binding, automationId: scope.id, accountId: scope.accountId })
@@ -902,7 +902,7 @@ export function startAutomationWorker(params: {
       }
       const runCredentials: AutomationRunCredentials = requester
         ? { kind: 'requester', credentials: requester.credentials, attribution: requester.attribution }
-        : { kind: 'installed', credentials: await readCurrentMachineContentRootCredential(installedServerId, params.credentials) };
+        : { kind: 'installed', credentials: params.credentials };
       if (stopped) return;
       const executionCredentials = runCredentials.credentials;
       const executionClaimClient = requester ? createAutomationClaimClient({ token: executionCredentials.token }) : selectedClaimClient;

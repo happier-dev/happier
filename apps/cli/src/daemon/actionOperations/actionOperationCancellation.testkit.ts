@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { onTestFinished, vi } from 'vitest';
 import axios, { type AxiosRequestConfig } from 'axios';
@@ -227,7 +228,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const params = { operationId };
     return sealExternalActionRequesterAccountContextV1({ authorization: root,
       purpose: { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params },
-      credentials: encodeStoredCredentials(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+      credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
       randomBytes: nacl.randomBytes });
   };
   const cancel = (operationId: string) => {
@@ -245,7 +246,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const authorization = actionId === 'action.operations.cancel' ? sealCancellationAuthorization(operationId)
       : sealExternalActionRequesterAccountContextV1({ authorization: cancelRoot,
         purpose: { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params },
-        credentials: encodeStoredCredentials(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+        credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
         randomBytes: nacl.randomBytes });
     return rpc.handleRequest({ method: `${machineId}:${ACTION_OPERATION_RPC_METHODS_V1.cancel}`, params,
       callerAuthority: 'present_user', callerInputAuthorization: authorization, originalActionEnvelope: cancelEnvelope,
@@ -256,7 +257,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     prepareRoot: () => prepareRequester({ authorization: actionId === 'action.operations.cancel'
       ? sealCancellationAuthorization(address.operationId)
       : sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-          credentials: encodeStoredCredentials(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+          credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
           randomBytes: nacl.randomBytes }),
       purpose: actionId === 'action.operations.cancel'
         ? { kind: 'machine_rpc', method: ACTION_OPERATION_RPC_METHODS_V1.cancel, params: { operationId: address.operationId } }

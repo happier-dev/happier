@@ -3,6 +3,7 @@ import nacl from 'tweetnacl';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
@@ -777,7 +778,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     } });
     const executionAuthorization = accountId === 'requester'
       ? sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: 'custodian' }),
+        credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes })
       : root;
     return executeExternalAction({ ...owner, actionId, envelope, executionAuthorization,

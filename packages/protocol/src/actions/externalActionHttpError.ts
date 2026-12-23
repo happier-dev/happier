@@ -1,5 +1,5 @@
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
-import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrantDenialReasonV1.js';
@@ -207,7 +207,9 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
       ? refusal.diagnostic.failureCause : undefined;
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
-    : { ok: false, errorCode: code, error: code === PQ_ACCOUNT_FOREIGN_MACHINE ? PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE : code,
+    : { ok: false, errorCode: code, error: code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
+          : failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON
+            ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
         ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
             || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE ? { effectAttempted: false } : {}) };

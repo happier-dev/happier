@@ -38,6 +38,7 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { encodeRequesterCredentials, updateSettings } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { logger } from '@/ui/logger';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -86,7 +87,7 @@ it.each([
   const role = 'manage' as const;
   const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
-    credentials: custodian, requesterCredentials: requester, accountActionCredentials: requester, externalActionAccountId: custodianId,
+    credentials: custodian, requesterCredentials: requester, accountActionCredentials: custodian, externalActionAccountId: custodianId,
     homeServerIdentityId: homeId, machineAccess: { admitted: true, custodianAccountId: custodianId, role },
     accountSettings: { actionsSettingsV1: setActionAudiencePolicy(normalizeActionsSettingsV1({ v: 1, actions: {} }),
       actionId, 'agent', 'ask_first') },
@@ -357,7 +358,7 @@ it.each([
       : sealExternalActionRequesterAccountContextV1({
       authorization: personDecisionRoot, purpose,
       invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-      credentials: await encodeRequesterCredentials(person, { requesterAccountId: 'requester', targetOwnerAccountId: custodianId }),
+      credentials: await encodeRequesterCredentials(person), accountProofKeys: resolveAccountProofKeys(person),
       installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
     });
     const open = openExternalActionRequesterAccountContextV1({ authorization: decidingAuthorization, purpose,

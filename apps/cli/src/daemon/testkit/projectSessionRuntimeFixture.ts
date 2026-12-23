@@ -151,7 +151,7 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
   registerCleanup(() => getHome.mockRestore());
   let currentBootstrap: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> = null;
   const createBootstrap = async () => {
-    const prepared = await prepareRequesterSessionBootstrap({ credentials,
+    const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials,
       attribution: { serverId, accountId, machineId: 'machine', installationId: installation.installationId },
       ...(machineAccess.admitted ? { machineAdmission: { actorAccountId: accountId,
         custodianAccountId: machineAccess.custodianAccountId, role: machineAccess.role } } : {}),

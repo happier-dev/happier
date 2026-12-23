@@ -161,6 +161,7 @@ it.each([
   let requesterRuntime: Parameters<typeof createDaemonSessionAccountActionAuthorizationPreparer>[0]['requesterRuntime'] = null;
   if (kind === 'requester') {
     const prepared = await prepareRequesterSessionBootstrap({
+      ownRequestEvidence: { kind: 'admitted' },
       credentials, attribution: { serverId, accountId, machineId: home.machineId, installationId: home.installationId },
       homeServerIdentityId: home.serverId, preparedSessionId: sessionId, boundSessionId: sessionId,
       boundary: { serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: configuration.happyHomeDir },

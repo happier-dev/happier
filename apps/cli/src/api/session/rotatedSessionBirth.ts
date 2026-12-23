@@ -9,17 +9,15 @@ import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readCurrentMachineContentRootCredential, type StoredCredentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
 import { requireOwnAccountSelfBirthRoot } from '@/api/encryption/resourceDataKey';
 
 export async function resolveSessionBirthEncryption(params: Readonly<{
   credentials: StoredCredentials;
   mode: 'plain' | 'e2ee';
   currentness: AccountEncryptionCurrentnessResponse;
-  serverId: string;
   homeId: string | null | undefined;
   custody: 'local-root' | 'public-recipient';
-  admittedLocalCustody?: boolean;
   predecessorRejoinCandidate?: boolean;
   signal?: AbortSignal;
 }>) {
@@ -38,9 +36,7 @@ export async function resolveSessionBirthEncryption(params: Readonly<{
   }
   const rotated = await resolveRotatedSessionBirthCredentials(params);
   if (rotated) return { format: 'self', credentials: rotated } as const;
-  const credentials = params.admittedLocalCustody
-    ? params.credentials
-    : await readCurrentMachineContentRootCredential(params.serverId, params.credentials);
+  const { credentials } = params;
   await requireOwnAccountSelfBirthRoot({ credentials, currentness, homeId: params.homeId });
   params.signal?.throwIfAborted();
   return { format: 'self', credentials } as const;
@@ -54,11 +50,10 @@ export async function resolveSessionBirthEncryption(params: Readonly<{
 export async function resolveRotatedSessionBirthCredentials(params: Readonly<{
   credentials: StoredCredentials;
   currentness: AccountEncryptionCurrentnessResponse;
-  serverId: string;
   signal?: AbortSignal;
 }>): Promise<StoredCredentials | null> {
   if (!params.currentness.rotatedContentKeyFingerprint) return null;
-  const credentials = await readCurrentMachineContentRootCredential(params.serverId, params.credentials);
+  const { credentials } = params;
   if (credentials.encryption?.type === 'dataKey' && !credentials.encryption.contentRoot) throw new PairingContentRelinkRequiredError();
   await resolveCliAccountContentStorageForIdentity({ currentness: params.currentness, credentials, signal: params.signal });
   return credentials;

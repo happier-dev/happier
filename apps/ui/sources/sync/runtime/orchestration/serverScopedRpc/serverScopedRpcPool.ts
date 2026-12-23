@@ -4,7 +4,7 @@ import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/ho
 import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
 import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { MachineKeyBasisStoredReadV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessStoredReadV1Schema, type AccessibleMachineAccessV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachineIdentityFields } from '@/sync/domains/machines/normalizePlainMachineRow';
 import {
     isTerminalAuthError,
@@ -37,6 +37,8 @@ type MachineInstallationTransportIdentity = Readonly<{
     installationId?: string | null;
     installationPublicKey?: string | null;
     accessClass?: MachineAccessClassV1;
+    /** Whose Machine this is, for deliveries that depend on it. */
+    access?: AccessibleMachineAccessV1;
     machineKind?: 'persistent' | 'ephemeral_session_runner';
     /** Existing retained key/access selection, not a new lifetime or an allow verdict. */
     readScope?: object;
@@ -310,6 +312,7 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
     const installation = { readScope: evidence.identity, installationId: evidence.machine.installationId ?? null,
         installationPublicKey: evidence.machine.installationPublicKey ?? null,
         accessClass: evidence.machine.accessClass,
+        access: AccessibleMachineAccessStoredReadV1Schema.safeParse(evidence.machine.access).data,
         machineKind: evidence.machine.kind };
     if (resolution.status === 'legacy') return { mode: 'e2ee', dataKey: null, context, ...installation };
     return resolution.status === 'plain'

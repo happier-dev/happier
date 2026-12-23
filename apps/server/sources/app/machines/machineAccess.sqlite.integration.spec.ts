@@ -108,8 +108,17 @@ describe('Machine current access (real SQLite)', () => {
                 dataKey: tweetnacl.randomBytes(32), recipientPublicKey: requester.keys.publicKey, randomBytes: tweetnacl.randomBytes })) } });
         const custodyActions = ['session.spawn_new', 'session.handoff', 'template.instantiate', 'execution.run.start', 'workflow.run.start', 'review.start'];
         for (const actionId of custodyActions) {
-            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, actionId }), actionId)
+            const denied = await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, actionId });
+            expect(denied, actionId).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine', accountUpgradeRequired: true });
+            if (denied.kind !== 'denied') throw new Error('Expected refusal');
+            expect(projectExternalActionMachineAdmissionRefusalCause(denied)).toMatchObject({
+                errorCode: 'pq_account_foreign_machine', nativeErrorReason: 'account_upgrade_required' });
+            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: own.id, actionId }), actionId)
                 .toMatchObject({ kind: 'admitted' });
+        }
+        for (const [accountId, kind] of [[requester.id, 'denied'], [owner.id, 'admitted']] as const) {
+            expect(await inTx(tx => access.resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: machine.id,
+                actionId: 'session.spawn_new', requesterStart: { kind: 'session' } }))).toMatchObject({ kind });
         }
         const rpcMethods = [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
             RPC_METHODS.SESSION_SPAWN_NEW, 'session.spawn_new', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
@@ -131,14 +140,9 @@ describe('Machine current access (real SQLite)', () => {
             await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method: `${machine.id}:${rpcMethod}`, params: {} }, reply);
             return reply;
         };
-        expect(await call(RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY))
-            .toHaveBeenCalledWith({ ok: true, result: { status: 'source-result' } });
-        // Raw spawn has always required the custodian; the signed Action above
-        // and Workflow custody RPC are the supported foreign-requester lanes.
-        for (const rpcMethod of [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SESSION_SPAWN_NEW, 'session.spawn_new']) {
-            expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: machine.id, rpcMethod }))
-                .toEqual({ kind: 'denied', code: 'custodian_only' });
-        }
+        expect(await call(RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY)).toHaveBeenCalledWith(expect.objectContaining({ ok: false,
+            errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            failureCause: expect.objectContaining({ errorCode: 'pq_account_foreign_machine' }) }));
         emitWithAck.mockClear();
         await createRotatedE2eeAccount({ existingAccountId: requester.id, seed: 103, beforeRotation: async () => {
             for (const actionId of custodyActions) {
@@ -190,7 +194,7 @@ describe('Machine current access (real SQLite)', () => {
             actionId: 'session.spawn_new' })).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
     });
 
-    it('places a reviewed foreign Workflow Start Full for a classical member and refuses a post-quantum member with the typed cause', async () => {
+    it('refuses a reviewed foreign Workflow Start for every encrypted member and names the upgrade only when it is due', async () => {
         const { owner, machine } = await fixture();
         const classical = await account('e2ee');
         const postQuantum = await createRotatedE2eeAccount({ seed: 105 });
@@ -205,9 +209,9 @@ describe('Machine current access (real SQLite)', () => {
             actorAccountId, machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
             requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id },
         }));
-        expect(await admitReviewedWorkflow(classical.id)).toMatchObject({ kind: 'admitted',
-            requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
-        // The post-quantum member's Account content can't open on the owner's installation:
+        expect(await admitReviewedWorkflow(classical.id))
+            .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine', accountUpgradeRequired: true });
+        // The enrolled member's Account content can't open on the owner's installation:
         // admission refuses before any placement, so no mint follows.
         expect(await admitReviewedWorkflow(postQuantum.accountId))
             .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });

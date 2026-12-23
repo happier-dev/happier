@@ -2,64 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { buildRequesterSessionCreationContext, readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { Encryption } from '@/sync/encryption/encryption';
-import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@/encryption/base64';
 
 describe('requester Session spawn credential disposition', () => {
-    const foreignDestination = { requesterAccountId: 'bob', destinationOwnerAccountId: 'alice' };
-
-    it('hands another Machine the Account content key that opens Bob\'s content, never his recovery secret', async () => {
-        const secret = tweetnacl.randomBytes(32);
-        const credentials = { token: 'bob-token', secret: encodeBase64(secret, 'base64url') };
-        expect(buildRequesterSessionCreationContext('plain', credentials, foreignDestination, undefined)).toEqual({
+    const key = (fill: number) => encodeBase64(new Uint8Array(32).fill(fill), 'base64');
+    it.each([
+        ['recovery key', { token: 'bob-token', secret: key(9) }],
+        ['0.2 key pair', { token: 'bob-token', encryption: { publicKey: key(8), machineKey: key(7), contentRoot: key(6) } }],
+        ['current content root', { token: 'bob-token', rotatedContent: { contentRoot: key(5), recoveryLocator: key(4) } }],
+    ])('sends the sign-in and no Account key from a device that holds a %s', (_name, credentials) => {
+        expect(buildRequesterSessionCreationContext(credentials, undefined)).toEqual({
             v: 1, disposition: 'ordinary_requester', credentials: { token: 'bob-token' },
         });
-        const sent = buildRequesterSessionCreationContext('e2ee', credentials, foreignDestination, undefined).credentials;
-        const wire = JSON.stringify(sent);
-        expect('secret' in sent).toBe(false);
-        // Boolean assertion: a failure must not print key material.
-        for (const encoding of ['base64', 'base64url'] as const) expect(wire.includes(encodeBase64(secret, encoding))).toBe(false);
-        // The guest's own sign-in owner derives this content key pair from the same secret.
-        const bob = await Encryption.create(secret);
-        expect(sent.encryption?.publicKey).toBe(encodeBase64(bob.contentDataKey, 'base64'));
-        const sessionKey = tweetnacl.randomBytes(32);
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: bob.contentDataKey,
-            randomBytes: tweetnacl.randomBytes });
-        expect(openEncryptedDataKeyEnvelopeV1({ envelope,
-            recipientSecretKeyOrSeed: decodeBase64(sent.encryption!.machineKey, 'base64') })).toEqual(sessionKey);
-    });
-
-    it('sends a content-key-only device\'s credentials unchanged', () => {
-        const encryption = { publicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64'),
-            machineKey: encodeBase64(new Uint8Array(32).fill(7), 'base64') };
-        expect(buildRequesterSessionCreationContext('e2ee', { token: 'bob-token', encryption }, foreignDestination, undefined)).toEqual({
-            v: 1, disposition: 'ordinary_requester', credentials: { token: 'bob-token', encryption },
-        });
-    });
-
-    it('sends only predecessor content material from a rooted requester credential', () => {
-        const encryption = { publicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64'),
-            machineKey: encodeBase64(new Uint8Array(32).fill(7), 'base64') };
-        const contentRoot = encodeBase64(new Uint8Array(32).fill(6), 'base64');
-        const scoped = buildRequesterSessionCreationContext('e2ee', {
-            token: 'bob-token', encryption: { ...encryption, contentRoot },
-        }, foreignDestination, undefined);
-        expect(Object.hasOwn(scoped.credentials.encryption!, 'contentRoot')).toBe(false);
-        expect(scoped.credentials).toEqual({ token: 'bob-token', encryption });
-    });
-
-    it.each([
-        { destinationOwnerAccountId: 'alice', carriesRoot: false },
-        { destinationOwnerAccountId: undefined, carriesRoot: false },
-        { destinationOwnerAccountId: 'bob', carriesRoot: true },
-    ])('carries the rotated content root only to Bob\'s own installation (owner: $destinationOwnerAccountId)', ({ destinationOwnerAccountId, carriesRoot }) => {
-        const rotatedContent = { contentRoot: encodeBase64(new Uint8Array(32).fill(5), 'base64'),
-            recoveryLocator: encodeBase64(new Uint8Array(32).fill(4), 'base64') };
-        const sent = buildRequesterSessionCreationContext('e2ee', { token: 'bob-token', rotatedContent },
-            { requesterAccountId: 'bob', destinationOwnerAccountId }).credentials;
-        expect(sent).toEqual(carriesRoot ? { token: 'bob-token', rotatedContent } : { token: 'bob-token' });
     });
 
     it('preserves a grant read refusal and its typed cause instead of treating it as malformed access', async () => {

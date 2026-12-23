@@ -54,16 +54,14 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
       if (requester && !await requester.isCurrent()) return sessionControlUnavailable('session.handoff.preflight.requester');
       const root = input.context?.externalActionExecutionAuthorization;
       if (input.context?.callerInputAuthorization && !root) return sessionControlUnavailable('session.handoff.preflight.authorization');
-      const bootstrapContext = { credentials: input.credentials, context: input.context, signal,
-        serverHttpBaseUrl: deps.authorization?.serverHttpBaseUrl };
       let request: unknown = input.request;
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3) {
         request = SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema.parse(await prepareSessionHandoffRequesterBootstrap({
-          ...bootstrapContext, request: { kind: 'requester_session_handoff_preflight_bootstrap_v1', input: input.request },
+          credentials: input.credentials, request: { kind: 'requester_session_handoff_preflight_bootstrap_v1', input: input.request },
         }));
       } else if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
         request = SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema.parse(await prepareSessionHandoffRequesterBootstrap({
-          ...bootstrapContext, request: { kind: 'requester_session_handoff_workspace_capture_v1', input: input.request },
+          credentials: input.credentials, request: { kind: 'requester_session_handoff_workspace_capture_v1', input: input.request },
         }));
       }
       let externalAction: Parameters<MachineCall>[0]['externalAction'];

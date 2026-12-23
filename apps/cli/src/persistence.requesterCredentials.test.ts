@@ -6,15 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { encodeBase64 } from '@/api/encryption';
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
-import { encryptSessionPayload, openSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { configuration } from '@/configuration';
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials,
   hasStoredSessionCredentialProvenance, isMachineCliSignIn, readStoredCredentials, readStoredCredentialsForServerId, sameSessionLaunchCredentials,
@@ -80,110 +76,59 @@ describe('requester Session private credential custody', () => {
     expect(await readStoredCredentials()).toBeNull();
   });
 
-  it('hands another person\'s Machine the guest\'s content key, which the host persists and opens Session content with, never the recovery secret', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-requester-recovery-'));
-    directories.push(directory);
-    const recoverySecret = tweetnacl.randomBytes(32);
-    const guest: StoredCredentials = { token: 'bob-token', encryption: { type: 'legacy', secret: recoverySecret } };
-    // Guest device -> private wire -> host codec -> host custody file -> Session child.
-    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(await encodeRequesterCredentials(guest));
-    const received = decodeStoredCredentials(JSON.parse(JSON.stringify(wire)) as unknown);
-    if (!received) throw new Error('Host refused the guest credentials');
-    const binding = { happyHomeDir: directory, sessionId: 'bob-session', attribution: {
-      serverId: configuration.activeServerId, accountId: 'bob', machineId: 'alice-machine', installationId: 'current-installation',
-    } };
-    const custody = await createRequesterSessionCredentialCustody({ ...binding, credentials: received });
-    const persisted = await readFile(custody.path, 'utf8');
+  const secret = new Uint8Array(32).fill(31);
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+  const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+  const contentRoot = deriveAccountContentRootV2(secret);
+  const rotated = { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(32) };
+  const signIns: ReadonlyArray<readonly [string, AccountEncryptionCredentials]> = [
+    ['recovery key', { type: 'legacy', secret }],
+    ['recovery key after a replacement', { type: 'legacy', secret, recoveryLocator: new Uint8Array(32).fill(32), legacyContentKey: new Uint8Array(32).fill(33) }],
+    ['paired computer', { type: 'dataKey', publicKey, machineKey, contentRoot }],
+    ['computer paired after a replacement', rotated],
+  ];
+  const carries = (value: string, key: Uint8Array) => value.includes(encodeBase64(key)) || value.includes(Buffer.from(key).toString('base64url'));
+
+  it.each(signIns)('sends a Machine the sign-in and the public X-Wing key only (%s)', async (_label, encryption) => {
+    const wire = await encodeRequesterCredentials({ token: 'bob-token', refreshCredential: 'refresh', encryption });
+    expect(wire).toEqual({ token: 'bob-token', accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)) });
+    expect(decodeStoredCredentials(SessionRequesterBootstrapCredentialsV1Schema.parse(wire))?.encryption).toBeNull();
     // Boolean assertions: a failure must not print key material.
-    expect(persisted.includes(encodeBase64(recoverySecret))).toBe(false);
-    expect(persisted.includes(Buffer.from(recoverySecret).toString('base64url'))).toBe(false);
-    expect('secret' in (JSON.parse(persisted) as { credentials: Record<string, unknown> }).credentials).toBe(false);
+    for (const key of [secret, machineKey, contentRoot]) expect(carries(JSON.stringify(wire), key)).toBe(false);
+  });
 
+  it.each(signIns)('keeps keys on disk only for the Machine\'s own person, and never the recovery key (%s)', async (_label, encryption) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-requester-keys-'));
+    directories.push(directory);
+    const store = async (accountId: string, custodianAccountId: string) => {
+      const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: `${accountId}-session`,
+        attribution: { serverId: configuration.activeServerId, accountId, machineId: 'machine', installationId: 'installation' },
+        machineAdmission: { custodianAccountId, role: 'use' }, credentials: { token: `${accountId}-token`, encryption } });
+      const contents = await readFile(custody.path, 'utf8');
+      vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', custody.path);
+      vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', `${accountId}-session`);
+      return { contents, child: await readStoredCredentials() };
+    };
+    const own = await store('owner', 'owner');
+    expect(own.child?.encryption?.type).toBe(encryption.type === 'rotatedContent' ? 'rotatedContent' : 'dataKey');
+    const guest = await store('guest', 'owner');
+    expect(guest.child?.token).toBe('guest-token');
+    expect(guest.child?.encryption).toBeNull();
+    expect(carries(own.contents, secret)).toBe(false);
+    for (const key of [secret, machineKey, contentRoot]) expect(carries(guest.contents, key)).toBe(false);
+  });
+
+  it('refuses private requester custody from before ownership was recorded', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-requester-earlier-'));
+    directories.push(directory);
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'session', attribution,
+      machineAdmission: { custodianAccountId: 'owner', role: 'use' }, credentials: { token: 'guest-token', encryption: null } });
+    const { own: _currentMarker, ...oldRecord } = JSON.parse(await readFile(custody.path, 'utf8'));
+    await writeFile(custody.path, JSON.stringify(oldRecord));
     vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', custody.path);
-    vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', binding.sessionId);
-    const child = await readStoredCredentials();
-    if (!child) throw new Error('Missing guest Session credentials');
-    const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey;
-    const sessionKey = tweetnacl.randomBytes(32);
-    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: contentPublicKey,
-      randomBytes: tweetnacl.randomBytes }));
-    expect(openSessionDataEncryptionKey({ credential: child, encryptedDataEncryptionKeyBase64: envelope })).toEqual(sessionKey);
-    await expect(openSessionEncryptionContextFromCredentials(child, {
-      id: binding.sessionId, dataEncryptionKey: envelope,
-    })).resolves.toEqual({ encryptionVariant: 'dataKey', encryptionKey: sessionKey });
-    await expect(openSessionEncryptionContextFromCredentials(child, {
-      id: 'alice-session', dataEncryptionKey: envelope,
-    })).resolves.toBeNull();
-
-    const layoutOneRow = {
-      id: binding.sessionId, metadataLayoutVersion: 1,
-      metadata: encryptSessionPayload({
-        ctx: { encryptionVariant: 'dataKey', encryptionKey: sessionKey }, payload: { v: 1 },
-      }),
-      dataEncryptionKey: envelope,
-    };
-    expect((await openSessionEncryptionContextFromCredentials(child, layoutOneRow)) !== null).toBe(true);
-    const foreignEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
-      recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes,
-    }));
-    expect((await openSessionEncryptionContextFromCredentials(child, {
-      ...layoutOneRow, dataEncryptionKey: foreignEnvelope,
-    })) === null).toBe(true);
-  });
-
-  it('sends a content-key-only guest\'s credentials byte-identical to what it stores', async () => {
-    const guest: StoredCredentials = { token: 'bob-token', encryption: { type: 'dataKey',
-      publicKey: new Uint8Array(32).fill(8), machineKey: new Uint8Array(32).fill(7) } };
-    expect(JSON.stringify(await encodeRequesterCredentials(guest))).toBe(JSON.stringify(encodeStoredCredentials(guest)));
-  });
-
-  it.each(['dataKey', 'legacy'] as const)('leaves the root behind when sending a %s requester credential', async type => {
-    const recoverySecret = tweetnacl.randomBytes(32);
-    const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
-    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
-    const contentRoot = deriveAccountContentRootV2(recoverySecret);
-    const guest: StoredCredentials = { token: 'bob-token', encryption: type === 'legacy'
-      ? { type, secret: recoverySecret } : { type, publicKey, machineKey, contentRoot } };
-    const wire = await encodeRequesterCredentials(guest);
-    expect(Object.hasOwn(wire.encryption ?? {}, 'contentRoot')).toBe(false);
-    const received = decodeStoredCredentials(SessionRequesterBootstrapCredentialsV1Schema.parse(wire));
-    if (!received) throw new Error('Host refused the predecessor credential');
-    await expect(resolveTerminalProvisioningMaterial(received, {
-      mode: 'e2ee', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
-    })).rejects.toMatchObject({ code: 're_link_required' });
-  });
-
-  it('omits rotated content on a foreign or unverified Machine', async () => {
-    const credentials: StoredCredentials = { token: 'requester-fixture', encryption: { type: 'rotatedContent',
-      contentRoot: tweetnacl.randomBytes(32), recoveryLocator: tweetnacl.randomBytes(32),
-    } };
-    const foreign = { requesterAccountId: 'requester', targetOwnerAccountId: 'custodian' };
-    await expect(encodeRequesterCredentials(credentials, foreign)).resolves.toEqual({ token: 'requester-fixture' });
-    await expect(encodeRequesterCredentials(credentials)).resolves.toEqual({ token: 'requester-fixture' });
-  });
-
-  it('round-trips the rotated key on a verified same-Account Machine', async () => {
-    const contentRoot = tweetnacl.randomBytes(32);
-    const recoveryLocator = tweetnacl.randomBytes(32);
-    const credentials: StoredCredentials = {
-      token: 'requester-fixture', refreshCredential: 'refresh-fixture',
-      encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },
-    };
-    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(await encodeRequesterCredentials(credentials, {
-      requesterAccountId: 'requester', targetOwnerAccountId: 'requester',
-    }));
-    const received = decodeStoredCredentials(wire);
-
-    expect(received?.encryption?.type).toBe('rotatedContent');
-    if (received?.encryption?.type !== 'rotatedContent') throw new Error('Requester lost its current Account key');
-    expect(Buffer.from(received.encryption.contentRoot).equals(Buffer.from(contentRoot))).toBe(true);
-    expect(Buffer.from(received.encryption.recoveryLocator).equals(Buffer.from(recoveryLocator))).toBe(true);
-    expect(received.refreshCredential).toBeUndefined();
-    expect(SessionRequesterBootstrapCredentialsV1Schema.safeParse({
-      ...wire, encryption: { publicKey: 'AA==', machineKey: 'AA==' },
-    }).success).toBe(false);
-    expect(await encodeRequesterCredentials({ ...credentials, accountE2eeCustody: 'historical' })).toEqual({ token: credentials.token });
+    vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', 'session');
+    expect(await readStoredCredentials()).toBeNull();
   });
 
   it('rejects caller credential-path overrides and clears inherited requester custody from ordinary children', () => {
@@ -259,18 +204,6 @@ describe('a Session launch copy of the stored sign-in', () => {
       expect(() => seal(resolveCliAccountScopedCryptoMaterial({ encryption: launch(stored).encryption })!, null))
         .toThrow(expect.objectContaining({ code: 're_link_required' }));
     });
-
-    it('keeps the recovery locator, recovery secret and current root off another person\'s Machine', async () => {
-      const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(await encodeRequesterCredentials(rotatedSignIn(),
-        { requesterAccountId: 'bob', targetOwnerAccountId: 'alice' }));
-      const received = decodeStoredCredentials(JSON.parse(JSON.stringify(wire)) as unknown);
-      if (!received) throw new Error('Host refused the guest credentials');
-      const launched = launch(received);
-      expect(launched.encryption?.type).toBe('dataKey');
-      expect(Object.keys(launched.encryption ?? {}).sort()).toEqual(['machineKey', 'publicKey', 'type']);
-      const carried = Object.values(launched.encryption ?? {}).filter(value => value instanceof Uint8Array);
-      expect([bytes(5), bytes(6), currentRoot].some(secret => carried.some(value => Buffer.from(value).equals(secret)))).toBe(false);
-    });
   });
 
   it.each<{ label: string; from: AccountEncryptionCredentials | null; replaced: () => StoredCredentials | null }>([
@@ -289,4 +222,15 @@ describe('a Session launch copy of the stored sign-in', () => {
   ])('refuses a replaced sign-in: $label', ({ from, replaced }) => {
     expect(sameSessionLaunchCredentials(launch(renewable(from)), replaced())).toBe(false);
   });
+});
+
+it('serializes a signed-in device for Machine requests without account key fields', async () => {
+  const credential: StoredCredentials = {
+    token: 'fixture-sign-in',
+    encryption: { type: 'legacy', secret: new Uint8Array(32).fill(83) },
+  };
+  const wire = await encodeRequesterCredentials(credential);
+  expect(Object.hasOwn(wire, 'encryption')).toBe(false);
+  expect(Object.hasOwn(wire, 'rotatedContent')).toBe(false);
+  expect(Object.hasOwn(wire, 'secret')).toBe(false);
 });

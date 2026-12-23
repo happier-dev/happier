@@ -65,7 +65,6 @@ import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protoco
 import { areAccountScopedWritesAllowedForFence, readAccountScopedWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { inTx } from '@/storage/inTx';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
@@ -521,13 +520,11 @@ async function isAccountActionTransportCiphertextAllowed(
         }
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, binding.accountId, 'content');
         if (fence.status !== 'ready') return false;
-        const { currentness: { encryptionMode: mode }, accountScopedWriteV2At } = fence.account;
+        const { currentness: { encryptionMode: mode } } = fence.account;
         if (mode !== 'e2ee') return false;
-        // The validated saved Describe carries the invocation key in its single
-        // installation codec, including before the Account write transition.
+        // The validated saved Describe carries the invocation key in its single installation codec.
         if (authorization.providerDescribeCodec || usesRecipientSealedExternalActionTransportV2({
-            foreignCustodian: foreignRequester, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
-        })) {
+            foreignCustodian: foreignRequester, accountEncryptionMode: mode })) {
             return requesterAccountContext?.installationId === binding.installationId
                 && (authorization.providerDescribeCodec || invocationTransportKey?.installationId === binding.installationId)
                 && isExternalActionInvocationTransportFrameV2(ciphertext);

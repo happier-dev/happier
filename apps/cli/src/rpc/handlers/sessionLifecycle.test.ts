@@ -1,10 +1,14 @@
 import { readFile } from 'node:fs/promises';
+import axios from 'axios';
 
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
+import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '@/daemon/spawn/spawnRequestCoalescer';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { createForkSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createForkSessionLifecycleActionHandler';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
@@ -13,7 +17,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
-import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
 import { MACHINE_SESSION_STOP_RPC_SCOPES } from './actionSpecRpcRegistration';
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
@@ -91,6 +95,61 @@ const SESSION_LIFECYCLE_RPC_CASES = [
 ] as const;
 
 describe('session lifecycle RPC handlers', () => {
+    it.each(Object.values(PRIVATE_SPAWN_SESSION_RPC_METHODS))('requires the current Account key proof on a released raw %s request before launching', async method => {
+        const { handlers, rpcHandlerManager } = createRpcHarness();
+        const launches = createSpawnRequestCoalescer();
+        const bothDeliveriesReachedLaunch = Promise.withResolvers<void>();
+        let duplicateDelivery = false;
+        const launchRunner = vi.fn(async () => {
+            if (duplicateDelivery) await bothDeliveriesReachedLaunch.promise;
+            return { type: 'success' as const, sessionId: 'session' };
+        });
+        let deliveries = 0;
+        const installedCredentials = {
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
+            encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(11) },
+        };
+        registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager,
+            spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ spawnSession: options => {
+                const result = launches.run(computeDaemonSpawnRequestKey(options), launchRunner);
+                if (duplicateDelivery && ++deliveries === 2) bothDeliveriesReachedLaunch.resolve();
+                return result;
+            }, serverId: 'home',
+                stopSession: async () => true, awaitAgentSessionOpen: async () => ({ status: 'opened',
+                    request: { kind: 'create', sessionId: 'session', cwd: '/workspace' } }) }),
+            requesterBootstrapBoundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test', happyHomeDir: '/happier',
+                getObservedServerIdentityId: () => 'home', installedCredentials },
+        });
+        const context = {
+            signal: new AbortController().signal, callerAuthority: 'present_user', authenticatedHomeSocket: true,
+            verifyMachineAdmissionCurrent: async () => true,
+            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'manage', encryptionMode: 'e2ee' },
+        } satisfies RpcHandlerContext;
+        const request = { type: 'resume-session', sessionId: 'session', directory: '/workspace', spawnNonce: 'same-resume',
+            backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } };
+        const handle = handlers.get(method)!;
+        using encryptionMode = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            expect(url).toBe('https://home.test/v1/account/encryption');
+            return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        });
+        await expect(handle(request, context)).rejects.toMatchObject({ errorCode: 'account_key_proof_required', effectAttempted: false,
+            message: expect.stringContaining('Update the App') });
+        expect(launchRunner).not.toHaveBeenCalled();
+        expect(encryptionMode).toHaveBeenCalled();
+        const proofWithoutDestination = proveMachineRpcAccountRequestV1({ machineId: '', method }, request, resolveAccountProofKeys(installedCredentials));
+        await expect(handle(proofWithoutDestination, { ...context, machineAdmission: undefined })).resolves.toMatchObject({
+            type: 'error', errorDetail: { code: 'requester_machine_admission_unavailable' },
+        });
+        expect(launchRunner).not.toHaveBeenCalled();
+        const proof = proveMachineRpcAccountRequestV1({ machineId: 'machine', method }, request, resolveAccountProofKeys(installedCredentials));
+        duplicateDelivery = true;
+        await expect(Promise.all([handle(proof, context), handle(proof, context)])).resolves.toMatchObject([
+            { type: 'success', sessionId: 'session' },
+            { type: 'success', sessionId: 'session' },
+        ]);
+        expect(launchRunner).toHaveBeenCalledTimes(1);
+    });
     it.each(Object.values(PRIVATE_SPAWN_SESSION_RPC_METHODS))('keeps member %s resume without stored requester birth unavailable before the runner boundary', async method => {
         const { handlers, rpcHandlerManager } = createRpcHarness();
         const launched: string[] = [];

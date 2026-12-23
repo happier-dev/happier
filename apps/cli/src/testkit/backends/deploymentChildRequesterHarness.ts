@@ -23,6 +23,7 @@ import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import * as installationStore from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -44,6 +45,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     reviewedChild?: Readonly<{ actionId: HostReviewedChildPolicyV1['action']; role: string; input: JsonValue }>;
     rootInput?: unknown;
     switchedRoot?: true;
+    requesterOwnsReceiver?: true;
     source?: Readonly<{ id: string; revision: number }>;
     receivingIdentity?: Readonly<{ machineId: string; installationId: string; homeIdentityId: string }>;
 }> = {}) {
@@ -64,6 +66,9 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         encryption: encryptionMode === 'plain' ? null : { type: 'legacy', secret } };
     const ann: StoredCredentials = { token: 'ann-finite-socket', credentialProvenance: 'stored_session',
         encryption: encryptionMode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(74) } };
+    const receivingCredentials: StoredCredentials = options.requesterOwnsReceiver
+        ? { ...bob, token: `installed.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature` }
+        : ann;
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const job = DeploymentChildRpcV1Schema.parse(options.job ?? { v: 1, kind: 'member', actionId: 'deployments.deploy',
         machineId, installationId: installed.installationId, phase: 'activate', deploymentId: 'deployment',
@@ -121,7 +126,9 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         ...(reviewedChildProof ? { reviewedChild: reviewedChildProof } : {}),
         recipient: { machineId, installationId: installed.installationId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: await encodeRequesterCredentials(bob), installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
+        credentials: await encodeRequesterCredentials(bob),
+        ...(options.requesterOwnsReceiver ? { accountProofKeys: resolveAccountProofKeys(bob) } : {}),
+        installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
     const receiverEncryption = encryptionMode === 'plain' ? { encryptionMode: 'plain' as const }
         : { encryptionKey: new Uint8Array(32).fill(76), encryptionVariant: 'dataKey' as const };
     const receiverCodec = createMachineContentCodec(receiverEncryption);
@@ -158,7 +165,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
             material: options.switchedRoot ? { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(75) }
                 : { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) };
     let current = true;
-    return { bob, ann, receiver, controller, installed, secret, machineKey, job, root, envelope, purpose, sealed, packet,
+    return { bob, ann, receivingCredentials, receiver, controller, installed, secret, machineKey, job, root, envelope, purpose, sealed, packet,
         receiverEncryption, receiverContent,
         currentness, settingsContent, profileId, homeIdentityId, serverHttpBaseUrl,
         setCurrent(value: boolean) { current = value; },
@@ -166,6 +173,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
             const prepared = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
                 deploymentChildExecution: packet, machineId: job.machineId, serverId: profileId, serverHttpBaseUrl,
                 verifyServiceMoveChildCurrent: async () => current,
+                ...(options.requesterOwnsReceiver ? { receivingCustodianAccountId: 'bob', ownCredentials: receivingCredentials } : {}),
                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: job.machineId, serverIdentityId: homeIdentityId }),
                 createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()), ...(signal ? { signal } : {}) });
             if (!prepared) throw new Error('Missing private requester receiver custody');

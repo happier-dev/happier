@@ -2953,6 +2953,7 @@ export class ApiMachineClient {
                 ...(workSummaryInstallation ? { sessionCreationInstallation: workSummaryInstallation } : {}),
                 ...(this.lifecycleDependencies.requesterSessionRuntime ? { requesterSessionRuntime: this.lifecycleDependencies.requesterSessionRuntime } : {}),
                 requesterBootstrapBoundary: this.lifecycleDependencies.requesterBootstrapBoundary ?? {
+                    installedCredentials: this.lifecycleDependencies.installedCredentials,
                     serverId: this.machineRuntimeServerId,
                     get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                     happyHomeDir: configuration.happyHomeDir,

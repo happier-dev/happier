@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import nacl from 'tweetnacl';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -2379,7 +2380,7 @@ it('reuses admitted Stop custody while Home authorizes each signed observation',
     if (!original) throw new Error('Missing original Stop root');
     const purpose = { kind: 'machine_rpc', method: RPC_METHODS.STOP_SESSION, params: { sessionId: childId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: original.authorization, purpose,
-      credentials: encodeStoredCredentials(f.credentials), installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
+      credentials: { token: f.credentials.token }, accountProofKeys: resolveAccountProofKeys(f.credentials), installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
     const admissionStart = f.observations.length;
     const prepare = () => prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
       machineId: storage.state.machineId, serverId, serverHttpBaseUrl,
@@ -2500,7 +2501,7 @@ it('stops a led child through the real requester RPC receiver and preserves rece
     expect(await verifyExternalActionMachineRpcExecution(execution, { method, params: request.request,
       requestId: 'stop-receiver', resolveCurrentSessionMachine: async () => storage.state.machineId })).not.toBeNull();
     const root = sealExternalActionRequesterAccountContextV1({ authorization,
-      credentials: encodeStoredCredentials(f.credentials), purpose: { kind: 'machine_rpc', method: request.method, params: request.request },
+      credentials: { token: f.credentials.token }, accountProofKeys: resolveAccountProofKeys(f.credentials), purpose: { kind: 'machine_rpc', method: request.method, params: request.request },
       installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
     if (receiverDisabled) f.setActionsSettings(normalizeActionsSettingsV1({ v: 1,
       actions: { 'session.stop': { disabledSurfaces: ['agent'] } } }));

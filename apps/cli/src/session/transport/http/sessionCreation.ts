@@ -231,7 +231,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const birthServerId = configuration.activeServerId;
   const { format, credentials } = await resolveSessionBirthEncryption({
     credentials: params.credentials, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
-    serverId: birthServerId, homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
+    homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
     custody: 'local-root', predecessorRejoinCandidate: params.retainedSessionId !== undefined, signal: params.signal,
   });
   const selfLaunch = format === 'self' ? await resolveSessionLaunchInstallation({

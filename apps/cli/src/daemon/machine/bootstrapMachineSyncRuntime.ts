@@ -2252,7 +2252,6 @@ export async function bootstrapMachineSyncRuntime(
         }
         const result = await activatePendingInactiveSession({
           credentials,
-          ownServerId: followHome.serverId,
           machineId: params.machineId,
           sessionId: hint.sessionId,
           requestId: hint.requestId,

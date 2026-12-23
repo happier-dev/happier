@@ -605,7 +605,7 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // The composer's own dispatch, Project and typed input through the real confirmation sheet: what Start sends live.
     // A press after a cancelled one opens the sheet again rather than sending an unconfirmed Start.
-    it.each([['plain', 'default', 'inline'], ['e2ee', 'ask', 'inline'], ['e2ee', 'default', 'saved']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow)', async (mode, policy, sourceKind) => {
+    it.each([['plain', 'default', 'inline'], ['plain', 'ask', 'inline'], ['plain', 'default', 'saved'], ['e2ee', 'default', 'inline']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow)', async (mode, policy, sourceKind) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Composer Home', serverUrl: 'https://workflow-composer.test',
             serverIdentityId: 'srv_workflow_composer', accountId: 'bob', currentAccount: true, accountEncryptionMode: mode,
             ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('bob', { currentAccount: true }),
@@ -642,6 +642,12 @@ describe('requester credential disclosure at the human Action front door', () =>
         const { t } = await import('@/text');
         for (const [index, runId] of ['77777777-7777-4777-8777-777777777777', '77777777-7777-4777-8777-777777777778'].entries()) {
             const error = await press(runId);
+            if (mode === 'e2ee') {
+                // This work needs the Account's keys there, and they never leave the person's devices: no sheet to confirm.
+                expect(error).toMatchObject({ rawCode: 'pq_account_foreign_machine' });
+                expect(vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toEqual([]);
+                continue;
+            }
             expect(error, error instanceof Error ? error.stack : String(error)).toMatchObject({ rawCode: 'approval_canceled' });
             const reviews = vi.mocked(Modal.show).mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
             expect(reviews).toHaveLength(index + 1);

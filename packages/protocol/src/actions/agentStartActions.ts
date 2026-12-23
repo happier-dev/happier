@@ -1,5 +1,6 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
-import { isCrewRowRunActionV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { isCrewRowRunActionV1, isExecutionRunStartActionIdV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
+  SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { findActionSpec } from './actionSpecs.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -83,6 +84,12 @@ export function isAgentMachineDriveRpcMethodV1(method: string): boolean {
 
 export function isAgentStartActionV1(actionId: string): boolean {
   return readAgentStartActionV1(actionId) !== undefined;
+}
+
+/** Work that keeps the requester's sign-in on the Machine and reads their Account content there. */
+export function readsAccountContentOnMachineV1(actionId: string): boolean {
+  return isAgentStartActionV1(actionId) || isExecutionRunStartActionIdV1(actionId) || actionId === SESSION_HANDOFF_ACTION_ID_V1
+    || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
 }
 
 /**

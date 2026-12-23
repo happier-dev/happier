@@ -97,7 +97,9 @@ import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
-import { readRequesterAccountXWingPublicKey, serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
+import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { readRequesterAccountXWingPublicKey, resolveAccountProofKeys, serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -626,15 +628,11 @@ async function readActionAccountWriteAuthority(
 async function resolveActionTransportCrypto(
     account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
     foreignCustodian: boolean | (() => Promise<boolean>),
-    savedProviderDescribe: ReturnType<typeof savedProviderDescribeTargetV1>,
 ): Promise<ActionRecipientTransportCrypto | ActionAccountOwnerCrypto> {
     const authority = await readActionAccountWriteAuthority(account, signal, usage);
-    const { writePolicy } = authority;
-    const foreign = typeof foreignCustodian === 'function'
-        ? writePolicy.writeRule === 'current' && await foreignCustodian()
-        : foreignCustodian;
     const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
-        foreignCustodian: foreign, writePolicy, savedProviderDescribe,
+        foreignCustodian: typeof foreignCustodian === 'function' ? await foreignCustodian() : foreignCustodian,
+        accountEncryptionMode: 'e2ee',
     }, getRandomBytes);
     if (recipientTransport) return { kind: 'recipient_transport', ...recipientTransport, identity: authority.identity };
     return await resolveActionAccountOwnerCrypto(account, signal, usage, authority);
@@ -1201,13 +1199,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(account, params.signal);
             account.assertCurrent();
             params.signal?.throwIfAborted();
-            const credentials = serializeRequesterAccountCredentials(params.deploymentReadCarrier!.accountMode, account.credentials,
-                { requesterAccountId: account.accountId, destinationOwnerAccountId: root.custodianAccountId }, ownAccountXWingPublicKey);
+            const credentials = serializeRequesterAccountCredentials(account.credentials, ownAccountXWingPublicKey);
             try {
                 executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                     credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                     installationPublicKey: decodeBase64(deploymentReadCarrierInstallationPublicKey, 'base64url'),
                     randomBytes: getRandomBytes,
+                    ...(root.custodianAccountId === account.accountId ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {
@@ -1249,11 +1247,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 throw error;
             }
         } else if (!foreignSessionSpawn && custody && (foreignGuest || wake || params.invocation)) {
+            // The Home admitted it, but this work needs Account content there and no Account key leaves this device.
+            if (foreignGuest && custody.accountMode === 'e2ee' && readsAccountContentOnMachineV1(binding.actionId)) {
+                const identity = recipientTransport ? recipientTransport.identity
+                    : (await readActionAccountWriteAuthority(account, params.signal, 'identity')).identity;
+                const refusal = readSessionMachineEncryptionRefusal({ actorAccountId: account.accountId,
+                    custodianAccountId: custody.custodian.accountId, accountEncryptionMode: custody.accountMode,
+                    enrolled: hasSessionMachineAccountEnrollment(identity) });
+                if (refusal) return refusal;
+            }
             const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(account, params.signal);
             account.assertCurrent();
             params.signal?.throwIfAborted();
-            const credentials = serializeRequesterAccountCredentials(custody.accountMode, account.credentials,
-                { requesterAccountId: account.accountId, destinationOwnerAccountId: custody.custodian.accountId }, ownAccountXWingPublicKey);
+            const credentials = serializeRequesterAccountCredentials(account.credentials, ownAccountXWingPublicKey);
             if ((foreignGuest || params.invocation) && !custody.installationPublicKey) return failure('content_unavailable');
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
@@ -1261,10 +1267,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), installationPublicKey: custody.installationPublicKey, randomBytes: getRandomBytes,
                         executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
+                        ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                 }
                 if (wake && controllerPublicKey) executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                     credentials, purpose: { kind: 'managed_finite_wake', target: wake.target }, installationPublicKey: controllerPublicKey, randomBytes: getRandomBytes,
+                    ...(wakeDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
                     executorKeyPin: wake.target.controller ? readOpenedExecutorKeyPin(account, wake.target.controller.machineId) : undefined,
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {

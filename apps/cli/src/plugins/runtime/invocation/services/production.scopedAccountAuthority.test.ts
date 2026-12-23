@@ -117,7 +117,7 @@ describe('production invocation services for a scoped principal', () => {
                 machineId: 'installed-machine', installationId: 'installed-slot',
                 encryptionMode: credentials.encryption ? 'e2ee' as const : 'plain' as const };
             const sessionId = `c-${accountId}-test-session`;
-            const session = await prepareRequesterSessionBootstrap({ credentials, machineAdmission,
+            const session = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, machineAdmission,
                 attribution: { serverId, accountId, machineId: machineAdmission.machineId, installationId: machineAdmission.installationId },
                 boundary: { serverId, serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir,
                     getObservedServerIdentityId: () => 'srv_secret_custody_home' },

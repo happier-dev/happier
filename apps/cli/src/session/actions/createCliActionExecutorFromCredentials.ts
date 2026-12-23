@@ -138,6 +138,7 @@ import { consumeDeferredCliApprovalResult } from './approvals/deferredResult';
 import { executeLiveDaemonSignedRootAction, type LiveDaemonTargetProbe } from './liveDaemonSignedRootAction';
 import { executeOriginalAccountCliApprovalRequest } from './approvals/originalAccountRequest';
 import { createScopedAccountEncryptionModeCache, runWithScopedAccountEncryptionModeCache } from '@/api/client/accountEncryptionMode';
+import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { isControllerDeploymentMutationAction, readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
 import { createCredentialedWorkflowActionAdmissionReader, withWorkflowStepAdmissionWitness } from '@/daemon/workflows/workflowActionAdmission';
 import { readWorkflowActionPolicyAdmissionContext } from '@/daemon/workflows/workflowActionContext';
@@ -181,7 +182,8 @@ import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from 
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { MachineAccessGrantsListResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { projectRequesterSessionCredentialDisclosure, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -2372,8 +2374,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                       return actionFailure(machineAccess.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied');
                     }
                     const effectiveAccessClass = machineAccess.effectiveAccessClass;
-                    requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
-                      machine: { access: machineAccess, accessClass: effectiveAccessClass } });
+                    await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
+                      machine: { access: machineAccess, accessClass: effectiveAccessClass },
+                      accountEncryptionMode: async () => {
+                        const mode = await runWithServerHttpBaseUrl(resolveActionServerApiUrl(), () =>
+                          new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({
+                            signal: context.signal, throwOnTransportError: true,
+                          }));
+                        if (mode === 'unknown') throw createActionExecuteFailureError(actionFailure('content_unavailable'));
+                        return mode;
+                      },
+                    });
                     if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                     const disclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
                       accountId, custodian, machineId: requesterTarget.machineId, effectiveAccessClass }), effectiveAccessClass };

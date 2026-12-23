@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,7 +266,7 @@ it.each(scenarios)(
       if (!invocation || 'ok' in invocation) throw new Error(`Requester policy was not admitted: ${JSON.stringify(invocation)}`);
       const boxed = sealExternalActionRequesterAccountContextV1({
         authorization, purpose: { kind: 'external_action' },
-        credentials: await encodeRequesterCredentials(bobCredentials, { requesterAccountId: 'bob', targetOwnerAccountId: 'alice' }),
+        credentials: await encodeRequesterCredentials(bobCredentials), accountProofKeys: resolveAccountProofKeys(bobCredentials),
         transportMaterial, invocation, installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
         randomBytes: nacl.randomBytes,
       });

@@ -46,13 +46,12 @@ import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1, ManagedPluginWebhookOrigin
 import { isSocketRpcActionApiServerOriginAuthorizationContext, isSocketRpcAutomationReplyHandoffServerOriginAuthorizationContext, isSocketRpcSessionServerStartServerOriginAuthorizationContext, isSocketRpcMachineAccessLossServerOriginAuthorizationContext, isSocketRpcSessionAuthorizationNamespace, parseSocketRpcAuthorizationContext, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/socketRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isRawSessionSpawnRpcMethodV1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { CallerInputConstraintsV1Schema } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { computeExternalActionSocketRpcRequestDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1405,9 +1404,7 @@ export class RpcHandlerManager {
                 const currentness = requester?.accountEncryptionCurrentness;
                 if (deploymentChild && requester && currentness && requiresDeploymentChildSourceProof({
                     binding: callerInputAuthorization.binding, child: deploymentChild,
-                }) && usesRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy: admitAccountWritePolicy({
-                    mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
-                }) })) {
+                }) && usesRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: currentness.mode })) {
                     // Home verified the source's inner request id and signature. The
                     // receiving socket uses a separate relay id for cancellation.
                     if (source !== 'authenticated_home_socket' || !await requester.isCurrent()
@@ -1512,6 +1509,8 @@ export class RpcHandlerManager {
                 this.machineAdmissionSignals.set(verifyMachineAdmissionCurrent, controller.signal);
             }
             const handlerContext: RpcHandlerContext = Object.freeze({
+                ...(source === 'authenticated_home_socket' && isRawSessionSpawnRpcMethodV1(targetMethod)
+                    ? { authenticatedHomeSocket: true as const } : {}),
                 ...(localActionContext ? { localActionContext } : {}),
                 ...(retainedCheckoutTeardown ? { retainedCheckoutTeardown } : {}),
                 ...(workspaceSyncPrivateExecution ? { workspaceSyncPrivateExecution } : {}),

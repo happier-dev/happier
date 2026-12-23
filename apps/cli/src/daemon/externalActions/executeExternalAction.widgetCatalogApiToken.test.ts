@@ -14,6 +14,7 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { prepareRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -109,7 +110,7 @@ async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Re
   } });
   const authorization = sessionActionOrigin ? sealExternalActionRequesterAccountContextV1({
     authorization: root,
-    credentials: await encodeRequesterCredentials({ token: jwt(input.requester), encryption: null }),
+    credentials: await encodeRequesterCredentials({ token: jwt(input.requester), encryption: null }), accountProofKeys: resolveAccountProofKeys({ token: jwt(input.requester), encryption: null }),
     purpose: { kind: 'external_action' },
     installationPublicKey: receiver.installation.publicKey,
     randomBytes: tweetnacl.randomBytes,

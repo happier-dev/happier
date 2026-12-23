@@ -25,6 +25,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { decodeStoredCredentials, encodeRequesterCredentials, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -144,7 +145,7 @@ it.each([
       if (switchedForeign && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
       const settingsReadsBeforeInvocation = requests.filter(url => url === '/v2/account/settings').length;
       const carried = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+        credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         ...(transportMaterial ? { transportMaterial } : {}),
         ...(invocation && !('ok' in invocation) ? { invocation } : {}),
         installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
@@ -184,9 +185,12 @@ it.each([
       if (sealed && workflow && !switchedForeign) expect(prepared?.authorization.requesterAccountContext).toEqual(carried.requesterAccountContext);
       else expect(prepared?.authorization.requesterAccountContext).toBeUndefined();
       if (!switchedForeign) {
-        const expected = decodeStoredCredentials(await encodeRequesterCredentials(credentials))!;
-        expect(readRequesterAccountActionContext(prepared?.authorization)?.credentials)
-          .toMatchObject({ token: expected.token, encryption: expected.encryption });
+        const wireCredentials = decodeStoredCredentials(await encodeRequesterCredentials(credentials));
+        expect(wireCredentials?.encryption).toBeNull();
+        const localCredentials = readRequesterAccountActionContext(prepared?.authorization)?.credentials;
+        expect(localCredentials?.token).toBe(credentials.token);
+        if (encryption) expect(localCredentials?.encryption).toMatchObject({ type: 'dataKey' });
+        else expect(localCredentials?.encryption).toBeNull();
       } else expect(readRequesterAccountActionContext(prepared?.authorization)).toBeNull();
       if (!prepared) throw new Error('Expected replay authorization');
       if (switchedForeign) {
@@ -286,7 +290,7 @@ it.each([
             if (!invocation || 'ok' in invocation) throw new Error('Expected guest binding invocation');
             const sealedBinding = sealExternalActionRequesterAccountContextV1({
               authorization: root, purpose: { kind: 'external_action' },
-              credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+              credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
               transportMaterial, invocation,
               installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
             });
@@ -467,7 +471,8 @@ it.each([
     let replay: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
     try {
       await app.ready();
-      await writeStoredCredentialsForServerId(serverId, installed.credentials);
+      // Only the credential already captured by the running daemon may open the owner's Run.
+      await writeStoredCredentialsForServerId(serverId, { ...installed.credentials, encryption: null });
       await retainWorkflowRequesterCredentials({ scopeId: runId, credentials: requester.credentials,
         attribution: { serverId, accountId: requesterId, machineId, installationId: installation.installationId },
         happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
@@ -475,10 +480,12 @@ it.each([
       replay = await runWithServerHttpBaseUrl(endpoint, () => acquireWorkflowApprovalRequester({
         requester: { serverId, homeServerIdentityId: homeId, accountId: requesterId, machineId, runId,
           requestId: 'approved-step', principal: 'requester' },
-        serverHttpBaseUrl: endpoint, happyHomeDir: configuration.happyHomeDir, installationId: installation.installationId }));
+        serverHttpBaseUrl: endpoint, happyHomeDir: configuration.happyHomeDir, installationId: installation.installationId,
+        installedCredentials: installed.credentials }));
       const operation = replay?.context.requesterSessionBootstrap.savedSecretOperationContext;
       if (!operation) throw new Error('Expected the approved Run requester');
       expect(operation.credentials.token).toBe(requester.credentials.token);
+      if (opens) expect(operation.credentials.encryption?.type).toBe('dataKey');
       // The Account host prepares each nested Action's approval origin from its containing Session.
       const deps = createCliActionDeps({ token: operation.credentials.token, credentials: operation.credentials, sessionId: '',
         ...resolveSessionMetadataCryptoFromCredentials(operation.credentials), serverId, serverIdentityId: homeId,

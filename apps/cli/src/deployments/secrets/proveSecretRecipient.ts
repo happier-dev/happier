@@ -14,7 +14,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
-import { readAccountE2eeCustody, readCurrentMachineContentRootCredential, type StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
 /** The exact installation and `machine-secret-grant` key a value is about to be sealed to. */
@@ -63,12 +63,11 @@ export function createSecretRecipientProof(input: Readonly<{
     const { accountId, serverId, serverHttpBaseUrl, signal } = input;
     const sealed = new Map<string, DeploymentSecretRecipientV1>();
     const load = async () => {
-        const held = accountId !== null && readAccountIdFromToken(input.installedCredentials.token) === accountId
+        const credentials = accountId !== null && readAccountIdFromToken(input.installedCredentials.token) === accountId
             ? input.installedCredentials : input.credentials;
-        const { mode } = await fetchAccountEncryptionCurrentness({ token: held.token, credentials: held,
+        const { mode } = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials,
             serverBaseUrl: serverHttpBaseUrl, signal });
         if (mode === 'plain') return null;
-        const credentials = await readCurrentMachineContentRootCredential(serverId, held);
         const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
         const [response, homeId] = await Promise.all([
             axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,

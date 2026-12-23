@@ -105,7 +105,10 @@ import { promisify } from 'node:util';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials, sameStoredCredentials, type Credentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials, sameStoredCredentials, type AccountEncryptionCredentials, type Credentials } from '@/persistence';
+import { installOwnAccountSignIn } from '@/testkit/auth/ownAccountSignIn';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
@@ -187,7 +190,7 @@ let sessionControlFixture: Awaited<ReturnType<typeof createRequesterSessionContr
 
 it.each(['alice', 'bob'])('keeps Workflow startup operation reads and recovery cancellation in requester custody (custodian=%s)', async custodianAccountId => {
   const host = await home({ custodianAccountId });
-  const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution,
+  const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution,
     boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home' },
     verifyMachineAdmissionCurrent: async () => true });
@@ -281,7 +284,7 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   const { acquireWorkflowRequesterCredentials } = await import('../workflows/requesterCustody');
   const request = (operation: 'retain' | 'retire') => ({ kind: 'requester_session_bootstrap_v1' as const, scope: 'workflow_trigger' as const,
     input: { executionTarget: { serverId: attribution.serverId, machineId: 'machine' }, scopeId: 'schedule', operation },
-    requesterBootstrap: { v: 1 as const, disposition: 'ordinary_requester' as const, credentials: encodeStoredCredentials(credentials) } });
+    requesterBootstrap: { v: 1 as const, disposition: 'ordinary_requester' as const, credentials: { token: credentials.token } } });
   const seal = (operation: 'retain' | 'retire') => sealSessionRequesterBootstrapRpcRequestV1({ request: request(operation),
     installationId: 'installation', installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
   const options = { rpcContext: { callerAuthority: 'present_user' as const,
@@ -407,7 +410,7 @@ it('admits requester MCP through the exact Home of a named profile without its o
   expect(await resolveServerProfileHomeIdentityId(named)).toBeNull();
   const getObservedServerIdentityId = () => homeServerIdentityId;
   const machineBoundary = { ...host.boundary, getObservedServerIdentityId };
-  const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution: birth,
+  const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution: birth,
     boundary: { serverId: named, serverHttpBaseUrl: origin, happyHomeDir: directory!, getObservedServerIdentityId },
     machineAdmission: { actorAccountId: birth.accountId, custodianAccountId: 'bob' },
     verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({
@@ -466,7 +469,8 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   sessionActive?: boolean; sessionActionCallerId?: string; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
   acceptInactiveModelIntent?: (metadata: unknown) => void;
   transcriptStoredContentUnavailable?: boolean;
-  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; contentKeyFingerprint?: string; serveEncryptedReviewRole?: Readonly<{ contentRoot: Uint8Array; instructions: string }> }> = {}) {
+  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; contentKeyFingerprint?: string; rotatedContentKeyFingerprint?: string;
+  serveEncryptedReviewRole?: Readonly<{ contentRoot: Uint8Array; instructions: string }> }> = {}) {
   const sessionId = options.sessionId ?? 'session';
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
@@ -530,6 +534,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app.get('/v1/account/encryption/currentness', async () => ({ mode: accountMode, version: 1,
     ...(options.accountSettingsCiphertext ? { settingsVersion: 1, accountScopedWriteV2At: 1 } : {}),
     ...(options.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true } : {}),
+    ...(options.rotatedContentKeyFingerprint ? { rotatedContentKeyFingerprint: options.rotatedContentKeyFingerprint } : {}),
     signingKeyFingerprint: null, contentKeyFingerprint: options.contentKeyFingerprint ?? null, updatedAt: 1 }));
   if (options.sessionActionCallerId) app.get('/v1/artifacts', async (request, reply) =>
     request.headers.authorization === `Bearer ${credentials.token}`
@@ -1331,7 +1336,7 @@ describe('requester Session lifecycle custody', () => {
     const requesterCredentials = { ...credentials, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
     const host = await home({ beforeSettingsRead: () => held, ...(mode === 'e2ee' ? { encryptionSecret: secret } : {}) });
     const phases = vi.spyOn(logger, 'infoFile');
-    const prepare = () => prepareRequesterSessionBootstrap({ credentials: requesterCredentials, attribution,
+    const prepare = () => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({ credentials: requesterCredentials, attribution,
         sessionId: 'session', serverHttpBaseUrl: origin, boundary: host.boundary }), boundSessionId: 'session' });
@@ -1362,6 +1367,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ beforeSettingsRead: () => held });
     const rotated = { ...credentials, token: credentials.token.replace('.fixture', '.rotated') };
     const pending = Promise.all([credentials, rotated].map(requesterCredentials => prepareRequesterSessionBootstrap({
+      ownRequestEvidence: { kind: 'admitted' },
       credentials: requesterCredentials, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({ credentials: requesterCredentials,
@@ -1379,6 +1385,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ beforeSettingsRead: () => held });
     const controller = new AbortController();
     const prepare = (accountId: string, token: string, signal?: AbortSignal) => prepareRequesterSessionBootstrap({
+      ownRequestEvidence: { kind: 'admitted' },
       credentials: { token, encryption: null }, attribution: { ...attribution, accountId }, signal,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({
@@ -1405,7 +1412,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ sessionId, sessionActive: true, requesterReadsOnly: true, ...(mode === 'e2ee' ? { encryptionSecret: secret } : {}) });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials: requesterCredentials, attribution, sessionId,
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const prepared = await prepareRequesterSessionBootstrap({ credentials: requesterCredentials, attribution,
+    const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: sessionId, preparedSessionId: sessionId });
     if (!prepared) throw new Error('Missing real retained requester bootstrap');
@@ -1526,7 +1533,7 @@ describe('requester Session lifecycle custody', () => {
       }
       // A supplied but unopened box must not fall back to retained Session custody.
       const wrongRecipient = sealExternalActionRequesterAccountContextV1({ authorization,
-        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials),
+        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials), accountProofKeys: resolveAccountProofKeys(requesterCredentials),
         installationPublicKey: tweetnacl.sign.keyPair().publicKey, randomBytes: tweetnacl.randomBytes });
       await expectRefused({ ...dispatch, executionAuthorization: wrongRecipient });
       host.setAccess(false);
@@ -1674,7 +1681,7 @@ describe('requester Session lifecycle custody', () => {
 
   it('admits requester preparation once, avoids Machine rechecks for admitted readers, and refuses the next admission after revocation', async () => {
     const host = await home();
-    const prepare = () => prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const prepare = () => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution,
         sessionId: 'session', serverHttpBaseUrl: origin, boundary: host.boundary }) });
@@ -1708,7 +1715,7 @@ describe('requester Session lifecycle custody', () => {
     const installed = decodeStoredCredentials(serialized);
     const stored = decodeStoredCredentials(serialized);
     if (!installed || !stored) throw new Error('Missing canonical installed credentials');
-    const prepare = () => prepareRequesterSessionBootstrap({ credentials: installed, attribution,
+    const prepare = () => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: installed, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: async () => sameStoredCredentials(installed, stored) });
     const prepared = await prepare();
@@ -1720,7 +1727,7 @@ describe('requester Session lifecycle custody', () => {
         serverId: attribution.serverId, serverHttpBaseUrl: origin,
       });
       bindRequesterSessionCredentialScope(installed, { serverId: 'other-home', serverHttpBaseUrl: 'https://other-home.test' });
-      await expect(prepareRequesterSessionBootstrap({ credentials: installed, attribution,
+      await expect(prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: installed, attribution,
         boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
         verifyMachineAdmissionCurrent: async () => true })).rejects.toThrow('requester_session_credential_scope_mismatch');
       expect(installed.requesterSessionCredentialScope?.serverId).toBe('other-home');
@@ -1732,7 +1739,7 @@ describe('requester Session lifecycle custody', () => {
       const host = await home();
       const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
         serverHttpBaseUrl: origin, boundary: host.boundary });
-      const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, boundSessionId: 'session',
+      const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution, boundSessionId: 'session',
         boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
         verifyMachineAdmissionCurrent: current });
       if (!prepared) throw Error('Missing real requester bootstrap');
@@ -1811,6 +1818,29 @@ describe('requester Session lifecycle custody', () => {
     } finally { await peer.dispose(); }
   });
 
+  it.each([
+    { localAccountId: 'bob', refused: true },
+    { localAccountId: 'owner', refused: false },
+  ])('binds a proofless Session bootstrap to the installed Account ($localAccountId)', async ({ localAccountId, refused }) => {
+    await home({ encryptionSecret: new Uint8Array(32).fill(23), custodianAccountId: 'owner', pqEnrollmentAvailable: true });
+    const installedCredentials = { ...credentials,
+      token: `e30.${Buffer.from(JSON.stringify({ sub: localAccountId })).toString('base64url')}.fixture` };
+    const prepare = admitRequesterSessionBootstrap({
+      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) },
+      provenRequest: { request: {} },
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!, installedCredentials,
+        getObservedServerIdentityId: () => 'srv_original_home' },
+      context: { signal: new AbortController().signal, machineAdmission: {
+        actorAccountId: attribution.accountId, custodianAccountId: 'owner', machineId: attribution.machineId,
+        installationId: attribution.installationId, role: 'use', encryptionMode: 'e2ee',
+      }, verifyMachineAdmissionCurrent: async () => true },
+    });
+    try {
+      if (refused) await expect(prepare).rejects.toMatchObject({ errorCode: 'target_not_local', effectAttempted: false });
+      else await expect(prepare).resolves.toMatchObject({ admitted: { settingsWithheld: true } });
+    } finally { await prepare.then(result => result?.cleanupOnFailure(), () => undefined); }
+  });
+
   it('consumes admitted foreign Session custody without re-deciding Home PQ admission', async () => {
     const secret = new Uint8Array(32).fill(23);
     const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
@@ -1826,24 +1856,19 @@ describe('requester Session lifecycle custody', () => {
       machineId: attribution.machineId, installationId: attribution.installationId,
       role: 'use' as const, encryptionMode: 'e2ee' as const };
     // The authenticated requester must still match the admitted subject.
-    expect(await prepareRequesterSessionBootstrap({ credentials: foreignCredentials,
+    expect(await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: foreignCredentials,
       attribution: { ...attribution, accountId: 'mallory' }, boundary,
       machineAdmission: { ...machineAdmission, actorAccountId: 'mallory' },
       verifyMachineAdmissionCurrent: async () => true })).toBeNull();
-    const prepared = await prepareRequesterSessionBootstrap({ credentials: foreignCredentials,
-      attribution, boundary, homeServerIdentityId: 'srv_original_home',
-      machineAdmission: { ...machineAdmission, custodianAccountId: attribution.accountId },
-      verifyMachineAdmissionCurrent: async () => true });
-    expect(prepared?.admitted.credentials.token).toBe(credentials.token);
-    await prepared?.cleanupOnFailure();
     const admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1,
-      disposition: 'ordinary_requester', credentials: projected }, boundary, existingSessionId: 'session',
+      disposition: 'ordinary_requester', credentials: projected }, provenRequest: { request: {} }, boundary, existingSessionId: 'session',
       context: { signal: new AbortController().signal, machineAdmission,
         verifyMachineAdmissionCurrent: async () => true } });
     try {
       expect(admitted?.admitted.credentials).toEqual(foreignCredentials);
       expect(await admitted?.admitted.isCurrent()).toBe(true);
-      expect(host.requests.some(request => request.path === '/v2/account/settings')).toBe(true);
+      // Without the requester's keys their Settings can't be opened, so they aren't read.
+      expect(host.requests.some(request => request.path === '/v2/account/settings')).toBe(false);
     } finally { await admitted?.cleanupOnFailure(); }
   });
 
@@ -1877,7 +1902,7 @@ describe('requester Session lifecycle custody', () => {
     const machineAdmission = { actorAccountId: attribution.accountId, custodianAccountId: 'owner',
       machineId: attribution.machineId, installationId: attribution.installationId,
       role: 'use' as const, encryptionMode: 'e2ee' as const };
-    const born = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: guest },
+    const born = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: guest }, provenRequest: { request: {} },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_original_home' }, existingSessionId: 'session',
       context: { signal: new AbortController().signal, machineAdmission, verifyMachineAdmissionCurrent: async () => true } });
@@ -1895,6 +1920,60 @@ describe('requester Session lifecycle custody', () => {
     expect(await reopen()).toBeNull();
   });
 
+  it.each(['scheduled Workflow', 'claimed Workflow Run', 'Session'] as const)(
+    'reopens saved own %s after recovery-key replacement', async work => {
+      const secret = new Uint8Array(32).fill(23);
+      const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+      const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+      const contentRoot = new Uint8Array(32).fill(29);
+      const installedCredentials = { ...credentials, token: credentials.token.replace(/fixture$/, 'repaired'),
+        encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(31) } };
+      const host = await home({
+        encryptionSecret: secret, custodianAccountId: attribution.accountId, machineGrantCount: 1,
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)),
+        accountSettingsCiphertext: sealAccountScopedBlobCiphertext({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+          payload: { workDepthLimit: 5 }, randomBytes: tweetnacl.randomBytes,
+        }),
+      });
+      const binding = { attribution, happyHomeDir: directory!, homeServerIdentityId: 'srv_original_home',
+        serverHttpBaseUrl: origin };
+      const machineAdmission = { actorAccountId: attribution.accountId, custodianAccountId: attribution.accountId,
+        role: 'manage' as const, encryptionMode: 'e2ee' as const };
+      const predecessor = { ...credentials, encryption: { type: 'dataKey' as const, publicKey, machineKey } };
+      const assertInstalledKeys = (reopened: { credentials: { token: string; encryption: AccountEncryptionCredentials | null } } | null) => {
+        expect(reopened?.credentials.token === credentials.token).toBe(true);
+        const encryption = reopened?.credentials.encryption;
+        expect(encryption?.type).toBe('rotatedContent');
+        expect(encryption?.type === 'rotatedContent' && tweetnacl.verify(encryption.contentRoot, contentRoot)).toBe(true);
+      };
+      if (work === 'Session') {
+        const session = { ...binding, sessionId: 'session' };
+        const reopen = () => resolveRequesterSessionBootstrap({ ...session, machineAdmissionBoundary: host.boundary,
+          readInstalledAccountCredentials: async () => installedCredentials });
+        await createRequesterSessionCredentialCustody({ ...session, machineAdmission, credentials });
+        await expect(reopen()).resolves.toBeNull();
+        await createRequesterSessionCredentialCustody({ ...session, machineAdmission, credentials: predecessor });
+        const reopened = await reopen();
+        try { assertInstalledKeys(reopened); } finally { await reopened?.dispose(); }
+      } else {
+        const { acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials } = await import('../workflows/requesterCustody');
+        const workflow = { ...attribution, ...binding, scopeId: 'saved-work', installedCredentials };
+        const kind = work === 'scheduled Workflow' ? { automationId: 'schedule' } : { fromRunClaim: true as const };
+        const reopen = () => acquireWorkflowRequesterCredentials(workflow, 'automationId' in kind ? kind.automationId : undefined);
+        await retainWorkflowRequesterCredentials({ ...workflow, ...kind, machineAdmission, credentials });
+        await expect(reopen()).rejects.toMatchObject({ effectAttempted: false });
+        await retainWorkflowRequesterCredentials({ ...workflow, ...kind, machineAdmission, credentials: predecessor });
+        const reopening = reopen();
+        await expect(reopening).resolves.not.toBeNull();
+        const reopened = await reopening;
+        try { assertInstalledKeys(reopened); } finally { await reopened?.release(); }
+      }
+    },
+  );
+
   it('recovers current Settings on the admitted owner installation while retaining rootless Session custody', async () => {
     const secret = new Uint8Array(32).fill(23);
     const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
@@ -1905,14 +1984,15 @@ describe('requester Session lifecycle custody', () => {
       payload: { workDepthLimit: 5 }, randomBytes: tweetnacl.randomBytes,
     });
     const host = await home({ encryptionSecret: secret, custodianAccountId: attribution.accountId,
-      accountSettingsCiphertext: ciphertext, machineGrantCount: 1 });
+      accountSettingsCiphertext: ciphertext, machineGrantCount: 1,
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(keyPair.publicKey) });
     const stored = { token: credentials.token, encryption: {
       type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot,
     } };
     const binding = { happyHomeDir: directory!, sessionId: 'session', attribution };
     const durable = await createRequesterSessionCredentialCustody({ ...binding, credentials: stored,
-      homeServerIdentityId: 'srv_original_home' });
-    const installed = { ...stored, token: 'installed-session', credentialProvenance: 'stored_session' as const };
+      machineAdmission: { custodianAccountId: attribution.accountId, role: 'manage' }, homeServerIdentityId: 'srv_original_home' });
+    const installed = { ...stored, token: credentials.token.replace(/fixture$/, 'installed-session'), credentialProvenance: 'stored_session' as const };
     const input = {
       ...binding, serverId: attribution.serverId, expectedAttribution: attribution, serverHttpBaseUrl: origin,
       machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' },
@@ -1924,10 +2004,10 @@ describe('requester Session lifecycle custody', () => {
       expect(recovered?.credentials.token).toBe(credentials.token);
       expect(await recovered?.isCurrent()).toBe(true);
       const { credentials: retained } = CustodySchema.parse(JSON.parse(await readFile(durable.path, 'utf8')));
-      // Rootless custody keeps the requester's own public seal key, never its content root.
+      // The existing private record keeps its public seal key and predecessor pair.
+      expect(decodeStoredCredentials(retained)?.accountXWingPublicKey).toEqual(await deriveAccountXWingDraft11PublicKey(contentRoot));
       expect(decodeStoredCredentials(retained)?.encryption).toEqual({
         type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey,
-        accountXWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot),
       });
     } finally { await recovered?.dispose(); }
     expect(await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
@@ -1958,11 +2038,12 @@ describe('requester Session lifecycle custody', () => {
       serveEncryptedReviewRole: { contentRoot, instructions } });
     const binding = { happyHomeDir: directory!, sessionId: 'session', attribution };
     await createRequesterSessionCredentialCustody({ ...binding, credentials: stored,
-      homeServerIdentityId: 'srv_original_home' });
+      machineAdmission: { custodianAccountId: attribution.accountId, role: 'manage' }, homeServerIdentityId: 'srv_original_home' });
     const bootstrap = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
       ...binding, serverId: attribution.serverId, expectedAttribution: attribution, serverHttpBaseUrl: origin,
       machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' },
-      readInstalledAccountCredentials: async () => ({ ...stored, token: 'installed-session', credentialProvenance: 'stored_session' }),
+      readInstalledAccountCredentials: async () => ({ ...stored,
+        token: credentials.token.replace(/fixture$/, 'installed-session'), credentialProvenance: 'stored_session' }),
     });
     if (!bootstrap) throw new Error('Own-Machine Session could not reopen');
     let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
@@ -2234,7 +2315,7 @@ describe('requester Session lifecycle custody', () => {
         accountEncryptionMode: 'plain', serverIdentityId: 'portable-bob-home', machineId: 'machine', installationId: 'installation',
         actionId: 'session.open', requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
-      credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
+      credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
     host.setSessionActionAuthorization(authorization);
     const admitted = await executeExternalAction({ actionId: 'session.open', envelope, principal: accountPrincipal,
@@ -2608,7 +2689,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ sessionId });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId,
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: sessionId, preparedSessionId: sessionId });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2648,7 +2729,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ creationMachineId: 'source-machine' });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: 'session', preparedSessionId: 'session' });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2673,7 +2754,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: 'session', preparedSessionId: 'session' });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2694,7 +2775,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: 'session', preparedSessionId: 'session' });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2717,7 +2798,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: 'session', preparedSessionId: 'session' });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2745,7 +2826,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: 'session', preparedSessionId: 'session' });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2793,7 +2874,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ sessionId, sessionSeq: 7, requesterReadsOnly: true, transcriptStoredContentUnavailable: true });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId,
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current, boundSessionId: sessionId, preparedSessionId: sessionId });
     if (!custody) throw new Error('Missing retained requester custody');
@@ -2824,7 +2905,7 @@ describe('requester Session lifecycle custody', () => {
         serverIdentityId: homeId, machineId, installationId: attribution.installationId,
         actionId: 'session.fork', requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } },
-      credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
+      credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       installationPublicKey: host.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
     host.setSessionActionAuthorization(authorization);
     const result = await executeExternalAction({ actionId: 'session.fork', envelope, principal,
@@ -2881,7 +2962,7 @@ describe('requester Session lifecycle custody', () => {
 
   it('projects full-sign-in and host visibility before requester approval without retaining credential material', async () => {
     const host = await home();
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
         serverHttpBaseUrl: origin, boundary: host.boundary }) });
@@ -2906,7 +2987,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       boundSessionId: 'session', preparedSessionId: 'session', verifyMachineAdmissionCurrent: current });
     if (!custody) throw new Error('Missing requester bootstrap');
@@ -2929,7 +3010,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const custody = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current });
     expect(custody).not.toBeNull();
@@ -3195,7 +3276,7 @@ describe('requester Session lifecycle custody', () => {
   it('retires only an unadopted bootstrap Saved Secret catalog on launch failure', async () => {
     const host = await home();
     const active = getActiveAccountSettingsSnapshot();
-    const result = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const result = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
         serverHttpBaseUrl: origin, boundary: host.boundary }) });
@@ -3228,7 +3309,7 @@ describe('requester Session lifecycle custody', () => {
     const active = getActiveAccountSettingsSnapshot();
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
       serverHttpBaseUrl: origin, boundary: host.boundary });
-    const result = await prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,
+    const result = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { ...credentials }, attribution,
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       verifyMachineAdmissionCurrent: current });
     expect(result).not.toBeNull();
@@ -3307,7 +3388,7 @@ describe('requester Session lifecycle custody', () => {
     const encoded = encodeStoredCredentials(e2ee);
     const encrypted = encryptSecretStringV1('bob-private-secret', deriveSettingsSecretsKeyForCredentials(e2ee),
       length => new Uint8Array(length).fill(1));
-    const e2eeStored = { ...stored, credentials: { ...encoded, futureCredential: 'ignored',
+    const e2eeStored = { ...stored, machineAdmission: { custodianAccountId: childAttribution.accountId }, credentials: { ...encoded, futureCredential: 'ignored',
       encryption: { ...encoded.encryption, futureEncryption: 'ignored' } } };
     await replacePrivateBearerFile({ path: custody.path, contents: JSON.stringify(e2eeStored) });
     const previousSessionId = process.env[REQUESTER_SESSION_ID_ENV];
@@ -3347,7 +3428,7 @@ describe('requester Session lifecycle custody', () => {
       request: { kind: 'requester_session_bootstrap_v1', input: { executionTarget: { serverId: attribution.serverId,
         machineId: attribution.machineId }, directory: { kind: 'path', path: '/tmp/project' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
-        requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials),
+        requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: credentials.token },
           sessionId: state === 'wrong-session' ? 'another-session' : 'session', sessionCreationDisposition: 'created' } } });
     const path = requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId: 'session', attribution });
     if (state === 'malformed') await writePrivateOwnerFile({ path, contents: '{bad' });
@@ -3374,6 +3455,16 @@ describe('requester Session lifecycle custody', () => {
     } else { expect(recovered === null).toBe(true); expect(consumed).toBe(0); }
     await recovered?.dispose();
   });
+
+  const ownKeys = (() => {
+    const secret = new Uint8Array(32).fill(23);
+    const { publicKey, secretKey: machineKey } = tweetnacl.box.keyPair.fromSecretKey(secret);
+    return { secret, encryption: { type: 'dataKey' as const, publicKey, machineKey, contentRoot: new Uint8Array(32).fill(24) } };
+  })();
+  /** This computer's own sign-in, where the daemon keeps it. */
+  const installOwnKeys = async (encryption: AccountEncryptionCredentials = ownKeys.encryption) => {
+    onTestFinished(await installOwnAccountSignIn({ directory: directory!, serverId: attribution.serverId, accountId: attribution.accountId, encryption }));
+  };
 
   it('recovers only the exact cold handoff Session from existing protected custody with current Home admission', async () => {
     const host = await home();

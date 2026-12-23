@@ -505,7 +505,7 @@ it('uses the foreign installation transport after the requester Account switches
     purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
     installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
   expect(opened).not.toBeNull();
-  expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
+  expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
   expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: 'agents.models.list', settingsVersion: 0 });
   const { requesterAccountContext: _transient, ...retainedAuthorization } = delivered.executionAuthorization;
   const replay = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify({
@@ -704,10 +704,8 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'a
             machineGrants: [expect.objectContaining({ machineId: machineTarget.machineId })],
           },
         });
-        // Another person's installation never receives the content root.
-        if (rotated) expect(opened?.credentials).toEqual({ token: credentials.token });
-        else expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
-        expect(opened?.credentials).not.toHaveProperty('rotatedContent');
+        // Another person's installation never receives an Account key.
+        expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
         expect(openExternalActionRequesterAccountContextV1({ ...opener, machineId: 'other-requester-machine' })).toBeNull();
         withdrawn = true;
         expect(await invoke('request-2')).toMatchObject({ ok: false });
@@ -856,7 +854,7 @@ it.each([
     purpose: { kind: 'external_action' } });
   if (unread) {
     // Another person's installation gets the bearer and the one-request transport, never the content root.
-    if (row === 'rotated-unread') expect(accountContext?.credentials).toEqual({ token: token() });
+    expect(Object.keys(accountContext?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
     expect(accountContext?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: 'request-1' });
     expect(accountContext?.invocation?.requesterPolicy).not.toHaveProperty('providerDescribe');
     expect(delivered.executionAuthorization.invocationTransportKey).toBeDefined();
@@ -890,8 +888,7 @@ it('reopens a switched foreign Deploy approval and signed native child on the or
   const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 },
     actionId, requestId: actionInput.requestKey, target } as const;
   const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
-  const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true,
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 27 }) }, randomBytes);
+  const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, randomBytes);
   if (!transport) throw new Error('Expected switched invocation framing');
   const envelope = sealExternalActionRequestV2({ binding, ...transport, input: actionInput, randomBytes,
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
@@ -1573,7 +1570,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         : { status: 'present', revision: 1, content: options.requesterProviderCatalog });
     }
     if (request.url === '/v2/account/settings') {
-      const content = options.requesterSettingsCiphertext && request.headers.authorization === `Bearer ${token()}`
+      const content = options.requesterSettingsCiphertext && request.headers.authorization === `Bearer ${token(options.authenticationKind)}`
         ? { t: 'encrypted', c: options.requesterSettingsCiphertext } : null;
       return respond({ content, version: 0 });
     }
@@ -1966,7 +1963,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         }
       }
       const { envelope, executionAuthorization } = dispatched.data;
-      const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
+      const binding = { serverIdentityId: homeIdentityId, accountId: 'bob',
+        authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
         actionId, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: machine.id } };
       const recipient = { authorization: executionAuthorization, machineId: machine.id,
         installationId: machine.installationId, serverIdentityId: homeIdentityId, installationPrivateKey: new Uint8Array([...seed, ...publicKey]) };
@@ -3801,11 +3799,27 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(encodeStoredCredentials(credentials));
   });
 
-  it.each(['plain', 'e2ee'] as const)('keeps genuine terminal kind and automation ceiling through %s private Account custody', async mode => {
+  it.each([
+    ['plain', 'terminal'],
+    ['plain', 'account'],
+    ['e2ee', 'terminal'],
+    ['e2ee', 'account'],
+  ] as const)('dispatches %s automation as a %s sign-in through keyless foreign custody', async (mode, authenticationKind) => {
     const events: string[] = [];
-    const target = await home(mode, events, { authenticationKind: 'terminal' });
-    const credentials: StoredCredentials = { token: token('terminal'),
-      encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
+    const { default: nacl } = await import('tweetnacl');
+    const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+    const secret = new Uint8Array(32).fill(23);
+    const predecessorKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+    const target = await home(mode, events, { authenticationKind, ...(mode === 'e2ee' ? {
+      switchedRequesterFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(nacl.box.keyPair.fromSecretKey(predecessorKey).publicKey),
+      requesterAccountScopedWriteV2At: null,
+      requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({
+        kind: 'account_settings', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes,
+      }),
+    } : {}) });
+    const credentials: StoredCredentials = { token: token(authenticationKind), credentialProvenance: 'stored_session',
+      encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
     const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list',
       input: ownMachineInput, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
@@ -3813,10 +3827,35 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(result).toMatchObject({ errorCode: 'fixture_receipt' });
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(received.executionAuthorization?.binding).toMatchObject({ accountId: 'bob',
-      authentication: { kind: 'terminal', tokenEpoch: 7 } });
+      authentication: { kind: authenticationKind, tokenEpoch: 7 } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(await encodeRequesterCredentials(credentials));
+      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(
+      mode === 'e2ee' ? { token: credentials.token, accountXWingPublicKey: expect.any(String) } : { token: credentials.token });
+  });
+
+  it.each([
+    { enrolled: false, reason: 'account_upgrade_required' },
+    { enrolled: true, reason: undefined },
+  ])('refuses a background Run on another person’s Machine with the applicable cause (enrolled=$enrolled)', async ({ enrolled, reason }) => {
+    const events: string[] = [];
+    const actionId = 'execution.run.start' as const;
+    const secret = new Uint8Array(32).fill(23);
+    const target = await home('e2ee', events, { originalOwnAction: actionId, requesterAccountScopedWriteV2At: enrolled ? 1 : null,
+      switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+    });
+    const result = await dispatchOriginalAccountAction({
+      actionId, requestId: 'request-1', credentials: { token: token(), credentialProvenance: 'stored_session',
+        encryption: { type: 'legacy', secret } },
+      input: { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        cwd: '/tmp', instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'request_response' },
+      target: { kind: 'machine', machineId: 'alice-machine' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false });
+    expect(result && !result.ok && result.failureCause?.nativeErrorReason).toBe(reason);
+    expect(target.readReceived()).toBeUndefined();
   });
 
   it.each(['unseen', 'app already told', 'pending with forged owner'] as const)('prints the foreign Machine notice once across CLI calls (%s)', async state => {

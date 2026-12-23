@@ -189,7 +189,7 @@ it.each([
         if (!requesterAccountId) throw new Error('Expected a requester Account');
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
-        const prepared = await prepareRequesterSessionBootstrap({ credentials: requesterCredentials,
+        const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials,
           attribution: { serverId: configuration.activeServerId, accountId: requesterAccountId, machineId, installationId: 'shared-gateway-installation' },
           machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account', role: 'use' },
           boundary: { serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl, happyHomeDir: homeDir },

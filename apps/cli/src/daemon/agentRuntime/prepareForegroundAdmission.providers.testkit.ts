@@ -416,7 +416,7 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
       await publishSettings(options.settings ?? { version: 1 });
       if (options.requesterCustody) {
         requesterChannel = await createRequesterCurrentnessSocketHarness();
-        requesterBootstrap = await prepareRequesterSessionBootstrap({ credentials,
+        requesterBootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials,
           attribution: { serverId: configuration.activeServerId, accountId: 'foreground-account',
             machineId: 'machine-1', installationId: 'fixture-installation' },
           boundary: { serverId: configuration.activeServerId, serverHttpBaseUrl: origin, happyHomeDir: base.home },

@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -1975,7 +1976,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
                     installationId: moveInstallation.installationId, actionId: 'projects.service.relocate',
                     requestId, target: moveTarget, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(uiEnvelope) } });
                   const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: minted,
-                    credentials: encodeStoredCredentials(credentials),
+                    credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials),
                     invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
                       ...(confirmation ? { presentUserConfirmation: confirmation } : {}) },
                     purpose: { kind: 'external_action' },
@@ -2238,7 +2239,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
       if (surface === 'ui' || reviewDigest || cliPolicy?.machineCustodianAccountId) {
         authorization = sealExternalActionRequesterAccountContextV1({ authorization,
-          credentials: { ...encodeStoredCredentials(credentials), token: surface === 'cli' ? cliToken : uiToken },
+          credentials: { token: surface === 'cli' ? cliToken : uiToken }, accountProofKeys: resolveAccountProofKeys(credentials),
           // UI externalActionAccountTransport seals its native confirmation for the receiving host.
           invocation: { caller: { kind: 'host' }, surface, authority,
             ...(presentUserConfirmation ? { presentUserConfirmation } : {}) }, purpose: { kind: 'external_action' },

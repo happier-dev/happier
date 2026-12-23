@@ -1171,7 +1171,7 @@ export function registerExternalActionRoutes(
                 && (signIn === 'account' || signIn === 'terminal')
                 ? { kind: 'session' as const, signIn }
                 : directMachineRoot && !body.data.sessionActionOrigin && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
-                    && (signIn === 'account' && principal.authority === 'present_user' || signIn === 'terminal')
+                    && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
                     && workflowDisclosure?.effectiveAccessClass === 'full'
                     ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
                     : undefined;

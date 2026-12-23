@@ -1,5 +1,5 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
+import { isRawSessionSpawnRpcMethodV1, RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/methodsV1.js';
@@ -280,15 +280,8 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
 // These raw machine lifecycle transports have a distinct request/result
 // contract owned by the daemon spawn handler. They are not the public V2
 // session.spawn_new Action surface.
-const SESSION_SPAWN_PRIVATE_INTERNAL_METHODS = new Set<string>([
-  RPC_METHODS.SPAWN_HAPPY_SESSION,
-  RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
-  // The New Session screen's own intent transport (prestarts the session host); no Action owns it.
-  RPC_METHODS.DAEMON_SESSION_CREATION_INTENT,
-]);
-
 export function isPrivateSessionSpawnRpcMethodV1(method: string): boolean {
-  return SESSION_SPAWN_PRIVATE_INTERNAL_METHODS.has(method);
+  return isRawSessionSpawnRpcMethodV1(method) || method === RPC_METHODS.DAEMON_SESSION_CREATION_INTENT;
 }
 
 // Action-bound methods derive effects from their ActionSpec. These transports

@@ -27,6 +27,7 @@ import { dispatchManagedMachineAdminAccess, verifyExternalActionExecutionAuthori
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -300,7 +301,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   if (delayedChild) {
     const controllerRequester = await prepareRequesterAccountActionContext({
       authorization: sealExternalActionRequesterAccountContextV1({ authorization,
-        credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+        credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
         installationPublicKey: controllerKeys.publicKey, randomBytes: nacl.randomBytes }),
       purpose: { kind: 'external_action' }, ...controller, installationPrivateKey: controllerKeys.secretKey,
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,

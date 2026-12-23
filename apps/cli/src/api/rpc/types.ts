@@ -85,6 +85,8 @@ export type RpcOperationDiagnostics = Readonly<{
 }>;
 
 export type RpcHandlerContext = Readonly<{
+    /** Established only by the authenticated Home RPC ingress. */
+    authenticatedHomeSocket?: true;
     /** Private data opened after the signed retained-copy route was admitted. */
     retainedCheckoutTeardown?: Readonly<{ data: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RetainedCheckoutTeardownDataV1 | null }>;
     /** The installed ingress retained a claimed host Workflow's Account custody for this exact typed operation. */

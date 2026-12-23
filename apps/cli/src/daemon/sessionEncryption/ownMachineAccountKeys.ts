@@ -1,0 +1,115 @@
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createAccountKeyProofRequiredFailure, createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import tweetnacl from 'tweetnacl';
+
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { preserveStoredCredentialsHostContext, readAccountE2eeCustody,
+  type AccountEncryptionCredentials,
+  type StoredCredentials } from '@/persistence';
+
+/** The installed keys without the recovery secret, which stays with the installed sign-in. */
+function projectInstalledAccountKeys(installed: StoredCredentials): Exclude<AccountEncryptionCredentials, { type: 'legacy' }> | null {
+  if (!installed.encryption || readAccountE2eeCustody(installed) !== 'active') return null;
+  const { encryption } = installed;
+  if (encryption.type !== 'legacy') return encryption;
+  const contentRoot = deriveAccountContentRootV2(encryption.secret);
+  if (encryption.recoveryLocator) return { type: 'rotatedContent', contentRoot, recoveryLocator: encryption.recoveryLocator };
+  const machineKey = resolveAccountContentSecretKey(encryption);
+  return { type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot };
+}
+
+/** What shows that a request is this computer's own person's work. */
+export type OwnMachineRequestEvidence =
+  /** The received request with the sender's proof. */
+  | Readonly<{ kind: 'request'; proven: ProvenRequesterRequestV1 }>
+  /** This computer's own private record of work it admitted before; the record holds the person's key. */
+  | Readonly<{ kind: 'custody' }>;
+
+/** The installed sign-in identifies the Machine's Account at requester ingress. */
+export function admitOwnMachineAccount(
+  installed: Pick<StoredCredentials, 'token'> | null | undefined,
+  requesterAccountId: string,
+  reportedCustodianAccountId: string | undefined,
+): boolean {
+  const localAccountId = installed ? readAccountIdFromToken(installed.token) : null;
+  if (localAccountId && reportedCustodianAccountId !== undefined && reportedCustodianAccountId !== localAccountId) {
+    throw createActionExecuteFailureError({
+      ok: false, errorCode: 'target_not_local',
+      error: "The Home's Machine owner does not match this Machine's installed Account.",
+      effectAttempted: false,
+    });
+  }
+  return localAccountId === requesterAccountId;
+}
+
+/** An encrypted Machine can confirm a request against only its installed Account credential. */
+export function requireOwnMachineAccountKeyProof(installed: StoredCredentials, proven: ProvenRequesterRequestV1): void {
+  const accepts = resolveAccountProofKeys(installed);
+  if ((!accepts.contentKey && !accepts.contentRoot) || (accepts.contentKey && proven.proof && 'contentRoot' in proven.proof)) {
+    throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+  }
+  if (!verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof, accepts })) {
+    throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+  }
+}
+
+/**
+ * A requester's sign-in arrives without Account keys. On their own Machine the daemon adds the keys it already holds,
+ * after a proof or when reopening its own private record of admitted work. Both sign-ins must name the same Account.
+ * API tokens and restricted credentials never receive these keys.
+ */
+export async function attachOwnMachineAccountKeys(input: Readonly<{
+  requester: StoredCredentials;
+  requesterAccountId: string;
+  installed: StoredCredentials | null | undefined;
+  evidence: OwnMachineRequestEvidence;
+}>): Promise<StoredCredentials> {
+  const { requester, requesterAccountId, installed, evidence } = input;
+  const kind = readAuthTokenProvenance(decodeJwtPayload(requester.token), { allowLegacyHome: true })?.provenance.kind;
+  if (kind !== 'account' && kind !== 'terminal') return requester;
+  if (!installed || readAccountIdFromToken(installed.token) !== requesterAccountId
+    || readAccountIdFromToken(requester.token) !== requesterAccountId) {
+    throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+  }
+  const encryption = projectInstalledAccountKeys(installed);
+  if (!encryption) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+  if (evidence.kind === 'request') requireOwnMachineAccountKeyProof(installed, evidence.proven);
+  else if (readAccountE2eeCustody(requester) !== 'active') {
+    throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+  }
+  return preserveStoredCredentialsHostContext(requester, { ...requester, encryption });
+}
+
+/** Whether the held keys are the Account's current ones: the current root after a replacement, else its content key. */
+export async function holdsCurrentAccountKeys(currentness: AccountEncryptionCurrentnessResponse, credentials: StoredCredentials,
+  signal?: AbortSignal): Promise<boolean> {
+  if (currentness.mode !== 'e2ee' || !credentials.encryption) return false;
+  if (currentness.rotatedContentKeyFingerprint) return await admitRotatedAccountContent(currentness, credentials, 'exclude', signal) !== null;
+  if (!currentness.contentKeyFingerprint) return true;
+  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+  return material !== null && computeAccountEncryptionMigrateKeyFingerprintV1(
+    tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(material)).publicKey) === currentness.contentKeyFingerprint;
+}
+
+/** Current-root custody for a rotated Account, proven by the canonical storage owner; null when it is not held. */
+export async function admitRotatedAccountContent(
+  currentness: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]['currentness'],
+  credentials: StoredCredentials, predecessor: 'read' | 'exclude', signal?: AbortSignal,
+) {
+  try {
+    return await resolveCliAccountContentStorageForIdentity({ currentness, credentials, predecessor, ...(signal ? { signal } : {}) });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return null;
+    throw error;
+  }
+}

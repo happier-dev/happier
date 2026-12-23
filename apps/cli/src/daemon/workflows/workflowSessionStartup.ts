@@ -624,7 +624,7 @@ export async function prepareWorkflowSessionRequester(
   // existing Action operation supplies cancellation to the launch transport.
   // Keep the bootstrap's own disposal/currentness lifetime for that handoff.
   const { prepareRequesterSessionBootstrap } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
-  const prepared = await prepareRequesterSessionBootstrap({ ...requester,
+  const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, ...requester,
     machineAdmission: savedSecretOperationContext?.machineAdmission ?? requester.machineAdmission });
   if (signal?.aborted) {
     await prepared?.cleanupOnFailure();

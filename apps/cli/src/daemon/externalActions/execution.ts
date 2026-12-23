@@ -553,6 +553,7 @@ resolveServerFeaturesSnapshot?: () =>
       const prepareRequesterLaunch = (signal?: AbortSignal) => {
         if (!requesterSpawnCustody) return Promise.resolve(null);
         return readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({
+          ownRequestEvidence: { kind: 'admitted' },
           credentials,
           ...(!requesterRuntime && requesterAccountContext ? { admittedAccount: requesterAccountContext } : {}),
           machineAdmission: requesterSpawnCustody.machineAdmission,
@@ -886,7 +887,7 @@ resolveServerFeaturesSnapshot?: () =>
             if (admitted && externalActionInstallationIdentity && !workflowReplayRequester) {
               workflowReplayRequester = await acquireWorkflowApprovalRequester({ requester: admitted,
                 serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
-                installationId: externalActionInstallationIdentity.installationId, ...(args.signal ? { signal: args.signal } : {}) });
+                installedCredentials: params.credentials, installationId: externalActionInstallationIdentity.installationId, ...(args.signal ? { signal: args.signal } : {}) });
             }
             return true;
           }

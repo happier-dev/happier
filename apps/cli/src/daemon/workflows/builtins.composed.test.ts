@@ -1704,7 +1704,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           if (!context?.machineAdmission || !context.verifyMachineAdmissionCurrent) throw new Error('Requester admission is missing');
           bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
           const attribution = { accountId: requester, serverId: 'home', machineId: 'machine', installationId };
-          const prepared = await prepareRequesterSessionBootstrap({ credentials: requesterCredentials,
+          const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials,
             attribution, machineAdmission: context.machineAdmission, verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent,
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
               getObservedServerIdentityId: () => 'srv_home' } });

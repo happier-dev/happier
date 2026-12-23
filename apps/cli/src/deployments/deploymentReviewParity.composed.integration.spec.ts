@@ -387,7 +387,7 @@ it.skipIf(process.platform !== 'linux').each([
         const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ ...activeWitness,
             agentStartCaller: { kind: 'session', sessionId: row.id, starterDepth: 0, turnDepth: 0 } });
         const admittedRole = { actorAccountId: actor.id, custodianAccountId: home.accountId, role: 'manage' } as const;
-        const requester = await prepareRequesterSessionBootstrap({ machineAdmission: admittedRole, credentials,
+        const requester = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, machineAdmission: admittedRole, credentials,
             attribution: { serverId: home.serverId, accountId: actor.id, machineId: home.machineId, installationId: home.installationId },
             homeServerIdentityId: home.serverId, boundSessionId: row.id,
             boundary: { serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: home.baseDir },

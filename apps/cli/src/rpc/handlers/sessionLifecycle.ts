@@ -2,7 +2,12 @@ import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import type { SessionLifecycleActionId } from './sessionLifecycleActionExecutor';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { admitOwnMachineAccount, requireOwnMachineAccountKeyProof } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readProvenMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { configuration } from '@/configuration';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { SessionSpawnDirectTargetTransport, MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
@@ -25,7 +30,7 @@ import {
 import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SpawnDaemonSessionRequestSchema, PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
-import { SessionRequesterBootstrapRpcRequestV1Schema, openSessionRequesterBootstrapRpcRequestV1,
+import { readProvenSessionRequesterRequestV1, SessionRequesterBootstrapRpcRequestV1Schema, openSessionRequesterBootstrapRpcRequestV1,
     SessionRequesterHandoffBootstrapRpcRequestV1Schema, openSessionRequesterHandoffBootstrapRpcRequestV1,
     SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema, openSessionRequesterHandoffPreflightBootstrapRpcRequestV1,
     SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema, openSessionRequesterHandoffWorkspaceCaptureRpcRequestV1,
@@ -39,7 +44,8 @@ import { admitRequesterSessionBootstrap } from '@/daemon/sessionEncryption/reque
 import { createMachineSessionDirectTargetTransport, createMachineSessionTargetPreparation } from './sessionServerStartLifecycleAdapter';
 import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ResolveRequesterSessionRuntimeContext, RequesterSessionRuntimeContext, AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readDefaultSessionIdFromRpcInput } from './registerActionSpecRpcHandlers';
@@ -176,6 +182,7 @@ async function readAdmittedHandoffTargetSessionId(
 export { SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES };
 
 export type SessionHandoffRequesterBootstrapBoundary = Readonly<{
+    installedCredentials?: StoredCredentials;
     serverId: string;
     serverHttpBaseUrl: string;
     happyHomeDir: string;
@@ -244,11 +251,11 @@ export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
                 installationPrivateKey: decodeBase64(installation.identity.privateKey, 'base64url') }) : null;
         if (!opened) return refused('opening');
         bootstrap = opened.requesterBootstrap;
-    } else if (readOnly || capture || context.machineAdmission.encryptionMode === 'plain'
-        && bootstrap.credentials.encryption) return refused('credentials');
+    } else if (readOnly || capture) return refused('credentials');
     let active = true;
     let custody: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>>;
     try { custody = await admitRequesterSessionBootstrap({ bootstrap, boundary,
+        provenRequest: readProvenSessionRequesterRequestV1({ ...parsed.data, requesterBootstrap: bootstrap } as Parameters<typeof readProvenSessionRequesterRequestV1>[0]),
         context: readOnly ? { ...context,
             verifyMachineAdmissionCurrent: async () => active && await context.verifyMachineAdmissionCurrent!() } : context,
         existingSessionId: parsed.data.input.sessionId }); }
@@ -456,6 +463,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
     sessionCreationInstallation?: Pick<CurrentMachineInstallation['identity'], 'installationId' | 'privateKey'>;
     readRequesterWorkspaceScope?: MachineWorkspaceSyncRpcService['readRequesterWorkspaceScope'];
     requesterBootstrapBoundary?: Readonly<{
+        installedCredentials?: StoredCredentials;
         serverId: string;
         serverHttpBaseUrl: string;
         happyHomeDir: string;
@@ -496,13 +504,10 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                     installationPrivateKey: decodeBase64(installation.identity.privateKey, 'base64url') }) : null;
             if (!opened) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             requesterBootstrap = opened.requesterBootstrap;
-        } else if (context.machineAdmission.encryptionMode === 'plain' && requesterBootstrap.credentials.encryption) {
-            // TLS protects token-only Plain sign-in. Account keys require installation confidentiality,
-            // not an assumption that Machine content itself is encrypted.
-            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         }
         let custody: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>>;
-        try { custody = await admitRequesterSessionBootstrap({ bootstrap: requesterBootstrap, boundary, context }); }
+        try { custody = await admitRequesterSessionBootstrap({ bootstrap: requesterBootstrap, boundary, context,
+            provenRequest: readProvenSessionRequesterRequestV1({ ...parsed.data, requesterBootstrap } as Parameters<typeof readProvenSessionRequesterRequestV1>[0]) }); }
         catch (error) {
             if (!context.signal.aborted && readActionErrorCodeV1(error)) {
                 return sessionControlThrownFailure(error, 'session.requester_bootstrap.custody');
@@ -791,10 +796,30 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
             if (!projected) return projectDaemonSpawnUnavailable('requester_machine_admission_unavailable', 'Requester Machine admission unavailable');
             resumeContext = projected;
         }
-        const foreignResume = admission && admission.actorAccountId !== admission.custodianAccountId
-            && !context.requesterSessionBootstrap && !scopedHandoff;
+        const boundary = params.requesterBootstrapBoundary;
+        const installed = boundary?.installedCredentials;
+        const foreignResume = admission && !context.requesterSessionBootstrap && !scopedHandoff
+            && !admitOwnMachineAccount(installed, admission.actorAccountId, admission.custodianAccountId);
         if (foreignResume && (parsed.data.type !== 'resume-session' || !parsed.data.sessionId)) {
             return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable');
+        }
+        if (context?.authenticatedHomeSocket && !foreignResume && !binding?.handoffContinuation && !context.requesterSessionBootstrap) {
+            // The local Action context is available only after the Account proof has been opened.
+            const requester = readRequesterAccountActionContext(context.callerInputAuthorization);
+            if (!requester || requester.accountEncryptionCurrentness.mode === 'e2ee' && !requester.credentials.encryption) {
+                if (!boundary || !installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+                const mode = await runWithServerHttpBaseUrl(boundary.serverHttpBaseUrl, () =>
+                    new ConnectedServiceCredentialHttpClient(installed).getAccountEncryptionMode({
+                        signal: context.signal, throwOnTransportError: true,
+                    }));
+                if (mode === 'unknown') return projectDaemonSpawnUnavailable('requester_machine_admission_unavailable', 'Account encryption mode is unavailable');
+                if (mode === 'e2ee') {
+                    const method = providerSafe ? PRIVATE_SPAWN_SESSION_RPC_METHODS.providerSafe : PRIVATE_SPAWN_SESSION_RPC_METHODS.primary;
+                    const machineId = (params.handoffTargetResume?.machineId ?? admission?.machineId)?.trim();
+                    if (!machineId) return projectDaemonSpawnUnavailable('requester_machine_admission_unavailable', 'Requester Machine admission unavailable');
+                    requireOwnMachineAccountKeyProof(installed, readProvenMachineRpcAccountRequestV1({ machineId, method }, input));
+                }
+            }
         }
         const response = foreignResume && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
             parsed.data.sessionId!, params.requesterSessionRuntime, params.spawnLifecycleHandler, (reason, custodyRefusal) => ({

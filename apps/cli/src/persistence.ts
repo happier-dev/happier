@@ -4,7 +4,6 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { projectRequesterCredentialsForDestinationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1';
 import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 /**
  * Minimal persistence functions for Happier CLI
@@ -680,8 +679,9 @@ const credentialsSchema = lazyZodSchema(() => z.object({
     publicKey: z.string().check(z.base64()),
     machineKey: z.string().check(z.base64()),
     contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
-    accountXWingPublicKey: z.optional(z.string().check(z.refine((value) => readXWingDraft11PublicKeyBase64(value) !== null))),
+    accountXWingPublicKey: z.optional(z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null))),
   })),
+  accountXWingPublicKey: z.optional(z.string().check(z.refine((value) => readXWingDraft11PublicKeyBase64(value) !== null))),
   rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
   /** This computer's own reclassification of its keys; absent means active. */
   custody: z.optional(z.literal('historical')),
@@ -692,9 +692,7 @@ export type AccountEncryptionCredentials =
     type: 'legacy', secret: Uint8Array, recoveryLocator?: Uint8Array, legacyContentKey?: Uint8Array
   }
   | {
-    type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array,
-    /** The requester's own Account X-Wing public key, carried only where its content root is not. */
-    accountXWingPublicKey?: Uint8Array
+    type: 'dataKey', publicKey: Uint8Array, machineKey: Uint8Array, contentRoot?: Uint8Array
   }
   | {
     type: 'rotatedContent', contentRoot: Uint8Array, recoveryLocator: Uint8Array
@@ -710,6 +708,8 @@ export type CredentialProvenance = 'stored_session' | 'api_token';
 type CredentialProvenanceMarker = Readonly<{
   /** Missing provenance is intentionally treated as Account automation. */
   credentialProvenance?: CredentialProvenance;
+  /** A requester's own Account X-Wing public key, carried to a Machine that holds none of their keys. */
+  accountXWingPublicKey?: Uint8Array;
   /** Private Session custody restricts saved-Home readers; never encoded or transported. */
   requesterSessionCredentialScope?: Readonly<{
     serverId: string;
@@ -807,19 +807,16 @@ function decodeValidatedStoredCredentials(credentials: z.infer<typeof credential
     : credentials.encryption
       ? { type: 'dataKey', publicKey: decodeBase64(credentials.encryption.publicKey), machineKey: decodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: decodeBase64(credentials.encryption.contentRoot) } : {}),
-          ...(credentials.encryption.accountXWingPublicKey
-            ? { accountXWingPublicKey: decodeBase64(credentials.encryption.accountXWingPublicKey) } : {}),
         }
       : credentials.rotatedContent
         ? { type: 'rotatedContent', contentRoot: decodeBase64(credentials.rotatedContent.contentRoot),
             recoveryLocator: decodeBase64(credentials.rotatedContent.recoveryLocator) }
         : null;
-  return encryption
-    ? { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
-        encryption, ...(credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
-        credentialProvenance: 'stored_session' }
-    : { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
-        encryption: null, credentialProvenance: 'stored_session' };
+  const accountXWingPublicKey = credentials.accountXWingPublicKey ?? credentials.encryption?.accountXWingPublicKey;
+  return { token: credentials.token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
+    ...(accountXWingPublicKey ? { accountXWingPublicKey: decodeBase64(accountXWingPublicKey) } : {}),
+    encryption, ...(encryption && credentials.custody ? { accountE2eeCustody: credentials.custody } : {}),
+    credentialProvenance: 'stored_session' };
 }
 
 /** Any in-hand credential: custody is read from what the caller holds, not from disk. */
@@ -884,51 +881,40 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
       ? { token: credentials.token, encryption: {
           publicKey: encodeBase64(credentials.encryption.publicKey), machineKey: encodeBase64(credentials.encryption.machineKey),
           ...(credentials.encryption.contentRoot ? { contentRoot: encodeBase64(credentials.encryption.contentRoot) } : {}),
-          ...(credentials.encryption.accountXWingPublicKey
-            ? { accountXWingPublicKey: encodeBase64(credentials.encryption.accountXWingPublicKey) } : {}),
         }, ...refresh, ...custody }
       : { token: credentials.token, ...refresh };
 }
 
-/**
- * Projects the requester bearer, predecessor content key pair and its own
- * Account X-Wing public key. The Protocol destination-owner rule decides
- * whether the rotated credential may travel.
- */
-export async function encodeRequesterCredentials(credentials: StoredCredentials, destination?: Readonly<{
-  requesterAccountId: string;
-  targetOwnerAccountId: string | undefined;
-}>): Promise<Readonly<{
+/** What a requester's sign-in sends to a Machine: the bearer and the Account's public X-Wing key, never a private key. */
+export async function encodeRequesterCredentials(credentials: StoredCredentials): Promise<Readonly<{
   token: string;
-  encryption?: Readonly<{ publicKey: string; machineKey: string; accountXWingPublicKey?: string }>;
-  rotatedContent?: ReturnType<typeof encodeStoredCredentials>['rotatedContent'];
+  accountXWingPublicKey?: string;
 }>> {
-  if (readAccountE2eeCustody(credentials) !== 'active') return { token: credentials.token };
-  let contentKey = credentials.encryption;
-  if (contentKey?.type === 'rotatedContent') {
-    const { token, rotatedContent } = encodeStoredCredentials(credentials);
-    return projectRequesterCredentialsForDestinationV1({ token, rotatedContent }, destination
-      && { requesterAccountId: destination.requesterAccountId, destinationOwnerAccountId: destination.targetOwnerAccountId });
-  }
+  if (readAccountE2eeCustody(credentials) === 'historical') return { token: credentials.token };
   // The receiver seals this Account's own new records (an Ask) only to the key the Home's signed proof names.
   const { readOwnAccountXWingPublicKey } = await import('./api/encryption/resourceDataKey');
-  const accountXWingPublicKey = contentKey ? await readOwnAccountXWingPublicKey(credentials) : null;
-  if (contentKey?.type === 'legacy') {
-    const machineKey = resolveAccountContentSecretKey(contentKey);
-    contentKey = {
-      type: 'dataKey',
-      publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
-      machineKey,
-    };
+  const accountXWingPublicKey = await readOwnAccountXWingPublicKey(credentials);
+  return { token: credentials.token, ...(accountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(accountXWingPublicKey) } : {}) };
+}
+
+/** Local Session, Run and Sync files keep their previous formats. They are never used as request credentials. */
+export async function encodeRequesterCustodyCredentials(credentials: StoredCredentials, ownMachine: boolean): Promise<
+  Awaited<ReturnType<typeof encodeRequesterCredentials>> & Readonly<{
+    encryption?: Readonly<{ publicKey: string; machineKey: string; accountXWingPublicKey?: string }>;
+    rotatedContent?: ReturnType<typeof encodeStoredCredentials>['rotatedContent'];
+  }>> {
+  const { token, accountXWingPublicKey } = await encodeRequesterCredentials(credentials);
+  const { encryption } = credentials;
+  if (!encryption || readAccountE2eeCustody(credentials) !== 'active') {
+    return { token, ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) };
   }
-  return contentKey?.type === 'dataKey' ? {
-    token: credentials.token,
-    encryption: {
-      publicKey: encodeBase64(contentKey.publicKey),
-      machineKey: encodeBase64(contentKey.machineKey),
-      ...(accountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(accountXWingPublicKey) } : {}),
-    },
-  } : { token: credentials.token };
+  if (encryption.type === 'rotatedContent') {
+    return ownMachine ? { token, rotatedContent: encodeStoredCredentials(credentials).rotatedContent } : { token };
+  }
+  const machineKey = resolveAccountContentSecretKey(encryption);
+  return { token, encryption: { machineKey: encodeBase64(machineKey),
+    publicKey: encodeBase64(encryption.type === 'dataKey' ? encryption.publicKey : tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey),
+    ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) } };
 }
 
 export class CliReloginRequiredError extends Error {
@@ -970,7 +956,6 @@ export function appendStoredEncryptionMaterial(hash: Hash, encryption: StoredCre
       append(encryption.publicKey);
       append(encryption.machineKey);
       append(encryption.contentRoot);
-      append(encryption.accountXWingPublicKey);
       break;
     case 'rotatedContent':
       hash.update('rotatedContent\0');
@@ -1058,21 +1043,6 @@ export function isMachineCliSignIn(credentials: StoredCredentials | null | undef
 export function receivedAccountKeyAfterStart(started: StoredCredentials | undefined, stored: StoredCredentials): boolean {
   return started?.encryption?.type === 'dataKey' && !started.encryption.contentRoot
     && stored.encryption?.type === 'dataKey' && stored.encryption.contentRoot !== undefined;
-}
-
-/** A running own Machine can use a root durably added to its exact installed credential. */
-export async function readCurrentMachineContentRootCredential(
-  serverId: string,
-  captured: StoredCredentials,
-): Promise<StoredCredentials> {
-  const encryption = captured.encryption;
-  if (encryption?.type !== 'dataKey' || encryption.contentRoot || !hasStoredSessionCredentialProvenance(captured)) return captured;
-  const current = await readStoredCredentialCustodyForServerId(serverId);
-  if (current?.encryption?.type !== 'dataKey') return captured;
-  const { contentRoot, ...predecessor } = current.encryption;
-  return contentRoot && sameStoredCredentials(captured, { ...current, encryption: predecessor })
-    ? { ...captured, encryption: { ...encryption, contentRoot } }
-    : captured;
 }
 
 /** Replace the released Machine bearer only while its exact stored recovery custody is current. */

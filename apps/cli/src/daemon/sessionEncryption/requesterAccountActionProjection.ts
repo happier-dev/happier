@@ -20,7 +20,7 @@ import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthori
 import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -44,7 +44,12 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { type AdmittedRequesterSessionBootstrap } from "./requesterSessionCredentials";
-import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys } from './ownMachineAccountKeys';
+import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody,
   type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -62,18 +67,16 @@ import { isReviewedChildRecipientPurposeV1, readTelemetryEnvironmentContentV1 } 
 import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
-import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCryptoMaterial, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
 
 type RequesterTargetResolutionHost = Omit<Parameters<typeof createDaemonExternalActionTargetResolver>[0], 'credentials' | 'serverApiUrl'>;
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
-import { projectExternalActionRequesterHttpAuthorization, readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@/api/encryption';
@@ -645,19 +648,6 @@ export async function projectRetainedRequesterSessionActionAccountContext(input:
   });
 }
 
-/** Current-root custody for a rotated Account, proven by the canonical storage owner; null when it is not held. */
-async function admitRotatedAccountContent(
-  currentness: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]['currentness'],
-  credentials: StoredCredentials, predecessor: 'read' | 'exclude', signal?: AbortSignal,
-) {
-  try {
-    return await resolveCliAccountContentStorageForIdentity({ currentness, credentials, predecessor, ...(signal ? { signal } : {}) });
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return null;
-    throw error;
-  }
-}
-
 /** Both admitted owners use these same Account ports; Session provenance stays in its caller guard. */
 async function projectAdmittedAccountCustody(
   input: RequesterAccountActionAuthorizationInput,
@@ -765,24 +755,9 @@ async function projectAdmittedAccountCustody(
         if (request.authorization.binding.accountId !== stamp.accountId
           || request.authorization.binding.serverIdentityId !== input.serverIdentityId || !await isCurrent()) return null;
         try {
-          const { binding } = request.authorization;
-          const credentials = await encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
-            targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, request.purpose) });
-          let executorKeyPin = request.executorKeyPin;
-          if (credentials.rotatedContent) {
-            const recipient = request.purpose.kind === 'managed_finite_wake'
-              ? request.authorization.managedFiniteWake?.target.controller : binding;
-            const installed = recipient ? await readExternalActionInstalledMachine({ serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
-              machineId: recipient.machineId, headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal }) : null;
-            executorKeyPin = installed && recipient
-              ? await readOwnInstalledExecutorKeyPin(installed, bootstrap.credentials, currentness.mode, {
-                  homeId: input.serverIdentityId, accountId: stamp.accountId, machineId: recipient.machineId,
-                  installationId: recipient.installationId, installationPublicKey: request.installationPublicKey,
-                })
-              : null;
-            if (!await isCurrent()) return null;
-          }
-          const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials, executorKeyPin,
+          const credentials = await encodeRequesterCredentials(bootstrap.credentials);
+          const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials,
+            accountProofKeys: resolveAccountProofKeys(bootstrap.credentials),
             ...(input.invocation ? { invocation: input.invocation } : {}),
             randomBytes: length => new Uint8Array(randomBytes(length)) });
           return await isCurrent() ? sealed : null;
@@ -1096,9 +1071,12 @@ export async function admitRequesterAccountActionContext(input: RequesterAccount
 }
 
 async function admitRequesterAccountActionContextForAccount(
-  input: RequesterAccountActionAdmissionInput,
+  input: RequesterAccountActionAdmissionInput & Readonly<{
+    /** Own work wakes another person's controller, which needs no Account content. Other forwarded work does and is refused. */
+    foreignWakeController?: true;
+  }>,
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>,
-  ownCustody?: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials' | 'resolveAuthenticatedOwnAccountId'>,
+  ownCustody?: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials'> & Readonly<{ provenRequest: ProvenRequesterRequestV1 }>,
 ): Promise<RequesterAccountActionContext | null> {
   let credentials = input.credentials;
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
@@ -1143,18 +1121,15 @@ async function admitRequesterAccountActionContextForAccount(
         fetchAccountProfile({ token: credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) })))).id
       : authenticatedAccountId;
     if (accountId !== parsed.data.binding.accountId) return refused('profile_identity');
-    credentials = await restoreLocalRequesterAccountContentRoot({
-      requester: credentials,
-      requesterAccountId: accountId,
-      readInstalledCredentials: ownCustody ? async () => ownCustody.ownCredentials : undefined,
-      resolveInstalledAccountId: async installed => {
-        const admittedOwnAccountId = await ownCustody?.resolveAuthenticatedOwnAccountId?.(input.signal);
-        return admittedOwnAccountId === undefined
-          ? (await trace('requester.own_profile', () => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
-            fetchAccountProfile({ token: installed.token, projection: 'self', signal: input.signal })))).id
-          : admittedOwnAccountId;
-      },
-    });
+    if (ownCustody) {
+      phase = 'requester_own_machine_keys';
+      // This computer's own keys decide whether a reported Plain mode applies.
+      const reportedMode = parsed.data.binding.accountEncryptionMode;
+      if (reportedMode === undefined) return refused('mode');
+      const mode = await admitCliReportedAccountMode(reportedMode, ownCustody.ownCredentials ?? { encryption: null });
+      if (mode === 'e2ee') credentials = await attachOwnMachineAccountKeys({ requester: credentials, requesterAccountId: accountId,
+        installed: ownCustody.ownCredentials, evidence: { kind: 'request', proven: ownCustody.provenRequest } });
+    }
     if (input.signal?.aborted) return refused('cancelled');
     if (parsed.data.binding.accountEncryptionMode === 'plain' && readAccountE2eeCustody(credentials) === 'historical') {
       credentials = withoutHistoricalAccountKeys(credentials);
@@ -1190,20 +1165,10 @@ async function admitRequesterAccountActionContextForAccount(
     }
     const foreignInvocation = foreignRequester && (selectedProviderConnection !== undefined
       || parsed.data.invocationTransportKey !== undefined && expectedMode === 'e2ee');
-    // D1: a rotated requester's foreign invocation carries its bearer, policy and one-request transport only.
-    const accountMaterialWithheld = foreignInvocation && parsed.data.invocationTransportKey !== undefined
+    // D1: another person's Machine receives the requester's sign-in and no Account key.
+    const accountMaterialWithheld = (input.foreignWakeController === true || invocationRoot.accountId !== invocationRoot.custodianAccountId)
       && expectedMode === 'e2ee' && credentials.encryption === null;
-    const childRootEnvelope = input.deploymentChildExecution?.originalActionEnvelope;
-    // The verified Deploy child carries the source's admission. The receiver
-    // has neither the source invocation key nor authority to read its Settings.
-    const foreignDeploymentChild = input.deploymentChild !== undefined
-      && requiresDeploymentChildSourceProof({ binding: invocationRoot, child: input.deploymentChild })
-      && childRootEnvelope?.v === 2 && isExternalActionInvocationTransportFrameV2(childRootEnvelope.payload.c);
-    // A foreign requester's Machine RPC on this custodian's Machine was admitted by the requester's
-    // own host, which decided its policy with their Settings. This host holds only their predecessor pair.
-    const foreignMachineRpc = input.purpose?.kind === 'machine_rpc' && !input.purpose.recipient
-      && invocationRoot.accountId !== invocationRoot.custodianAccountId && expectedMode === 'e2ee';
-    const canPrefetchSettingsInParallel = !foreignInvocation && !foreignDeploymentChild && !foreignMachineRpc && !hasWarmSettingsCandidate
+    const canPrefetchSettingsInParallel = !foreignInvocation && !accountMaterialWithheld && !hasWarmSettingsCandidate
       && expectedMode !== undefined
       && (expectedMode === 'plain' ? credentials.encryption === null : credentials.encryption !== null);
     // The guest's Machine RPC can come online ahead of its Account observation.
@@ -1255,15 +1220,9 @@ async function admitRequesterAccountActionContextForAccount(
       : credentials.encryption === null && !accountMaterialWithheld) return refused('mode_material', currentness.mode);
     if (!await isCurrent()) return refused('custody', currentness.mode);
     phase = 'requester_content_key';
-    if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint && credentials.encryption) {
-      // The Home keeps the stable predecessor fingerprint after rotation; a daemon
-      // paired since then proves custody with the current root alone.
-      if (!await admitRotatedAccountContent(currentness, credentials, 'exclude', input.signal)) return refused();
-    } else if (currentness.mode === 'e2ee' && currentness.contentKeyFingerprint && credentials.encryption) {
-      const material = resolveCliAccountScopedPredecessorMaterial(credentials);
-      if (!material) return refused();
-      const key = resolveAccountContentSecretKey(material);
-      if (computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(key).publicKey) !== currentness.contentKeyFingerprint) return refused();
+    if (currentness.mode === 'e2ee' && credentials.encryption && !await holdsCurrentAccountKeys(currentness, credentials, input.signal)) {
+      if (ownCustody) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+      return refused();
     }
     phase = 'requester_settings';
     if (!observation.isCurrent(currentness)) return refused('settings_identity');
@@ -1281,10 +1240,7 @@ async function admitRequesterAccountActionContextForAccount(
       ? readVerifiedRequesterAccountSettings(verifiedSettingsBaseKey, attestedSettingsVersion)
       : null;
     // The content root never leaves the requester's own Machines, so account-scoped Settings stay closed here.
-    const foreignCustodySettingsWithheld = (foreignDeploymentChild || foreignMachineRpc) && usesRecipientSealedExternalActionTransportV2({
-      foreignCustodian: true,
-      writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
-    });
+    const foreignCustodySettingsWithheld = accountMaterialWithheld && !foreignInvocation;
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
       // A stored Ask's replay consumes the person's Allow; only that Ask's own root skips the device-policy check.
@@ -1372,7 +1328,7 @@ async function admitRequesterAccountActionContextForAccount(
   } catch (error) {
     refuseAdmission(phase, 'exception', error);
     rethrowRequesterHomeReadFailure(error);
-    if (parseActionExecuteFailure(error)) throw error;
+    if (parseActionExecuteFailure(error) || isAccountModeDowngradeUnverifiedError(error)) throw error;
     if (phase === 'requester_profile' && !isAuthenticationError(error)) throw createActionExecuteFailureError({ ok: false,
       errorCode: 'internal_error', error: 'Requester Account profile could not be read.',
       failureCause: projectActionFailureCauseV1(error, 'requester.profile') });
@@ -1696,9 +1652,12 @@ async function prepareRequesterAccountActionContextWithCustody(
     const recipient = moveRecipient ?? preparation?.controller ?? finiteWake?.target.controller ?? { machineId: root.data.binding.machineId,
       installationId: root.data.binding.installationId };
     if (recipient.machineId !== input.machineId || recipient.installationId !== input.installationId) return refused('requester_preparation_recipient');
-    const ownAccount = input.ownExternalSessionCloudRead === true || isOriginalOwnAccountActionCustody(root.data.binding)
+    const targetOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(root.data, input.purpose)
+      ?? ((moveRecipient || preparation) ? input.receivingCustodianAccountId : undefined);
+    const requesterIsOwner = admitOwnMachineAccount(input.ownCredentials, root.data.binding.accountId, targetOwnerAccountId);
+    const ownAccount = requesterIsOwner && (input.ownExternalSessionCloudRead === true || isOriginalOwnAccountActionCustody(root.data.binding)
       || (input.purpose.kind === 'external_action' && (isManagedEnrollmentPolicyChildAccountCustody(root.data.binding)
-        || isForwardedOwnAccountSessionResumeCustody(root.data.binding)));
+        || isForwardedOwnAccountSessionResumeCustody(root.data.binding))));
     const retainedSessionAction = isForeignRetainedSessionAction(root.data.binding);
     const custodySessionId = readOriginalRequesterSessionCustodyId(root.data.binding);
     if (retainedSessionAction && (!sessionCustody || root.data.requesterAccountContext)) return refused('requester_session_custody');
@@ -1763,14 +1722,14 @@ async function prepareRequesterAccountActionContextWithCustody(
     const resolveAuthenticatedAccountId = !hasBox && sessionCustody
       ? async () => sessionCustody.attribution.accountId
       : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
-    const targetOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(root.data, input.purpose)
-      ?? ((moveRecipient || preparation) ? input.receivingCustodianAccountId : undefined);
-    const ownCustody = hasBox && root.data.binding.accountId === targetOwnerAccountId
-      ? input : undefined;
+    const ownCustody = encoded && requesterIsOwner
+      ? { ownCredentials: input.ownCredentials, provenRequest: encoded.provenRequest } : undefined;
+    const foreignWakeController = hasBox && !ownCustody && input.purpose.kind === 'managed_finite_wake';
     const admitted = retainedSessionAction
       ? sessionCustody && await sessionCustody.projectRetainedActionAccountContext?.(root.data, input.serverIdentityId, input.signal,
         () => sessionCustody.release())
       : await admitRequesterAccountActionContextForAccount({ ...input, credentials,
+        ...(foreignWakeController ? { foreignWakeController } : {}),
         ...(deploymentChild ? { deploymentChild } : {}),
         ...(custody ? { onRetire: () => custody.release() } : {}),
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
@@ -1822,6 +1781,7 @@ async function prepareRequesterAccountActionContextWithCustody(
           // Reuse the admitted encryption witness and retained installed lifetime;
           // neither the original transport nor a second Home admission owns this work.
           const authorization = await projectAdmittedAccountCustody({ authorization: source.authorization,
+            ...(root.data.binding.accountId !== root.data.binding.custodianAccountId && source.credentials.encryption === null ? { accountMaterialWithheld: true as const } : {}),
             ...(source.invocation ? { invocation: source.invocation } : {}),
             serverIdentityId: input.serverIdentityId, signal, bootstrap: {
               credentials: source.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: custody.isCurrent,
@@ -1847,11 +1807,10 @@ async function prepareRequesterAccountActionContextWithCustody(
       const prepared = await prepareAuthorization(Object.freeze({ ...admitted,
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
       if (!prepared) { await admitted.dispose(); return refused(phase); }
-      const { mode, accountScopedWriteV2At } = admitted.accountEncryptionCurrentness;
+      const { mode } = admitted.accountEncryptionCurrentness;
       const recipientTransport = hasBox && input.purpose.kind === 'external_action'
         && usesRecipientSealedExternalActionTransportV2({
-          foreignCustodian: root.data.binding.accountId !== root.data.binding.custodianAccountId,
-          writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }),
+          foreignCustodian: root.data.binding.accountId !== root.data.binding.custodianAccountId, accountEncryptionMode: mode,
         });
       return { ...prepared, dispose: admitted.dispose, resolveEncryption: admitted.resolveEncryption,
         ...(recipientTransport ? { recipientTransport: {

@@ -13,6 +13,7 @@ import {
     type AccountPqEnrollmentBindingV1,
     type AccountPqEnrollmentV1,
 } from '../../crypto/accountPqEnrollment.js';
+import { matchesAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { deriveAccountMachineKeyFromRecoverySecret } from '../../crypto/accountScopedCipher.js';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '../../crypto/ed25519.js';
 import {
@@ -83,10 +84,6 @@ async function deriveRecipientPublicKey(contentRoot: Uint8Array): Promise<string
     }
 }
 
-function isSameProof(proof: string | undefined, expected: string): boolean {
-    return proof !== undefined && tweetnacl.verify(new TextEncoder().encode(proof), new TextEncoder().encode(expected));
-}
-
 /** Seal only to a listed installation whose exact request proves it holds the Account's 0.2 content key. */
 export async function sealMachineContentRootDeliveryV1(input: UpgradePeers & Readonly<{
     recoverySecret: Uint8Array;
@@ -102,7 +99,7 @@ export async function sealMachineContentRootDeliveryV1(input: UpgradePeers & Rea
     const signingSeed = deriveAccountSigningSeedV2(input.recoverySecret);
     try {
         // Whatever the Home lists or signs itself can't prove this key, so it gets nothing.
-        if (!isSameProof(accountKeyProof, createMachineContentRootAccountKeyProofV1(request, accountContentKey))) return null;
+        if (!matchesAccountKeyProofV1(accountKeyProof, createMachineContentRootAccountKeyProofV1(request, accountContentKey))) return null;
         const accountXWingPk = await deriveRecipientPublicKey(contentRoot);
         if (accountXWingPk !== enrollment.binding.xWingDraft11Pk
             || encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(signingSeed)) !== enrollment.binding.mlDsa65Pk) return null;
@@ -186,7 +183,7 @@ export async function openMachineContentRootDeliveryV1(input: UpgradePeers & Rea
     const enrollment = await admitAutomaticUpgradePeers(input);
     if (!enrollment || input.legacySecret.length !== contentRootBytes
         || input.installationXWingSeed.length !== XWING_DRAFT11_SEED_BYTES
-        || !isSameProof(input.sealed.accountKeyProof,
+        || !matchesAccountKeyProofV1(input.sealed.accountKeyProof,
             createMachineContentRootDeliveryAccountKeyProofV1(input.sealed.delivery, input.legacySecret))) return null;
 
     const { request } = input.operation;

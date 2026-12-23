@@ -1115,7 +1115,7 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         const { deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
         const secret = new Uint8Array(32).fill(71);
-        const predecessor = deriveRecoveryContentKey(secret);
+        const accountMaterial = { type: 'dataKey' as const, machineKey: decodeBase64(deriveRecoveryContentKey(secret).machineKey) };
         const captured = await captureEncryptedActionHome(secret, accountScopedWriteV2At);
         const machineId = 'machine-1';
         const installationId = 'guest-resume-installation';
@@ -1152,23 +1152,17 @@ describe('captured Account Action response decoding', () => {
                 includeInvocation: true, purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
                 installationPrivateKey: installation.secretKey });
             guest.credentials = received?.credentials;
-            if (!received?.credentials.encryption) throw new Error('Expected predecessor requester credentials');
-            if (!executionAuthorization) throw new Error('Expected the signed execution authorization');
+            if (!received || !executionAuthorization) throw new Error('Expected the signed execution authorization');
             const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
-            const predecessorMaterial = { type: 'dataKey' as const, machineKey: decodeBase64(received.credentials.encryption.machineKey) };
             const invocationMaterial = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
                 machineId, installationId, serverIdentityId: binding.serverIdentityId, installationPrivateKey: installation.secretKey });
-            if (accountScopedWriteV2At !== null) {
-                expect(received.invocation?.requesterPolicy).toEqual({ actionId: root.actionId, requestId: root.requestId,
-                    approvalRequired: saved === 'ask', settingsVersion: savedSettingsVersion });
-                expect(invocationMaterial).not.toBeNull();
-                expect(invocationMaterial?.machineKey).not.toEqual(predecessorMaterial.machineKey);
-                expect(openExternalActionRequestV2({ envelope: request, binding: root, material: predecessorMaterial,
-                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toBeNull();
-            } else {
-                expect(invocationMaterial).toBeNull();
-            }
-            const material = invocationMaterial ?? predecessorMaterial;
+            // Upgraded or not, the Account's own key neither travels nor opens the request.
+            expect(received.invocation?.requesterPolicy).toEqual({ actionId: root.actionId, requestId: root.requestId,
+                approvalRequired: saved === 'ask', settingsVersion: savedSettingsVersion });
+            expect(openExternalActionRequestV2({ envelope: request, binding: root, material: accountMaterial,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toBeNull();
+            if (!invocationMaterial) throw new Error('Expected the one-request key');
+            const material = invocationMaterial;
             const opened = openExternalActionRequestV2({ envelope: request, binding: root, material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
             if (!opened) return { status: 400, body: { error: 'invalid_encrypted_envelope', requestId: request.requestId } };
@@ -1187,12 +1181,11 @@ describe('captured Account Action response decoding', () => {
             expect(homes.requestsFor(`${path}/execution-authorization`)).toHaveLength(0);
             return;
         }
-        expect(Boolean(guest.credentials?.encryption), JSON.stringify(dispatched)).toBe(true);
-        expect(Object.hasOwn(guest.credentials?.encryption ?? {}, 'contentRoot')).toBe(false);
         // The guest Machine can seal this person's Ask only to their own Account key, which it can't derive.
         const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(secret)));
-        expect(guest.credentials?.encryption).toEqual({ ...predecessor, accountXWingPublicKey });
+        expect(Object.keys(guest.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
+        expect(guest.credentials?.accountXWingPublicKey).toBe(accountXWingPublicKey);
         expect(dispatched, JSON.stringify(dispatched)).toEqual({ ok: true, result });
     });
 

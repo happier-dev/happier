@@ -3,7 +3,7 @@ import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceS
   createAccountSavedCheckPresenceReaderV1, createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
-import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
   listAutomationDefinitionDetails, listAutomationDefinitions, readAutomationTriggerEventDeclarations, reconcileAutomationDefinition, runAutomationNowReceipt } from '@/api/automations';
@@ -14,6 +14,7 @@ import { getRandomBytes } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { resolveAutomationTemplateRetainedSession } from '@/daemon/automation/automationRetainedSession';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
@@ -51,8 +52,14 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       const accountId = readAccountIdFromToken(credentials.token);
       const custodian = observed?.row.access?.custodian;
       if (observed?.legacyOwnerOnly) return;
-      if (!accountId) return unavailable('admission_unavailable');
-      const custodyAccess = requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed?.row });
+      if (!accountId || !observed) return unavailable('admission_unavailable');
+      const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId, machine: observed.row,
+        accountEncryptionMode: async () => {
+          const mode = await runWithServerHttpBaseUrl(serverUrl, () =>
+            new ConnectedServiceCredentialHttpClient(credentials).getAccountEncryptionMode({ signal, throwOnTransportError: true }));
+          return mode === 'unknown' ? unavailable('admission_unavailable') : mode;
+        },
+      });
       if (custodyAccess === 'local') return;
       if (custodyAccess === 'unavailable') return unavailable('admission_unavailable');
       const { installationId, installationPublicKey } = observed?.row ?? {};

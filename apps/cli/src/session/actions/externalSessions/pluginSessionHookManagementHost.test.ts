@@ -785,6 +785,7 @@ describe('createPluginSessionHookManagementHost', () => {
             });
             try {
                 prepared = await prepareRequesterSessionBootstrap({
+                    ownRequestEvidence: { kind: 'admitted' },
                     credentials: { token, encryption: mode === 'plain' ? null
                         : { type: 'dataKey', publicKey: key.publicKey, machineKey: key.secretKey } },
                     attribution: { serverId: 'test-home', accountId: machineAdmission.actorAccountId,

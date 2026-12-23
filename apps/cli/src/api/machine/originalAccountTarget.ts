@@ -1,4 +1,4 @@
-import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { MachineAccessRefusalCode } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { StoredCredentials } from '@/persistence';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -13,7 +13,6 @@ export async function resolveOriginalAccountMachineTarget(input: Readonly<{
   accountId: string | null;
   accountMode: 'plain' | 'e2ee';
   authenticationKind: string | undefined;
-  authority: ActionExecutorContext['authority'];
   credentialProvenance: StoredCredentials['credentialProvenance'];
   managedAdmission: boolean;
   isCurrent: () => Promise<boolean>;
@@ -49,7 +48,6 @@ export async function resolveOriginalAccountMachineTarget(input: Readonly<{
   const foreign = machine.access.custodian.accountId !== input.accountId;
   if (!foreign && machine.access.resourceMode !== input.accountMode) return refuse('encryption_material_unavailable');
   if (foreign && ((input.authenticationKind !== 'account' && input.authenticationKind !== 'terminal')
-    || input.authenticationKind === 'account' && input.authority === 'account_automation'
     || input.credentialProvenance === 'api_token') && !input.managedAdmission) return refuse('requester_account_material_unavailable');
   // Finite/deferred Actions can retain offline targets. A new Session needs a live Machine.
   if (input.actionId === 'session.spawn_new' && !machine.active) return refuse('machine_offline', { machineId: machine.id });

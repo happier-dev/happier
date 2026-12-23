@@ -362,7 +362,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             }
             throw new Error(`Unexpected Follow request ${url}`);
         });
-        const prepared = custody === 'requester' ? await prepareRequesterSessionBootstrap({ credentials: { token,
+        const prepared = custody === 'requester' ? await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token,
             encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null },
             attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://follow-custody.example', happyHomeDir: '/unused-before-session-binding' },
@@ -1296,7 +1296,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             }
             throw new Error(`Unexpected GET ${url}`);
         });
-        const prepared = await prepareRequesterSessionBootstrap({ credentials: { token, encryption: null },
+        const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token, encryption: null },
             attribution: { serverId: 'home', accountId: 'bob', machineId: 'alice-machine', installationId: 'installation' },
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example', happyHomeDir: '/unused-before-session-binding' },
             // Machine admission is a remote system boundary; Account/profile/settings/currentness and its socket stay real.
@@ -1445,7 +1445,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             const credentials = { token, encryption: null };
             if (kind === 'finite') return await admitRequesterAccountActionContext({ authorization: root, credentials,
                 serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: verify });
-            const prepared = await prepareRequesterSessionBootstrap({ credentials,
+            const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials,
                 attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
                 boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example', happyHomeDir: '/unused-before-session-binding' },
                 verifyMachineAdmissionCurrent: verify });
@@ -1485,7 +1485,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         const privateKey = nacl.sign.keyPair().secretKey;
-        const custody = await prepareRequesterSessionBootstrap({ credentials: { token: 'bob', encryption: null },
+        const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'bob', encryption: null },
             attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example', happyHomeDir: '/unused-before-session-binding' },
             ...(binding === 'bound' ? { boundSessionId: 'session' } : {}),
@@ -1794,7 +1794,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
                 credentials: { token: 'bob', encryption: null }, serverId: 'home', serverIdentityId: 'stable-home',
                 serverHttpBaseUrl: scope.serverBaseUrl, isCurrent: async () => true })
                 .then(result => { accepted.cleanup = result?.dispose; return result !== null; })
-                : prepareRequesterSessionBootstrap({ credentials: { token: 'bob', encryption: null },
+                : prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'bob', encryption: null },
                 attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
                 boundary: { serverId: 'home', serverHttpBaseUrl: scope.serverBaseUrl, happyHomeDir: '/unused-before-session-binding' },
                 verifyMachineAdmissionCurrent: async () => true })
@@ -1817,7 +1817,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             if (url.endsWith('/currentness')) return { status: 200, data: fact };
             throw new Error(`Unexpected GET ${url}`);
         });
-        const prepared = await prepareRequesterSessionBootstrap({ credentials: { token: 'bob', encryption: null },
+        const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'bob', encryption: null },
             attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example', happyHomeDir: '/unused-before-session-binding' },
             verifyMachineAdmissionCurrent: async () => true });

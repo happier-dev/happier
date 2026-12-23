@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
@@ -737,6 +738,8 @@ describe('managed continuation through the ordinary public Action transport', ()
             sources: [{ kind: 'direct' as const, setup: { scripts: [{ body: `echo ${machineId}`, affects: 'none' as const }],  } }],
             ...(rootActionId === 'machines.setup.remove' ? { removeItemKeys: [] } : {}) }));
         const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync');
+        const rootMaterial = { type: 'dataKey' as const, machineKey: rootActionId === 'machines.setup.remove'
+            ? nacl.randomBytes(32) : deriveAccountMachineKeyFromRecoverySecret(secret) };
         for (const [index, child] of targets.entries()) {
             const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51 + index));
             const installation = { version: 1 as const, createdAt: 1, installationId: `${child.machineId}-installation`,
@@ -755,8 +758,9 @@ describe('managed continuation through the ordinary public Action transport', ()
             expect(readMachineSetupPlanChildInputV1({ rootActionId, rootInput: input,
                 machineId: child.machineId, input: child })).toEqual(child);
             const envelope = mode === 'plain' ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input })
-                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input,
-                    material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) }, randomBytes: nacl.randomBytes });
+                : sealExternalActionRequestV2({ writePolicy: rootActionId === 'machines.setup.remove' ? 'invocation'
+                    : admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input,
+                    material: rootMaterial, randomBytes: nacl.randomBytes });
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
                 ...binding, machineId: sourceMachineId, installationId: sourceInstallationId,
                 custodianAccountId: rootActionId === 'machines.setup.remove' ? 'guest-owner' : root.binding.custodianAccountId,
@@ -784,12 +788,17 @@ describe('managed continuation through the ordinary public Action transport', ()
                     createExecutor: () => executor }) });
             registerActionSpecRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: executor,
                 actionIds: ['machines.setup.plan'], targetMachineId: child.machineId, defaultMachineTarget: true });
+            // The guest's own Machine got the root with its one-request key.
+            const { invocationTransportKey } = mode === 'e2ee' && rootActionId === 'machines.setup.remove'
+                ? sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' }, transportMaterial: rootMaterial,
+                    credentials: { token: credentials.token }, installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) : authorization;
+            const received = { ...authorization, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
             const receive = async (params = child, role: 'manage' | 'use' = 'manage') => {
                 const method = `${child.machineId}:${RPC_METHODS.MACHINE_SETUP_PLAN}`;
-                const sealed = sealExternalActionRequesterAccountContextV1({ authorization,
+                const sealed = sealExternalActionRequesterAccountContextV1({ authorization: received,
                     purpose: { kind: 'machine_rpc', method: RPC_METHODS.MACHINE_SETUP_PLAN, params,
                         recipient: { machineId: child.machineId, installationId: installation.installationId } },
-                    credentials: await encodeRequesterCredentials(credentials),
+                    credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
                     installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
                 const execution = createExternalActionMachineRpcExecution({ context: {
                     externalActionExecutionAuthorization: sealed, externalActionTarget: target }, effectActionId: 'machines.setup.plan',
@@ -803,6 +812,11 @@ describe('managed continuation through the ordinary public Action transport', ()
                     machineAdmission: { actorAccountId: 'account', custodianAccountId: 'guest-owner', machineId: child.machineId,
                         installationId: installation.installationId, role, encryptionMode: 'plain' } });
             };
+            if (mode === 'e2ee' && rootActionId === 'machines.setup.plan') {
+                // The root stays sealed to the person's Account, whose keys never go to someone else's Machine.
+                expect(await receive()).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+                continue;
+            }
             expect(await receive(), JSON.stringify(diagnostics)).toMatchObject({ desiredRevision: 3, sources: child.sources, recipePlans: [] });
             expect(await receive({ ...child, sources: [{ ...child.sources[0]!, setup: { scripts: [{ body: 'echo changed', affects: 'none' }],  } }] }))
                 .toMatchObject({ errorCode: 'RPC_FORBIDDEN' });

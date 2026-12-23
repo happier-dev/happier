@@ -623,7 +623,7 @@ export function createAccountArtifactStore(params: Readonly<{
   resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
   serverIdentityId?: string;
 }> & (Readonly<{ credentials: StoredCredentials; accountContent?: never }>
-  | Readonly<{ credentials?: never; accountContent: ContentEncryption & Readonly<{ accountId: string }> }>)) {
+  | Readonly<{ credentials?: never; accountContent: ContentEncryption & Readonly<{ accountId: string; accountXWingPublicKey?: Uint8Array }> }>)) {
   // An admitted signed-request owner may supply content-only custody. It cannot
   // manufacture or fall back to an Account/daemon Authorization credential.
   const contentCredentials: ContentEncryption = params.accountContent ?? params.credentials;

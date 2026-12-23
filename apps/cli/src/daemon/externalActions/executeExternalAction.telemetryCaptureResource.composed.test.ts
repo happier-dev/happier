@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -209,7 +210,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
                 deploymentTelemetryRead: environmentIds.map(environmentId => ({ environmentId, revision: 7, capabilities: productEvents ? { events: true } : {} })) }),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
         const authorization = view === 'queries' ? sealExternalActionRequesterAccountContextV1({
-            authorization: admitted, credentials: encodeStoredCredentials(foreignCredentials), purpose: { kind: 'external_action' },
+            authorization: admitted, credentials: { token: foreignCredentials.token }, accountProofKeys: resolveAccountProofKeys(foreignCredentials), purpose: { kind: 'external_action' },
             installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes,
         }) : kind === 'worktree' ? admitted : sealManagedControllerActionCodecV1({ authorization: admitted, material,
             installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes,

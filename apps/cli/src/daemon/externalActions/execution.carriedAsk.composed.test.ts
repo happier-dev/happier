@@ -22,6 +22,7 @@ import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdo
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -152,7 +153,7 @@ async function decideOnAnotherPersonsMachine(carried: 'a correct key' | 'a malfo
         requesterPolicy: { requestId, input: decisionInput, settings: { v: 1, actions: {} }, settingsVersion: 1 } });
       if (!invocation || 'ok' in invocation) throw new Error('Requester policy was not admitted');
       const carriedAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-        credentials: await encodeRequesterCredentials(requester, { requesterAccountId: requesterId, targetOwnerAccountId: custodianId }),
+        credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester),
         transportMaterial, invocation, installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
 
       const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: homeId, machineId });

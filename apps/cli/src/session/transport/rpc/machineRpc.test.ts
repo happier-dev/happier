@@ -108,6 +108,7 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readProvenMachineRpcAccountRequestV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from './machineRpc';
@@ -796,7 +797,7 @@ describe('callMachineRpc', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('seals requester Account material to the current installation on a Plain Machine before socket emission', async () => {
+  it('seals only the sign-in to the current installation on a Plain Machine', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const request = { kind: 'requester_session_bootstrap_v1',
@@ -804,23 +805,22 @@ describe('callMachineRpc', () => {
         directory: { kind: 'path', path: '/workspace' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
-        credentials: { token: 'private-bob-token', encryption: {
-          publicKey: encodeBase64(new Uint8Array(32).fill(7)), machineKey: encodeBase64(new Uint8Array(32).fill(8)),
-        } } },
+        credentials: { token: 'private-bob-token' } },
     } as const;
-    axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
+    const machine = { storageMode: 'plain', id: 'machine-session',
       installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain',
         accessState: 'ready' },
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
-    } } });
+    };
+    axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } } : { status: 200, data: { machine } });
     socket.emit.mockImplementation((_event, payload, ack) => {
       expect(payload.method).toBe(`machine-session:${RPC_METHODS.SESSION_SPAWN_NEW}`);
       expect(JSON.stringify(payload)).not.toContain('private-bob-token');
-      expect(JSON.stringify(payload)).not.toContain(request.requesterBootstrap.credentials.encryption.machineKey);
       expect(openSessionRequesterBootstrapRpcRequestV1({ request: payload.params,
         machineId: 'machine-session', installationId: 'installed-current',
-        installationPrivateKey: installation.secretKey })).toEqual(request);
+        installationPrivateKey: installation.secretKey })?.requesterBootstrap.credentials).toEqual({ token: 'private-bob-token' });
       ack({ ok: true, result: { sessionId: 'bob-session' } });
     });
     await expect(callExactMachineRpc({ credentials: { token: callerToken, encryption: null },
@@ -885,10 +885,12 @@ describe('callMachineRpc', () => {
     } as const;
     const seal = (id: string) => sealSessionRequesterBootstrapRpcRequestV1({ installationId: id,
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes, request: bootstrap });
-    axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: machineId,
-      installationId, installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
-      dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
-    } } });
+    axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+      : { status: 200, data: { machine: { storageMode: 'plain', id: machineId,
+        installationId, installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
+        dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
+      } } });
     socket.emit.mockImplementation((_event, payload, ack) => {
       expect(payload.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY}`);
       expect(JSON.stringify(payload)).not.toContain('fixture-requester');
@@ -910,8 +912,6 @@ describe('callMachineRpc', () => {
 
   it.each(['prepare', 'preflight'] as const)('keeps existing-Session handoff %s custody confidential on the same installed-key Machine carrier', async phase => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
-    const keyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(8));
-    const encryption = { publicKey: encodeBase64(keyPair.publicKey), machineKey: encodeBase64(keyPair.secretKey) };
     const request = { kind: phase === 'prepare' ? 'requester_session_handoff_bootstrap_v1' : 'requester_session_handoff_preflight_bootstrap_v1', input: {
       ...(phase === 'prepare' ? {
       handoffId: 'handoff-bob', operationId: 'prepare-bob', sessionId: 'bob-existing-session',
@@ -919,11 +919,13 @@ describe('callMachineRpc', () => {
       } : { sessionId: 'bob-existing-session' }),
       sourceMachineId: 'source', targetMachineId: 'machine-session', sourceSessionStorageMode: 'persisted',
       targetPath: '/workspace',
-    }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'private-bob-token', encryption } } } as const;
-    axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
+    }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'private-bob-token' } } } as const;
+    const machine = { storageMode: 'plain', id: 'machine-session',
       installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
-    } } });
+    };
+    axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } } : { status: 200, data: { machine } });
     let emitted: unknown;
     socket.emit.mockImplementation((_event, payload, ack) => {
       emitted = payload;
@@ -936,7 +938,6 @@ describe('callMachineRpc', () => {
       params: { kind: request.kind, input: request.input,
         requesterBootstrap: { kind: 'installation_sealed_v1', installationId: 'installed-current' } } });
     expect(JSON.stringify(emitted)).not.toContain('private-bob-token');
-    expect(JSON.stringify(emitted)).not.toContain(encryption.machineKey);
   });
 
   it.each(['full', 'restricted', 'future-class'] as const)('preserves %s custody admission through the existing-state handoff Action result', async accessClass => {
@@ -1057,9 +1058,7 @@ describe('callMachineRpc', () => {
         directory: { kind: 'path', path: '/workspace' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
-        credentials: { token: 'private-bob-token', encryption: {
-          publicKey: encodeBase64(new Uint8Array(32).fill(7)), machineKey: encodeBase64(new Uint8Array(32).fill(8)),
-        } } },
+        credentials: { token: 'private-bob-token' } },
     } as const;
     await expect(callExactMachineRpc({ credentials: { token: 'bob-token', encryption: null },
       machineId: 'machine-session', method: RPC_METHODS.SESSION_SPAWN_NEW, request })).rejects.toThrow();
@@ -1618,7 +1617,11 @@ describe('callMachineRpc', () => {
         sessionId: 'session-1',
       });
       expect(payload.requestId).toEqual(expect.any(String));
-      expect(await openedWith(machineKey, payload.params, payload.method)).toEqual({ sessionId: 'session-1' });
+      const target = { machineId: 'machine-session', method: RPC_METHODS.SPAWN_HAPPY_SESSION };
+      const opened = await openedWith(machineKey, payload.params, payload.method);
+      const proven = readProvenMachineRpcAccountRequestV1(target, opened);
+      expect(proven.request).toEqual({ kind: 'machine_rpc', ...target, request: { sessionId: 'session-1' } });
+      expect(verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof, accepts: { contentKey: machineKey } })).toBe(true);
       callback({
         ok: true,
         result: await responseForRequest(machineKey, payload, { type: 'success', sessionId: 'session-1' }),

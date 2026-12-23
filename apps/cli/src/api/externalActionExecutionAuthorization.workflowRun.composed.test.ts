@@ -50,6 +50,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { dispatchManagedWorkflowStart, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { encodeRequesterCredentials, updateSettings, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { configuration } from '@/configuration';
@@ -427,7 +428,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
         invocation = projected;
       }
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
-        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
+        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         invocation,
         installationPublicKey: keys.publicKey, randomBytes });
       const receive = async (envelope: ExternalActionRequestEnvelope, authorization: ExternalActionExecutionAuthorizationV1,
@@ -479,7 +480,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(parentEnvelope),
         } });
         const parent = sealExternalActionRequesterAccountContextV1({ authorization: parentRoot,
-          purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
+          purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' },
           installationPublicKey: controllerKeys.publicKey, randomBytes });
         managedReceiver = async body => {

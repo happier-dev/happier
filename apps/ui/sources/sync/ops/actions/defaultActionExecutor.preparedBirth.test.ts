@@ -10,7 +10,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCreationKeyV1Schema, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openSessionRequesterBootstrapRpcRequestV1, readProvenSessionRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -446,9 +447,7 @@ it.each([
         }]);
         targetAccount = 'different-custodian';
         expectedDisposition = 'rejoined';
-        const rejoined = await run();
-        expect(rejoined).toMatchObject({ type: 'success', disposition: 'rejoined',
-            initialInput: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false } });
+        await expect(run()).rejects.toMatchObject({ errorCode: 'pq_account_foreign_machine', effectAttempted: false });
         expect(postedBootstraps).toHaveLength(1);
         return;
     }
@@ -470,15 +469,13 @@ it.each([
         const requesterCredentials = openedBootstrap.requesterBootstrap.credentials;
         // Compare credential bytes as booleans so failed assertions never print sign-in material.
         expect(requesterCredentials.token === credentials.token).toBe(true);
-        // Another person's Machine receives the content key, never the recovery secret.
-        expect('secret' in requesterCredentials).toBe(false);
-        expect('encryption' in requesterCredentials).toBe(mode === 'e2ee');
+        // The Machine uses the keys it already holds. The box brings the public key and a proof, never a private key.
+        expect(Object.keys(requesterCredentials).sort()).toEqual(mode === 'e2ee' ? ['accountXWingPublicKey', 'token'] : ['token']);
         if (mode === 'e2ee' && 'secret' in credentials) {
-            expect(requesterCredentials.encryption?.machineKey === encodeBase64(resolveAccountContentSecretKey({ type: 'legacy',
-                secret: decodeBase64(credentials.secret, 'base64url') }), 'base64')).toBe(true);
-            // The other Machine seals this person's Ask only to their own Account key, which it can't derive.
+            expect(verifyRequesterAccountKeyProofV1({ ...readProvenSessionRequesterRequestV1(openedBootstrap), accepts: {
+                contentKey: resolveAccountContentSecretKey({ type: 'legacy', secret: decodeBase64(credentials.secret, 'base64url') }) } })).toBe(true);
             const ownAccountKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url')));
-            expect(requesterCredentials.encryption?.accountXWingPublicKey === encodeBase64(ownAccountKey, 'base64')).toBe(true);
+            expect(requesterCredentials.accountXWingPublicKey === encodeBase64(ownAccountKey, 'base64')).toBe(true);
         }
     }
     expect(homes.requests.some(request => request.path.includes('/rpc'))).toBe(false);

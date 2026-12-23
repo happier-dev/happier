@@ -65,9 +65,7 @@ import { isDeploymentEnvironmentMachineReadAdmissionV1, isDeploymentReadCarrierA
 import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { MachineInstallationKeySelfBindingV1Schema, verifyMachineInstallationKeySelfBindingV1, type MachineInstallationKeySelfBindingTargetV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { computeMachineInstallationKeyFingerprintV1, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -143,6 +141,7 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -155,9 +154,11 @@ import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happie
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, readRequesterAccountContextTargetOwnerAccountIdV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
-import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure, hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -837,7 +838,7 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
     'installation_missing', 'installation_revoked', 'installation_replaced']),
 });
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
-  & Readonly<{ installationId: string; installationPublicKey?: string | null; installationKeySelfBindingV1?: string; accessClass?: MachineAccessClassV1;
+  & Readonly<{ installationId: string; installationPublicKey?: string | null;  accessClass?: MachineAccessClassV1;
     installationXWingPublicKey?: string;
     metadata?: unknown }>;
 
@@ -868,7 +869,6 @@ function projectExternalActionInstalledMachineResult(machineId: string,
     accessClass: z.optional(MachineAccessClassV1Schema),
     installationPublicKey: z.nullish(z.string().check(z.base64())),
     installationXWingPublicKey: z.catch(z.optional(MachineInstallationXWingPublicKeySchema), undefined),
-    installationKeySelfBindingV1: z.catch(z.optional(MachineInstallationKeySelfBindingV1Schema), undefined),
   }).safeParse(raw);
   if (publication.status < 200 || publication.status >= 300)
     return { ok: false, details: { machineId, status: publication.status, reason: 'http_refused' } };
@@ -886,28 +886,12 @@ function projectExternalActionInstalledMachineResult(machineId: string,
 
 /**
  * The executor pin for a seal to an own-Account Machine, from the installed publication dispatch already
- * read. Rotated custody requires authenticated SELF metadata or a binding for the exact seal recipient.
+ * read.
  */
 export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine, credentials: StoredCredentials,
-  accountMode: 'plain' | 'e2ee',
-  expected?: MachineInstallationKeySelfBindingTargetV1): Promise<InstallationKeyPinV1 | null | undefined> {
+  accountMode: 'plain' | 'e2ee'): Promise<InstallationKeyPinV1 | null | undefined> {
   if (accountMode !== 'e2ee') return undefined;
   const row: Readonly<Record<string, unknown>> = installed;
-  if (expected) {
-    if (installed.id !== expected.machineId || installed.installationId !== expected.installationId) return null;
-    const suite = typeof row.dataEncryptionKey === 'string'
-      ? readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey) : null;
-    if (suite !== ENCRYPTED_DATA_KEY_SELF_TAG) {
-      const contentRoot = resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot;
-      if (!contentRoot || !verifyMachineInstallationKeySelfBindingV1({
-        binding: installed.installationKeySelfBindingV1, expected, contentRoot,
-        publishedInstallationXWingPublicKey: installed.installationXWingPublicKey
-          ? decodeBase64(installed.installationXWingPublicKey, 'base64url') : undefined,
-      })) return null;
-      return { machineId: expected.machineId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(expected.installationPublicKey) };
-    }
-  }
   if (typeof row.metadata !== 'string') return null;
   const metadata = StoredMachinePublishedMetadataV1Schema.parse((await resolvePublishedMachineContentCodec({ credentials,
     machineId: installed.id, expectedAccountMode: accountMode, access: installed.access,
@@ -1749,7 +1733,7 @@ async function prepareOriginalAccountAction(
   if (receiverMachineId && !input.executeOnRequester && !workflow && !scopedController && !telemetryRead) {
     const selected = await resolveOriginalAccountMachineTarget({ actionId: input.actionId,
       machineId: receiverMachineId, machines, accountId, accountMode: mode.mode,
-      authenticationKind: kind, authority: input.authority, credentialProvenance: input.credentials.credentialProvenance,
+      authenticationKind: kind, credentialProvenance: input.credentials.credentialProvenance,
       managedAdmission: Boolean(managedAdmission), isCurrent });
     if (selected.kind === 'refused') {
       const targetNotFound = Boolean(machines && !machines.some(row => row.id === receiverMachineId));
@@ -1836,6 +1820,7 @@ async function prepareOriginalAccountAction(
   let material: ExternalActionEncryptionMaterialV2 | undefined = controllerMaterial;
   let transportMaterial: ExternalActionInvocationMaterialV2 | undefined;
   let requesterStorage: Awaited<ReturnType<typeof readAccountStorage>> | undefined;
+  let enrollment: boolean | undefined;
   if (controllerMaterial) actionCrypto = { material: controllerMaterial, writePolicy: 'invocation' };
   if (mode.mode === 'e2ee') {
     if (!input.serverIdentityId) return homeIdentityUnavailable('dispatch.home_identity');
@@ -1848,11 +1833,11 @@ async function prepareOriginalAccountAction(
           material = projectExternalActionAccountMaterialV2(retained);
         } else {
           const account = await phase('account_write_currentness', readAccountStorage);
+          enrollment = hasSessionMachineAccountEnrollment(account.currentness);
           if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
           const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
             foreignCustodian: workflowRecipient ? workflowRecipient.custodianAccountId !== accountId : foreign,
-            writePolicy: account.admittedWritePolicy,
-            savedProviderDescribe,
+            accountEncryptionMode: 'e2ee',
           }, randomBytes);
           transportMaterial = recipientTransport?.material;
           if (recipientTransport) requesterStorage = account;
@@ -1987,15 +1972,18 @@ async function prepareOriginalAccountAction(
     body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.sessionMachineId, envelope });
   }
   const access = machine?.access;
-  // Sealing the requester's sign-in to a Machine another person holds is
-  // ordinary use (owner ruling 2026-11-23): no prompt and no refusal for
-  // that reason. Only a requester with no sign-in to seal refuses here.
-  const foreignSealRefusal = (): ActionExecuteFailure | null => {
-    if (kind === 'account' && (input.authority === 'account_automation' || input.invocation?.authority === 'account_automation')
-      || input.credentials.credentialProvenance === 'api_token') return fail('requester_account_material_unavailable');
-    // A plain Account's requester carries no active keys.
-    if (mode.mode === 'plain' && readAccountE2eeCustody(input.credentials) === 'active') return fail('content_unavailable');
-    return null;
+  // Both CLI sign-ins carry requester identity without Account encryption keys.
+  // API tokens still use the separate scoped transport.
+  const foreignSealRefusal = async (custodianAccountId: string): Promise<ActionExecuteFailure | null> => {
+    if (input.credentials.credentialProvenance === 'api_token') return fail('requester_account_material_unavailable');
+    if (mode.mode !== 'e2ee' || !readsAccountContentOnMachineV1(input.actionId)) return null;
+    // Most calls already read currentness for their seal. A retained-work refusal only needs the public enrollment facts.
+    enrollment ??= hasSessionMachineAccountEnrollment(await fetchAccountEncryptionCurrentness({
+      token: input.credentials.token, credentials: input.credentials, serverBaseUrl: homeUrl, signal: input.signal,
+      authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
+    }));
+    return readSessionMachineEncryptionRefusal({ actorAccountId: accountId, custodianAccountId,
+      accountEncryptionMode: mode.mode, enrolled: enrollment });
   };
   const nativeCredentialSpawnChild = spawnChild ? (() => {
     if (managedAdmission?.actionId !== 'machines.managed.credentials.install') return null;
@@ -2024,7 +2012,7 @@ async function prepareOriginalAccountAction(
       const { installed, custodianAccountId } = workflowRecipient;
       const foreignLeaf = custodianAccountId !== accountId;
       if (foreignLeaf) {
-        const refusal = foreignSealRefusal();
+        const refusal = await foreignSealRefusal(custodianAccountId);
         if (refusal) return refusal;
       }
       const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
@@ -2059,14 +2047,11 @@ async function prepareOriginalAccountAction(
           if ('ok' in sealed) return sealed;
           authorization = sealed;
         } else {
-          const credentials = controllerMaterial ? undefined : await encodeRequesterCredentials(input.credentials, {
-            requesterAccountId: root.accountId, targetOwnerAccountId: root.custodianAccountId,
-          });
-          const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode,
-            credentials?.rotatedContent ? { homeId: root.serverIdentityId, accountId,
-              machineId: root.machineId, installationId: root.installationId, installationPublicKey } : undefined);
+          const credentials = controllerMaterial ? undefined : await encodeRequesterCredentials(input.credentials);
+          const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode);
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
+                accountProofKeys: resolveAccountProofKeys(input.credentials),
                 purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), installationPublicKey, randomBytes })
             : sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial!, executorKeyPin,
                 ...(input.invocation ? { invocation: input.invocation } : {}), installationPublicKey, randomBytes });
@@ -2261,7 +2246,7 @@ async function prepareOriginalAccountAction(
           const recipientPublicKey = linkCarrierDispatch ? deploymentReadCarrierInstallationPublicKey : installed?.installationPublicKey;
           if (!recipientPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           if (foreign && !retainedRequester && !pendingSessionResume) {
-            const refusal = foreignSealRefusal();
+            const refusal = await foreignSealRefusal(root.custodianAccountId);
             if (refusal) return refusal;
           }
           // A foreign custodian's content is not ours to open; its delivered key stays Home-vouched (docs/encryption.md).
@@ -2272,8 +2257,7 @@ async function prepareOriginalAccountAction(
             authorization = sealed;
           } else {
             const { binding: root } = authorization;
-            const credentials = await encodeRequesterCredentials(input.credentials, { requesterAccountId: root.accountId,
-              targetOwnerAccountId: root.custodianAccountId });
+            const credentials = await encodeRequesterCredentials(input.credentials);
             const operand = selectedProviderConnectionInputKeyV1(actionId);
             const providerStorage = operand && !invocation?.selectedProviderConnection
               ? requesterStorage : undefined;
@@ -2293,10 +2277,9 @@ async function prepareOriginalAccountAction(
               invocation = { ...invocation, selectedProviderConnection: selection.selectedProviderConnection };
             }
             const executorKeyPin = foreign || !installedPublication ? undefined
-              : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode,
-                credentials.rotatedContent ? { homeId: serverIdentityId, accountId, machineId: root.machineId,
-                  installationId: root.installationId, installationPublicKey } : undefined);
+              : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
+              ...(foreign ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
               ...(invocation ? { invocation } : {}),
               installationPublicKey, randomBytes });
@@ -2309,26 +2292,14 @@ async function prepareOriginalAccountAction(
           // Home already admitted this exact controller and key. Guest Use need
           // not grant controller inventory access, including delegated enrollment.
           if (wake.requesterCredentialDisclosure) {
-            const refusal = foreignSealRefusal();
+            const refusal = await foreignSealRefusal(wake.requesterCredentialDisclosure.accountId);
             if (refusal) return refusal;
           }
           const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
-          const credentials = await encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
-            targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(authorization, purpose) });
+          const credentials = await encodeRequesterCredentials(input.credentials);
           const installationPublicKey = decodeBase64(wake.installationPublicKey, 'base64url');
-          let executorKeyPin: Awaited<ReturnType<typeof readOwnInstalledExecutorKeyPin>>;
-          if (credentials.rotatedContent) {
-            const publication = installedPublication?.id === wakeController.machineId
-              ? installedPublication : await readInstalledPublication(wakeController.machineId);
-            if (publication?.installationId === wakeController.installationId) {
-              executorKeyPin = await readOwnInstalledExecutorKeyPin(publication, input.credentials, mode.mode, {
-                homeId: serverIdentityId, accountId, machineId: wakeController.machineId,
-                installationId: wakeController.installationId, installationPublicKey,
-              });
-            }
-            if (!await isCurrent()) return fail('target_unavailable', 'dispatch.wake_controller.currentness');
-          }
-          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials, executorKeyPin,
+          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose, credentials,
+            ...(wake.requesterCredentialDisclosure ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
             installationPublicKey, randomBytes });
         }
         admittedBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: destinationId, envelope,
@@ -2527,13 +2498,12 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
     }
     if (!await input.isCurrent()) return fail('target_unavailable');
     try {
-      const foreign = root.custodianAccountId !== root.accountId;
-      const accountMode = root.accountEncryptionMode
-        ?? input.authorization.requesterAccountProjection?.accountEncryptionMode
-        ?? (input.credentials.encryption ? 'e2ee' : 'plain');
-      // Rotated credentials are pinned by the admitted custody owner when it seals.
-      const executorKeyPin = foreign || input.credentials.encryption?.type === 'rotatedContent' ? undefined
-        : await readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
+      let executorKeyPin: Awaited<ReturnType<typeof readOwnInstalledExecutorKeyPin>>;
+      if (root.custodianAccountId === root.accountId) {
+        const accountMode = root.accountEncryptionMode ?? input.authorization.requesterAccountProjection?.accountEncryptionMode;
+        if (accountMode === undefined) return fail('content_unavailable');
+        executorKeyPin = await readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
+      }
       const sealed = await seal({
         authorization,
         purpose: { kind: 'external_action' },

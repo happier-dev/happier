@@ -185,7 +185,6 @@ describe('activatePendingInactiveSession', () => {
       const spawnSessionForInternalResume = vi.fn(async () => ({ type: 'success' as const, sessionId: session.id }));
       const input = {
         credentials: startupCredentials,
-        ownServerId,
         machineId: session.machineId,
         sessionId: session.id,
         requestId: session.pendingActivationAuthorization.requestId,
@@ -199,12 +198,15 @@ describe('activatePendingInactiveSession', () => {
       expect(reportPendingSessionActivationFailure).not.toHaveBeenCalled();
       vi.mocked(readInstallationIdentityIfExistsSync).mockReturnValue({ ...installation, installationId: target.installationId });
       if (kind === 'paired') {
-        const retired = { ...startupCredentials, token: token.replace('.signature', '.retired') };
-        await expect(activatePendingInactiveSession({ ...input, credentials: retired, expectedTarget: target }))
+        // A written profile alone cannot open a SELF Session in the outgoing daemon.
+        await expect(activatePendingInactiveSession({ ...input, expectedTarget: target }))
           .resolves.toEqual({ status: 'not-needed', reason: 'snapshot-stale' });
         expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
       }
-      await expect(activatePendingInactiveSession({ ...input, expectedTarget: target })).resolves.toEqual({ status: 'activated' });
+      // The fresh daemon with the delivered credential processes the same waiting message.
+      await expect(activatePendingInactiveSession({ ...input, credentials: nativeCredentials, expectedTarget: target }))
+        .resolves.toEqual({ status: 'activated' });
+      expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: session.id }),
         { requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt });
     } finally {

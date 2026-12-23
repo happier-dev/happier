@@ -1603,7 +1603,7 @@ it.each([{ name: 'Claude', agentId: 'claude' }, { name: 'configured ACP', agentI
   });
   // Recover from the installed sign-in after the retained Session runtime is disposed.
   if (!h.installedCredentials) throw new Error('Missing installed Account fixture');
-  const child = await prepareRequesterSessionBootstrap({ credentials: h.installedCredentials,
+  const child = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: h.installedCredentials,
     attribution: h.f.bootstrap.attribution,
     homeServerIdentityId: h.f.bootstrap.homeServerIdentityId,
     boundary: { serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: h.f.directory },

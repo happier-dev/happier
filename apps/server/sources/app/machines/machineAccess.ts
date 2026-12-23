@@ -1,9 +1,8 @@
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredText } from '@/storage/storedContent';
 import { isRequesterCustodyMachineRpcMethodV1, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
-import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
-    isExecutionRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isDeepStrictEqual } from 'node:util';
 import type { MachineKeyEnvelope, Prisma } from '@prisma/client';
@@ -189,6 +188,14 @@ export const postQuantumAccountSelect = {
 /** An enrolled or rotated E2EE Account, whose content keys another person's installation cannot open. */
 export function isPostQuantumAccount(account: Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>): boolean {
     return account.encryptionMode === 'e2ee' && (account.accountScopedWriteV2At !== null || account.pqSigningPublicKey !== null);
+}
+
+function readRequesterEncryptionDenial(actorAccountId: string, custodianAccountId: string,
+    account: Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>, scopedStart: boolean) {
+    const enrolled = isPostQuantumAccount(account);
+    const refusal = readSessionMachineEncryptionRefusal({ actorAccountId, custodianAccountId,
+        accountEncryptionMode: account.encryptionMode === 'e2ee' ? 'e2ee' : 'plain', enrolled, scopedStart });
+    return refusal ? { kind: 'denied' as const, code: refusal.errorCode, ...(enrolled ? {} : { accountUpgradeRequired: true as const }) } : null;
 }
 
 /**
@@ -1350,9 +1357,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         : custodyMethod ? resolveMachineRpcRoutePolicy(custodyMethod).actionSpecId : undefined;
     const requesterCustody = input.purpose === 'workflow'
         || [operationActionId, custodyMethodActionId].some(actionId => actionId !== undefined
-            && (isAgentStartActionV1(actionId) || isExecutionRunStartActionIdV1(actionId)
-                || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
-                || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
+            && readsAccountContentOnMachineV1(actionId))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
     const start = input.requesterStart;
     // A person's own direct start on their Restricted installation is refused here, before any credential or spawn work.
@@ -1382,17 +1387,13 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
                 installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow,
             }) };
-            if (reviewedWorkflow && requesterStart.placement !== 'full') {
-                const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
-                    custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
-                if (denied) return { kind: 'denied', code: denied.errorCode };
-            }
+            const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account, directSessionStart);
+            if (denied) return denied;
         } else {
             const account = postQuantumAccountsById?.get(input.actorAccountId)
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
-            const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
-                custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
-            if (denied) return { kind: 'denied', code: denied.errorCode };
+            const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account, false);
+            if (denied) return denied;
         }
     }
     if (method) {

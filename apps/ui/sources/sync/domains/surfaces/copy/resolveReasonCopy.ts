@@ -15,7 +15,8 @@ import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-de
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, readExternalActionEnvelopeRefusalStepV1, type ExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 
@@ -1054,9 +1055,13 @@ export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
 ): string | null {
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
+        if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON) return t('errors.accountUpgradeRequired');
         return t('errors.pqAccountForeignMachine');
     }
-    // Another person's Machine holds no key for this Account yet: an older Account upgrades first, then the owner's Happier delivers it.
+    // The person's own Machine holds no key for this Account, or an older one.
+    if (code === PAIRING_CONTENT_RELINK_REQUIRED && cause?.phase === OWN_MACHINE_ACCOUNT_KEYS_PHASE) return t('errors.ownMachineKeysOutdated');
+    if (code === ACCOUNT_KEY_PROOF_REQUIRED) return t('errors.accountKeyProofRequired');
+    // The recipient is waiting for the owner to share the Machine data key.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause) return null;
     if (code === 'requester_account_material_unavailable'

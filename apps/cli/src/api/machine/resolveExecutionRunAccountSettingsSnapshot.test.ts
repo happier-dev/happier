@@ -15,6 +15,7 @@ import { materializeMcpServerConfigRecord, listSelectedMcpSharedSecretReferences
 import { readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { resolveSessionCapabilitiesForDirectory } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -420,7 +421,7 @@ describe('Machine Execution Run owner account snapshot', () => {
         } });
         const purpose = { kind: 'external_action' } as const;
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-            credentials: await encodeRequesterCredentials(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
+            credentials: await encodeRequesterCredentials(requester), accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: { type: 'dataKey', machineKey: randomBytes(32) },
             invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
                 requesterPolicy: { actionId: root.binding.actionId, requestId: root.binding.requestId, approvalRequired: false, settingsVersion: 4 } },
             installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });

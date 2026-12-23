@@ -2,7 +2,6 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SpawnSessionTerminalSchema } from '@happier-dev/protocol/spawnSession';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -50,11 +49,7 @@ import {
 import { readCanonicalSpawnRuntimeSelectionFromCompatIngress } from './spawnRuntimeSelection';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 
-/** Actual private lifecycle registrations; not the public fresh-spawn Action. */
-export const PRIVATE_SPAWN_SESSION_RPC_METHODS = Object.freeze({
-  primary: RPC_METHODS.SPAWN_HAPPY_SESSION,
-  providerSafe: RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
-});
+export { PRIVATE_SPAWN_SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 function asNonEmptyStringTuple<T extends string>(values: readonly T[]): [T, ...T[]] {
   if (values.length === 0) {
@@ -180,6 +175,7 @@ function canonicalizeSpawnDaemonSessionRequestIngress(value: unknown): unknown {
   if ((request.capabilitySelection !== undefined || request.mcpSelection !== undefined) && !capabilitySelection) return value;
   const { runtimeDescriptorV1 } = runtimeSelection;
   const {
+    accountKeyProof: _accountKeyProof,
     agentRuntimeDescriptorV1: _legacyAgentRuntimeDescriptorV1,
     codexBackendMode: _legacyCodexBackendMode,
     experimentalCodexAcp: _legacyExperimentalCodexAcp,

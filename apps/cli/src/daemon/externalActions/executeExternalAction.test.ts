@@ -77,6 +77,7 @@ import { projectExternalActionRequesterInvocationV1, sealExternalActionRequester
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { ProjectAccountRowV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resetServerFeaturesClientForTests, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -237,7 +238,7 @@ describe('executeExternalAction', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
 
-  it.each(['agent', 'mcp'] as const)('projects a real %s operation admission through signed ingress before the native launch settles', async surface => {
+  it.each(['agent', 'mcp'] as const)('rejoins the same signed %s Session start while the native launch is settling', async surface => {
     const actionId = 'session.spawn_new';
     const target = { kind: 'machine' as const, machineId: 'admission-machine' };
     const accountPrincipal = { accountId: 'admission-account', authentication: { kind: 'account' as const, tokenEpoch: 0 },
@@ -255,13 +256,11 @@ describe('executeExternalAction', () => {
     } });
     const operations = createHostActionOperationRuntime({ serverId: 'srv_admission', machineId: target.machineId,
       resolveAccountId: async () => accountPrincipal.accountId, generateOperationId: () => `operation-${surface}` });
-    let release!: () => void;
-    const nativeGate = new Promise<void>(resolve => { release = resolve; });
-    onTestFinished(async () => {
-      release();
-      await operations.runner.waitForTerminal({ accountId: accountPrincipal.accountId, machineId: target.machineId }, `operation-${surface}`);
-    });
-    let launched = false;
+    const native = Promise.withResolvers<void>();
+    const launchEntered = Promise.withResolvers<void>();
+    const replayEntered = Promise.withResolvers<void>();
+    let launches = 0;
+    let deliveryCount = 0;
     const settings = ActionsSettingsV1Schema.parse({ v: 1, scopedApprovalPreferences: [{ actionId,
       scope: { kind: 'machine', machineId: target.machineId }, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent', 'mcp'],
     }] });
@@ -272,29 +271,42 @@ describe('executeExternalAction', () => {
       workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default',
     } satisfies NonNullable<ActionExecutorContext['agentStartContext']>;
     const realExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(),
-      actionAutomations: createEmptyActionAutomationPort(accountPrincipal.accountId), runActionOperation: operations.runActionOperation,
+      actionAutomations: createEmptyActionAutomationPort(accountPrincipal.accountId),
+      runActionOperation: request => {
+        if (++deliveryCount === 2) replayEntered.resolve();
+        return operations.runActionOperation(request);
+      },
       // The spawned Agent process is the external boundary; Action policy,
       // operation admission, terminal storage and output projection stay real.
       sessionSpawnNew: async request => {
-        launched = true;
-        await nativeGate;
+        launches++;
+        launchEntered.resolve();
+        await native.promise;
         return { type: 'success', disposition: 'created', sessionId: 'created-session', executionTarget: request.executionTarget,
           organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
       },
     });
     const executor: ExternalActionExecutor = { execute: (id, value, context) => realExecutor.execute(id, value,
       { ...context, actionsSettings: settings, agentStartContext }) };
+    const dispatch = () => executeExternalAction({ actionId, envelope, principal: accountPrincipal, surface,
+      executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: accountPrincipal.accountId,
+      currentServerId: 'srv_admission', currentInstallationId: 'admission-installation',
+      externalActionMachineRequestPrivateKey: keys.secretKey, verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }), executor });
+    const receipt = { kind: 'response', response: { execution: { ok: true,
+      result: { type: 'success', sessionId: 'created-session' } } } };
+    const first = dispatch();
+    let replay: ReturnType<typeof dispatch> | undefined;
     try {
-      const result = await executeExternalAction({ actionId, envelope, principal: accountPrincipal, surface,
-        executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: accountPrincipal.accountId,
-        currentServerId: 'srv_admission', currentInstallationId: 'admission-installation',
-        externalActionMachineRequestPrivateKey: keys.secretKey, verifyExecutionAuthorization: async () => true,
-        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }), executor });
-      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true,
-        result: { status: 'accepted', operationId: `operation-${surface}`, machineId: target.machineId } } } });
-    } finally { release(); }
-    const terminal = await operations.runner.waitForTerminal({ accountId: accountPrincipal.accountId, machineId: target.machineId }, `operation-${surface}`);
-    expect(launched).toBe(true);
+      expect(await Promise.race([launchEntered.promise.then(() => 'launched'), first])).toBe('launched');
+      replay = dispatch();
+      expect(await Promise.race([replayEntered.promise.then(() => 'rejoined'), replay])).toBe('rejoined');
+    } finally { native.resolve(); }
+    await expect(first).resolves.toMatchObject(receipt);
+    await expect(replay).resolves.toMatchObject(receipt);
+    expect(launches).toBe(1);
+    const terminal = await operations.runner.waitForTerminal(
+      { accountId: accountPrincipal.accountId, machineId: target.machineId }, `operation-${surface}`);
     expect(terminal).toMatchObject({ state: 'succeeded', result: { type: 'success', sessionId: 'created-session' } });
   });
 
@@ -981,10 +993,10 @@ describe('executeExternalAction', () => {
     const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
       binding, material, input: { artifactId: 'connect-approval', decision: 'approve' }, randomBytes: tweetnacl.randomBytes });
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-root', binding: {
-      ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian', machineId: target.machineId,
+      ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: accountId, machineId: target.machineId,
       installationId: 'installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       approvalDecisionAdmission: envelope.approvalDecisionAdmission,
-    } }, credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+    } }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
@@ -1037,14 +1049,14 @@ describe('executeExternalAction', () => {
         let requesterPrepared = false;
         return executeExternalAction({ actionId, envelope,
           principal: { accountId, authentication, authority: 'account_automation' }, surface: 'cli', executionAuthorization: authorization,
-          currentMachineId: target.machineId, currentServerId: 'profile', currentAccountId: 'custodian', currentInstallationId: 'installation',
+          currentMachineId: target.machineId, currentServerId: 'profile', currentAccountId: accountId, currentInstallationId: 'installation',
           externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
-          resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'custodian', encryption: null } }), executor,
+          resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
           prepareRequesterAccountContext: async request => {
             const prepared = await prepareRequesterAccountActionContext({ authorization: request.authorization,
               purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'installation',
               installationPrivateKey: installation.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
-              serverHttpBaseUrl: 'https://home.test', isCurrent: async () => {
+              serverHttpBaseUrl: 'https://home.test', ownCredentials: credentials, isCurrent: async () => {
                 if (requesterPrepared && codecHomeUnavailable) throw Object.assign(new Error('Home unavailable'), { response: { status: 503 } });
                 return true;
               }, createExecutor: () => executor });
@@ -1090,8 +1102,8 @@ describe('executeExternalAction', () => {
     const accountId = 'bob-terminal';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, session: 'bob-terminal-session', tokenEpoch: 7,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(31) };
-    const credentials = { token, encryption: { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey },
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(68) };
+    const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) },
       credentialProvenance: 'stored_session' as const };
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
     const target = { kind: 'machine' as const, machineId: 'alice-controller' };
@@ -1100,13 +1112,18 @@ describe('executeExternalAction', () => {
     const principal = { accountId, authority: 'account_automation' as const, authentication };
     const binding = { serverIdentityId: 'srv_home', accountId, authentication, actionId,
       requestId: 'terminal-e2ee-request', target };
-    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId,
+      account: { accountId, serverId: binding.serverIdentityId }, target, authentication,
+      context: { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
+      requesterPolicy: { requestId: binding.requestId, input: { homeId: 'srv_home' }, settings: normalizeActionsSettingsV1({ v: 1 }), settingsVersion: 1 },
+    });
+    if (!invocation || 'ok' in invocation) throw new Error('Requester fixture policy did not admit its Action');
+    const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-terminal-root', binding: {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'alice', machineId: target.machineId,
       installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-    } }, credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+    } }, credentials: await encodeRequesterCredentials(credentials), invocation, transportMaterial: material, purpose: { kind: 'external_action' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     let effects = 0;
     let servedContext: ActionExecutorContext | undefined;
     const nativeInventory = vi.fn(async () => { throw new Error('Home owns managed inventory'); });
@@ -1123,10 +1140,10 @@ describe('executeExternalAction', () => {
       expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
-      if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
-          tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey), updatedAt: 1 } };
+          tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret)).publicKey),
+        settingsVersion: 1, updatedAt: 1 } };
       throw new Error(`Unexpected terminal requester GET ${path}`);
     });
     const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
@@ -1146,12 +1163,11 @@ describe('executeExternalAction', () => {
         installationPrivateKey: installation.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
         serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
         createExecutor: admitted => {
-          expect(admitted.credentials.token).toBe(token);
+          expect(admitted.credentials).toMatchObject({ token, encryption: null });
+          expect(admitted.accountSettingsContext).toBeNull();
           const executor = createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
             readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
             serverId: 'profile', serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_home', machineId: target.machineId,
-            actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext!.settings.actionsSettingsV1),
-              getAccountSettings: () => admitted.accountSettingsContext!.settings },
             externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: 'alice-installation',
             managedMachineAction: nativeInventory,
           });
@@ -1342,8 +1358,8 @@ describe('executeExternalAction', () => {
     const accountId = 'bob-terminal';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, session: 'bob-terminal-session', tokenEpoch: 7,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(31) };
-    const credentials = { token, encryption: { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey },
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(68) };
+    const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) },
       credentialProvenance: 'stored_session' as const };
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
     const target = { kind: 'machine' as const, machineId: 'alice-controller' };
@@ -1351,20 +1367,25 @@ describe('executeExternalAction', () => {
     const authentication = { kind: 'terminal' as const, tokenEpoch: 7 };
     const binding = { serverIdentityId: 'srv_home', accountId, authentication, actionId,
       requestId: 'requester-without-resolver', target };
-    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId,
+      account: { accountId, serverId: binding.serverIdentityId }, target, authentication,
+      context: { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' },
+      requesterPolicy: { requestId: binding.requestId, input: { homeId: 'srv_home' }, settings: normalizeActionsSettingsV1({ v: 1 }), settingsVersion: 1 },
+    });
+    if (!invocation || 'ok' in invocation) throw new Error('Requester fixture policy did not admit its Action');
+    const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: { homeId: 'srv_home' }, randomBytes: tweetnacl.randomBytes });
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-terminal-root', binding: {
       ...binding, accountEncryptionMode: 'e2ee', custodianAccountId: 'alice', machineId: target.machineId,
       installationId: 'alice-installation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-    } }, credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+    } }, credentials: await encodeRequesterCredentials(credentials), invocation, transportMaterial: material, purpose: { kind: 'external_action' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-    const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
-      if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
-          tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey), updatedAt: 1 } };
+          tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret)).publicKey),
+        settingsVersion: 1, updatedAt: 1 } };
       throw new Error(`Unexpected requester GET ${path}`);
     });
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
@@ -1428,7 +1449,7 @@ describe('executeExternalAction', () => {
         machineId: installed.machineId, installationId: installed.installationId, accountEncryptionMode: 'e2ee',
         environmentId: projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId, input),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-    }, credentials: await encodeRequesterCredentials(credentials), invocation, purpose: { kind: 'external_action' },
+    }, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), invocation, purpose: { kind: 'external_action' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted Account Artifact fixture');

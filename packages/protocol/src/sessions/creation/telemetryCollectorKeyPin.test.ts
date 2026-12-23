@@ -320,14 +320,10 @@ function credentialRoot(accountEncryptionMode: 'plain' | 'e2ee') {
     actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'credential-seal', requestEnvelopeDigest: 'a'.repeat(43), target,
   } });
 }
-const credentialsFor = (mode: 'plain' | 'e2ee') => mode === 'e2ee'
-  ? { token: 'requester-token', encryption: {
-    publicKey: Buffer.alloc(32, 8).toString('base64'), machineKey: Buffer.alloc(32, 9).toString('base64'),
-  } } : { token: 'requester-token' };
-
 describe('every installation seal of an E2EE Account checks the executor key its Machine content pins', () => {
   const seal = (mode: 'plain' | 'e2ee', installationPublicKey: Uint8Array, executorKeyPin?: ReturnType<typeof executorPin> | null) =>
-    sealExternalActionRequesterAccountContextV1({ authorization: credentialRoot(mode), credentials: credentialsFor(mode),
+    sealExternalActionRequesterAccountContextV1({ authorization: credentialRoot(mode), credentials: { token: 'requester-token' },
+      accountProofKeys: { contentRoot: new Uint8Array(32).fill(5) },
       purpose: { kind: 'external_action' }, installationPublicKey, randomBytes: tweetnacl.randomBytes,
       ...(executorKeyPin === undefined ? {} : { executorKeyPin }) });
   const open = (authorization: ReturnType<typeof seal>) => openExternalActionRequesterAccountContextV1({ authorization,

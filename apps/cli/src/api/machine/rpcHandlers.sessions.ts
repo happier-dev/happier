@@ -95,6 +95,7 @@ export function registerMachineSessionRpcHandlers(params: MachineSessionRpcFamil
     ...(params.deps?.currentServerId ? { requesterBootstrapBoundary: {
       serverId: params.deps.currentServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       happyHomeDir: configuration.happyHomeDir, spawnLifecycleHandler,
+      installedCredentials: params.deps.requesterBootstrapBoundary?.installedCredentials,
       ...(params.deps?.sessionServerStart?.readMachineMetadataSnapshot ? {
         readMachineMetadataSnapshot: params.deps.sessionServerStart.readMachineMetadataSnapshot,
       } : {}),

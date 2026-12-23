@@ -12941,6 +12941,7 @@ export async function startDaemonSessionControlRuntime(
       const serverId = params.requesterSessionCustodyServerId ?? params.serverId;
       const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
       return await prepareRequesterSessionBootstrap({
+        ownRequestEvidence: { kind: 'admitted' },
         credentials: runtime.credentials,
         attribution: { accountId, serverId, machineId: params.machineId, installationId: source.hostAccountAgent.installationId },
         homeServerIdentityId: source.origin.serverIdentityId,

@@ -5,7 +5,7 @@ import {
 import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PQ_ACCOUNT_FOREIGN_MACHINE, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
@@ -599,7 +599,8 @@ export function projectExternalActionMachineAdmissionRefusalCause(
     if (denial.code === 'invalid_envelope') return denial.failureCause;
     if (!isMachineAdmissionDenialAfterAccess(denial)) return undefined;
     return { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
-        errorCode: denial.requiredRole === 'manage' ? 'machine_manage_required' : denial.code };
+        errorCode: denial.requiredRole === 'manage' ? 'machine_manage_required' : denial.code,
+        ...('accountUpgradeRequired' in denial && denial.accountUpgradeRequired ? { nativeErrorReason: ACCOUNT_UPGRADE_REQUIRED_REASON } : {}) };
 }
 
 /** A read or write of an Environment's database, or a Link-scoped deployment read whose
@@ -1176,7 +1177,8 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
         callerAuthority: input.callerAuthority, sessionActionOrigin: input.sessionActionOrigin,
         machineId: handoff.targetMachineId, actionId: input.admitSessionHandoff ? SESSION_HANDOFF_ACTION_ID_V1 : 'session.open' });
     if (source.kind === 'admitted' && target.kind === 'denied' && target.code === PQ_ACCOUNT_FOREIGN_MACHINE) {
-        throw createActionExecuteFailureError(createPqAccountForeignMachineFailure());
+        throw createActionExecuteFailureError(target.accountUpgradeRequired
+            ? createAccountUpgradeRequiredFailure() : createPqAccountForeignMachineFailure());
     }
     if (source.kind !== 'admitted' || target.kind !== 'admitted'
         || ('sourceInstallationId' in handoff && handoff.sourceInstallationId !== source.installationId)

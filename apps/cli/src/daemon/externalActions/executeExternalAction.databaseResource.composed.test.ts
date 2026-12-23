@@ -14,6 +14,7 @@ import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphert
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonPluginUiResourceWatchOpenResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -142,7 +143,7 @@ it.each([
             admittedMachineRole: foreign ? 'use' : 'manage', accountEncryptionMode: mode, deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
         const authorization = foreign ? sealExternalActionRequesterAccountContextV1({
-            authorization: admitted, credentials: await encodeRequesterCredentials(requesterCredentials),
+            authorization: admitted, credentials: await encodeRequesterCredentials(requesterCredentials), accountProofKeys: resolveAccountProofKeys(requesterCredentials),
             purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
         }) : admitted;
         const result = await executeExternalAction({ actionId: binding.actionId, envelope,

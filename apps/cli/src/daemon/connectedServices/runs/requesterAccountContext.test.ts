@@ -32,7 +32,7 @@ it('borrows the admitted guest Account without retiring its Workflow bootstrap w
       serverId: 'home', serverHttpBaseUrl: 'https://workflow-home.test', machineId: 'machine', custodianAccountId: 'owner',
       credentials: { token: 'owner', encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
       registry, trackedSessions: new Map(), getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
-    prepared = await prepareRequesterSessionBootstrap({ credentials: { token, encryption: null },
+    prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token, encryption: null },
       attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
       boundary: { serverId: 'home', serverHttpBaseUrl: 'https://workflow-home.test', happyHomeDir: directory },
       verifyMachineAdmissionCurrent: async () => true });

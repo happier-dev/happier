@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -982,7 +983,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       return runner;
     };
     try {
-      prepared = await prepareRequesterSessionBootstrap({ credentials: guestCredentials, attribution,
+      prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: guestCredentials, attribution,
         homeServerIdentityId,
         boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
         verifyMachineAdmissionCurrent: async () => true });
@@ -1418,7 +1419,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let requester: RequesterSessionRuntimeContext | null = null;
     try {
       const credentials = { ...storage.credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: attribution.accountId })).toString('base64url')}.signature` };
-      const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution,
+      const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution,
         homeServerIdentityId: 'srv_df38_owner', boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
         verifyMachineAdmissionCurrent: async () => true });
       if (!prepared) throw new Error('Requester bootstrap preparation failed');
@@ -2669,7 +2670,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             installationId: installation.installationId, actionId: 'session.stop', requestId: sourceStop.requestId,
             target, requestEnvelopeDigest: 'a'.repeat(43),
           } }),
-          credentials: encodeStoredCredentials(storage.credentials), purpose,
+          credentials: { token: storage.credentials.token }, accountProofKeys: resolveAccountProofKeys(storage.credentials), purpose,
           invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
         });
@@ -2966,7 +2967,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         };
         const authorization = forwarded ? root : sealExternalActionRequesterAccountContextV1({
           authorization: root,
-          credentials: encodeStoredCredentials(managerRequesterCredentials), purpose: { kind: 'external_action' },
+          credentials: { token: managerRequesterCredentials.token }, accountProofKeys: resolveAccountProofKeys(managerRequesterCredentials), purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
         });
         const admitted = issuedManager ? await issueAuthorization()
@@ -3677,7 +3678,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         return homeResponse(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
           sharedMetadata: { version: sessionRow.metadataVersion }, agentState: { version: sessionRow.agentStateVersion } }));
       }));
-      borrowed = await prepareRequesterSessionBootstrap({ credentials: installedCredentials,
+      borrowed = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: installedCredentials,
         attribution: { accountId: 'df38-owner', serverId: 'df38-home', machineId: 'df38-machine', installationId: installation.installationId },
         homeServerIdentityId: 'srv_df38_owner',
         boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
@@ -4309,7 +4310,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     });
     onTestFinished(() => reads.mockRestore());
     const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home };
-    const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, boundary, machineAdmission,
+    const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution, boundary, machineAdmission,
       homeServerIdentityId: 'srv_df38_owner', verifyMachineAdmissionCurrent: async () => true });
     if (!prepared) throw new Error('Missing admitted requester');
     onTestFinished(prepared.cleanupOnFailure);
@@ -4688,7 +4689,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         } finally { await context.dispose(); }
       } });
       const invoke = async (creationKey: string) => {
-        const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, homeServerIdentityId: 'srv_df38_owner',
+        const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution, homeServerIdentityId: 'srv_df38_owner',
           boundary: { serverId: attribution.serverId, serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
           verifyMachineAdmissionCurrent: signal => verifyRequesterSessionMachineAdmissionCurrent({
             credentials, attribution, sessionId: creationKey, serverHttpBaseUrl: configuration.serverUrl, boundary: lifecycleBoundary, signal,
@@ -5564,7 +5565,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let requester: RequesterSessionRuntimeContext | null = null;
     let launched: NodeJS.ProcessEnv | undefined;
     try {
-      const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution,
+      const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution,
         homeServerIdentityId: 'srv_df38_owner', boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
         verifyMachineAdmissionCurrent: async () => true });
       if (!prepared) throw new Error('Requester bootstrap preparation failed');

@@ -73,6 +73,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
       // Null denotes an admitted assignment without a recorded role. The
       // settings bootstrap may not inherit a role from earlier custody.
       return await prepareRequesterSessionBootstrap({
+        ownRequestEvidence: { kind: 'admitted' },
         credentials: input.credentials, attribution: expected, boundary: input.boundary,
         machineAdmission: machineAdmission ?? null,
         verifyMachineAdmissionCurrent: input.isCurrent,

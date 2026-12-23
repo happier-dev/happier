@@ -194,7 +194,7 @@ it.each([
     expect(await verifyRequesterSessionCredentialBinding({ ...binding, expectedSessionCreationTag: `create:v1:${'b'.repeat(43)}` })).toBe(false);
     expect(await verifyRequesterSessionCredentialBinding({ ...binding, attribution: { ...attribution, machineId: 'other-machine' },
       expectedSessionCreationTag: correspondence.sessionCreationTag })).toBe(false);
-    bootstrap = await prepareRequesterSessionBootstrap({ credentials, attribution,
+    bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution,
       preparedSessionId: 'session', boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory },
       verifyMachineAdmissionCurrent: binding.verifyMachineAdmissionCurrent });
     expect(bootstrap).not.toBeNull();
@@ -295,7 +295,7 @@ it.each([
   try {
     // Only Home HTTP responses and installation storage are boundaries. Machine
     // proof signing/verification, requester custody, catalogs and Actions run.
-    prepared = await prepareRequesterSessionBootstrap({ credentials,
+    prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials,
       attribution,
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: origin, happyHomeDir: directory },
       preparedSessionId: 'session', boundSessionId: 'session', verifyMachineAdmissionCurrent: signal =>

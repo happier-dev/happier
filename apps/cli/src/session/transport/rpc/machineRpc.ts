@@ -7,7 +7,9 @@ import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachi
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
@@ -25,7 +27,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isRawSessionSpawnRpcMethodV1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveRequesterCustodyMachineRpcMethodV1 } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootstrapRpcRequestV1,
@@ -821,6 +825,10 @@ export async function callExactMachineRpc(params: Readonly<{
       // class and content authority have been admitted. Keep that check with
       // the transport owner rather than asking callers to read the row twice.
       let request = params.prepareRequest ? params.prepareRequest() : params.request;
+      if ((!externalAction || accountRpc) && isRawSessionSpawnRpcMethodV1(params.method)
+        && request && typeof request === 'object' && !Array.isArray(request)) {
+        request = proveMachineRpcAccountRequestV1({ machineId, method: params.method }, request, resolveAccountProofKeys(params.credentials));
+      }
       if (request && typeof request === 'object' && 'kind' in request
         && (request.kind === 'requester_session_bootstrap_v1' || request.kind === 'requester_session_handoff_bootstrap_v1'
           || request.kind === 'requester_session_handoff_preflight_bootstrap_v1'
@@ -840,19 +848,28 @@ export async function callExactMachineRpc(params: Readonly<{
         if (machineTarget.access?.sessionStart === 'scoped') {
           throw createActionExecuteFailureError(refuseActionOnSessionWithoutRequesterSignInV1());
         }
-        requireMachineRequesterCustodyAccessV1({
+        await requireMachineRequesterCustodyAccessV1({
           requesterAccountId: params.externalAction?.context.externalActionExecutionAuthorization?.binding.accountId
             ?? readAccountIdFromToken(params.credentials.token) ?? '',
           machine: machineTarget,
+          accountEncryptionMode: async () => {
+            const requester = readRequesterAccountActionContext(params.externalAction?.context.externalActionExecutionAuthorization);
+            const mode = requester?.accountEncryptionCurrentness.mode
+              ?? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), () =>
+                new ConnectedServiceCredentialHttpClient(params.credentials).getAccountEncryptionMode({
+                  signal: attemptSignal, throwOnTransportError: true,
+                }));
+            if (mode === 'unknown') throw new MachineRpcTargetNotCurrentError(machineId, 'requester_unavailable');
+            return mode;
+          },
         });
         if (expectedMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY && !('kind' in bootstrap)) {
           throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
         }
         if ('kind' in bootstrap) {
           if (bootstrap.installationId !== machineTarget.installationId) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_mismatch');
-        } else if (privateRequest.kind === 'requester_session_handoff_preflight_bootstrap_v1'
-          || privateRequest.kind === 'requester_session_handoff_workspace_capture_v1'
-          || machineCodec.mode === 'plain' && bootstrap.credentials.encryption) {
+        } else if (machineCodec.mode === 'plain' || privateRequest.kind === 'requester_session_handoff_preflight_bootstrap_v1'
+          || privateRequest.kind === 'requester_session_handoff_workspace_capture_v1') {
           const installationId = machineTarget.installationId;
           const encodedKey = machineTarget.installationPublicKey;
           if (!installationId || typeof encodedKey !== 'string') throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');

@@ -32,6 +32,7 @@ import { installOhMyPiNativeImportFixture } from '@/testkit/backends/ohMyPiNativ
 import { createCompactSessionListRowFixture, type SessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { encodeRequesterCredentials, type Credentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -580,7 +581,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
       });
       const purpose = { kind: 'external_action' } as const;
       const sealed = sealExternalActionRequesterAccountContextV1({
-        authorization, purpose, credentials: await encodeRequesterCredentials(credentials),
+        authorization, purpose, credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials),
         installationPublicKey: installation.publicKey, randomBytes,
       });
       // The fixture supplies the preceding Home verification decision. The real opener

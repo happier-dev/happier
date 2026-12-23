@@ -737,3 +737,13 @@ export const SESSION_RPC_METHODS = {
   /** Daemon → the Session runner's managed-Provider service custody (supervise/adopt/stop…). */
   SESSION_MANAGED_SERVICES_CUSTODY_V1: 'managedServices.custody.v1',
 } as const;
+
+/** The two native Session launch transports, distinct from the public start Action. */
+export const PRIVATE_SPAWN_SESSION_RPC_METHODS = Object.freeze({
+  primary: RPC_METHODS.SPAWN_HAPPY_SESSION,
+  providerSafe: RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
+});
+
+export function isRawSessionSpawnRpcMethodV1(method: string): boolean {
+  return method === PRIVATE_SPAWN_SESSION_RPC_METHODS.primary || method === PRIVATE_SPAWN_SESSION_RPC_METHODS.providerSafe;
+}

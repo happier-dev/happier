@@ -22,9 +22,9 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 const wire = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: wire.io }));
 
-function registerFullMachineAccess(app: ReturnType<typeof fastify>) {
+function registerFullMachineAccess(app: ReturnType<typeof fastify>, custodianAccountId = 'custodian') {
   app.get('/v1/machines/machine/access', async () => createMachineAccessReadFixture({
-    machineId: 'machine', custodianAccountId: 'custodian', effectiveAccessClass: 'full' }));
+    machineId: 'machine', custodianAccountId, effectiveAccessClass: 'full' }));
 }
 
 function publishedProfileAutomation(id: string, machineId: string, triggerIds: readonly string[]) {
@@ -455,7 +455,7 @@ it('retains enabled local initial Session triggers before birth and cleans only 
 
 it.each(['plain', 'e2ee'] as const)('recovers %s requester custody before claim and retires only after admitted work settles', async mode => {
   const app = fastify();
-  registerFullMachineAccess(app);
+  registerFullMachineAccess(app, 'guest');
   const origin = 'http://workflow-requester.test';
   const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-'));
   let refused = false;
@@ -465,12 +465,18 @@ it.each(['plain', 'e2ee'] as const)('recovers %s requester custody before claim 
   await app.ready();
   const restore = installAxiosFastifyAdapter({ app, origin });
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
-  const credentials: StoredCredentials = { token: 'guest-token', encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(19) } };
-  const binding = { happyHomeDir: directory, serverId: 'home', machineId: 'machine', installationId: 'installation', scopeId: 'trigger', serverHttpBaseUrl: origin };
+  const signIn = { sub: 'guest', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+  const credentials: StoredCredentials = {
+    token: `e30.${Buffer.from(JSON.stringify(signIn)).toString('base64url')}.requester`,
+    encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(19) },
+  };
+  const binding = { happyHomeDir: directory, serverId: 'home', machineId: 'machine', installationId: 'installation', scopeId: 'trigger',
+    serverHttpBaseUrl: origin, installedCredentials: { ...credentials, token: credentials.token.replace(/requester$/, 'installed') } };
+  const machineAdmission = { actorAccountId: 'guest', custodianAccountId: 'guest', role: 'manage' as const, encryptionMode: mode };
   try {
-    await retainWorkflowRequesterCredentials({ happyHomeDir: directory, scopeId: 'trigger', attribution, credentials });
-    const active = await acquireWorkflowRequesterCredentials({ ...binding, serverHttpBaseUrl: origin });
-    expect(active?.credentials.token).toBe('guest-token');
+    await retainWorkflowRequesterCredentials({ happyHomeDir: directory, scopeId: 'trigger', attribution, credentials, machineAdmission });
+    const active = await acquireWorkflowRequesterCredentials(binding);
+    expect(active?.credentials.token === credentials.token).toBe(true);
     expect(active?.attribution.accountId).toBe('guest');
     expect(await acquireWorkflowRequesterCredentials({ ...binding, installationId: 'replacement', serverHttpBaseUrl: origin })).toBeNull();
     await retireWorkflowRequesterCredentials(binding);

@@ -682,7 +682,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         if ((requester || root) && !restrictedTarget) {
           try {
             transportRequest = await prepareSessionHandoffRequesterBootstrap({
-              credentials, context: hostInput.context, signal, serverHttpBaseUrl: deps.handoffAuthorization?.serverHttpBaseUrl,
+              credentials,
               request: { kind: 'requester_session_handoff_bootstrap_v1',
                 input: SessionHandoffPrepareTargetPrivateRequestV1Schema.parse({ ...request, sessionId }) },
             });

@@ -230,7 +230,7 @@ async function createConnectedResetFixture() {
     const session = await db.session.create({ data: { tag: randomUUID(), active: true, accountId, encryptionMode: 'plain',
       metadata: JSON.stringify({ machineId: home.machineId, path: home.baseDir, permissionMode: 'default' }) } });
     const verifyMachineAdmissionCurrent = async () => (await resolveMachineAccess({ actorAccountId: accountId, machineId: home.machineId }))?.accessState === 'ready';
-    const bootstrap = await prepareRequesterSessionBootstrap({ credentials, attribution: { serverId, accountId, machineId: home.machineId,
+    const bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution: { serverId, accountId, machineId: home.machineId,
       installationId: home.installationId }, homeServerIdentityId: home.serverId, preparedSessionId: session.id, boundSessionId: session.id,
       boundary: { serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: configuration.happyHomeDir }, verifyMachineAdmissionCurrent,
       machineAdmission: { actorAccountId: accountId, custodianAccountId: home.accountId,

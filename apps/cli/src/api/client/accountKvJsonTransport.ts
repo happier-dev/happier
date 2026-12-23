@@ -60,7 +60,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}) });
   const admitted = await resolveCliAccountContentStorageForIdentity({ ...params, currentness,
     predecessorHistoryHome: { serverBaseUrl, authorizationHeaders: params.authorizationHeaders } });
-  return { ...admitted, settingsVersion: currentness.settingsVersion };
+  return { ...admitted, settingsVersion: currentness.settingsVersion, currentness };
 }
 
 /** The signed recovery history this sign-in may borrow, or null where it has none; reads lease it once per operation. */

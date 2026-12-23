@@ -1,7 +1,7 @@
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
-import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
+import { createAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '../../crypto/ed25519.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65.js';
@@ -161,25 +161,15 @@ export function signMachineContentRootRequestV1(request: MachineContentRootUpgra
     return encodeCanonicalBase64Url(signEd25519Message(createMachineContentRootRequestInputV1(request), installationSecretKey));
 }
 
-/** A MAC under the Account's 0.2 content key, which every 0.2 computer and trusted device has and the Home never had. */
-function createAccountKeyProof(domain: string, message: Uint8Array, accountContentKey: Uint8Array): string {
-    const macKey = hmac(sha256, accountContentKey, utf8.encode(domain));
-    try {
-        return encodeCanonicalBase64Url(hmac(sha256, macKey, message));
-    } finally {
-        macKey.fill(0);
-    }
-}
-
 /** The waiting computer's proof over its exact request. */
 export function createMachineContentRootAccountKeyProofV1(request: MachineContentRootUpgradeRequestV1, accountContentKey: Uint8Array): string {
-    return createAccountKeyProof('happier:machine-content-root-account-key-proof:v1',
+    return createAccountKeyProofV1('happier:machine-content-root-account-key-proof:v1',
         createMachineContentRootRequestInputV1(request), accountContentKey);
 }
 
 /** The trusted device's proof over its exact delivery: the request, the Account's X-Wing key and the capsule. */
 export function createMachineContentRootDeliveryAccountKeyProofV1(delivery: MachineContentRootUpgradeDeliveryV1, accountContentKey: Uint8Array): string {
-    return createAccountKeyProof('happier:machine-content-root-delivery-account-key-proof:v1',
+    return createAccountKeyProofV1('happier:machine-content-root-delivery-account-key-proof:v1',
         createMachineContentRootDeliveryInputV1(delivery), accountContentKey);
 }
 

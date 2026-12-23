@@ -114,7 +114,7 @@ import type { AccountActionTransport } from './accountActionTransport';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { executeDefaultActionInCapturedAccount } from './lazyDefaultActionExecutor';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
-import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { prepareRequesterSessionForSpawn } from './requesterSessionSpawnPreparation';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -300,14 +300,14 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const machine = (await readMachineRows({ readTransport,
             machineIds: [input.machineId], includeAccessClass: true, signal: account.invocationSignal })).get(input.machineId);
         account.assertCurrent();
-        const custodyAccess = requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
+        const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine,
+            accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal) });
         if (custodyAccess === 'local') return;
         if (custodyAccess === 'unavailable' || !machine) targetUnavailable();
         const installationId = machine.installationId;
         const installationPublicKey = readMachineInstallationPublicKey(machine.installationPublicKey);
         if (!installationId || !installationPublicKey) targetUnavailable();
-        const requesterBootstrap = await prepareRequesterSessionForSpawn({ accountContext: account,
-            destinationOwnerAccountId: machine.access?.custodian.accountId });
+        const requesterBootstrap = await prepareRequesterSessionForSpawn(account);
         const payload = sealSessionRequesterBootstrapRpcRequestV1({ request: {
             kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },

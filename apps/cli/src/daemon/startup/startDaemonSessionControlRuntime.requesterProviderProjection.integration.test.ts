@@ -164,10 +164,10 @@ it.each([
   const outsider = catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in'
     ? { token: outsiderToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : null;
   const sealedRequesterCredentials = encryptedRequester ? await (async () => {
-    const encoded = await encodeRequesterCredentials(outsider ?? encryptedRequester, { requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b' });
-    if (catalogOwner !== 'Agent Session Load Ask from a requester without its own seal key' || !encoded.encryption) return encoded;
-    const { accountXWingPublicKey: _withheld, ...encryption } = encoded.encryption;
-    return { ...encoded, encryption };
+    const encoded = await encodeRequesterCredentials(outsider ?? encryptedRequester);
+    if (catalogOwner !== 'Agent Session Load Ask from a requester without its own seal key' ) return encoded;
+    const { accountXWingPublicKey: _withheld, ...rest } = encoded;
+    return rest;
   })() : null;
   // requester-a's own Session stays readable with its own key even when an outsider sign-in is sealed.
   const sourceSessionCredentials = outsider && encryptedRequester
@@ -536,8 +536,7 @@ it.each([
     if (switchedModelLoad) {
       if (!encryptedRequester || !sessionCaller) throw new Error('Expected switched Agent Session custody');
       const ingress = host.runtime.externalActionIngressOwner!;
-      const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true,
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, randomBytes);
+      const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, randomBytes);
       if (!transport) throw new Error('Expected installation-sealed invocation');
       const selectedProviderConnection = projectSelectedProviderConnectionV1({ machineId: fixture.machineId,
         connectionId: 'run-gateway', snapshot: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } });
@@ -623,7 +622,7 @@ it.each([
       if (loadAsk) {
         const rotatedCredentials = rotatedSharedRequester ? await encodeRequesterCredentials({ token: requesterToken,
           encryption: { type: 'rotatedContent', contentRoot: randomBytes(32), recoveryLocator: randomBytes(32) },
-        }, { requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b' }) : undefined;
+        }) : undefined;
         if (rotatedSharedRequester) expect(rotatedCredentials).toEqual({ token: requesterToken });
         const outcome = await dispatch('load', rotatedCredentials);
         // Nothing reaches the Provider before the Ask is answered.
@@ -642,9 +641,7 @@ it.each([
           expect(outcome).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable',
             failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'requester_readmission_required' },
             effectAttempted: false });
-          await dispatch('load', await encodeRequesterCredentials(encryptedRequester, {
-            requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b',
-          }), '-readmitted');
+          await dispatch('load', await encodeRequesterCredentials(encryptedRequester), '-readmitted');
           expect(createdAsks).toHaveLength(1);
           expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
             dataEncryptionKey: String(createdAsks[0]?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
@@ -702,7 +699,7 @@ it.each([
       const binding = { serverIdentityId: homeId, accountId: 'requester-a', authentication, actionId,
         requestId: draft ? 'explicit-machine-draft' : 'explicit-saved-machine-connection', target } as const;
       const transport = encryptedRequester ? prepareRecipientSealedExternalActionTransportV2({
-        foreignCustodian: true, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        foreignCustodian: true, accountEncryptionMode: 'e2ee',
       }, randomBytes) : undefined;
       if (encryptedRequester && !transport) throw new Error('Expected installation-sealed invocation');
       const envelope = transport
@@ -736,8 +733,7 @@ it.each([
         ? sealManagedControllerActionCodecV1({ ...recipient, material: transport.material,
           invocation: attachSavedProviderDescribeV1(invocation, requesterCatalog, operand) })
         : sealExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' },
-          credentials: encryptedRequester ? await encodeRequesterCredentials(encryptedRequester, {
-            requesterAccountId: binding.accountId, targetOwnerAccountId: 'worker-b' }) : { token: requesterToken },
+          credentials: encryptedRequester ? await encodeRequesterCredentials(encryptedRequester) : { token: requesterToken },
           ...(transport ? { invocation, transportMaterial: transport.material } : {}),
         });
       const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,

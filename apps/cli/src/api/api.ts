@@ -126,7 +126,7 @@ import { decodeBase64, encodeBase64, encrypt, decrypt, getRandomBytes } from './
 import { PushNotificationClient } from './pushNotifications';
 import { configuration } from '@/configuration';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
-import { readAccountE2eeCustody, readCurrentMachineContentRootCredential, readStoredCredentialCustodyForServerId, readStoredCredentials, sameStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, sameStoredCredentials, type Credentials, type StoredCredentials } from '@/persistence';
 import {
   readSessionMetadataLayoutVersion,
   tryReadApiSessionMetadataForLayout,
@@ -733,8 +733,8 @@ export class ApiClient {
       && !this.credential.requesterSessionCredentialScope;
     const { format, credentials: resourceCredentials } = await resolveSessionBirthEncryption({
       credentials: this.credential, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
-      serverId: birthServerId, homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
-      custody: managedCreation ? 'public-recipient' : 'local-root', admittedLocalCustody: usesRequesterAccountRoot,
+      homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
+      custody: managedCreation ? 'public-recipient' : 'local-root',
       predecessorRejoinCandidate: !usesLocalMachineAccountRoot && !usesRequesterAccountRoot, signal: opts.signal,
     });
     const launchInstallationId = format === 'self' ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
@@ -1747,8 +1747,7 @@ export class ApiClient {
     const registrationServerId = configuration.activeServerId;
     const registrationServerDir = configuration.activeServerDir;
     const registrationServerUrl = resolveServerHttpBaseUrl();
-    const registrationCredentials = accountMode === 'e2ee'
-      ? await readCurrentMachineContentRootCredential(registrationServerId, this.credential) : this.credential;
+    const registrationCredentials = this.credential;
     let incumbentRow = managedBootstrap ? null : await this.readPublishedMachineRow(opts.machineId);
     if (incumbentRow && accountMode === 'plain'
       && !isPlainMachineDataKeyMarker(incumbentRow.dataEncryptionKey)) {
@@ -2036,7 +2035,7 @@ export class ApiClient {
     const matchesServer = () => input.serverId === configuration.activeServerId
       && input.serverUrl === resolveServerHttpBaseUrl();
     if (!matchesServer()) return undefined;
-    const credential = await readCurrentMachineContentRootCredential(input.serverId, this.credential);
+    const credential = this.credential;
     if (readAccountE2eeCustody(credential) !== 'active' || credential.requesterSessionCredentialScope) return undefined;
     const contentRoot = resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot;
     const accountId = readAccountIdFromToken(credential.token);
@@ -2266,7 +2265,7 @@ export class ApiClient {
   private async replaceInstalledMachineKey(machineId: string, serverId: string, onKeyProposed: (key: Uint8Array) => Promise<void>): Promise<Machine> {
     const serverBaseUrl = resolveServerHttpBaseUrl();
     const isCurrent = () => configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === serverBaseUrl;
-    const credential = await readCurrentMachineContentRootCredential(serverId, this.credential);
+    const credential = this.credential;
     if (!resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot) throw new PairingContentRelinkRequiredError();
     try {
       return await (await this.forCredentials(credential)).prepareMachineContentKey(machineId, { replaceKey: true, isCurrent, onKeyProposed });

@@ -289,7 +289,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         try {
           workflowRequester = await acquireWorkflowApprovalRequester({ requester: admittedWorkflowRequester,
             serverHttpBaseUrl: resolveServerHttpBaseUrl(), happyHomeDir: configuration.happyHomeDir,
-            installationId: installationIdentity.installationId, ...(signal ? { signal } : {}) });
+            installedCredentials: input.credentials, installationId: installationIdentity.installationId, ...(signal ? { signal } : {}) });
           // Acquisition can observe cancellation and resolve null; that is not a refusal.
           signal?.throwIfAborted();
           if (!workflowRequester) {

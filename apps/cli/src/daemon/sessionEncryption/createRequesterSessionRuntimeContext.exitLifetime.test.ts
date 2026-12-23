@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -22,7 +22,11 @@ import { SessionMetadataTuplePatchV1Schema, createAccountScopedCryptoMaterialSna
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { encodeRequesterCredentials } from '@/persistence';
+import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { installOwnAccountSignIn } from '@/testkit/auth/ownAccountSignIn';
+import { proveSessionRequesterRequestV1, readProvenSessionRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { admitRequesterSessionBootstrap, createRequesterSessionRuntimeContextResolver, releaseUnretainedRequesterSessionRuntimeContext,
   type AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -101,14 +105,21 @@ it.each(['before_exit', 'during_exit', 'before_cleanup_registration', 'collision
         credentials: { token: 'alice', encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
         registry, trackedSessions, getRequester: () => requester, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
       const switchCoordinator = host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator;
+      // An encrypted Session keeps its keys only on its own person's Machine.
+      const requesterCredentials: StoredCredentials = { token: requesterToken, encryption: accountMode === 'e2ee' ? material : null };
+      if (accountMode === 'e2ee') onTestFinished(await installOwnAccountSignIn({ directory, serverId: 'bob-home', accountId: 'bob', encryption: material }));
+      const request = proveSessionRequesterRequestV1({ kind: 'requester_session_bootstrap_v1' as const, input: SessionSpawnNewInputV2Schema.parse({
+        executionTarget: { serverId: 'bob-home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
+        requesterBootstrap: { v: 1 as const, disposition: 'ordinary_requester' as const, credentials: await encodeRequesterCredentials(requesterCredentials) },
+      }, resolveAccountProofKeys(requesterCredentials));
       const admitBootstrap = async () => {
         const admitted = await admitRequesterSessionBootstrap({
-          bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials({ token: requesterToken,
-            encryption: accountMode === 'e2ee' ? material : null }) },
+          bootstrap: request.requesterBootstrap, provenRequest: readProvenSessionRequesterRequestV1(request),
           existingSessionId: 'bob-session',
           boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
           context: { signal: new AbortController().signal,
-            machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
+            machineAdmission: { actorAccountId: 'bob', custodianAccountId: accountMode === 'e2ee' ? 'bob' : 'alice', machineId: 'machine',
               installationId: 'installation', role: 'use', encryptionMode: accountMode },
             verifyMachineAdmissionCurrent: async () => true },
         });

@@ -619,7 +619,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       })({ ...(signal ? { signal } : {}) }),
     },
     ...(installationIdentity ? { acquireCanvasDiscussionRequester: (requester, signal) =>
-      acquireWorkflowApprovalRequester({ requester, serverHttpBaseUrl: input.serverApiUrl,
+      acquireWorkflowApprovalRequester({ requester, serverHttpBaseUrl: input.serverApiUrl, installedCredentials: input.credentials,
         happyHomeDir: input.currentMachineHomeDir ?? configuration.happyHomeDir, installationId: installationIdentity.installationId, signal }),
     } : {}),
     readWorkflowActionAdmission: request => createCredentialedWorkflowActionAdmissionReader({

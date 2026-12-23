@@ -163,7 +163,7 @@ describe('installed source handoff preflight', () => {
         handoffAdmission: { sessionId, sourceMachineId: 'source', targetMachineId: 'target',
           sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
       } });
-      const requester = await prepareRequesterSessionBootstrap({ credentials: { token: 'requester-token', encryption: null },
+      const requester = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'requester-token', encryption: null },
         attribution: { serverId: 'home', accountId: 'bob', machineId: 'source', installationId: 'source-installation' },
         boundary: requesterBoundary, machineAdmission, verifyMachineAdmissionCurrent, boundSessionId: sessionId });
       if (!requester) throw new Error('Requester custody was not admitted');

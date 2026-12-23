@@ -12,6 +12,7 @@ import { ManagedMachineActionInputSchemasV1, readMachineSetupPlanChildInputV1 } 
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
 import { sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
@@ -40,10 +41,7 @@ const request = {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
   },
   requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: {
-    token: 'private-bob-token', encryption: {
-      publicKey: encodeBase64(new Uint8Array(32).fill(7), 'base64'),
-      machineKey: encodeBase64(new Uint8Array(32).fill(8), 'base64'),
-    },
+    token: 'private-bob-token',
   } },
 } as const;
 
@@ -127,86 +125,89 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(schema.safeParse({ token: 'fixture-bearer', secret: Buffer.alloc(32, 8).toString('base64') }).success).toBe(false);
   });
 
-  it('rejects the Account content root in the predecessor credential', () => {
-    const schema = bootstrap.SessionRequesterBootstrapCredentialsV1Schema;
-    const credentials = request.requesterBootstrap.credentials;
-    expect(schema.safeParse(credentials).success).toBe(true);
-    expect(schema.safeParse({ ...credentials, encryption: { ...credentials.encryption,
-      contentRoot: encodeBase64(new Uint8Array(32).fill(6), 'base64'),
-    } }).success).toBe(false);
-  });
+  describe('Account keys', () => {
+    const installation = tweetnacl.sign.keyPair();
+    const recipient = { machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey };
+    const key = () => encodeBase64(tweetnacl.randomBytes(32), 'base64');
+    const keyed = [
+      ['the content root', { rotatedContent: { contentRoot: key(), recoveryLocator: key() } }],
+      ['the 0.2 key pair', { encryption: { publicKey: key(), machineKey: key() } }],
+      ['the recovery secret', { secret: key() }],
+    ] as const;
+    const root = (custodianAccountId: string) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+      accountId: 'requester', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      accountEncryptionMode: 'e2ee', actionId: 'agents.models.list', requestId: 'list',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+    } });
+    const purpose = { kind: 'external_action' } as const;
+    const sealAction = (custodianAccountId: string, credentials: { token: string }) => bootstrap.sealExternalActionRequesterAccountContextV1({
+      authorization: root(custodianAccountId), credentials, purpose, installationPublicKey: installation.publicKey,
+      ...(custodianAccountId === 'requester' ? { accountProofKeys: { contentRoot: tweetnacl.randomBytes(32) } }
+        : { transportMaterial: { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } }),
+      randomBytes: tweetnacl.randomBytes });
+    const sealStart = (credentials: { token: string }) => bootstrap.sealSessionRequesterBootstrapRpcRequestV1({
+      request: { ...request, requesterBootstrap: { ...request.requesterBootstrap, credentials } },
+      installationId: 'installation', installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
 
-  it.each([true, false])(
-    'never seals the rotated content root to another person\'s installation (invocation transport: %s)', transport => {
-      const installation = tweetnacl.sign.keyPair();
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
-        accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
-        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
-        accountEncryptionMode: 'e2ee', actionId: 'agents.models.list', requestId: 'list',
-        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
-      } });
-      const contentRoot = encodeBase64(tweetnacl.randomBytes(32), 'base64');
-      const recoveryLocator = encodeBase64(tweetnacl.randomBytes(32), 'base64');
-      const transportMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
-      const purpose = { kind: 'external_action' } as const;
-      const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose,
-        credentials: { token: 'fixture-bearer', rotatedContent: { contentRoot, recoveryLocator } },
-        ...(transport ? { transportMaterial } : {}),
-        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-      if (!transport) {
-        expect(seal).toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
-        return;
-      }
-      expect(seal).not.toThrow();
-      const sealed = seal();
-      const recipient = { authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
-        serverIdentityId: 'home', installationPrivateKey: installation.secretKey };
-      expect(bootstrap.openExternalActionRequesterAccountContextV1(recipient)).toEqual({ token: 'fixture-bearer' });
-      expect(bootstrap.openExternalActionInvocationTransportKeyV1(recipient)).toEqual(transportMaterial);
-    },
-  );
+    it.each(keyed)('never enter a box: %s is refused for an own and for another person\'s Machine', (_name, keys) => {
+      const credentials = { token: 'fixture-bearer', ...keys };
+      expect(() => sealAction('requester', credentials)).toThrow();
+      expect(() => sealAction('custodian', credentials)).toThrow();
+      expect(() => sealStart(credentials)).toThrow();
+    });
 
-  it.each([
-    { custodianAccountId: 'requester', pin: 'missing', refusal: 'installation_key_unbound' },
-    { custodianAccountId: 'requester', pin: 'mismatched', refusal: 'installation_key_mismatch' },
-    { custodianAccountId: 'requester', pin: 'matching', refusal: null },
-  ])(
-    'seals rotated credentials to an own-Account pinned installation ($custodianAccountId, $pin)', ({ custodianAccountId, pin, refusal }) => {
-      const installation = tweetnacl.sign.keyPair();
-      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
-        accountId: 'requester', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
-        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
-        accountEncryptionMode: 'e2ee', actionId: 'session.open', requestId: 'open',
-        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
-      } });
-      const credentials = { token: 'fixture-bearer', rotatedContent: {
-        contentRoot: encodeBase64(tweetnacl.randomBytes(32), 'base64'),
-        recoveryLocator: encodeBase64(tweetnacl.randomBytes(32), 'base64'),
-      } };
-      const purpose = { kind: 'external_action' } as const;
-      const executorKeyPin = pin === 'missing' ? undefined : {
-        machineId: 'machine',
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
-          pin === 'matching' ? installation.publicKey : tweetnacl.sign.keyPair().publicKey,
-        ),
+    it.each(['requester', 'custodian'])('leave the sign-in alone in a box for a Machine of %s', custodian => {
+      const opened = bootstrap.openExternalActionRequesterAccountContextV1({ ...recipient, authorization: sealAction(custodian, { token: 'fixture-bearer' }),
+        purpose, serverIdentityId: 'home' });
+      expect(opened).toEqual({ token: 'fixture-bearer' });
+      expect(bootstrap.openSessionRequesterBootstrapRpcRequestV1({ ...recipient, request: sealStart({ token: 'fixture-bearer' }) })
+        ?.requesterBootstrap.credentials).toEqual({ token: 'fixture-bearer' });
+    });
+
+    it('refuses to seal an own encrypted request without a key to make its proof', () => {
+      expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization: root('requester'), purpose,
+        credentials: { token: 'fixture-bearer' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes }))
+        .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+    });
+
+    it('make a proof that belongs to one exact request', () => {
+      const contentRoot = tweetnacl.randomBytes(32);
+      const contentKey = tweetnacl.randomBytes(32);
+      const authorization = root('requester');
+      const open = (binding: Partial<typeof authorization.binding> = {}) => {
+        const exact = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: { ...authorization.binding, ...binding } });
+        const opened = bootstrap.openExternalActionRequesterAccountContextV1({ ...recipient, purpose, serverIdentityId: 'home', includeInvocation: true,
+          authorization: bootstrap.sealExternalActionRequesterAccountContextV1({ authorization: exact, purpose, credentials: { token: 'fixture-bearer' },
+            accountProofKeys: { contentRoot }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes }) });
+        if (!opened) throw new Error('Expected the sealed request');
+        return opened.provenRequest;
       };
-      const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
-        ...(executorKeyPin ? { executorKeyPin } : {}),
-        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-      if (refusal) {
-        if (refusal === 'installation_key_unbound') {
-          expect(seal).toThrow(expect.objectContaining({ code: refusal, error: expect.stringMatching(/restart .*daemon/i),
-            details: { machineId: 'machine', recovery: 'restart_daemon' } }));
-        } else {
-          expect(seal).toThrow(expect.objectContaining({ code: refusal }));
-        }
-        return;
+      const { request: received, proof } = open();
+      const verify = (request: unknown, accepts: AccountProofKeysV1) => verifyRequesterAccountKeyProofV1({ request, proof, accepts });
+      expect(verify(received, { contentRoot })).toBe(true);
+      expect(verify(received, { contentKey })).toBe(false);
+      expect(verify(received, { contentRoot: contentKey })).toBe(false);
+      expect(verify(received, {})).toBe(false);
+      expect(verifyRequesterAccountKeyProofV1({ request: received, proof: undefined, accepts: { contentRoot } })).toBe(false);
+      for (const change of [{ requestId: 'another-request' }, { requestEnvelopeDigest: 'b'.repeat(43) }, { actionId: 'session.open' as const }]) {
+        expect(verify(open(change).request, { contentRoot }), JSON.stringify(change)).toBe(false);
       }
-      const opened = bootstrap.openExternalActionRequesterAccountContextV1({ authorization: seal(), purpose,
-        machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey });
-      expect(Boolean(opened?.rotatedContent)).toBe(true);
-    },
-  );
+      const start = bootstrap.proveSessionRequesterRequestV1(bootstrap.SessionRequesterBootstrapRpcRequestV1Schema.parse(request) as Parameters<typeof bootstrap.readProvenSessionRequesterRequestV1>[0], { contentRoot });
+      const started = bootstrap.readProvenSessionRequesterRequestV1(start);
+      expect(verifyRequesterAccountKeyProofV1({ ...started, proof: started.proof, accepts: { contentRoot } })).toBe(true);
+      expect(verifyRequesterAccountKeyProofV1({ request: { ...(started.request as object), input: { ...request.input, directory: { kind: 'path', path: '/other' } } },
+        proof: started.proof, accepts: { contentRoot } })).toBe(false);
+    });
+
+    it('refuses an encrypted Action for another person\'s Machine without its one-request key', () => {
+      expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization: root('custodian'), purpose,
+        credentials: { token: 'fixture-bearer' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes }))
+        .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+    });
+
+
+  });
 
   it('opens teardown data only for the signed retained copy and recipient installation', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
@@ -402,8 +403,8 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(invocation).toMatchObject({ sessionCreationDefaults });
     if (!invocation) throw new Error('Expected a private Session invocation');
     const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization,
-      credentials: { token: 'requester-token',
-        encryption: accountEncryptionMode === 'e2ee' ? request.requesterBootstrap.credentials.encryption : null }, invocation,
+      credentials: { token: 'requester-token' }, invocation,
+      ...(accountEncryptionMode === 'e2ee' ? { transportMaterial: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(18) } } : {}),
       purpose: { kind: 'external_action' }, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes });
     const input = { authorization: sealed, purpose: { kind: 'external_action' as const }, machineId: target.machineId,
       installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: receiver.secretKey, includeInvocation: true as const };
@@ -535,7 +536,7 @@ describe('requester bootstrap installation confidentiality', () => {
       presentUserConfirmation: { actionId: 'machines.setup.apply' as const, inputDigest: 'b'.repeat(43), requestId: 'install',
         accountId: 'person', serverId: 'home', target } };
     const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization,
-      credentials: { token: 'fixture-person-credential', encryption: null }, invocation,
+      credentials: { token: 'fixture-person-credential' }, invocation,
       purpose: { kind: 'external_action' }, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes });
     const opened = { authorization: sealed, purpose: { kind: 'external_action' as const }, machineId: target.machineId,
       installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: receiver.secretKey, includeInvocation: true as const };
@@ -814,7 +815,7 @@ describe('requester bootstrap installation confidentiality', () => {
     const purpose = { kind: 'machine_rpc', method: RPC_METHODS.MACHINE_SETUP_PLAN,
       params,
       recipient: { machineId: 'receiver', installationId: 'receiver-installation' } } as const;
-    const credentials = { token: 'bob-private', encryption: null };
+    const credentials = { token: 'bob-private' };
     const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
       installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes });
     const input = { authorization: sealed, purpose, machineId: 'receiver', installationId: 'receiver-installation',
@@ -852,7 +853,7 @@ describe('requester bootstrap installation confidentiality', () => {
       selectedDeploymentId: 'deployment', deploymentId: 'deployment', actionOperationId: 'operation' });
     const purpose = { kind: 'machine_rpc', method: 'daemon.deployments.child.v1', params: job,
       recipient: { machineId: job.machineId, installationId: job.installationId } } as const;
-    const credentials = { token: 'bob-private', encryption: null };
+    const credentials = { token: 'bob-private' };
     const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
       installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes });
     const input = { authorization: sealed, purpose, machineId: job.machineId, installationId: job.installationId,
@@ -888,7 +889,7 @@ describe('requester bootstrap installation confidentiality', () => {
       const params = DeploymentChildRpcV1Schema.parse(fixture);
       const purpose = { kind: 'machine_rpc', method: 'daemon.deployments.child.v1', params,
         recipient: { machineId: placement.machineId, installationId: placement.installationId } } as const;
-      const credentials = { token: 'bob-private', encryption: null };
+      const credentials = { token: 'bob-private' };
       const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
         installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes });
       expect(bootstrap.openExternalActionRequesterAccountContextV1({ authorization: sealed, purpose,
@@ -906,7 +907,7 @@ describe('requester bootstrap installation confidentiality', () => {
     } });
     const purpose = { kind: 'machine_rpc', method: RPC_METHODS.SESSION_SPAWN_NEW, params: request.input,
       recipient: { machineId: 'machine', installationId: 'recipient-installation' } } as const;
-    const credentials = { token: 'bob-private', encryption: null };
+    const credentials = { token: 'bob-private' };
     const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
       installationPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes });
     const input = { authorization: sealed, purpose, machineId: 'machine', installationId: 'recipient-installation',
@@ -932,7 +933,7 @@ describe('requester bootstrap installation confidentiality', () => {
     } });
     const purpose = { kind: 'workspace_sync_prepare', controller: { machineId: 'controller', installationId: 'controller-installation' },
       request: { sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'target' } } as const;
-    const credentials = { token: 'bob-private', encryption: null };
+    const credentials = { token: 'bob-private' };
     const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
       installationPublicKey: controller.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(sealed.binding).toEqual(authorization.binding);
@@ -966,7 +967,6 @@ describe('requester bootstrap installation confidentiality', () => {
     const sealed = seal({ request: preflight, installationId: 'installation',
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.token);
-    expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.encryption.machineKey);
     const read = (value: unknown, installationId = 'installation') => open({ request: value, machineId: 'machine',
       installationId, installationPrivateKey: installation.secretKey });
     expect(read(sealed)).toEqual(preflight);
@@ -990,7 +990,6 @@ describe('requester bootstrap installation confidentiality', () => {
     const sealed = seal({ request: handoff, installationId: 'installation',
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.token);
-    expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.encryption.machineKey);
     const read = (value: unknown, installationId = 'installation', installationPrivateKey = installation.secretKey) =>
       open({ request: value, machineId: 'machine', installationId, installationPrivateKey });
     expect(read(sealed)).toEqual(handoff);
@@ -1013,7 +1012,6 @@ describe('requester bootstrap installation confidentiality', () => {
       installationId: 'installation', installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(bootstrap.SessionRequesterBootstrapRpcRequestV1Schema.safeParse(sealed).success).toBe(true);
     expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.token);
-    expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.encryption.machineKey);
     const open = (value: unknown, installationId = 'installation') => bootstrap.openSessionRequesterBootstrapRpcRequestV1({
       request: value, machineId: 'machine', installationId, installationPrivateKey: installation.secretKey });
     expect(open(sealed)).toEqual(scoped);
@@ -1030,7 +1028,6 @@ describe('requester bootstrap installation confidentiality', () => {
       installationId: 'installation', installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(bootstrap.SessionRequesterBootstrapRpcRequestV1Schema.safeParse(sealed).success).toBe(true);
     expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.token);
-    expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.encryption.machineKey);
     const open = (value: unknown, installationId = 'installation', installationPrivateKey = installation.secretKey) =>
       bootstrap.openSessionRequesterBootstrapRpcRequestV1({ request: value, machineId: 'machine', installationId, installationPrivateKey });
     expect(open(sealed)).toEqual(request);

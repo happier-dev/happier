@@ -1,7 +1,9 @@
+import type { AccountEncryptionCurrentnessResponse } from '../../account/encryptionMode.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { isPrivateSessionSpawnRpcMethodV1 } from '../../machines/peer/mediation/rpc/governanceV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '../../crypto/pairingProvisioning.js';
 import type {
   SessionRequesterBootstrapRpcRequestV1,
   SessionRequesterHandoffBootstrapRpcRequestV1,
@@ -10,9 +12,9 @@ import type {
 } from './sessionRequesterBootstrapV1.js';
 
 export const PQ_ACCOUNT_FOREIGN_MACHINE = 'pq_account_foreign_machine' as const;
-export const PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE = "This Machine belongs to another person and can't open this Account's post-quantum encrypted data. Start on one of your own Machines.";
+export const PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE = "This Machine belongs to another person and can't open this Account's encrypted data. Start on one of your own Machines.";
 /** The App says the same through errors.machineKeyPending; CLI and agents read this text with the typed recipient_key_pending code. */
-export const RECIPIENT_KEY_PENDING_MESSAGE = "This Machine doesn't have your Account's key yet. If your Account still uses its original encryption key, open Happier where you signed in with your recovery key, or sign in with it again, so it upgrades. The Machine owner's Happier then delivers your key the next time it's online. Start again after that.";
+export const RECIPIENT_KEY_PENDING_MESSAGE = "Access is waiting for this Machine’s encryption key. The owner’s Happier can deliver it when they’re online.";
 const PAIRED_TERMINAL_SESSION_START_MESSAGE = "A CLI sign-in made by pairing can't start an encrypted Session on another person's Machine. Sign this CLI in with your recovery key (happier auth recovery-key login) or your email and password (happier auth email login), or start it from the Happier app.";
 
 type RequesterCustodyRpcRequestUnionV1 =
@@ -87,12 +89,54 @@ export function createPairedTerminalSessionStartFailure(): ActionExecuteFailure 
   };
 }
 
-/** Session custody cannot lend a PQ Account root to another person's installation. */
+/** The next step for an Account whose starts on another person's Machine need the upgrade first. */
+export const ACCOUNT_UPGRADE_REQUIRED_MESSAGE = "Finish upgrading your Account’s encryption before starting on another person’s Machine.";
+export const ACCOUNT_UPGRADE_REQUIRED_REASON = 'account_upgrade_required';
+
+/** The sender refuses this itself: a start there would need an Account key on another person's Machine. */
+export function createAccountUpgradeRequiredFailure(): ActionExecuteFailure & Readonly<{ errorCode: typeof PQ_ACCOUNT_FOREIGN_MACHINE }> {
+  const failure = createPqAccountForeignMachineFailure();
+  return { ...failure, error: ACCOUNT_UPGRADE_REQUIRED_MESSAGE,
+    failureCause: { ...failure.failureCause!, nativeErrorReason: ACCOUNT_UPGRADE_REQUIRED_REASON } };
+}
+
+export const OWN_MACHINE_ACCOUNT_KEYS_PHASE = 'requester.own_machine_keys';
+export const OWN_MACHINE_ACCOUNT_KEYS_MESSAGE = "This Machine doesn’t have your Account’s current encryption key. To continue, pair this Machine again.";
+
+/** The person's own Machine works with the keys its daemon holds, and it holds none or older ones. */
+export function createOwnMachineAccountKeysFailure(): ActionExecuteFailure {
+  return { ok: false, errorCode: PAIRING_CONTENT_RELINK_REQUIRED, error: OWN_MACHINE_ACCOUNT_KEYS_MESSAGE, effectAttempted: false,
+    failureCause: { phase: OWN_MACHINE_ACCOUNT_KEYS_PHASE, errorClass: 'Error', httpStatus: null, errorCode: PAIRING_CONTENT_RELINK_REQUIRED } };
+}
+
+export const ACCOUNT_KEY_PROOF_REQUIRED = 'account_key_proof_required' as const;
+export const ACCOUNT_KEY_PROOF_REQUIRED_MESSAGE = "Happier couldn't confirm that this request came from one of your devices, so nothing ran. Update the App or CLI you used, then try again.";
+
+/** The person's own Machine got a request in their name without a proof made with their Account's key. */
+export function createAccountKeyProofRequiredFailure(): ActionExecuteFailure {
+  return { ok: false, errorCode: ACCOUNT_KEY_PROOF_REQUIRED, error: ACCOUNT_KEY_PROOF_REQUIRED_MESSAGE, effectAttempted: false,
+    failureCause: { phase: OWN_MACHINE_ACCOUNT_KEYS_PHASE, errorClass: 'Error', httpStatus: null, errorCode: ACCOUNT_KEY_PROOF_REQUIRED } };
+}
+
+/** Public Account enrollment data for the refusal shown at dispatch. */
+export function hasSessionMachineAccountEnrollment(input: Pick<AccountEncryptionCurrentnessResponse,
+  'accountScopedWriteV2At' | 'signingKeyFingerprint'> | null | undefined): boolean {
+  return input?.accountScopedWriteV2At != null || input?.signingKeyFingerprint != null;
+}
+
+/**
+ * No Account key leaves the person's devices, so work that reads Account content on another person's Machine is refused
+ * for every encrypted Account. An enrolled Account still has the scoped Session or Review start. The Home asks this
+ * early, also for older clients; the sending device refuses by itself.
+ */
 export function readSessionMachineEncryptionRefusal(input: Readonly<{
   actorAccountId: string;
   custodianAccountId: string | undefined;
-  postQuantum: boolean;
+  accountEncryptionMode: 'plain' | 'e2ee';
+  enrolled: boolean;
+  scopedStart?: boolean;
 }>): (ActionExecuteFailure & Readonly<{ errorCode: typeof PQ_ACCOUNT_FOREIGN_MACHINE }>) | null {
-  if (!input.postQuantum || !input.custodianAccountId || input.actorAccountId === input.custodianAccountId) return null;
-  return createPqAccountForeignMachineFailure();
+  if (input.accountEncryptionMode !== 'e2ee' || !input.custodianAccountId || input.actorAccountId === input.custodianAccountId) return null;
+  if (!input.enrolled) return createAccountUpgradeRequiredFailure();
+  return input.scopedStart ? null : createPqAccountForeignMachineFailure();
 }

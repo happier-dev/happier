@@ -471,7 +471,7 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
       throw new Error(`Unexpected requester Role HTTP read ${path}`);
     });
     await runWithServerHttpBaseUrl(base, async () => {
-      const prepared = await prepareRequesterSessionBootstrap({ credentials,
+      const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials,
         attribution: { serverId: 'requester-home', accountId: 'requester-role-owner', machineId: 'requester-machine', installationId: 'requester-installation' },
         boundary: { serverId: 'requester-home', serverHttpBaseUrl: base, happyHomeDir: '/tmp/cli-requester-role-fixture' },
         verifyMachineAdmissionCurrent: async () => true });

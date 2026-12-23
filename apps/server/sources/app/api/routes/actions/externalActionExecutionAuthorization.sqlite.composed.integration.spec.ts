@@ -4077,6 +4077,19 @@ describe("external Action execution authorization", () => {
                     machineId: fixture.machine.id, installationId: fixture.machine.installationId,
                 });
                 if (confirmation) {
+                    // A Machine sign-in executing as automation cannot confirm a person’s disclosure.
+                    for (const kind of ['account', 'terminal'] as const) {
+                        const signIn = await db.accountSignIn.create({ data: { accountId: guest.id, kind } });
+                        await db.machine.create({ data: { id: crypto.randomUUID(), accountId: guest.id, metadata: '{}', signInId: signIn.id } });
+                        const cliToken = await auth.createToken(guest.id, undefined, { signIn: { existing: signIn.id },
+                            ...(kind === 'terminal' ? { kind, authority: 'account_automation' } : { kind, authority: 'present_user' }) });
+                        const cli = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                            headers: { authorization: `Bearer ${cliToken}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+                            payload: { v: 1, machineId: fixture.machine.id, workflowRequesterConfirmation: confirmation,
+                                envelope: { ...fixture.envelope, requestId: crypto.randomUUID(), input } } });
+                        expect(cli.statusCode, kind).toBe(409);
+                        expect(cli.json(), kind).toMatchObject({ code: 'workflow_requester_confirmation_required' });
+                    }
                     const proof = await auth.verifyExternalActionExecutionAuthorization(admitted.json().token);
                     expect(proof?.workflowRequesterConfirmation).toEqual(confirmation);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());

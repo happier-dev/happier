@@ -74,9 +74,9 @@ it('projects rootless predecessor handoff custody without re-deciding Home PQ ad
   const prepared = await prepareSessionHandoffRequesterBootstrap({ credentials: { token: 'requester', encryption },
     serverHttpBaseUrl: 'https://home.example', request });
   expect(prepared).toEqual({ ...request, requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
-    credentials: { token: 'requester', encryption: { publicKey: encodeBase64(encryption.publicKey), machineKey: encodeBase64(machineKey),
-      // The requester's own public seal key travels; its content root never does.
-      accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(encryption.contentRoot)) } } } });
+    // The requester's own public seal key travels; none of their private keys do.
+    credentials: { token: 'requester', accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(encryption.contentRoot)) },
+    accountKeyProof: { contentRoot: expect.any(String), contentKey: expect.any(String) } } });
   expect(read).not.toHaveBeenCalled();
 });
 
@@ -162,6 +162,13 @@ it.each([
     if (result.ok) throw new Error('Expected Machine refusal');
     expect(result.details).toEqual(targetState === 'hidden' ? undefined : { machineId: controller.machineId });
     expect(requests.some(path => path.endsWith('/execution-authorization'))).toBe(false);
+    expect(requests).not.toContain('/v1/actions/session.spawn_new');
+    return;
+  }
+  if (mode === 'e2ee') {
+    // An Account that isn't upgraded yet has no scoped start, and its keys never go to another person's Machine.
+    expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false,
+      failureCause: { nativeErrorReason: 'account_upgrade_required' } });
     expect(requests).not.toContain('/v1/actions/session.spawn_new');
     return;
   }

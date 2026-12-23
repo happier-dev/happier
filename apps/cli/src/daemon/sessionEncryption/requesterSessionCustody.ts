@@ -2,7 +2,8 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
+import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { ManagedWorkspaceRefV2WriteSchema, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -41,6 +42,19 @@ export const WorkspaceSyncSourceStandingAdmissionSchema = z.strictObject({
 });
 export type WorkspaceSyncSourceStandingAdmission = z.infer<typeof WorkspaceSyncSourceStandingAdmissionSchema>;
 
+/** Private disk records retain the preexisting credential layout independently of the new keyless wire. */
+const PublicAccountKeySchema = z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null));
+const StoredRequesterCustodyCredentialsSchema = z.strictObject({
+  token: z.string().check(z.minLength(1)),
+  accountXWingPublicKey: z.optional(PublicAccountKeySchema),
+  encryption: z.nullish(z.strictObject({
+    publicKey: z.string().check(z.base64()),
+    machineKey: z.string().check(z.base64()),
+    accountXWingPublicKey: z.optional(PublicAccountKeySchema),
+  })),
+  rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
+}).check(z.refine(credentials => !credentials.rotatedContent || !credentials.encryption));
+
 export const CustodySchema = z.strictObject({
   v: z.literal(1),
   sessionId: z.string().check(z.minLength(1)),
@@ -61,7 +75,7 @@ export const CustodySchema = z.strictObject({
     encryptionMode: z.optional(z.enum(['plain', 'e2ee'])),
   })),
   sourceAdmission: z.optional(WorkspaceSyncSourceStandingAdmissionSchema),
-  credentials: SessionRequesterBootstrapCredentialsV1Schema,
+  credentials: StoredRequesterCustodyCredentialsSchema,
 }).check(
   z.refine(value => !value.credentials.rotatedContent || value.machineAdmission?.custodianAccountId === value.attribution.accountId),
   z.refine(value => (value.sourceAdmission === undefined || value.endpointRole === 'source') && (value.scope === 'workspace_sync_relationship'
@@ -80,7 +94,7 @@ export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
   workspace: ManagedWorkspaceRefV2WriteSchema,
   sourceExecutionIdentity: z.optional(IsolatedExecutionIdentitySchema),
   homeServerIdentityId: z.optional(z.string().check(z.minLength(1))),
-  credentials: SessionRequesterBootstrapCredentialsV1Schema,
+  credentials: StoredRequesterCustodyCredentialsSchema,
 }).check(
   z.refine(value => !value.credentials.rotatedContent),
   z.refine(value => value.sourceExecutionIdentity === undefined

@@ -6,7 +6,6 @@ import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/c
 import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '../../providers/connections/describeProjectionV1.js';
 import { DaemonProviderConnectionsDescribeRequestV1Schema } from '../../rpc/providers.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
-import { RotatedAccountContentCredentialV1Schema } from '../../account/encryptionMode.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -24,6 +23,7 @@ import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedW
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1, type RequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { isValidEd25519PublicKey, ED25519_SECRET_KEY_BYTES } from '../../crypto/ed25519.js';
@@ -81,36 +81,30 @@ import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } 
 import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
 import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
-import { projectRequesterCredentialsForDestinationV1 } from './sessionRequesterBootstrapSchemasV1.js';
-export { SessionRequesterInstallationSealedBootstrapV1Schema, projectRequesterCredentialsForDestinationV1 } from './sessionRequesterBootstrapSchemasV1.js';
+export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
 /**
- * Predecessor content keys are portable. Rotated credentials require same-Account custody.
- * `accountXWingPublicKey` is the requester's own Account X-Wing public key, derived by its own
- * custody. A receiver seals to it only after the Home's signed proof names it; without it the
- * receiver cannot create the requester's records (additive, optional).
+ * What a person's device sends to a Machine: their sign-in, never an Account key. A Machine of their own uses the
+ * keys its daemon already holds; any other Machine works without them. The schema refuses every other field, so no
+ * caller can put a content root, predecessor key pair or recovery secret in a box.
+ * `accountXWingPublicKey` is public: a receiver seals the requester's own records (an Ask) to it, and only after the
+ * Home's signed proof names it.
  */
 export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => z.strictObject({
     token: z.string().check(z.minLength(1)),
-    encryption: z.nullish(z.strictObject({
-      publicKey: z.string().check(z.base64()),
-      machineKey: z.string().check(z.base64()),
-      accountXWingPublicKey: z.optional(z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null))),
-    })),
-    rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
-}).check(z.refine((credentials) => !credentials.rotatedContent || !credentials.encryption)));
+    accountXWingPublicKey: z.optional(z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null))),
+}));
 
-// A retained recovery secret must fail the read instead of being stripped and
-// turning the credentials into a token-only sign-in.
-defineStoredReadProjection(SessionRequesterBootstrapCredentialsV1Schema, () => createStoredReadSchema(
-  z.safeExtend(SessionRequesterBootstrapCredentialsV1Schema, { secret: z.optional(z.never()) }),
-));
+/** A request in the person's own name, and its Account key proof. */
+export type ProvenRequesterRequestV1 = Readonly<{ request: unknown; proof?: RequesterAccountKeyProofV1 }>;
 
 /** Private Machine transport only. Never an Action input, output, or persisted metadata. */
 export const SessionRequesterCreationContextV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   disposition: z.literal('ordinary_requester'),
   credentials: SessionRequesterBootstrapCredentialsV1Schema,
+  /** Required by the person's own Machine; see `proveSessionRequesterRequestV1`. */
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
 }));
 export type SessionRequesterCreationContextV1 = Readonly<z.infer<typeof SessionRequesterCreationContextV1Schema>>;
 
@@ -450,6 +444,7 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   ...installationContextRootShape(),
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
   { message: 'This Action binding cannot carry requester Account credentials' })));
 const invocationTransportBindingShape = () => ({
@@ -960,12 +955,11 @@ function sealInstallationContext(input: Readonly<{
   installationPublicKey: Uint8Array; randomBytes(length: number): Uint8Array;
   installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem; context: Uint8Array }> | undefined;
   machineId: string; accountEncryptionMode: 'plain' | 'e2ee' | undefined; executorKeyPin?: InstallationKeyPinV1 | null | undefined;
-  unboundMessage?: string;
 }>) {
   if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
   if (input.accountEncryptionMode === 'e2ee' && input.executorKeyPin !== undefined) {
     const details = { machineId: input.machineId, recovery: 'restart_daemon' };
-    if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details, input.unboundMessage);
+    if (input.executorKeyPin === null) refuseInstallationKey('installation_key_unbound', details);
     if (!isInstallationKeyPinnedV1(input.executorKeyPin, input.machineId,
       computeMachineInstallationKeyFingerprintV1(input.installationPublicKey))) refuseInstallationKey('installation_key_mismatch', details);
   }
@@ -1019,7 +1013,9 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   transportMaterial?: ExternalActionInvocationMaterialV2;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   installationPublicKey: Uint8Array;
-  /** The recipient Machine's key pin from content this Account opened. Required for rotated custody. */
+  /** The sender's own Account keys. They stay here; an own encrypted request carries only a proof made with them. */
+  accountProofKeys?: AccountProofKeysV1;
+  /** The recipient Machine's key pin from content this Account opened. */
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
@@ -1043,26 +1039,32 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   const plaintext = RequesterAccountContextPlaintextV1Schema.parse({ v: 1,
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId),
-    credentials: projectRequesterCredentialsForDestinationV1(input.credentials,
-      { requesterAccountId: authorization.binding.accountId, destinationOwnerAccountId }),
+    credentials: input.credentials,
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   const mode = authorization.binding.accountEncryptionMode;
-  // Another person's installation does the work through the one-request invocation transport.
-  const scopedForeignInvocation = destinationOwnerAccountId !== authorization.binding.accountId && input.transportMaterial !== undefined;
-  const hasAccountMaterial = Boolean(plaintext.credentials.encryption || plaintext.credentials.rotatedContent);
-  if (mode === 'e2ee' && !hasAccountMaterial && !scopedForeignInvocation) {
+  if (mode === undefined) throw new Error('requester_account_mode_mismatch');
+  // Another person's installation opens an encrypted Action only with its one-request key.
+  if (mode === 'e2ee' && input.purpose.kind === 'external_action' && !input.transportMaterial
+    && destinationOwnerAccountId !== authorization.binding.accountId) {
     throw createActionExecuteFailureError({
       ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
     });
   }
-  if ((mode === 'plain' && hasAccountMaterial) || mode === undefined) throw new Error('requester_account_mode_mismatch');
-  const sealed = sealInstallationContext({ ...input, plaintext,
+  const ownRequest = mode === 'e2ee' && destinationOwnerAccountId === authorization.binding.accountId;
+  // A forwarded native request can name an exact recipient without an Account id on the sender.
+  // Its receiving admission determines whether that installation can use the proof.
+  const forwardedRequest = mode === 'e2ee' && destinationOwnerAccountId === undefined
+    && (moveRecipient !== undefined || preparation !== undefined);
+  const accountKeyProof = (ownRequest || forwardedRequest) && input.accountProofKeys
+    ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys) : undefined;
+  if (ownRequest && !accountKeyProof) throw createActionExecuteFailureError({
+    ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
+  });
+  const sealed = sealInstallationContext({ ...input,
+    plaintext: accountKeyProof ? { ...plaintext, accountKeyProof } : plaintext,
     installationId: moveRecipient?.installationId ?? preparation?.controller.installationId ?? wake?.target.controller?.installationId ?? authorization.binding.installationId,
     machineId: moveRecipient?.machineId ?? preparation?.controller.machineId ?? wake?.target.controller?.machineId ?? authorization.binding.machineId,
     accountEncryptionMode: mode,
-    executorKeyPin: plaintext.credentials.rotatedContent ? input.executorKeyPin ?? null : input.executorKeyPin,
-    ...(plaintext.credentials.rotatedContent
-      ? { unboundMessage: "Restart the Machine's daemon, then retry." } : {}),
   });
   const invocationTransportKey = input.transportMaterial ? (() => {
     const binding = readInvocationTransportKeyBinding(authorization);
@@ -1090,14 +1092,18 @@ type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInp
   & Readonly<{ installationXWing?: InstallationXWingOpenerV1 }>;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
+    provenRequest: ProvenRequesterRequestV1;
   }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
-export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>) {
+export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>):
+  z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
+    invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1 }> | null {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
-  return input.includeInvocation ? { credentials: plaintext.credentials,
-    ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}),
-  } : plaintext.credentials;
+  if (!input.includeInvocation) return plaintext.credentials;
+  const { accountKeyProof, ...request } = plaintext;
+  return { credentials: plaintext.credentials, provenRequest: { request, ...(accountKeyProof ? { proof: accountKeyProof } : {}) },
+    ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };
 }
 
 function readInvocationTransportKeyBinding(authorization: ExternalActionExecutionAuthorizationV1) {
@@ -1245,8 +1251,6 @@ function openInstallationContext(input: OpenManagedControllerActionCodecInput & 
       })
       || createCanonicalJsonSigningInput(plaintext.purpose) !== createCanonicalJsonSigningInput(input.purpose.kind === 'managed_controller_codec'
         ? input.purpose : projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId))) return null;
-    if (input.purpose.kind !== 'managed_controller_codec' && 'credentials' in plaintext && plaintext.credentials.rotatedContent
-      && readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose) !== authorization.binding.accountId) return null;
     return plaintext;
   } catch { return null; }
 }
@@ -1378,6 +1382,27 @@ function sealInstalledRequest<T extends InstalledRequest>(input: Readonly<{
   return { ...request,
     requesterBootstrap: { kind: 'installation_sealed_v1' as const, installationId: plaintext.installationId,
       ciphertext: encodeBase64(ciphertext, 'base64url') } };
+}
+
+function withoutAccountKeyProof<T extends Readonly<{ requesterBootstrap: object }>>(request: T) {
+  const { accountKeyProof: _proof, ...requesterBootstrap } = request.requesterBootstrap as Readonly<Record<string, unknown>>;
+  return { ...request, requesterBootstrap };
+}
+
+/** Adds the sender's proof to a Session start, Workflow custody or Handoff request for the person's own Machine. */
+export function proveSessionRequesterRequestV1<T extends InstalledRequest>(request: T, keys: AccountProofKeysV1): T {
+  const plaintext = InstallationPlaintextV1Schema.shape.request.parse(request);
+  const accountKeyProof = createRequesterAccountKeyProofV1(withoutAccountKeyProof(plaintext), keys);
+  if (!accountKeyProof) throw createActionExecuteFailureError({
+    ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
+  });
+  return { ...request, requesterBootstrap: { ...request.requesterBootstrap, accountKeyProof } };
+}
+
+/** The opened request and its proof, for the one check on the person's own Machine. */
+export function readProvenSessionRequesterRequestV1(request: InstalledRequest): ProvenRequesterRequestV1 {
+  const { accountKeyProof } = request.requesterBootstrap;
+  return { request: withoutAccountKeyProof(request), ...(accountKeyProof ? { proof: accountKeyProof } : {}) };
 }
 
 /** Existing box framing; confidentiality is independent of Machine content storage mode. */

@@ -295,7 +295,8 @@ import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { projectRequesterSessionSpawnRefusal, readRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { askBeforeFirstMachineUse } from '@/sync/ops/account/requesterMachineNotice';
-import { MachineAccessMutationResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
@@ -2171,6 +2172,7 @@ function deferActionPort<T>(create: () => T): () => T {
           } else return defaultPreview;
           accountContext.assertCurrent();
           const disclosures = [];
+          let admittedMode: Awaited<ReturnType<typeof accountContext.resolveAccountMode>> | undefined;
           for (const machineId of new Set(machineIds)) {
             const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
               machineId, publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
@@ -2188,7 +2190,8 @@ function deferActionPort<T>(create: () => T): () => T {
             }
             // The class the person reviews is the one their confirmation carries to the Home.
             if (disposition.kind === 'requester') {
-              requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
+              await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
+                accountEncryptionMode: async () => admittedMode ??= await accountContext.resolveAccountMode(context.signal),
                 machine: { access: disposition.machineAccess, accessClass: disposition.machineAccess.effectiveAccessClass } });
               disclosures.push({ ...disposition.disclosure,
                 ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });

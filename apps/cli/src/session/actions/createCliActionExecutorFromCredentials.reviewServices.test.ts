@@ -70,7 +70,7 @@ it.each(['signed Action', 'claimed Workflow'] as const)(
             const machineAdmission = { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
                 installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const };
             const verifyMachineAdmissionCurrent = async () => true;
-            const prepared = await prepareRequesterSessionBootstrap({ credentials: { token: issueToken(accountId), encryption: null },
+            const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: issueToken(accountId), encryption: null },
                 attribution, machineAdmission, verifyMachineAdmissionCurrent,
                 boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
                     getObservedServerIdentityId: () => 'srv_home' } });

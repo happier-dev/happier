@@ -13,7 +13,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -57,8 +57,7 @@ describe('managed Machine rebuild origination', () => {
         const credentials = accountMode === 'e2ee' ? { token, secret: encodeBase64(new Uint8Array(32).fill(29), 'base64url') } : { token };
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, credentials)).toBe(true);
         const encryption = accountMode === 'e2ee' ? await createEncryptionFromAuthCredentials(credentials) : undefined;
-        const material = encryption ? { type: 'dataKey' as const, machineKey: encryption.getContentPrivateKey() } : undefined;
-        // Bob's own Account key travels with his content key so Alice's Machine can seal his Ask to it.
+        // Only Bob's public key travels, so Alice's Machine can seal his Ask to it.
         const ownAccountXWingPublicKey = await encryption?.readOwnAccountXWingPublicKey();
         if (encryption && !ownAccountXWingPublicKey) throw new Error('Expected Bob\'s own Account X-Wing key');
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
@@ -94,6 +93,8 @@ describe('managed Machine rebuild origination', () => {
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
             // The captured Account's mode read uses the real reachability owner first.
             if (path === '/v1/auth/ping') return Response.json({});
+            // The person's saved Action policy travels with the one-request key.
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
             if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
             // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
@@ -103,7 +104,6 @@ describe('managed Machine rebuild origination', () => {
             if (path === `/v1/actions/${actionId}/execution-authorization`) {
                 const request = body as Readonly<{ envelope: unknown; machineId: string }>;
                 const envelope = ExternalActionRequestEnvelopeSchema.parse(request.envelope);
-                if (envelope.v === 2 && material) expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })).toEqual({ input });
                 expect(request.machineId).toBe(selectedController.machineId);
                 mintedEnvelope = envelope;
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
@@ -123,10 +123,15 @@ describe('managed Machine rebuild origination', () => {
             expect(openExternalActionRequesterAccountContextV1({ authorization: carried.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: selectedController.machineId,
                 installationId: selectedController.installationId, serverIdentityId: homeId,
-                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(accountMode, credentials,
-                    { requesterAccountId: accountId, destinationOwnerAccountId: 'alice' }, ownAccountXWingPublicKey));
+                installationPrivateKey: installation.secretKey })).toEqual(serializeRequesterAccountCredentials(credentials, ownAccountXWingPublicKey));
             effects.push(body);
             const envelope = ExternalActionRequestEnvelopeSchema.parse(carried.envelope);
+            const material = openExternalActionInvocationTransportKeyV1({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse(carried.executionAuthorization),
+                machineId: selectedController.machineId, installationId: selectedController.installationId, serverIdentityId: homeId,
+                installationPrivateKey: installation.secretKey });
+            expect(Boolean(material)).toBe(envelope.v === 2);
+            if (envelope.v === 2 && material) expect(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                envelope, binding, material })?.input).toEqual(input);
             if (envelope.v === 2 && material) return Response.json(prepareExternalActionResponseV2({ binding, request: envelope,
                 material, randomBytes: getRandomBytes, executedMachineId: selectedController.machineId,
                 execution: { ok: true, result: approval } }).response);

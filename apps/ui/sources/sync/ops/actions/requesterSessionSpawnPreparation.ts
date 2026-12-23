@@ -1,11 +1,14 @@
-import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterCredentialsForDestinationV1, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineAccessGrantsListResultV1Schema, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { deriveRecoveryContentKey, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, isRotatedContentAuthCredentials, isTokenOnlyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { AccountProofKeysV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { encodeBase64 } from '@/encryption/base64';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -81,61 +84,50 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     ...(access.access.sessionStart ? { sessionStart: access.access.sessionStart } : {}) };
 }
 
-export type RequesterCredentialDestination = Parameters<typeof projectRequesterCredentialsForDestinationV1>[1];
-
 /**
- * The private credential codec follows Account mode, not stale local key presence.
- * The Machine receives the predecessor content key pair and this Account's own X-Wing
- * public key, which it seals the requester's new records (an Ask) to once the Home's signed
- * proof names it. The recovery secret never leaves; the destination-owner rule keeps the
- * content root on Bob's own installations.
+ * What a Machine receives of this person's sign-in: the bearer, and this Account's public X-Wing key, which it seals the
+ * requester's new records (an Ask) to once the Home's signed proof names it. No Account key leaves this device; the
+ * person's own Machine uses the keys its daemon holds.
  */
-export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials,
-    destination: RequesterCredentialDestination, ownAccountXWingPublicKey: Uint8Array | undefined) {
-    const material = accountMode === 'e2ee' && 'encryption' in credentials ? credentials.encryption : undefined;
-    const contentKey = accountMode === 'e2ee' && 'secret' in credentials ? deriveRecoveryContentKey(credentials.secret)
-        : material ? { publicKey: material.publicKey, machineKey: material.machineKey } : undefined;
-    return SessionRequesterBootstrapCredentialsV1Schema.parse(projectRequesterCredentialsForDestinationV1({
-        token: credentials.token,
-        ...(contentKey ? { encryption: { ...contentKey,
-            ...(ownAccountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(ownAccountXWingPublicKey, 'base64') } : {}) } } : {}),
-        ...(accountMode === 'e2ee' && isRotatedContentAuthCredentials(credentials) ? { rotatedContent: credentials.rotatedContent } : {}),
-    }, destination));
+export function serializeRequesterAccountCredentials(credentials: AuthCredentials, ownAccountXWingPublicKey: Uint8Array | undefined) {
+    return SessionRequesterBootstrapCredentialsV1Schema.parse({ token: credentials.token,
+        ...(ownAccountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(ownAccountXWingPublicKey, 'base64') } : {}) });
 }
 
-/** This Account's current X-Wing public key, read only when its credentials carry a predecessor content key. */
+/** This Account's current X-Wing public key, read only when its credentials hold Account keys. */
 export async function readRequesterAccountXWingPublicKey(
     account: Pick<LazyActionAccountContext, 'credentials' | 'resolveAccountEncryption'>,
     signal?: AbortSignal,
 ): Promise<Uint8Array | undefined> {
-    if (!('secret' in account.credentials) && !('encryption' in account.credentials)) return undefined;
+    if (isTokenOnlyAuthCredentials(account.credentials)) return undefined;
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
     return accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
 }
 
-/** The private spawn wire shape follows the shared requester Account credential codec. */
-export function buildRequesterSessionCreationContext(
-    accountMode: 'plain' | 'e2ee',
-    credentials: AuthCredentials,
-    destination: RequesterCredentialDestination,
-    ownAccountXWingPublicKey: Uint8Array | undefined,
-): SessionRequesterCreationContextV1 {
-    return SessionRequesterCreationContextV1Schema.parse({
-        v: 1, disposition: 'ordinary_requester',
-        credentials: serializeRequesterAccountCredentials(accountMode, credentials, destination, ownAccountXWingPublicKey),
-    });
+/**
+ * The one Account key this device uses for a proof, for a request to the person's own Machine. After a recovery-key
+ * replacement only the current root counts.
+ */
+export function resolveAccountProofKeys(credentials: AuthCredentials): AccountProofKeysV1 {
+    if (readAccountE2eeCustody(credentials) !== 'active') return {};
+    if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator || isRotatedContentAuthCredentials(credentials)) {
+        const { contentRoot } = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true);
+        return contentRoot ? { contentRoot } : {};
+    }
+    return { contentKey: resolveAccountContentSecretKey(resolveAccountScopedCryptoMaterialFromCredentials(credentials)) };
 }
 
-/** Original-Home key holder preparation, after Action admission and before private Machine dispatch. */
-export async function prepareRequesterSessionForSpawn(params: Readonly<{
-    accountContext: LazyActionAccountContext;
-    destinationOwnerAccountId: string | undefined;
-}>): Promise<SessionRequesterCreationContextV1> {
-    const context = params.accountContext;
+/** The private spawn wire shape follows the shared requester Account credential codec. */
+export function buildRequesterSessionCreationContext(credentials: AuthCredentials,
+    ownAccountXWingPublicKey: Uint8Array | undefined): SessionRequesterCreationContextV1 {
+    return SessionRequesterCreationContextV1Schema.parse({ v: 1, disposition: 'ordinary_requester',
+        credentials: serializeRequesterAccountCredentials(credentials, ownAccountXWingPublicKey) });
+}
+
+/** Original-Home sign-in preparation, after Action admission and before private Machine dispatch. */
+export async function prepareRequesterSessionForSpawn(context: LazyActionAccountContext): Promise<SessionRequesterCreationContextV1> {
     context.assertCurrent();
-    const { accountMode } = await context.resolveAccountEncryption();
     const ownAccountXWingPublicKey = await readRequesterAccountXWingPublicKey(context);
     context.assertCurrent();
-    return buildRequesterSessionCreationContext(accountMode, context.credentials,
-        { requesterAccountId: context.accountId, destinationOwnerAccountId: params.destinationOwnerAccountId }, ownAccountXWingPublicKey);
+    return buildRequesterSessionCreationContext(context.credentials, ownAccountXWingPublicKey);
 }

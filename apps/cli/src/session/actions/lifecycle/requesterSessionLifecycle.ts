@@ -42,7 +42,7 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
     const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = async options => {
         if (!await isCurrent()) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
             errorMessage: 'Requester Session authority is unavailable' };
-        const prepared = await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ credentials: requester.credentials,
+        const prepared = await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requester.credentials,
             machineAdmission: params.context?.machineAdmission ?? requester.savedSecretOperationContext.machineAdmission,
             homeServerIdentityId: requester.homeServerIdentityId,
             attribution: requester.attribution, boundary: { serverId: requester.attribution.serverId,
