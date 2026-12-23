@@ -16,6 +16,8 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
+import type { DeploymentActionOutcome } from './deploymentActionOutcome';
+import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import type { DeploymentEnvironmentDeletionOutcome } from './useDeploymentEnvironmentDeletion';
 
@@ -41,7 +43,7 @@ function DeploymentReinstallSheet(
   props: DeploymentReinstallSheetInput & CustomModalInjectedProps,
 ) {
   const [busy, setBusy] = React.useState(false);
-  const [refused, setRefused] = React.useState<string | null>(null);
+  const [refused, setRefused] = React.useState<Extract<DeploymentActionOutcome, { kind: 'refused' }> | null>(null);
   const { onClose, onApproval, onReinstalled, run } = props;
   const { reseal, reenter } = props.reinstall.savedSecrets;
   const confirm = async () => {
@@ -60,7 +62,7 @@ function DeploymentReinstallSheet(
       onApproval(outcome.artifactId);
       return;
     }
-    if (outcome.kind === 'refused') setRefused(outcome.code);
+    if (outcome.kind === 'refused') setRefused(outcome);
   };
   const onConfirm = useEventCallback(() => {
     void confirm();
@@ -169,7 +171,8 @@ function DeploymentReinstallSheet(
             size="line"
             kind="error"
             title={t('projects.deployments.overviewStatus.reinstallRefused')}
-            diagnosticCode={refused}
+            reason={readDeploymentRefusalRecovery(refused.code, refused.failure?.details)?.remedy}
+            diagnosticCode={refused.code}
           />
         ) : null}
         {setChrome ? null : footer}

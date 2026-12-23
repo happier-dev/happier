@@ -183,7 +183,7 @@ it('sends to a computer the person can’t see only when a person saves or appro
     const { wire } = await testComputer('hidden', 68);
     f.state.preparation = { runtimeInstallations: [wire] };
     const agent: ActionExecutorContext = { surface: 'agent', authority: 'account_automation' };
-    expect(shown(await f.save(agent))).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required', details: remedy('a computer you can’t see') });
+    expect(shown(await f.save(agent))).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required', details: remedy('another person’s computer') });
     expect(f.state.artifactWrites).toBe(0);
     for (const context of [{ ...agent, approvedActionReplay: { artifactId: 'approval' } }, undefined])
         expect(await f.save(context)).toMatchObject({ secretRecipients: [{ machineId: 'hidden', owner: null }] });

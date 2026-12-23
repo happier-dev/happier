@@ -2,6 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { readInitiatingActionCallerV1, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema,
@@ -82,15 +83,14 @@ export function createSecretRecipientProof(input: Readonly<{
                 ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined };
     };
     let loaded: ReturnType<typeof load> | undefined;
-    // Both refusals name the computer in `remedy`: the Action result keeps only that closed recovery shape.
+    // Both refusals name who would have received the secrets; the recovery owner says what to do.
     const refuseUnbound = async (machineId: string, credentials: StoredCredentials): Promise<never> => {
         // Only the refusal needs the name; a computer whose content does not open is named by its id.
         const machineName = await import('@/api/api').then(({ ApiClient }) => ApiClient.create(credentials)).then(client => client.getMachine(machineId, { signal }))
             .then(machine => readMachineName(machine?.metadata), () => null) ?? machineId;
         signal?.throwIfAborted();
         throw createActionExecuteFailureError({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
-            effectAttempted: false, details: { requiredFact: 'deploymentActionResult',
-                remedy: `Update or restart Happier on ${machineName}, then try again. Nothing was sent to it.` } });
+            effectAttempted: false, details: projectDeploymentFailureRecoveryV1({ secretRecipient: machineName }, 'installation_key_unbound') });
     };
     return {
         async prove(recipient) {
@@ -117,9 +117,8 @@ export function createSecretRecipientProof(input: Readonly<{
             if (input.ownOnly) return refuseUnbound(machineId, facts.credentials);
             const owner = custodian ? { accountId: custodian.accountId, displayName: custodian.displayName } : null;
             if (!mayDeliverToAnotherPerson(input.context, owner)) throw createActionExecuteFailureError({ ok: false, errorCode: 'secret_recipient_review_required',
-                error: 'secret_recipient_review_required', effectAttempted: false, details: { requiredFact: 'deploymentActionResult',
-                    remedy: `This would send secrets to ${owner
-                        ? `a computer of ${owner.displayName}` : 'a computer you can’t see'}. Nothing was sent. Save the variables yourself to allow it.` } });
+                error: 'secret_recipient_review_required', effectAttempted: false,
+                details: projectDeploymentFailureRecoveryV1({ ...(owner ? { secretRecipient: owner.displayName } : {}) }, 'secret_recipient_review_required') });
             sealed.set(machineId, { machineId, owner });
         },
         recipients: () => [...sealed.values()],

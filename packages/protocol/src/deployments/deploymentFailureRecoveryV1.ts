@@ -70,6 +70,8 @@ export type DeploymentRecoveryNamedSentenceV1 =
         values: Readonly<{ service: string; image?: string }> }>
     | Readonly<{ id: 'service_exited'; values: Readonly<{ service: string; exitStatus: number }> }>
     | Readonly<{ id: 'service_exited_variable_missing'; values: Readonly<{ service: string; exitStatus: number; variable: string }> }>
+    | Readonly<{ id: 'installation_key_unbound_on'; values: Readonly<{ machine: string }> }>
+    | Readonly<{ id: 'secret_recipient_review_required_of'; values: Readonly<{ person: string }> }>
     | Readonly<{ id: 'domain_admin_access_on_machine'; values: Readonly<{ machine: string }> }>;
 
 function recovery(remedy: string, destination: DeploymentFailureRecoveryDestinationV1, label: string, machineId?: string) {
@@ -84,6 +86,10 @@ function namedRecovery(sentence: DeploymentRecoveryNamedSentenceV1, ...args: Par
 // Keep diagnostic codes out of the prose; all surfaces consume this one owner.
 const dockerSocketRemedy = (endpoint: string) =>
     `Docker refused access to ${endpoint}. Grant Docker socket access to the Happier service user on the executing Machine.`;
+
+const unboundRecipientRemedy = (machine: string) => `Update or restart Happier on ${machine}, then try again. Nothing was sent to it.`;
+const unreviewedRecipientRemedy = (computer: string) =>
+    `This would send secrets to ${computer}. Nothing was sent. Save the variables yourself to allow it.`;
 
 const recoveries = {
     [PAIRING_CONTENT_RELINK_REQUIRED]: recovery(
@@ -226,6 +232,8 @@ const recoveries = {
     repository_password_incorrect: recovery('The backup repository rejected its password. Update the saved credential before trying again.', 'settings', 'Update backup credential'),
     secret_binding_required: recovery('A deployment value needs a saved secret. Choose a secret for the value before continuing.', 'variables', 'Choose saved secret'),
     personal_secret_requires_promotion: recovery('This shared Environment needs a shared secret. Promote the personal secret or choose a shared one.', 'variables', 'Review secret sharing'),
+    installation_key_unbound: recovery(unboundRecipientRemedy('that computer'), 'machines', 'Check machine'),
+    secret_recipient_review_required: recovery(unreviewedRecipientRemedy('another person’s computer'), 'variables', 'Open Variables'),
     reference_unavailable: recovery('A referenced deployment value is unavailable. Choose an available variable or secret.', 'variables', 'Repair variable reference'),
     template_variable_required: recovery('The app needs a value that has not been filled in. Complete its required variables before installing.', 'variables', 'Fill required variables'),
     template_secret_reference_required: recovery('An app secret must come from a saved secret. Choose one instead of entering a plain value.', 'variables', 'Select app secret'),
@@ -515,6 +523,11 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         return namedRecovery({ id: 'docker_socket_access_denied_at', values: { endpoint: details.dockerEndpoint } },
             dockerSocketRemedy(details.dockerEndpoint), 'machines', 'Review Docker access');
     }
+    const recipient = DeploymentFailureRecoveryV1Schema.shape.secretRecipient.safeParse(details.secretRecipient).data;
+    if (recipient && code === 'installation_key_unbound') return namedRecovery({ id: 'installation_key_unbound_on', values: { machine: recipient } },
+        unboundRecipientRemedy(recipient), 'machines', recoveries[code].nextAction.label);
+    if (recipient && code === 'secret_recipient_review_required') return namedRecovery({ id: 'secret_recipient_review_required_of', values: { person: recipient } },
+        unreviewedRecipientRemedy(`a computer of ${recipient}`), 'variables', recoveries[code].nextAction.label);
     if (isDeploymentDomainAdminAccessRefusalV1(code)) {
         const adminMachineId = readDomainAdminRecoveryMachineId(details, code);
         if (adminMachineId) return namedRecovery({ id: 'domain_admin_access_on_machine', values: { machine: adminMachineId } },

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEPLOYMENT_RECOVERY_SENTENCES_V1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DeploymentFailureRecoveryV1Schema, DEPLOYMENT_RECOVERY_SENTENCES_V1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { SUPPORTED_LANGUAGES, type SupportedLanguage } from '@/text/_all';
 import * as i18n from '@/text/i18n';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
@@ -38,6 +38,17 @@ describe('deployment refusals in the App language', () => {
             { kind: 'deploymentSourceFileUnavailable', reason: 'absent', path: 'deploy/compose.yaml' }).remedy).toContain('deploy/compose.yaml');
         expect(readDeploymentFailureRecoveryText('machine_admin_access_required',
             { step: 'native_execution', machineId: 'machine-7' }).remedy).toContain('machine-7');
+    });
+
+    it('names the computer or person secrets were not sent to, after the Action result kept only its closed facts', async () => {
+        const refused = (code: string, secretRecipient?: string) => readDeploymentRefusalRecovery(code,
+            DeploymentFailureRecoveryV1Schema.parse(projectDeploymentFailureRecoveryV1(secretRecipient ? { secretRecipient } : {}, code)));
+        await speak('de');
+        expect(refused('installation_key_unbound', 'build-01')).toMatchObject({ nextAction: { destination: 'machines' },
+            remedy: 'Aktualisiere Happier auf build-01 oder starte es dort neu und versuch es dann erneut. Es wurde nichts dorthin gesendet.' });
+        expect(refused('secret_recipient_review_required', 'Ada')).toMatchObject({ nextAction: { destination: 'variables' },
+            remedy: 'Damit würden Secrets an einen Rechner von Ada gesendet. Es wurde nichts gesendet. Speichere die Variablen selbst, um das zu erlauben.' });
+        expect(refused('secret_recipient_review_required')?.remedy).toMatch(/^Damit würden Secrets an den Rechner einer anderen Person/);
     });
 
     it('gives a readable general sentence for a code it does not know', async () => {

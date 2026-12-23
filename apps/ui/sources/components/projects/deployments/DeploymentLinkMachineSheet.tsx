@@ -8,6 +8,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import type { DeploymentActionOutcome } from './deploymentActionOutcome';
+import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -72,7 +74,7 @@ function DeploymentLinkMachineSheet(
   const [retention, setRetention] =
     React.useState<DeploymentRetentionChoiceValue>('alwaysOn');
   const [busy, setBusy] = React.useState(false);
-  const [refused, setRefused] = React.useState<string | null>(null);
+  const [refused, setRefused] = React.useState<Extract<DeploymentActionOutcome, { kind: 'refused' }> | null>(null);
   const { onClose, onApproval, run } = props;
   const confirm = async () => {
     if (busy || !chosen || alreadyLinked) return;
@@ -93,7 +95,7 @@ function DeploymentLinkMachineSheet(
       onApproval(outcome.artifactId);
       return;
     }
-    if (outcome.kind === 'refused') setRefused(outcome.code);
+    if (outcome.kind === 'refused') setRefused(outcome);
   };
   const onConfirm = useEventCallback(() => {
     void confirm();
@@ -178,7 +180,8 @@ function DeploymentLinkMachineSheet(
             title={t('projects.deployments.linkRefused', {
               machine: chosenName ?? t('projects.deployments.aMachine'),
             })}
-            diagnosticCode={refused}
+            reason={readDeploymentRefusalRecovery(refused.code, refused.failure?.details)?.remedy}
+            diagnosticCode={refused.code}
           />
         ) : null}
         {/* Without card chrome (an embedding host), the footer ends the body. */}

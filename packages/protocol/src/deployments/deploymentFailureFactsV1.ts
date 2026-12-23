@@ -52,5 +52,7 @@ export const DeploymentFailureRecoveryV1Schema = lazyZodSchema(() => z.strictObj
     nativeCompose: z.optional(DeploymentNativeComposeFailureV1Schema),
     nativeActivation: z.optional(DeploymentNativeActivationFailureV1Schema),
     statefulService: z.optional(DeploymentImageResolutionFailureV1Schema.shape.service),
+    /** The computer or person secrets were not sent to, by name. */
+    secretRecipient: z.optional(z.string().check(z.minLength(1))),
     remedy: z.string().check(z.trim(), z.minLength(1)),
 }));

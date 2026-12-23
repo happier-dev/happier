@@ -69,7 +69,7 @@ export function deploymentActionRefusalRemedy(code: string, definition?: Publish
     case 'machine': return t('projects.deployments.copy.machine');
     case 'repository': return t('projects.deployments.copy.repository');
     case 'unsupported': return t('projects.deployments.copy.unsupported');
-    case 'other': return t('projects.deployments.copy.retry');
+    case 'other': return readDeploymentReadRefusalRecovery(code)?.remedy ?? t('projects.deployments.copy.retry');
   }
 }
 

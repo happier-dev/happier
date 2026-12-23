@@ -188,6 +188,7 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
   await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
   if (settlement === 'custody refused') {
     await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.variables.refused.other')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('A required secret is missing. Add it to this Environment before deploying again.');
     await screen.pressByTestIdAsync('project-deployments.environment.variables.refused.other.details');
     expect(screen.getTextContent()).toContain('PRIVATE_TOKEN');
     expect(screen.getTextContent()).toContain('secret_missing');

@@ -21,6 +21,7 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
@@ -1617,7 +1618,7 @@ function SaveOutcome(
       description={
         outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
-          : t('projects.deployments.nothingChanged')
+          : readDeploymentRefusalRecovery(outcome.code, details)?.remedy ?? t('projects.deployments.nothingChanged')
       }
       details={[key ? `${key}: ${outcome.code}` : outcome.code]}
     />

@@ -37,6 +37,8 @@ function remedyText(sentence: DeploymentRecoverySentenceV1): string {
     case 'image_command_failed': return t('deploymentRecovery.remedy.image_command_failed', sentence.values);
     case 'service_exited': return t('deploymentRecovery.remedy.service_exited', sentence.values);
     case 'service_exited_variable_missing': return t('deploymentRecovery.remedy.service_exited_variable_missing', sentence.values);
+    case 'installation_key_unbound_on': return t('deploymentRecovery.remedy.installation_key_unbound_on', sentence.values);
+    case 'secret_recipient_review_required_of': return t('deploymentRecovery.remedy.secret_recipient_review_required_of', sentence.values);
     case 'domain_admin_access_on_machine': return t('deploymentRecovery.remedy.domain_admin_access_on_machine', sentence.values);
   }
 }
