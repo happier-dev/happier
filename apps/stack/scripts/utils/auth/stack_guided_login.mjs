@@ -14,6 +14,7 @@ import {
   readStackRuntimeStateFile,
 } from '../stack/runtime_state.mjs';
 import { readEnvObjectFromFile } from '../env/read.mjs';
+import { omitServerOnlyEnv } from '../server/server_only_env.mjs';
 import { getWebappUrlEnvOverride, resolveServerUrls, resolveStackServerEndpoint } from '../server/urls.mjs';
 import { resolveStackRuntimeLaunchContext } from '../../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { resolveCliEntrypoint } from '../../runtime/launch/resolveCliEntrypoint.mjs';
@@ -558,7 +559,7 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
     ...(recoveryKeyStdin ? ['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json'] : ['auth', 'login'])];
   // The CLI alone reads and validates recovery material from inherited stdin.
   // Stack only supplies its existing listener bootstrap and selected CLI scope.
-  if (recoveryKeyStdin) return { command, args, env: merged };
+  if (recoveryKeyStdin) return { command, args, env: omitServerOnlyEnv(merged) };
   if (String(merged.HAPPIER_AUTH_FORCE ?? '').trim() === '1') {
     args.push('--force');
   }
@@ -572,7 +573,7 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
   return {
     command,
     args,
-    env: merged,
+    env: omitServerOnlyEnv(merged),
   };
 }
 

@@ -2530,6 +2530,8 @@ On a live checkout, `hstack stack daemon <name> start|restart`
 prepares current daemon and plugin code on the observed host. A revision-pinned
 Stack relaunches the selected daemon and uses a Stack reload to change revision.
 Both launch paths use the Session-preserving replacement owner.
+A replacement daemon keeps the environment of the daemon it replaces. To apply a
+changed daemon environment, run `hstack stack daemon <name> stop` and then `start`.
 Status and stop use the recorded source CLI launch or the Stack's selected
 daemon bundle. If the bundle is unavailable, status reads daemon state and
 stop uses retained process custody. Native artifact activation serves built

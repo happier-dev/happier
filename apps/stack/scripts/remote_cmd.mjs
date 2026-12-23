@@ -3,6 +3,7 @@ import './utils/env/env.mjs';
 import { pathToFileURL } from 'node:url';
 import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { run } from './utils/proc/proc.mjs';
+import { omitServerOnlyEnv } from './utils/server/server_only_env.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 
 function takeFlagValue(args, name) {
@@ -70,7 +71,7 @@ function assertPublicChannel(channel, source = '--channel') {
 export async function runRemoteDaemonSetupWithDeps(argvRaw, deps = {}) {
   const resolvedDeps = {
     runLocalMachineBootstrap: async ({ args }) => {
-      await run('happier', args, { env: process.env });
+      await run('happier', args, { env: omitServerOnlyEnv(process.env) });
     },
     ...deps,
   };

@@ -6,6 +6,7 @@ import { run, runCapture } from '../utils/proc/proc.mjs';
 
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
+import { omitServerOnlyEnv } from '../utils/server/server_only_env.mjs';
 import { withStackEnv } from './stack_environment.mjs';
 
 function supportsDaemonResume(helpText) {
@@ -34,7 +35,7 @@ export async function runStackResumeCommand({ rootDir, stackName, passthrough, j
       const launch = cliLaunchSpec ?? (snapshot ? await resolveCliRuntimeLaunchSpec({ snapshot }) : null);
       const command = launch?.command ?? process.execPath;
       const args = launch?.args ?? [join(getComponentDir(rootDir, 'happier-cli', env), 'bin', 'happier.mjs')];
-      const options = { cwd: rootDir, env: applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec: launch }) };
+      const options = { cwd: rootDir, env: omitServerOnlyEnv(applyCliRuntimeLaunchProvenanceEnv({ env, cliLaunchSpec: launch })) };
 
       let daemonHelpText = '';
       try {
