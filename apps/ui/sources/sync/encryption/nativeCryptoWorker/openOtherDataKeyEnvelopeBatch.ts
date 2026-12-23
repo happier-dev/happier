@@ -9,15 +9,18 @@ export async function openOtherDataKeyEnvelopeBatch(
     envelopes: readonly (Uint8Array | null)[],
     seed: Uint8Array,
     purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>,
-    signal?: AbortSignal,
+    { signal, yieldOnMainThread }: { signal?: AbortSignal | undefined; yieldOnMainThread?: true } = {},
 ): Promise<Array<Uint8Array | null>> {
     const kem = await loadXWingDraft11();
     if (signal?.aborted) return envelopes.map(() => null);
     const recipient = await createXWingDraft11Recipient(seed);
     try {
-        return await mapCryptoBatchWithYield(envelopes, envelope => envelope && !signal?.aborted
+        const open = (envelope: Uint8Array | null) => envelope && !signal?.aborted
             ? openEncryptedDataKeyEnvelopeV1({ envelope, recipient, kem, purpose })
-            : null, { chunkSize: 1 });
+            : null;
+        return yieldOnMainThread
+            ? await mapCryptoBatchWithYield(envelopes, open, { chunkSize: 1 })
+            : envelopes.map(open);
     } finally {
         recipient.secretKey.fill(0);
     }

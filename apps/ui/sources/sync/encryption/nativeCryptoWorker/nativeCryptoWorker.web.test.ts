@@ -30,7 +30,7 @@ describe('web crypto worker through Encryption', () => {
         TestWorker.hold = false;
         TestWorker.responseDelayMs = 0;
         vi.stubGlobal('Worker', TestWorker);
-        vi.stubGlobal('window', { location: { href: 'https://happier.test/' } });
+        vi.stubGlobal('window', { location: { href: 'https://happier.test/' }, addEventListener: () => {}, removeEventListener: () => {} });
     });
     afterEach(() => {
         for (const worker of TestWorker.instances) {
@@ -77,7 +77,7 @@ describe('web crypto worker through Encryption', () => {
         expect(TestWorker.instances[0]!.terminated).toBe(false);
     });
 
-    it('transfers one X-Wing seed for a batch of OTHER Session envelopes', async () => {
+    it('opens a batch of OTHER Session envelopes in the Worker without per-item timer pauses', async () => {
         const seed = new Uint8Array(32).fill(133);
         const recipient = await createXWingDraft11Recipient(seed);
         const kem = await loadXWingDraft11();
@@ -90,9 +90,15 @@ describe('web crypto worker through Encryption', () => {
         }));
 
         const worker = createNativeCryptoWorker();
-        await expect(worker.decryptDataKeyEnvelopeV1({
-            scope, items, material: {}, other: { recipientSeedBase64: encodeBase64(seed), purpose: 'session' },
-        })).resolves.toMatchObject({ status: 'ok', items: keys.map(key => encodeBase64(key)) });
+        const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
+        try {
+            await expect(worker.decryptDataKeyEnvelopeV1({
+                scope, items, material: {}, other: { recipientSeedBase64: encodeBase64(seed), purpose: 'session' },
+            })).resolves.toMatchObject({ status: 'ok', items: keys.map(key => encodeBase64(key)) });
+            expect(scheduleTimer.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
+        } finally {
+            scheduleTimer.mockRestore();
+        }
 
         expect(TestWorker.instances).toHaveLength(1);
         expect(TestWorker.instances[0]!.requestBuffers).toHaveLength(items.length + 1);

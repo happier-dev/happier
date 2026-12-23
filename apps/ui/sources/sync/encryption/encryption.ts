@@ -1384,7 +1384,7 @@ export class Encryption {
                 const referenceRun = async () => {
                     if (otherPurpose && otherSeed) {
                         const opened = await openOtherDataKeyEnvelopeBatch(encryptedValues.map(decodeEncryptedDataKeyEnvelopeV1Base64),
-                            otherSeed, otherPurpose, scopeInput.signal);
+                            otherSeed, otherPurpose, { signal: scopeInput.signal, yieldOnMainThread: true });
                         return opened.map(bytes => bytes ? bytesToCryptoWorkerBase64(bytes) : null);
                     }
                     return mapCryptoBatchWithYield(encryptedValues, (value) => {

@@ -49,7 +49,7 @@ export function createFakeCryptoWorker(): NativeCryptoWorker {
                 const opened = await openOtherDataKeyEnvelopeBatch(request.items.map(({ envelopeBase64 }) => {
                     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(envelopeBase64);
                     return envelope?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG ? envelope : null;
-                }), seed, request.other.purpose, request.signal);
+                }), seed, request.other.purpose, { signal: request.signal });
                 return { status: 'ok', source: 'reference', items: opened.map(key => key ? encodeBase64(key, 'base64') : null) };
             }
 

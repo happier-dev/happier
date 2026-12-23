@@ -131,7 +131,7 @@ describe('Encryption native crypto worker routing default', () => {
                 observed.push(request.other.recipientSeedBase64);
                 const items = await openOtherDataKeyEnvelopeBatch(
                     request.items.map(item => decodeEncryptedDataKeyEnvelopeV1Base64(item.envelopeBase64)),
-                    decodeBase64(request.other.recipientSeedBase64), request.other.purpose, request.signal);
+                    decodeBase64(request.other.recipientSeedBase64), request.other.purpose, { signal: request.signal });
                 return { status: 'ok', source: 'reference', items: items.map(item => item ? encodeBase64(item) : null) };
             },
         }, routing: { mode: 'require', minPayloadBytes: 0 } });
