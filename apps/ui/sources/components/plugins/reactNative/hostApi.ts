@@ -1,5 +1,7 @@
 import {
     PluginUiExpressionPickV1Schema,
+    PluginUiSuggestExpressionsRequestV1Schema,
+    PluginUiSuggestExpressionsResultV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
     PluginUiResolveExpressionResultV1Schema,
 } from '@happier-dev/protocol/plugins/ui/client';
@@ -1228,6 +1230,16 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('mutateDiscussionReaction');
             const result = await transport.request('mutateDiscussionReaction', input, options?.signal ? { signal: options.signal } : undefined);
             const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
+            if (!parsed.success) throwHostApiError('invalid_response');
+            return parsed.data;
+        },
+        suggestExpressions: async (input, options) => {
+            assertActive(options?.signal);
+            assertInstalled('suggestExpressions');
+            const payload = PluginUiSuggestExpressionsRequestV1Schema.safeParse(input);
+            if (!payload.success) throwHostApiError('invalid_payload');
+            const result = await transport.request('suggestExpressions', payload.data, options?.signal ? { signal: options.signal } : undefined);
+            const parsed = PluginUiSuggestExpressionsResultV1Schema.safeParse(result);
             if (!parsed.success) throwHostApiError('invalid_response');
             return parsed.data;
         },

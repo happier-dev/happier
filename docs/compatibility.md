@@ -13625,6 +13625,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the mounted Plugin UI Host API generation 1.10 adds
+`suggestExpressions`. The App resolves shortcodes with the grammar and
+installed-pack inventory of the mount's Home and Account. Studio uses the
+returned edit range and portable expression choice in the existing comment
+draft and Discussion reply. Clients negotiated at generation 1.9 keep their
+existing method vocabulary. The wire epoch, stored expressions and released
+0.2 contracts keep their existing formats.
+
 In unreleased 0.3, a projected Action can carry the optional `secretInputPaths`
 its manifest lists, so the App's own confirmation hides those values. The
 projection is closed, and an App from before the field refuses a whole reply

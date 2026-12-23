@@ -368,6 +368,14 @@ Account's access and external media settings. A `consent_required` result
 lets the reader choose whether to load an external GIF. Pass `consent: true`
 only after they choose to load it.
 
+### Suggest expressions at the caret (0.3 development)
+
+Host API 1.10.0 can advertise `suggestExpressions` to a mounted hosted page.
+Pass the draft text and selection offsets. Use the edit range and portable
+choice returned for the selected row to update the draft. The App reads the
+installed expressions for the mounted Home and Account. Save pack choices as
+portable references through the existing comment or reply Action.
+
 ### Browse installed media (0.3 development)
 
 Host API 1.9.0 can advertise `browseMedia` to a hosted page. Check the mounted

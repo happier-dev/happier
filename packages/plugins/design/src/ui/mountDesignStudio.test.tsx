@@ -10,7 +10,7 @@ import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { ProjectPagesListOutputV1Schema, type ActionExecutionOptions, type ActionsService, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionReplyInputV1Schema, ProjectPagesListOutputV1Schema, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit, SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
@@ -65,6 +65,7 @@ type StudioScenario = Readonly<{
   browseMedia?: NonNullable<PluginUiHostApi['browseMedia']>;
   otherWork?: ReturnType<typeof createPricingWork>;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
+  suggestExpressions?: PluginUiHostApi['suggestExpressions'];
   resolveExpression?: NonNullable<PluginUiHostApi['resolveExpression']>;
   selectActionInput?: PluginUiHostApi['selectActionInput'];
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
@@ -285,6 +286,10 @@ async function mountStudio(scenario: StudioScenario = {}) {
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
           watchResource: async () => ({ dispose() {} }),
         } : {}),
+        ...(scenario.suggestExpressions ? {
+          suggestExpressions: scenario.suggestExpressions,
+          version: () => ({ apiVersion: '1.10.0', wireVersion: 1, methods: ['openExpressionPicker', 'suggestExpressions'] }),
+        } : {}),
         ...(scenario.resolveExpression ? {
           resolveExpression: scenario.resolveExpression,
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['resolveExpression', 'watchContext'] }),
@@ -444,7 +449,7 @@ function anchoredStudioComment(parts: readonly DiscussionMessagePartV1[]) {
   const discussionId = 'expression-thread';
   const ref = { serverId: 'home', artifactId: 'scratch' };
   const revision = { headerVersion: 1, bodyVersion: 1 };
-  const messages = (work: ReturnType<typeof createPricingWork>) => {
+  const messages = (work: ReturnType<typeof createPricingWork>): DiscussionOpenedMessageV1 => {
     const frame = work.frames['pricing-page']!;
     const nodeId = layerIdByName(work, frame.frameId, 'Start a Team');
     return {
@@ -506,6 +511,74 @@ it('picks an offline emoji through the hosted Studio comment picker and posts it
     replyTarget: { kind: 'message', messageId: firstMessage.id },
     content: expect.objectContaining({ kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'text', text: '👍' }] } }),
   })]);
+});
+
+it('selects an installed shortcode in a cold Studio comment, sends it and reopens the exact reply', async () => {
+  const { discussionId, firstMessage, comments, messagePage } = anchoredStudioComment([{ t: 'text', text: 'Looks good' }]);
+  const expression = { kind: 'pack_asset', packId: 'published-icons', assetId: 'shipit', version: '2', label: 'shipit' } as const;
+  const suggestExpressions: NonNullable<PluginUiHostApi['suggestExpressions']> = async ({ text }) => ({
+    rows: text === ':shipit' ? [{ key: 'shipit', label: ':shipit:', choice: expression,
+      replacement: { start: 0, end: text.length, text: '' } }] : [],
+  });
+  let reply: typeof firstMessage | undefined;
+  let submissions = 0;
+  const scenario: StudioScenario = {
+    subPath: 'work/scratch', comments, suggestExpressions,
+    pickExpression: async () => ({ kind: 'unicode', emoji: '👍' }),
+    workAction: async (id, value) => {
+      if (id === 'discussion.read') return reply ? { ...messagePage, messageSeq: 2, messages: [firstMessage, reply] } : messagePage;
+      if (id !== 'discussion.reply') throw new Error(id);
+      const input = DiscussionReplyInputV1Schema.parse(value);
+      expect(input.discussionId).toBe(discussionId);
+      expect(input.content).toMatchObject({
+        kind: 'canvas_node_comment', content: { v: 1, parts: [{ t: 'expression', attachment: { value: expression } }] },
+      });
+      if (++submissions === 1) throw new Error('Rejected once by Home');
+      if (input.content.kind !== 'canvas_node_comment') throw new Error('Expected canvas comment');
+      reply = {
+        ...firstMessage, id: 'reply', seq: 2, content: input.content,
+        messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'reply' },
+      };
+      return { v: 1, serverId: 'home', messageSeq: 2, message: reply };
+    },
+  };
+  const open = async () => {
+    const studio = await mountStudio(scenario);
+    await act(async () => studio.root.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+    return studio;
+  };
+  const studio = await open();
+  const thread = studio.root.querySelector<HTMLElement>('.dce-thread')!;
+  expect(thread.textContent).toContain('Looks good');
+  const field = thread.querySelector<HTMLTextAreaElement>('textarea')!;
+  const type = (text: string) => act(async () => {
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
+    field.setSelectionRange(text.length, text.length);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  // A Session's input has no place for expressions, so telling the agent suggests none.
+  await type(':shipit');
+  expect(thread.querySelector('[role="option"]')).toBeNull();
+  await act(async () => button(thread, 'Comment on design').click());
+  await type('');
+  await type(':shipit');
+  const choice = await vi.waitFor(() => {
+    const option = thread.querySelector<HTMLButtonElement>('[role="option"]');
+    expect(option?.textContent?.trim()).toBe(':shipit:');
+    return option!;
+  });
+  await act(async () => choice.click());
+  expect(field.value).toBe('');
+  await act(async () => button(thread, 'Send').click());
+  expect(thread.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('shipit');
+  await act(async () => button(thread, 'Send').click());
+  expect(reply?.id).toBe('reply');
+  await studio.unmount();
+
+  const reopened = await open();
+  await vi.waitFor(() => expect(reopened.root.querySelectorAll('.dce-thread .msg')).toHaveLength(2));
+  expect(reopened.root.querySelector('.dce-thread .msg:last-child')?.textContent).toContain(':shipit:');
 });
 
 it('withdraws a posted GIF in the same Studio thread on a pushed Host availability change', async () => {

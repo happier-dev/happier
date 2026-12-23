@@ -22,6 +22,7 @@ import { summarizeMessageReactions, usePostedGif, type PostedGifResolution } fro
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { readableDesignMessage, type DesignHandoff } from '../designMessages.js';
 import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } from '../designPanelCard.js';
+import { useDesignCommentShortcodes, type ReadDesignCommentShortcodes } from './designCommentShortcodes.js';
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignPreviousLinkReviews, type DesignLinkReviewHistoryEntry } from './designLinkReviewHistory.js';
@@ -114,6 +115,7 @@ export type DesignCommentExpressionHost = Readonly<{
         subscribe(listener: () => void): () => void;
     }>;
     openExpressionPicker?: (signal: AbortSignal, mode?: 'react') => Promise<DesignCommentExpressionPick>;
+    suggestExpressions?: ReadDesignCommentShortcodes;
     mutateDiscussionReaction?: MutateDiscussionReaction;
 }>;
 
@@ -493,6 +495,24 @@ export function DesignCommentPopover(props: {
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
     const [pickerFailed, setPickerFailed] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    // Like the picker, shortcodes belong to a comment: a Session's input has no place for expressions.
+    const suggestExpressions = !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
+    const composing = useRef(false);
+    const nextCaret = useRef<number | null>(null);
+    const shortcodes = useDesignCommentShortcodes({
+        readSuggestions: submitting ? undefined : suggestExpressions,
+        onChoose: (text, caret, choice) => {
+            nextCaret.current = caret;
+            const expressions = latestDraft.current.expressions ?? [];
+            updateDraft({ text, expressions: choice.kind === 'pack_asset' ? [...expressions, choice] : expressions });
+        },
+    });
+    useLayoutEffect(() => {
+        if (nextCaret.current === null) return;
+        const caret = nextCaret.current;
+        nextCaret.current = null;
+        composer.current?.setSelectionRange(caret, caret);
+    }, [draft]);
     useEffect(() => { props.onDraftChange?.(); }, [value, props.onDraftChange]);
     // Expressions belong to the discussion; the Session's input has no place for them, so they wait there.
     const hasContent = Boolean(draft.trim() || (!telling && pendingExpressions.length > 0));
@@ -530,6 +550,7 @@ export function DesignCommentPopover(props: {
         }
     };
     const openPicker = async () => {
+        shortcodes.dismiss();
         const from = composer.current?.selectionStart ?? draft.length;
         const to = composer.current?.selectionEnd ?? from;
         const picked = await pickExpression();
@@ -619,12 +640,36 @@ export function DesignCommentPopover(props: {
                 </div>
             ) : null}
             {pickerFailed ? <div role="status">Expressions are unavailable. Try again.</div> : null}
+            {shortcodes.rows.length ? <div className="dce-expr-suggestions" id={shortcodes.listId} role="listbox" aria-label="Expressions">
+                {shortcodes.rows.map((row, index) => {
+                    const active = shortcodes.activeIndex === index;
+                    return <button key={row.key} id={`${shortcodes.listId}-${index}`} type="button" role="option" tabIndex={-1}
+                        aria-selected={active} className={`dce-mi2${active ? ' on' : ''}`}
+                        onMouseDown={(event) => event.preventDefault()} onClick={() => shortcodes.choose(row, composer.current)}>
+                        <span className="t">{row.label}</span>
+                    </button>;
+                })}
+            </div> : null}
             {!props.thread?.resolved ? <div className="compose">
                 <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting} autoFocus={!props.thread}
                     aria-label={telling ? 'Feedback for the agent' : 'Comment'} aria-describedby={props.tell ? audience : undefined}
                     placeholder={telling ? 'Tell the agent what you think' : props.thread ? 'Reply or @mention' : 'Add a comment'}
-                    onChange={(event) => { updateDraft({ ...value, text: event.target.value }); setStatus(null); }}
+                    role={suggestExpressions ? 'combobox' : undefined}
+                    aria-expanded={suggestExpressions ? shortcodes.rows.length > 0 : undefined}
+                    aria-autocomplete={suggestExpressions ? 'list' : undefined}
+                    aria-controls={shortcodes.rows.length ? shortcodes.listId : undefined}
+                    aria-activedescendant={shortcodes.rows.length ? `${shortcodes.listId}-${shortcodes.activeIndex}` : undefined}
+                    onChange={(event) => {
+                        updateDraft({ ...value, text: event.target.value });
+                        setStatus(null);
+                        if (!composing.current) shortcodes.update(event.currentTarget);
+                    }}
+                    onSelect={(event) => { if (!composing.current) shortcodes.update(event.currentTarget); }}
+                    onCompositionStart={() => { composing.current = true; shortcodes.dismiss(); }}
+                    onCompositionEnd={(event) => { composing.current = false; shortcodes.update(event.currentTarget); }}
+                    onBlur={shortcodes.dismiss}
                     onKeyDown={(event) => {
+                        if (!composing.current && shortcodes.onKeyDown(event)) return;
                         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (hasContent) void send(); }
                         if (event.key === 'Escape') props.onClose();
                     }} />
@@ -975,6 +1020,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .reactions .mine{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread .reactions button.react{display:inline-grid;place-items:center;padding:1px 4px;background:transparent;color:var(--dce-text3)}
 .dce-thread .reactions button.react:hover,.dce-thread .reactions button.react:focus-visible{background:var(--dce-field)}
+.dce-expr-suggestions{display:flex;flex-direction:column;flex:none;max-height:180px;margin:0 8px 8px;overflow-y:auto}
 .dce-thread .aud{display:flex;flex-direction:column;gap:6px;padding:4px 12px 10px}
 .dce-thread .aud p{display:flex;gap:6px;margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-thread .aud svg{flex:none;margin-top:2px;color:var(--dce-text3)}
@@ -992,6 +1038,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-feedback-actions{display:grid;gap:4px;padding-block-end:8px}
 .dce-feedback-actions .dce-btn{justify-content:center;min-height:44px}
 .dce-touch .dce-thread .aud .dce-seg button{height:36px}
+.dce-touch .dce-expr-suggestions .dce-mi2{height:44px}
 .dce-touch .dce-thread .send,.dce-touch .dce-thread .compose .dce-ib{position:relative}
 .dce-touch .dce-thread .send::after,.dce-touch .dce-thread .compose .dce-ib::after{content:'';position:absolute;inset:-8px}
 :is(.dce-thread,.dce-propfoot) .send{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);flex:none}

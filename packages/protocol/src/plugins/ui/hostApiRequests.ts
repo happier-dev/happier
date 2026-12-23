@@ -1021,6 +1021,26 @@ export const PluginUiExpressionPickV1Schema = lazyZodSchema(() => z.nullable(z.u
 ])));
 export type PluginUiExpressionPickV1 = z.infer<typeof PluginUiExpressionPickV1Schema>;
 
+export const PluginUiSuggestExpressionsRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    text: z.string(),
+    selection: z.strictObject({ start: z.int().check(z.nonnegative()), end: z.int().check(z.nonnegative()) }),
+}));
+export type PluginUiSuggestExpressionsRequestV1 = z.infer<typeof PluginUiSuggestExpressionsRequestV1Schema>;
+
+export const PluginUiSuggestExpressionsResultV1Schema = lazyZodSchema(() => z.strictObject({
+    rows: z.array(z.strictObject({
+        key: z.string(),
+        label: z.string(),
+        choice: MessageReactionV1Schema,
+        replacement: z.strictObject({
+            start: z.int().check(z.nonnegative()),
+            end: z.int().check(z.nonnegative()),
+            text: z.string(),
+        }),
+    })),
+}));
+export type PluginUiSuggestExpressionsResultV1 = z.infer<typeof PluginUiSuggestExpressionsResultV1Schema>;
+
 export const PluginUiResolveExpressionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     expression: ExpressionRefV1Schema,
     consent: z.optional(z.boolean()),

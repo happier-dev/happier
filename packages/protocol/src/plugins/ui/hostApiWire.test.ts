@@ -100,6 +100,16 @@ describe('plugin UI host API wire envelope', () => {
     expect(isPluginUiHostMethodSupportedInVersionV1('pageBack', '1.8.0')).toBe(false);
     expect(isPluginUiHostMethodSupportedInVersionV1('pageBack', '1.9.0')).toBe(true);
   });
+  it('exposes shortcode suggestions at 1.10 while retaining the 1.9 vocabulary', () => {
+    expect(resolvePluginUiHostApiVersionV1('^1.9.0')).toBe('1.9.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('suggestExpressions', '1.9.0')).toBe(false);
+    expect(resolvePluginUiHostApiVersionV1('^1.10.0')).toBe('1.10.0');
+    expect(isPluginUiHostMethodSupportedInVersionV1('suggestExpressions', '1.10.0')).toBe(true);
+    expect(PluginUiHostApiWireEnvelopeV1Schema.safeParse({
+      wireVersion: 1, kind: 'request', identity, requestId: 'shortcodes', method: 'suggestExpressions',
+      payload: { text: ':ship', selection: { start: 5, end: 5 } },
+    }).success).toBe(true);
+  });
   it('rejects another physical instance and a retired nonce of the same instance', () => {
     expect(pluginUiHostApiWireIdentitiesEqual(identity, { ...identity })).toBe(true);
     const differingByOneMember = {

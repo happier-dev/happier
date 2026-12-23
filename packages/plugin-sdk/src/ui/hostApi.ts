@@ -624,6 +624,11 @@ export interface PluginUiHostApi {
         request: import('@happier-dev/protocol/discussions/actions').DiscussionReactionMutationInputV1,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/discussions/actions').DiscussionReactionMutationResultV1>;
+    /** Searches shortcodes at the caret using this mount's installed expressions. */
+    suggestExpressions?(
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiSuggestExpressionsRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiSuggestExpressionsResultV1>;
     /** Resolves a previously selected expression within this mount's Account and the viewer's consent policy. */
     resolveExpression?(
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1,

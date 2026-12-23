@@ -2,6 +2,8 @@ import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, 
     PluginUiPresenceSnapshotV1Schema, type PluginUiHostSubscriptionMethodV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiExpressionPickV1Schema,
+    PluginUiSuggestExpressionsRequestV1Schema,
+    PluginUiSuggestExpressionsResultV1Schema,
     PluginUiResolveExpressionRequestV1Schema,
     PluginUiResolveExpressionResultV1Schema,
 } from '@happier-dev/protocol/plugins/ui/client';
@@ -1056,6 +1058,14 @@ export async function createPluginUiHostApiClientFromTransport(
             const result = await request('mutateDiscussionReaction', input, options?.signal);
             const parsed = DiscussionReactionMutationResultV1Schema.safeParse(result);
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Discussion reaction result is invalid.');
+            return parsed.data;
+        },
+        suggestExpressions: async (input, options) => {
+            const payload = PluginUiSuggestExpressionsRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Expression suggestion input is invalid.');
+            const result = await request('suggestExpressions', payload.data, options?.signal);
+            const parsed = PluginUiSuggestExpressionsResultV1Schema.safeParse(result);
+            if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Expression suggestions are invalid.');
             return parsed.data;
         },
         resolveExpression: async (input, options) => {

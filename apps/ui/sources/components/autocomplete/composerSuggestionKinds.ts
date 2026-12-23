@@ -58,8 +58,7 @@ import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSourc
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
-import { isExpressionShortcodeQuery, resolveExpressionShortcodeSuggestions } from '@/components/expressions/expressionShortcodeSuggestions';
-import { readInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions } from '@/components/expressions/readExpressionShortcodeSuggestions';
 import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildContributedComposerReferenceSelection,
     buildComposerSkillReferenceSelection, buildComposerVendorPluginReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
 
@@ -1033,16 +1032,10 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
     },
     expression: {
         id: 'expression',
-        limit: 12,
+        limit: EXPRESSION_SHORTCODE_RESULT_LIMIT,
         coldStartWait: 'producer',
         sectionTitleKey: 'agentInput.expressions.typeEmoji',
-        resolve: async (context) => {
-            if (!isExpressionShortcodeQuery(context.query)) return [];
-            const packs = await readInstalledAssetPacks(context.signal, held => {
-                context.publish?.(resolveExpressionShortcodeSuggestions(context.query, context.limit, held));
-            });
-            return resolveExpressionShortcodeSuggestions(context.query, context.limit, packs);
-        },
+        resolve: context => readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish),
         applySelection: async (args) => {
             const ref = args.suggestion.expressionRef;
             if (!ref || !args.onExpressionAttachment) return { handled: false };

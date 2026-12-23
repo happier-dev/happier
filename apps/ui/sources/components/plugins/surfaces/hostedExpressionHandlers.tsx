@@ -1,9 +1,13 @@
 import * as React from 'react';
 import { PluginUiBrowseMediaRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { PluginUiExpressionPickV1 } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiResolveExpressionRequestV1Schema, PluginUiSuggestExpressionsRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { DiscussionReactionMutationInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+
+import { findActiveWord } from '@/components/autocomplete/findActiveWord';
+import { parseComposerSuggestionQuery } from '@/components/autocomplete/composerSuggestionGrammar';
+import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions } from '@/components/expressions/readExpressionShortcodeSuggestions';
 
 import { readDiscussionAssetMembers } from '@/components/discussions/readDiscussionAssetMember';
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
@@ -73,6 +77,28 @@ export function createHostedExpressionHandlers(input: Readonly<{
         const result = await browseMediaSources(parsed.data, { accountLifetime, readMediaContext }, options?.signal);
         return canRespond() ? result : createPluginSurfaceHostApiError('inactive_surface');
     };
+    const suggestExpressions: PluginSurfaceHostApiHandlers['suggestExpressions'] = async (request, options) => {
+        const parsed = PluginUiSuggestExpressionsRequestV1Schema.safeParse(request.payload);
+        if (!parsed.success || parsed.data.selection.end > parsed.data.text.length || parsed.data.selection.start > parsed.data.selection.end) {
+            return createPluginSurfaceHostApiError('invalid_payload');
+        }
+        if (!canRespond() || !options?.activeHostedWebUi || options.signal?.aborted) return createPluginSurfaceHostApiError('inactive_surface');
+        const { text, selection } = parsed.data;
+        const word = findActiveWord(text, selection, ['expression']);
+        if (!word) return { rows: [] };
+        const query = parseComposerSuggestionQuery(word.activeWord);
+        if (!query) return { rows: [] };
+        const rows = await readExpressionShortcodeSuggestions(
+            query.query, EXPRESSION_SHORTCODE_RESULT_LIMIT, options.signal, undefined, accountLifetime,
+        );
+        if (!canRespond() || options.signal?.aborted) return createPluginSurfaceHostApiError('inactive_surface');
+        return { rows: rows.map(row => ({
+            key: row.key,
+            label: row.label ?? row.text,
+            choice: row.expressionRef ?? { kind: 'unicode', emoji: row.text },
+            replacement: { start: word.offset, end: word.endOffset, text: row.expressionRef ? '' : row.text },
+        })) };
+    };
     const resolveExpression: PluginSurfaceHostApiHandlers['resolveExpression'] = async (request, options) => {
         if (!canRespond() || options?.signal?.aborted) return { kind: 'unavailable' };
         const parsed = PluginUiResolveExpressionRequestV1Schema.safeParse(request.payload);
@@ -112,6 +138,6 @@ export function createHostedExpressionHandlers(input: Readonly<{
         return projectNativeJsonValueForTransport({ ok: true, reactions: outcome.value });
     };
     return { handlers: {
-        openExpressionPicker, browseMedia, resolveExpression, mutateDiscussionReaction,
+        openExpressionPicker, browseMedia, suggestExpressions, resolveExpression, mutateDiscussionReaction,
     }, dispose: () => closePicker?.() };
 }
