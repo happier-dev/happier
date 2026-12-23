@@ -9,9 +9,6 @@ vi.mock('@/cli/runBackendSessionCliCommand', () => ({
     runBackendSessionCliCommand,
 }));
 
-import { createNativeInactiveUsageAdapter } from '@/agent/catalog/nativeInactiveSessionControlAdapters';
-import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-
 import { projectManifestAgentAcpCatalogPreflight, projectManifestAgentContribution } from './projectManifestAgentContribution';
 
 function project(definition: unknown, provenance: 'external' | 'first_party' = 'external') {
@@ -45,33 +42,15 @@ describe('projectManifestAgentContribution', () => {
         expect(contribution.catalogEntry?.acpRegistryIds).toEqual(['claude-acp']);
         expect(project(sessionAgent(['create'])).catalogEntry?.acpRegistryIds).toBeUndefined();
     });
-    it('consumes declarative ACP recovery policy through the shared host backoff owner', async () => {
-        const contribution = project({ ...sessionAgent(['create', 'resume']), runtime: {
+    it('rejects retired declarations that turn assistant text into account quota failures', () => {
+        const result = PluginAgentContributionV2Schema.safeParse({ ...sessionAgent(['create', 'resume']), runtime: {
             kind: 'acp', transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture-acp' } },
             definition: { usageLimitDiagnostic: {
                 pattern: '^Provider quota exhausted$',
                 connectedAccountService: { pluginId: 'com.acme.agent', localId: 'account' },
             } },
         } });
-        const policy = contribution.catalogEntry?.sessionUsageLimitRecoveryBackoffPolicy;
-        expect(policy).toMatchObject({ providerId: contribution.id, issueProviderFilter: contribution.id });
-        const adapter = createNativeInactiveUsageAdapter({ agentId: contribution.id, backoffPolicy: policy,
-            native: { checkNow: false, consumeResetCredit: false } });
-        const occurredAt = Date.now();
-        // Raw HTTP session state is a genuine host boundary; projection/backoff are real.
-        const rawSession = { id: 'quota-session', active: false, encryptionMode: 'plain', latestTurnStatus: 'failed',
-            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
-                agentId: contribution.id, occurredAt, usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null,
-                    quotaScope: 'account', recoverability: 'wait', connectedService: {
-                        serviceId: 'com.acme.agent/account', profileId: 'selected-profile', groupId: 'selected-pool',
-                    } } },
-        } as RawSessionRecord;
-        expect(await adapter.checkNow?.({ token: 'token', sessionId: rawSession.id, rawSession, metadata: {},
-            currentMachineId: 'machine', sessionMachineId: 'machine', cwd: '/repo', ctx: null, mode: 'plain' })).toMatchObject({
-            ok: true, status: 'waiting', metadata: { sessionUsageLimitRecoveryV1: { maxAttempts: 0,
-                selectedAuth: { kind: 'group', serviceId: 'com.acme.agent/account', groupId: 'selected-pool', profileId: 'selected-profile' },
-            } },
-        });
+        expect(result.success).toBe(false);
     });
 
     it('does not create ACP preflight controls for a surface-only Agent', () => {

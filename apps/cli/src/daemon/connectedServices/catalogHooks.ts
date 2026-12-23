@@ -32,7 +32,7 @@ import { REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON } from './verifyResumeReachab
 import { verifyDeclaredResumeReachability } from './stateSharing/verifyDeclaredResumeFileReachability';
 import type { ConnectedServiceRuntimeTarget } from './runtimeRegistry/target';
 import {
-  readConnectedServiceRuntimeFailureFromDiagnostic,
+  classifySelectedConnectedServiceRuntimeFailure,
   sanitizeConnectedServiceRuntimeFailureClassification,
 } from './runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 
@@ -90,15 +90,14 @@ export async function getConnectedServiceRuntimeAuthAdapter(
 export async function classifyConnectedServiceRuntimeFailureForTarget(input: Readonly<{
   target: ConnectedServiceRuntimeTarget; diagnostic: unknown;
 }>) {
-  const declaredFailure = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
-  if (declaredFailure?.pendingQuotaScope) return declaredFailure;
+  const failure = classifySelectedConnectedServiceRuntimeFailure(input.diagnostic, input.target.connectedServiceSelections);
+  if (failure?.kind === 'usage_limit'
+    && input.target.connectedServiceSelections.some(selection => selection.serviceId === failure.serviceId)) return failure;
   const agentId = resolveCatalogAgentId(input.target.agentId);
   if (!agentId) return null;
   const adapter = await getConnectedServiceRuntimeAuthAdapter(agentId);
   if (!adapter) return null;
   for (const selection of input.target.connectedServiceSelections) {
-    if (declaredFailure?.kind === 'usage_limit' && declaredFailure.quotaScope === 'account'
-      && declaredFailure.serviceId === selection.serviceId) return declaredFailure;
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(adapter.classifyRuntimeAuthFailure({
       target: { agentId, targetId: input.target.materializationKey }, error: input.diagnostic,
       selection: { ...selection },

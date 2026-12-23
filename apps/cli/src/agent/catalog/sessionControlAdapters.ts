@@ -65,12 +65,7 @@ export async function resolveInactiveSessionUsageLimitRecoveryControls(
   if (!catalogId) return null;
   const entry = findCatalogEntry(catalogId);
   const backoffPolicy = entry?.sessionUsageLimitRecoveryBackoffPolicy ?? null;
-  const definition = readAgentCatalogSnapshot({ agentId: catalogId }).agentDefinitionsById.get(catalogId)?.richDefinition?.definition;
-  const declaredRuntime = definition && 'runtime' in definition ? definition.runtime : null;
-  const hostBackoff = declaredRuntime?.kind === 'acp' && declaredRuntime.definition?.usageLimitDiagnostic !== undefined;
-  const capabilities = resolveInactiveCapabilities(catalogId).usage;
-  // A declarative ACP policy is executed by the host; custom native facets retain their readiness probe.
-  const native = { ...capabilities, checkNow: capabilities.checkNow && !hostBackoff };
+  const native = resolveInactiveCapabilities(catalogId).usage;
   if (!backoffPolicy && !native.checkNow && !native.consumeResetCredit) return null;
   return createNativeInactiveUsageAdapter({
     agentId: catalogId,

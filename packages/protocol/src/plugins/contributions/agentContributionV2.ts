@@ -36,7 +36,7 @@ import {
   PluginBackendExternalSessionSourceDeclarationV1Schema,
 } from '../backendDefinitionV1.js';
 import { findAgentResumeOnlyExternalSourceContractIssue } from './agentResumeOnlySources.js';
-import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../contributionIdentity.js';
+import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import {
   PluginAvailabilityDescriptorV2Schema,
   PluginJsonValueV2Schema,
@@ -239,12 +239,6 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
   models: z.optional(z.strictObject({
     suffixOption: PluginAgentAcpModelSuffixOptionV2Schema,
   })),
-  usageLimitDiagnostic: z.optional(z.strictObject({
-    pattern: z.string().check(z.minLength(1), z.refine(value => {
-      try { new RegExp(value, 'u'); return true; } catch { return false; }
-    }, 'Diagnostic patterns must be valid Unicode regular expressions.')),
-    connectedAccountService: asProtocolZod(PluginContributionIdentityV1Schema),
-  })),
   permissionModeMapping: z.optional(PluginAgentAcpPermissionModeMappingV2Schema),
   permissionModeArgv: z.optional(PluginAgentAcpPermissionModeArgvV2Schema),
 }).check(z.refine((value) => (
@@ -255,7 +249,6 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
     || value.mcp !== undefined
     || value.skills !== undefined
     || value.models !== undefined
-    || value.usageLimitDiagnostic !== undefined
     || value.permissionModeMapping !== undefined
     || value.permissionModeArgv !== undefined
   ), 'ACP definitions must declare at least one behavior.'), z.refine((value) => value.mcp?.nativeSessionConfig === undefined || value.mcp.policy === 'drop', {

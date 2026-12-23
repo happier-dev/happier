@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
+import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ExternalSessionAgentIdSchema } from '@happier-dev/protocol';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -17,6 +18,7 @@ vi.mock('@/plugins/runtime/reload/runtimeLease', async (importOriginal) => ({
 }));
 
 import {
+  classifyConnectedServiceRuntimeFailureForTarget,
   getConnectedServiceRuntimeAuthAdapter,
   getConnectedServiceStateSharingDescriptor,
   resolveConnectedServiceSwitchContinuity,
@@ -24,6 +26,8 @@ import {
   resolveConnectedServicePredictiveSoftSwitchCapability,
 } from './catalogHooks';
 import { evaluatePredictiveSoftSwitchPolicy } from './accountGroups/switching/predictiveSoftSwitchPolicy';
+import { serializeConnectedServiceChildSelectionValues } from './connectedServiceChildEnvironment';
+import { ConnectedServiceRuntimeRegistry } from './runtimeRegistry/registry';
 import { verifyProviderActivityOutcome } from './recovery/verifyProviderActivityOutcome';
 
 async function readAgentSwitchTimings(agent: ResolvedAgentContribution) {
@@ -68,6 +72,41 @@ describe('connected-service catalog hooks', () => {
 
   afterAll(async () => {
     await runtime?.dispose();
+  });
+
+  it('attributes Run quota evidence to the admitted service and leaves plain throttling unbound', async () => {
+    const serviceId = 'happier.agent.kimi/kimi-code';
+    const selection = {
+      kind: 'group', serviceId, activeProfileId: 'work', groupId: 'pool', fallbackProfileId: 'backup',
+      generation: 4, policy: null, credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+    } as const;
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const target = registry.registerRunTarget({
+      runKey: 'quota-run', pid: 123, agentId: 'kimi',
+      connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([selection]),
+    });
+    const usage = buildAgentProviderLimitDiagnostic({
+      message: 'Organization quota exhausted', limitCategory: 'usage_limit', quotaScope: 'organization',
+    });
+    const rateLimit = buildAgentProviderLimitDiagnostic({
+      message: 'Too many requests', limitCategory: 'rate_limit',
+    });
+
+    await expect(classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic: usage }))
+      .resolves.toMatchObject({
+        serviceId, profileId: 'work', groupId: 'pool', groupGeneration: 4,
+        expectedCredentialRevision: selection.credentialRevision, quotaScope: 'organization',
+      });
+    await expect(classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic: rateLimit }))
+      .resolves.toBeNull();
+
+    const multiService = registry.registerRunTarget({
+      runKey: 'multi-service-run', pid: 124, agentId: 'kimi',
+      connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([selection, {
+        kind: 'profile', serviceId: 'happier.agent.codex/openai-codex', profileId: 'other',
+      }]),
+    });
+    await expect(classifyConnectedServiceRuntimeFailureForTarget({ target: multiService, diagnostic: usage })).resolves.toBeNull();
   });
 
   it.each([

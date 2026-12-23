@@ -63,11 +63,6 @@ import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../../../../../.
 import { handleGrokPromptComplete, GROK_PROMPT_COMPLETE_METHOD } from '../../../../../../../packages/plugins/grok/src/agent/acp/completion';
 import { PLUGIN_MANIFEST as GROK_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/grok/src/manifest';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { handleConnectedServiceRuntimeAuthFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
-import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
-  type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
@@ -2339,19 +2334,18 @@ describe('createPublicAcpSession', () => {
     },
   );
 
-  it.each(['agy-quota-chunked', 'agy-quota-prior-text', 'agy-quota-quoted', 'agy-quota-refused'])('classifies declared provider quota diagnostics through actual ACP delivery (%s)', async scenario => {
+  it.each(['agy-quota-chunked', 'agy-quota-prior-text', 'agy-quota-quoted', 'agy-quota-refused'])('keeps ordinary assistant text separate from account quota evidence (%s)', async scenario => {
     await withTempDir('happier-public-quota-diagnostic-', async dir => {
       const fixture = createFixture(dir, scenario);
       const diagnostic = 'Usage Limit Reached\n\nYou have reached your current quota for this period.';
-      const serviceId = 'happier.agent.antigravity/antigravity-account';
-      const definition = { mcp: { policy: 'pass_through' as const }, auth: { methodId: 'oauth-personal' },
-        usageLimitDiagnostic: { pattern: String.raw`^Usage Limit Reached\n\nYou have reached your current quota for this period\.$`,
-          connectedAccountService: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' } } };
-      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'selected-quota', cwd: dir,
-        launchEnvironment: { unset: [], values: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'group', serviceId,
-          groupId: 'selected-pool', activeProfileId: 'selected-profile', fallbackProfileId: 'fallback', generation: 4,
-          credentialRevision: 'csr_abcdefghijklmnopqrstuv', policy: null }]) } },
-      }, { ...fixture.options, definition }, fixture.dependencies);
+      const session = await createPublicAcpSession({
+        kind: 'create', sessionId: 'quota-wording', cwd: dir,
+        launchEnvironment: { unset: [], values: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+          kind: 'group', serviceId: 'happier.agent.antigravity/antigravity-account',
+          groupId: 'selected-pool', activeProfileId: 'selected-profile', generation: 4,
+          credentialRevision: 'csr_abcdefghijklmnopqrstuv', policy: null,
+        }]) } },
+      }, { ...fixture.options, definition: { auth: { methodId: 'oauth-personal' }, mcp: { policy: 'pass_through' } } }, fixture.dependencies);
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch(event => { events.push(event); });
       try {
@@ -2359,72 +2353,14 @@ describe('createPublicAcpSession', () => {
         await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
           { timeoutMs: 5000, intervalMs: 10, label: 'quota terminal outcome' });
         const failure = events.find(event => event.kind === 'turn-failed');
-        if (scenario === 'agy-quota-quoted') expect(failure).toBeUndefined();
-        else if (scenario === 'agy-quota-refused') expect(failure).toMatchObject({ diagnostic: { code: 'acp_turn_refused' } });
-        else {
-          expect(failure?.kind === 'turn-failed' ? failure.diagnostic.code : null,
-            failure?.kind === 'turn-failed' ? failure.diagnostic.message : undefined).toBe('provider_usage_limit');
-          expect(failure).toMatchObject({ diagnostic: { code: 'provider_usage_limit', details: { runtimeAuthClassification: {
-            kind: 'usage_limit', serviceId, profileId: 'selected-profile', groupId: 'selected-pool', groupGeneration: 4,
-            expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv', source: 'stable_provider_message',
-            quotaScope: 'unknown', pendingQuotaScope: 'account',
-          } } } });
-          expect(events.map(event => event.kind)).not.toContain('turn-complete');
+        if (scenario === 'agy-quota-refused') {
+          expect(failure).toMatchObject({ diagnostic: { code: 'acp_turn_refused' } });
+        } else {
+          expect(failure).toBeUndefined();
+          expect(events.some(event => event.kind === 'turn-complete')).toBe(true);
           const assistantText = events.filter(event => event.kind === 'message-delta' && event.channel === 'assistant')
             .map(event => event.kind === 'message-delta' ? event.text : '').join('');
           expect(assistantText).toContain(diagnostic);
-          expect(assistantText).toContain('Earlier assistant output.');
-
-          const runtimeAuth = sanitizeConnectedServiceRuntimeFailureClassification(
-            failure?.kind === 'turn-failed' && failure.diagnostic.details && typeof failure.diagnostic.details === 'object'
-              && 'runtimeAuthClassification' in failure.diagnostic.details ? failure.diagnostic.details.runtimeAuthClassification : null,
-          );
-          expect(runtimeAuth).not.toBeNull();
-          const groupId = 'selected-pool';
-          const selection = { kind: 'group', serviceId, groupId, activeProfileId: 'selected-profile' } as const;
-          const exhausted = scenario === 'agy-quota-chunked';
-          let state: ConnectedServiceAuthGroupSwitchState = {
-            serviceId, groupId, activeProfileId: selection.activeProfileId, generation: 4,
-            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true, cooldownMs: 0 },
-            members: [
-              { profileId: 'selected-profile', priority: 1, createdAtMs: 1, enabled: true },
-              { profileId: 'backup', priority: 2, createdAtMs: 2, enabled: true },
-            ],
-            memberStatesByProfileId: new Map(),
-          };
-          const reads: Array<{ groupId: string; profileIds: readonly string[] }> = [];
-          const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
-            leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
-            nowMs: () => 1_000,
-            loadState: async () => state,
-            commitSwitch: async ({ toProfileId }) => (state = { ...state, activeProfileId: toProfileId, generation: 5 }),
-            applyGeneration: async () => ({ ok: true as const }),
-            probeQuotaSnapshotsForGroup: async ({ groupId: probedGroup, profileIds }) => {
-              reads.push({ groupId: probedGroup, profileIds });
-              const members = new Map(state.memberStatesByProfileId);
-              for (const profileId of profileIds) {
-                const spent = exhausted && profileId === selection.activeProfileId;
-                members.set(profileId, { quotaSnapshot: { capturedAtMs: 1_000, staleAfterMs: 60_000,
-                  effectiveRemainingPercent: spent ? 0 : 50, exhausted: spent } });
-              }
-              state = { ...state, memberStatesByProfileId: members };
-              return { status: 'complete' as const, requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
-            },
-          });
-          await handleConnectedServiceRuntimeAuthFailure({ selection: { ...selection, groupId: 'unrelated-pool' },
-            classification: runtimeAuth, switchCoordinator: coordinator });
-          expect(reads).toEqual([]);
-          const result = await handleConnectedServiceRuntimeAuthFailure({ selection, classification: runtimeAuth,
-            switchCoordinator: coordinator });
-          expect(reads[0]).toEqual({ groupId, profileIds: [selection.activeProfileId] });
-          if (exhausted) {
-            expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } });
-          } else {
-            expect(result).toMatchObject({ status: 'temporary_retry_unavailable' });
-            expect(reads).toHaveLength(1);
-          }
-          expect(state.activeProfileId).toBe(exhausted ? 'backup' : selection.activeProfileId);
-
         }
       } finally { subscription.dispose(); await session.dispose(); }
     });

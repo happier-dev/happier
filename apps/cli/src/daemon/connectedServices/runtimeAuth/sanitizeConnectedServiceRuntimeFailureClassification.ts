@@ -1,7 +1,9 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import { SessionRuntimeUsageLimitDetailsV1Schema, type ConnectedAccountServiceKey } from '@happier-dev/protocol';
+
+import type { ConnectedServiceChildSelection } from '../connectedServiceChildEnvironment';
 
 import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
@@ -223,4 +225,46 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
   return sanitizeConnectedServiceRuntimeFailureClassification(
     diagnostic.runtimeAuthClassification ?? details?.runtimeAuthClassification,
   );
+}
+
+/** Bind terminal usage evidence to the exact account this runtime admitted. */
+export function classifySelectedConnectedServiceRuntimeFailure(
+  diagnostic: unknown,
+  selections: Iterable<ConnectedServiceChildSelection>,
+): ConnectedServiceRuntimeFailureClassification | null {
+  const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
+  if (!isRecord(diagnostic) || !isRecord(diagnostic.details)
+    || (declared && (declared.kind !== 'usage_limit' || declared.profileId !== null || declared.groupId !== null
+      || declared.connectedServiceRecovery === 'unavailable'))) return declared;
+
+  const details = diagnostic.details;
+  const usage = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details.usageLimit);
+  if (!usage.success || usage.data.limitCategory !== 'usage_limit') return declared;
+
+  const limit = usage.data;
+  const serviceId = limit.connectedService?.serviceId ?? declared?.serviceId;
+  const [selection, ambiguous] = Array.from(selections).filter(selection => !serviceId || selection.serviceId === serviceId);
+  if (!selection || ambiguous) return declared;
+  // Terminal text describes the failure but cannot prove the selected member's current allowance.
+  const requiresQuotaReading = limit.quotaScope === 'unknown'
+    || (details.usageLimitEvidence === 'terminal_text'
+      && (limit.quotaScope === 'account' || limit.quotaScope === 'organization' || limit.quotaScope === 'workspace'));
+  return sanitizeConnectedServiceRuntimeFailureClassification({
+    ...declared,
+    kind: 'usage_limit',
+    limitCategory: limit.limitCategory,
+    serviceId: selection.serviceId,
+    profileId: selection.kind === 'group' ? selection.activeProfileId : selection.profileId,
+    groupId: selection.kind === 'group' ? selection.groupId : null,
+    groupGeneration: selection.kind === 'group' ? selection.generation : null,
+    expectedCredentialRevision: selection.credentialRevision,
+    resetsAtMs: limit.resetAtMs,
+    retryAfterMs: limit.retryAfterMs,
+    quotaScope: requiresQuotaReading ? 'unknown' : limit.quotaScope,
+    ...(requiresQuotaReading && selection.kind === 'group' ? { pendingQuotaScope: 'account' } : {}),
+    providerLimitId: limit.providerLimitId,
+    planType: limit.planType,
+    action: limit.action,
+    source: requiresQuotaReading ? 'stable_provider_message' : 'structured_provider_error',
+  });
 }

@@ -182,7 +182,6 @@ it('classifies the native invalid API-key refusal and selects models from the na
     details: { failureCause: { failureReason: 'authentication_required' } },
   });
   expect(project?.('API key not valid. Please pass a valid API key.')).toBeNull();
-  expect(options.definition).not.toHaveProperty('usageLimitDiagnostic');
   expect(options.definition?.auth).not.toHaveProperty('setupFailure');
 });
 

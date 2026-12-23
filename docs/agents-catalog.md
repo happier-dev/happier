@@ -2990,17 +2990,14 @@ candidate across the current and retained aliases, preserves newer edits and the
 and commits the native failure reason through the existing visible transcript. Deferred outcomes
 and `requires_interactive_control` remain pending for their existing continuation path.
 
-In current development, an ACP definition's `usageLimitDiagnostic` declares the provider's exact
-assistant diagnostic. The public ACP host turns that diagnostic into a typed failed-turn issue even
-when assistant text was emitted earlier, retaining the selected qualified account, group generation
-and credential revision. Quoted diagnostics and refused prompts remain ordinary provider output.
-After the host accepts the failed-turn mutation and its transcript projection, the session loop sends
-that attributed classification through the existing daemon recovery reporter. Rejected terminal
-persistence and native-account failures do not initiate connected-account recovery. The daemon
-remains the recovery owner; explicit auth-refresh requests share its existing report path.
-The same declaration enables the host's existing backoff recovery control with its shared defaults;
-providers do not declare environment-variable names for that host policy. An optional
-`auth.setupFailure` declaration matches the provider's
+In current development, an Agent projects provider failures into the typed usage-limit
+diagnostic. Sessions report it after failed-turn persistence and Runs report it after turn
+settlement. The host uses the launch selection to identify the account. A diagnostic must
+name the service when there is more than one selected account service. The daemon owns the
+recovery policy and confirms usage evidence known only from text with a fresh quota reading.
+Plain rate limits do not trigger account rotation.
+
+An optional `auth.setupFailure` declaration matches the provider's
 numeric request code and exact error-data reason before the ACP peer strips arbitrary provider data.
 The canonical request failure log retains only the numeric code and `authenticationSetupFailure: true`
 for that match; generic missing authentication remains distinct.

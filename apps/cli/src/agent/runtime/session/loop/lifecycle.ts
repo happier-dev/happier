@@ -76,10 +76,10 @@ import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedTo
 import { createRepositoryCheckpointPromptLifecycle } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
 import { repositoryCheckpointPhaseUnavailable } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { notifyDaemonConnectedServiceTurnLifecycle } from '@/daemon/controlClient';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
-import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import type {
   PermissionModeQueuedPrompt,
@@ -718,9 +718,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       });
     },
     onAcceptedTurnFailure: async (event, issue) => {
-      const details = event.diagnostic.details;
-      const parsed = sanitizeConnectedServiceRuntimeFailureClassification(
-        isRecord(details) ? details.runtimeAuthClassification : undefined,
+      const parsed = classifySelectedConnectedServiceRuntimeFailure(
+        event.diagnostic,
+        readConnectedServiceChildSelectionsFromEnv(environment)?.values() ?? [],
       );
       if (!parsed || parsed.connectedServiceRecovery === 'unavailable') return;
       const classification = { ...parsed, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue) };

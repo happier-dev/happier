@@ -38,9 +38,6 @@ export function normalizePluginDeclarativeAcpRuntime(
       ...(parsed.definition.nativeChildActivity
         ? { nativeChildActivity: parsed.definition.nativeChildActivity }
         : {}),
-      ...(parsed.definition.usageLimitDiagnostic
-        ? { usageLimitDiagnostic: parsed.definition.usageLimitDiagnostic }
-        : {}),
       ...(parsed.definition.stderrRules
         ? { stderrRules: parsed.definition.stderrRules }
         : {}),

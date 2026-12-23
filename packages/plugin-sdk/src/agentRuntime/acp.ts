@@ -5,7 +5,7 @@ import type { PluginAgentAcpTransport, PluginAgentAcpSkillsSessionDeliveryV2 } f
 
 import type { SessionTaskSnapshotEntry } from '../sessions/taskSnapshotPublisher.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
-import type { JsonValue, PluginContributionRef, PluginJsonValueV2 } from '../identity.js';
+import type { JsonValue, PluginJsonValueV2 } from '../identity.js';
 import type { AgentNativeLaunchQualifier } from '../exec.js';
 import type {
   AgentAcpMcpInputPolicy,
@@ -327,12 +327,6 @@ export type AgentAcpPromptUsageDefinition = Readonly<{
   }>): JsonValue | null | Promise<JsonValue | null>;
 }>;
 
-/** Provider-declared quota diagnostic carried as ordinary ACP assistant output. */
-export type AgentAcpUsageLimitDiagnosticDefinition = Readonly<{
-  pattern: string;
-  connectedAccountService: PluginContributionRef;
-}>;
-
 /**
  * Native terminal evidence the ACP host would otherwise discard: a JSON-RPC request error before
  * the peer strips its `data`, or a prompt response's stop reason and `_meta` (null when absent) when
@@ -405,8 +399,6 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   timeouts?: AgentAcpTimeouts;
   toolNameInference?: AgentAcpToolNameInference;
   stderrRules?: AgentAcpStderrRules;
-  /** Exact provider-declared quota diagnostics carried as ordinary ACP assistant output. */
-  usageLimitDiagnostic?: AgentAcpUsageLimitDiagnosticDefinition;
   toolNameResolver?: AgentAcpToolNameResolver;
   /** Native subagents whose tool activity the Agent streams into the parent Session. */
   subagentActivity?: Readonly<{

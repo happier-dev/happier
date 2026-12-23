@@ -30,7 +30,10 @@ export function projectKimiProviderFailure(providerMessage: string): PluginDiagn
   const quota = KIMI_QUOTA_MESSAGES.find(({ fragment }) => providerMessage.includes(fragment));
   if (!quota) return null;
   const message = redactBugReportSensitiveText(providerMessage).slice(0, 1_000).trim();
-  return buildAgentProviderLimitDiagnostic({ message, limitCategory: 'usage_limit', quotaScope: quota.quotaScope });
+  const diagnostic = buildAgentProviderLimitDiagnostic({ message, limitCategory: 'usage_limit', quotaScope: quota.quotaScope });
+  const details = diagnostic.details && typeof diagnostic.details === 'object' && !Array.isArray(diagnostic.details)
+    ? diagnostic.details : {};
+  return { ...diagnostic, details: { ...details, usageLimitEvidence: 'terminal_text' } };
 }
 
 /**

@@ -10,7 +10,6 @@ import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
@@ -121,8 +120,6 @@ import {
 } from '@/agent/acp/sessionSettings/sessionSettingsState';
 
 import { createPublicAcpDiagnostic as diagnostic } from './diagnostic';
-import { classifyProviderLimitEvidence } from '@/daemon/connectedServices/quotas/normalization';
-import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { createPublicAcpPermissionHandler } from './createPublicAcpPermissionHandler';
 import { resolvePermissionMode } from './permissionMode';
 import { importToolSidechain } from './importToolSidechain';
@@ -300,7 +297,6 @@ type ActiveTurn = {
   assistantTurnText: string;
   /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
   failureContinuations: number;
-  lastModelOutputText: string;
   providerCheckpoint: JsonValue | null;
   providerCheckpointAmbiguous: boolean;
 };
@@ -1045,34 +1041,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
 
   const sessionUpdates = options.definition?.sessionUpdates;
   const outputFailureCodec = sessionUpdates?.projectOutputFailureNotice ? sessionUpdates : undefined;
-  const usageLimitDeclaration = options.definition?.usageLimitDiagnostic;
-  const usageLimitPattern = usageLimitDeclaration ? new RegExp(usageLimitDeclaration.pattern, 'u') : null;
-  const selectedAccounts = readConnectedServiceChildSelectionsFromEnv(request.launchEnvironment?.values ?? {});
-  const classifyDeclaredOutputDiagnostic = (turn: ActiveTurn, stopReason: string | undefined) => {
-    if (usageLimitDeclaration && usageLimitPattern) {
-      const message = [turn.assistantSegmentText, turn.lastModelOutputText]
-        .map(text => text.trim().replace(/\r\n/g, '\n'))
-        .find(text => usageLimitPattern.test(text));
-      if (message && classifyProviderLimitEvidence(message).category === 'usage_limit') {
-        const serviceId = buildQualifiedPluginContributionKey(usageLimitDeclaration.connectedAccountService);
-        const selection = selectedAccounts?.get(serviceId);
-        return { ...diagnostic('provider_usage_limit', 'Usage limit reached'), details: {
-          v: 1, source: 'usage_limit', runtimeAuthClassification: {
-            kind: 'usage_limit', limitCategory: 'usage_limit', serviceId,
-            profileId: selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId ?? null,
-            groupId: selection?.kind === 'group' ? selection.groupId : null,
-            ...(selection?.kind === 'group' ? { groupGeneration: selection.generation } : {}),
-            ...(selection?.credentialRevision ? { expectedCredentialRevision: selection.credentialRevision } : {}),
-            resetsAtMs: null, retryAfterMs: null, quotaScope: 'unknown', planType: null,
-            ...(selection?.kind === 'group' ? { pendingQuotaScope: 'account' } : {}),
-            source: 'stable_provider_message',
-          },
-        } };
-      }
-    }
-    return projectAcpOutputDiagnostic(options.definition?.sessionUpdates, turn.assistantSegmentText,
-      { providerSessionId, turnText: turn.assistantTurnText, ...(stopReason ? { stopReason } : {}) });
-  };
   const flushOutputFailureNotice = (turn: ActiveTurn) => {
     const notice = turn.outputFailureNotice;
     if (!notice) return;
@@ -1085,7 +1053,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return outcome.diagnostic ?? turn.outputFailureNotice.diagnostic;
     }
     return outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
-      ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(turn, outcome?.stopReason) : null;
+      ? outcome?.diagnostic ?? projectAcpOutputDiagnostic(sessionUpdates, turn.assistantSegmentText, {
+        providerSessionId, turnText: turn.assistantTurnText,
+        ...(outcome?.stopReason ? { stopReason: outcome.stopReason } : {}),
+      }) : null;
   };
   /**
    * Continue, once, a turn the Agent answered with a failure it marks `turnFailureContinuation`
@@ -1128,7 +1099,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     publish({ kind: 'turn-progress', turnId: turn.turnId, retry: { attempt: turn.failureContinuations, reason: 'server_error' } });
     // The continued answer is judged on its own output.
     turn.assistantSegmentText = '';
-    turn.lastModelOutputText = '';
     return decision.prompt;
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
@@ -1347,7 +1317,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     );
     if (!subagentSidechainId && turn) {
       turn.assistantSegmentText = '';
-      turn.lastModelOutputText = '';
     }
     if (input.success) {
       const toolName = message.toolName;
@@ -1408,10 +1377,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const text = message.textDelta ?? message.fullText ?? '';
         const notice = outputFailureCodec && text && !turn.assistantSegmentText
           ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;
-        if (usageLimitDeclaration || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
+        if (outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegmentText += text;
           turn.assistantTurnText += text;
-          turn.lastModelOutputText = text;
         }
         // Only the native end_turn can confirm that this was a standalone failure notice.
         if (notice) turn.outputFailureNotice = { message, text, diagnostic: notice };
@@ -1697,7 +1665,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ...(inheritedAuthority ? { causalPermissionAuthority: inheritedAuthority } : {}),
         ...parent, delivery: cause?.parent.delivery ?? 'newTurn',
         turnId: randomUUID(), cancelCause: null, submissionSettled: true,
-        assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0, lastModelOutputText: '', providerCheckpoint: null,
+        assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0, providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
       activeTurn = turn;
@@ -1726,7 +1694,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     resolveRequestId: (toolCallId) => {
       if (!activeTurn) return null;
       activeTurn.assistantSegmentText = '';
-      activeTurn.lastModelOutputText = '';
       return `acp:${JSON.stringify([activeTurn.turnId, toolCallId])}`;
     },
     resolveTurnId: () => activeTurn?.turnId ?? null,
@@ -2991,7 +2958,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         assistantSegmentText: '',
         assistantTurnText: '',
         failureContinuations: 0,
-        lastModelOutputText: '',
         providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
@@ -3462,7 +3428,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // host's turn invariant maps it onto the Session turn that runner admitted.
     if (request.kind === 'resume' && backend.hasResumedHeldPrompt() && !activeTurn) {
       const turn: ActiveTurn = { turnId: randomUUID(), delivery: 'newTurn', cancelCause: null,
-        submissionSettled: true, assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0, lastModelOutputText: '',
+        submissionSettled: true, assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0,
         providerCheckpoint: null, providerCheckpointAmbiguous: false };
       activeTurn = turn;
       publish({ kind: 'turn-start', turnId: turn.turnId, startedBy: 'provider' });

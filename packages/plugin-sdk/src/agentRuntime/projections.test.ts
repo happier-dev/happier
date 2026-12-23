@@ -349,7 +349,6 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'SessionOpenUrlActionV1',
   'AgentAccountUsageSubscription',
   'AgentAcpTerminalEvidence',
-  'AgentAcpUsageLimitDiagnosticDefinition',
   'AgentConnectedAccountSharedStateFileMergeV1',
   'AgentSessionMcpToolPolicy',
   'AgentSessionSkillDelivery',
