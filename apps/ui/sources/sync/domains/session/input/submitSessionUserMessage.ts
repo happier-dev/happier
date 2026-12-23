@@ -4,12 +4,14 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { withSessionUserMessageDeliveryIntentMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { core } from 'zod/mini';
 
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
 import { classifyAgentSessionComposerNonSteerablePayload } from '@/agents/registry/registryUiBehavior';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { HappyError } from '@/utils/errors/errors';
 import {
     canDirectSubmitUserMessageNow,
@@ -114,8 +116,11 @@ function getErrorCode(error: unknown): string | undefined {
 function getSubmitSendFailure(error: unknown, fallback: string): Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage' | 'details' | 'failureCause' | 'requestId'> {
     // Keep validation failures typed; the caller owns translated send-failure copy.
     if (error instanceof core.$ZodError) return { errorCode: 'invalid_parameters' };
-    const errorCode = getErrorCode(error);
-    const { details, failureCause, requestId } = error instanceof HappyError ? error : {};
+    const errorCode = getErrorCode(error) ?? readServerUnreachableFetchCode(error);
+    const { details, failureCause: carriedCause, requestId } = error instanceof HappyError ? error : {};
+    // An untyped answer keeps its HTTP status: a Home that is down behind its proxy reads differently from a refusal.
+    const projectedCause = carriedCause || errorCode ? null : projectActionFailureCauseV1(error, 'session.message.send');
+    const failureCause = carriedCause ?? (projectedCause?.httpStatus != null ? projectedCause : undefined);
     return {
         ...(errorCode ? { errorCode } : {}),
         errorMessage: getErrorMessage(error, fallback),

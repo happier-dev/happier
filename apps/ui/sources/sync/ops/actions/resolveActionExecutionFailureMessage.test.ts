@@ -487,6 +487,14 @@ describe('Action failure presentation', () => {
                 .toBe(t('server.homes.unavailableDescription'));
         }
     });
+    it('says the Home did not answer when an untyped HTTP failure carries a proxy status', () => {
+        for (const status of [502, 503, 504]) {
+            expect(resolveActionExecutionErrorMessage(new HappyError('Machine read failed', true, { status, kind: 'server' }), 'fallback', { closedCodesOnly: true }))
+                .toBe(t('server.homes.unavailableDescription'));
+        }
+        expect(resolveActionExecutionErrorMessage(new HappyError('Machine read failed', false, { status: 500, kind: 'server' }), 'fallback', { closedCodesOnly: true }))
+            .toBe('fallback');
+    });
     it('keeps consumer refusal reasons and recovery in prose, with correlation in Details', () => {
         const cases = [
             { consumer: 'plugin action', errorCode: 'credential_unavailable', message: 'Sign in to the provider.',

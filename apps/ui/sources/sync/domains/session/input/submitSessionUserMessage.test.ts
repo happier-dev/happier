@@ -1,3 +1,4 @@
+import { HappyError } from '@/utils/errors/errors';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -168,6 +169,20 @@ describe('Send after a person Stop', () => {
 });
 
 describe('submitSessionUserMessage Pending action ownership', () => {
+    it.each([
+        { answer: 'no answer', error: new TypeError('Failed to fetch'), expected: { errorCode: 'server_unreachable' } },
+        { answer: 'a proxy status', error: new HappyError('Machine row request failed (502)', true, { status: 502, kind: 'server' }),
+            expected: { failureCause: { httpStatus: 502 } } },
+    ])('keeps why the Home did not take the message: $answer', async ({ error, expected }) => {
+        const harness = createPort();
+        harness.sendMessage.mockRejectedValue(error);
+        harness.enqueuePendingMessage.mockRejectedValue(error);
+        for (const forceImmediate of [false, true]) {
+            expect(await submitSessionUserMessage(harness.port, { ...submitOptions(createSession()), forceImmediate }))
+                .toMatchObject({ type: 'send_failed', persistence: 'none', ...expected });
+        }
+    });
+
     it.each([false, true])('returns a typed send failure without schema diagnostics (direct=%s)', async forceImmediate => {
         const session = createSession();
         const harness = createPort();
