@@ -10,7 +10,7 @@ import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfa
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { completeReviewComment, createReviewPublicationPreviewFixture } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
-import { defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
+import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import {
   TriageEvidenceDisclosureProvider,
   TriagePostMutationCompletionProvider,
@@ -266,7 +266,10 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
   return { ...fixture, controls };
 }
 
-async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<MountedFixture> {
+async function mountRenderedDetail(
+  input: TriageDetailSurfaceInputV1,
+  renderReviewRoundChanges?: (input: Readonly<{ reviewId: string; roundOrdinal: number }>) => React.ReactElement,
+): Promise<MountedFixture> {
   const preview = input.admittedReview ? publicationPreviewFor(input.admittedReview, [PROPOSAL]) : undefined;
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
     recorded.push({ action, input });
@@ -280,11 +283,17 @@ async function mountRenderedDetail(input: TriageDetailSurfaceInputV1): Promise<M
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-197', mountNonce: 'fixture-mount-197' },
       authorPlugin: { id: GITLAB_PLUGIN_ID, version: '0.0.0' },
-      surface: (context) => (
-        <TriagePostMutationCompletionProvider onComplete={async () => { completed += 1; }}>
-          {renderSurface(context) as React.ReactNode}
-        </TriagePostMutationCompletionProvider>
-      ),
+      surface: (context) => {
+        const body = renderSurface(context);
+        const content = renderReviewRoundChanges && React.isValidElement(body)
+          ? React.cloneElement(body as React.ReactElement<{ presentationHost?: unknown }>, {
+            presentationHost: { renderReviewRoundChanges, renderIcon: () => null },
+          })
+          : body as React.ReactNode;
+        return <TriagePostMutationCompletionProvider onComplete={async () => { completed += 1; }}>
+          {content}
+        </TriagePostMutationCompletionProvider>;
+      },
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: input as unknown as JsonValue,

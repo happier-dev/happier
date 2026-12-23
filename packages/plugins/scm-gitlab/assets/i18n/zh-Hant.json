@@ -261,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "概覽",
   "plugins.gitlab.ui.tabs.pipelines": "管線",
   "plugins.gitlab.ui.tabs.reviews": "審查",
+  "plugins.gitlab.ui.tabs.review": "審查",
   "plugins.gitlab.ui.tabs.workSessions": "工作階段",
   "plugins.gitlab.ui.publication.loading": "正在讀取建議的審查留言…",
   "plugins.gitlab.ui.publication.proposalsFailed": "建議的審查留言無法使用",

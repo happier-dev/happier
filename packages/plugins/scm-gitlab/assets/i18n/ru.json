@@ -261,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Обзор",
   "plugins.gitlab.ui.tabs.pipelines": "Конвейеры",
   "plugins.gitlab.ui.tabs.reviews": "Ревью",
+  "plugins.gitlab.ui.tabs.review": "Ревью",
   "plugins.gitlab.ui.tabs.workSessions": "Рабочие сессии",
   "plugins.gitlab.ui.publication.loading": "Чтение предложенных комментариев ревью…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Предложенные комментарии ревью недоступны",

@@ -261,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Resumen",
   "plugins.gitlab.ui.tabs.pipelines": "Pipelines",
   "plugins.gitlab.ui.tabs.reviews": "Revisiones",
+  "plugins.gitlab.ui.tabs.review": "Revisión",
   "plugins.gitlab.ui.tabs.workSessions": "Sesiones de trabajo",
   "plugins.gitlab.ui.publication.loading": "Leyendo los comentarios de revisión propuestos…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Los comentarios de revisión propuestos no están disponibles",

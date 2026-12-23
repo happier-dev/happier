@@ -261,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "概要",
   "plugins.gitlab.ui.tabs.pipelines": "パイプライン",
   "plugins.gitlab.ui.tabs.reviews": "レビュー",
+  "plugins.gitlab.ui.tabs.review": "レビュー",
   "plugins.gitlab.ui.tabs.workSessions": "作業セッション",
   "plugins.gitlab.ui.publication.loading": "提案されたレビューコメントを読み込み中…",
   "plugins.gitlab.ui.publication.proposalsFailed": "提案されたレビューコメントを利用できません",

@@ -230,6 +230,9 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
           { kind: 'shared', id: 'activity', scrollOwner: gitlabDetailTabDeclaration('activity').scrollOwner },
           { kind: 'shared', id: 'files', scrollOwner: 'scrollArea' },
           { kind: 'shared', id: 'checks', summaryFact: 'gitlab/checks', scrollOwner: gitlabDetailTabDeclaration('pipelines').scrollOwner },
+          // Offered only while the merge request binds an admitted Review; the surface withdraws it otherwise.
+          { kind: 'source', id: 'review', scrollOwner: gitlabDetailTabDeclaration('review').scrollOwner,
+            title: gitlabDetailTabDeclaration('review').title, titleKey: gitlabDetailTabDeclaration('review').titleKey },
         ],
         detailActions: true,
       },

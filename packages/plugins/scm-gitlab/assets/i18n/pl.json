@@ -261,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "Przegląd",
   "plugins.gitlab.ui.tabs.pipelines": "Potoki",
   "plugins.gitlab.ui.tabs.reviews": "Recenzje",
+  "plugins.gitlab.ui.tabs.review": "Przegląd",
   "plugins.gitlab.ui.tabs.workSessions": "Sesje robocze",
   "plugins.gitlab.ui.publication.loading": "Odczytywanie proponowanych komentarzy przeglądu…",
   "plugins.gitlab.ui.publication.proposalsFailed": "Proponowane komentarze przeglądu są niedostępne",

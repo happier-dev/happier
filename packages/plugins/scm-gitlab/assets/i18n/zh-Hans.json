@@ -261,6 +261,7 @@
   "plugins.gitlab.ui.tabs.overview": "概览",
   "plugins.gitlab.ui.tabs.pipelines": "流水线",
   "plugins.gitlab.ui.tabs.reviews": "评审",
+  "plugins.gitlab.ui.tabs.review": "审查",
   "plugins.gitlab.ui.tabs.workSessions": "工作会话",
   "plugins.gitlab.ui.publication.loading": "正在读取建议的评审评论…",
   "plugins.gitlab.ui.publication.proposalsFailed": "建议的评审评论不可用",
