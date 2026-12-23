@@ -2344,8 +2344,9 @@ describe('ExecutionRunManager (bounded external send)', () => {
     }
   });
 
-  it('rebuilds bounded interrupt prompts using the intent profile (preserves strict JSON guidance)', async () => {
+  it('keeps bounded turns on unsupported steering and rebuilds an explicit interrupt prompt using the intent profile', async () => {
     const prompts: string[] = [];
+    const cancel = vi.fn(async (_sessionId: SessionId): Promise<void> => {});
     let handler: AgentMessageHandler | null = null;
     let waitResolve: (() => void) | null = null;
     let currentWait: Promise<void> = new Promise(() => {});
@@ -2370,7 +2371,7 @@ describe('ExecutionRunManager (bounded external send)', () => {
         } as any);
         waitResolve?.();
       },
-      async cancel(_sessionId: SessionId): Promise<void> {},
+      cancel,
       onMessage(next: AgentMessageHandler): void {
         handler = next;
       },
@@ -2401,11 +2402,20 @@ describe('ExecutionRunManager (bounded external send)', () => {
 
     await expect.poll(() => prompts.length, { timeout: 1_000 }).toBe(1);
 
+    await expect(manager.send(started.runId, {
+      message: 'Keep the original instructions if steering is unavailable.',
+      delivery: 'steer',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_steer_unsupported' });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(prompts).toHaveLength(1);
+    expect(manager.getPublic(started.runId)?.turnInFlight).toBe(true);
+
     const sendResult = await manager.send(started.runId, {
       message: 'User update: finish immediately.',
       delivery: 'interrupt',
     });
     expect(sendResult.ok).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
 
     await expect.poll(() => prompts.length, { timeout: 1_000 }).toBe(2);
     expect(prompts[1]).toContain('deliverables');

@@ -6112,7 +6112,6 @@ export const de: TranslationStructure = {
                 viewLess: 'Weniger anzeigen',
                 steerNow: 'Jetzt steuern',
                 sendNow: 'Jetzt senden',
-                sendToAgentNow: 'Jetzt an den Agent senden',
                 sendNowInterrupt: 'Jetzt senden (unterbrechen)',
                 interruptAndRunNow: 'Unterbrechen und jetzt ausführen',
                 continueWaiting: 'Weiter warten',
@@ -6149,9 +6148,7 @@ export const de: TranslationStructure = {
             sendConfirm: {
                 title: 'Jetzt senden?',
                 interruptTitle: 'Jetzt senden (unterbrechen)?',
-                backgroundTitle: 'Jetzt an den Agent senden?',
                 body: 'Damit wird der aktuelle Turn gestoppt und diese Nachricht sofort gesendet.',
-                backgroundBody: 'Der Agent erhält sie jetzt. Die Hintergrundarbeit läuft weiter.',
                 resumeBody: 'Damit wird die Session fortgesetzt und diese Nachricht sofort gesendet.',
             },
             discarded: {

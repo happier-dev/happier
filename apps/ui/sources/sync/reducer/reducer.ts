@@ -132,7 +132,7 @@ import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultI
 import type { OrphanToolResultBucket } from "./helpers/orphanToolResults";
 import { isDebugFlagEnabled } from "./helpers/debugFlags";
 import { markRunningToolsUnavailable } from "./helpers/markRunningToolsUnavailable";
-import { compareIncomingTranscriptRowsOldestFirst, normalizeTranscriptSeq } from "../domains/messages/transcriptOrdering";
+import { compareIncomingTranscriptRowsOldestFirst, compareTranscriptMessagesOldestFirst, normalizeTranscriptSeq, type TranscriptOrderFields } from "../domains/messages/transcriptOrdering";
 import {
     applyTranscriptObservationMetadata,
     type TranscriptObservationMetadata,
@@ -256,6 +256,11 @@ export type ReducerState = {
         contextSizeIsReported: boolean;
         contextWindowTokens?: number;
         timestamp: number;
+    };
+    latestUsageObservations?: {
+        totals?: TranscriptOrderFields;
+        contextSize?: TranscriptOrderFields;
+        contextWindow?: TranscriptOrderFields;
     };
 };
 
@@ -485,6 +490,7 @@ export function reducer(
         nonSidechainMessages,
         changed,
         allocateId,
+        processUsageData,
         enableLogging: ENABLE_LOGGING,
     });
 	    nonSidechainMessages = conversion.nonSidechainMessages;
@@ -692,33 +698,48 @@ function readContextUsedTokensFromUsage(usage: UsageData): number | null {
     return readContextUsageTelemetryNumber(usage, 'context_used_tokens');
 }
 
-function processUsageData(state: ReducerState, usage: UsageData, timestamp: number) {
-    // Only update if this is newer than the current latest usage
-    if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
-        const reportedContextWindowTokens = readContextWindowTokensFromUsage(usage);
-        const reportedContextUsedTokens = readContextUsedTokensFromUsage(usage);
-        const preserveContextSize =
-            reportedContextUsedTokens === null &&
-            (reportedContextWindowTokens !== null || usage.context_usage_scope === 'turn_aggregate');
-        const contextWindowTokens = reportedContextWindowTokens ?? state.latestUsage?.contextWindowTokens ?? null;
-        const derivedContextSize = (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens;
-        const contextSize =
-            reportedContextUsedTokens ??
-            (preserveContextSize ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
-        const contextSizeIsReported =
-            reportedContextUsedTokens !== null ||
-            (preserveContextSize && state.latestUsage?.contextSizeIsReported === true);
-        state.latestUsage = {
-            inputTokens: usage.input_tokens,
-            outputTokens: usage.output_tokens,
-            cacheCreation: usage.cache_creation_input_tokens || 0,
-            cacheRead: usage.cache_read_input_tokens || 0,
-            contextSize,
-            contextSizeIsReported,
-            ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
-            timestamp: timestamp
-        };
-    }
+function processUsageData(state: ReducerState, usage: UsageData, row: TranscriptOrderFields) {
+    const previousUsage = state.latestUsage;
+    const observations = state.latestUsageObservations ?? {};
+    const observation = { id: row.id, seq: row.seq, createdAt: row.createdAt };
+    const isNewerThan = (previous?: TranscriptOrderFields) => (
+        !previous || compareTranscriptMessagesOldestFirst(observation, previous) > 0
+    );
+    const reportedWindow = readContextWindowTokensFromUsage(usage);
+    const reportedContext = readContextUsedTokensFromUsage(usage);
+    const hasTotals = usage.context_only !== true;
+    const canDeriveContext = hasTotals && reportedWindow === null && usage.context_usage_scope !== 'turn_aggregate';
+
+    // Transcript pages can arrive newest first. Only fields supplied by a
+    // record advance their observation time.
+    const updateTotals = hasTotals && isNewerThan(observations.totals);
+    const updateContext = (reportedContext !== null || canDeriveContext) && isNewerThan(observations.contextSize);
+    const updateWindow = reportedWindow !== null && isNewerThan(observations.contextWindow);
+    if (!updateTotals && !updateContext && !updateWindow) return;
+
+    const cacheCreation = usage.cache_creation_input_tokens ?? 0;
+    const cacheRead = usage.cache_read_input_tokens ?? 0;
+    const contextWindowTokens = updateWindow ? reportedWindow : previousUsage?.contextWindowTokens;
+    const updatedObservations = {
+        totals: updateTotals ? observation : observations.totals,
+        contextSize: updateContext ? observation : observations.contextSize,
+        contextWindow: updateWindow ? observation : observations.contextWindow,
+    };
+    state.latestUsage = {
+        inputTokens: updateTotals ? usage.input_tokens : previousUsage?.inputTokens ?? 0,
+        outputTokens: updateTotals ? usage.output_tokens : previousUsage?.outputTokens ?? 0,
+        cacheCreation: updateTotals ? cacheCreation : previousUsage?.cacheCreation ?? 0,
+        cacheRead: updateTotals ? cacheRead : previousUsage?.cacheRead ?? 0,
+        contextSize: updateContext ? reportedContext ?? usage.input_tokens + cacheCreation + cacheRead : previousUsage?.contextSize ?? 0,
+        contextSizeIsReported: updateContext ? reportedContext !== null : previousUsage?.contextSizeIsReported ?? false,
+        ...(contextWindowTokens != null ? { contextWindowTokens } : {}),
+        timestamp: Math.max(
+            updatedObservations.totals?.createdAt ?? -Infinity,
+            updatedObservations.contextSize?.createdAt ?? -Infinity,
+            updatedObservations.contextWindow?.createdAt ?? -Infinity,
+        ),
+    };
+    state.latestUsageObservations = updatedObservations;
 }
 
 

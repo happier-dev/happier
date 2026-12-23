@@ -4,11 +4,12 @@ import type { AcpSendFn } from '@/agent/acp/bridge/acpSessionForwarding';
 import type { ExecutionRunManagerStartParams } from '@/agent/executionRuns/runtime/executionRunTypes';
 import { resetExecutionRunBackendOutput, type ExecutionRunController, type ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from '@/agent/executionRuns/runtime/executionRunFinishRun';
-import { isAbortLikeError, normalizeExecutionRunSendDelivery, resolveInFlightDeliveryAction } from '@/agent/executionRuns/runtime/turnDelivery';
+import { isAbortLikeError, resolveInFlightDeliveryAction } from '@/agent/executionRuns/runtime/turnDelivery';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/executionRuns/runtime/backendTargets';
 import {
   createExecutionRunSendOutcomeUnknownError,
   createExecutionRunTimeoutError,
+  EXECUTION_RUN_STEER_UNSUPPORTED,
   isExecutionRunTimeoutError,
   readExecutionRunErrorCode,
   type ExecutionRunTimeoutError,
@@ -155,11 +156,16 @@ export async function executeBoundedBackendRun(args: Readonly<{
         if (!next) continue;
 
         const hasSteer = typeof backendCtrl.backend.sendSteerPrompt === 'function';
-        const delivery = normalizeExecutionRunSendDelivery(next.delivery);
-        const action = resolveInFlightDeliveryAction({ delivery, hasSteer });
+        const action = resolveInFlightDeliveryAction({ delivery: next.delivery, hasSteer });
 
         if (action === 'busy') {
           next.reject(new Error('Run is busy'));
+          continue;
+        }
+        if (action === 'steering_unavailable') {
+          next.reject(Object.assign(new Error(EXECUTION_RUN_STEER_UNSUPPORTED.error), {
+            executionRunErrorCode: EXECUTION_RUN_STEER_UNSUPPORTED.errorCode,
+          }));
           continue;
         }
 

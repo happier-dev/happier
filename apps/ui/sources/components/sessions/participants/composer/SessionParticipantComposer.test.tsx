@@ -14,6 +14,7 @@ import {
 
 const agentInputSpy = vi.fn();
 const modalAlertSpy = vi.fn();
+const modalConfirmSpy = vi.fn(async () => true);
 const syncSubmitMessageSpy = vi.fn(async () => undefined);
 const sessionExecutionRunSendSpy = vi.fn<
     (sessionId: string, request: { runId: string; message: string; delivery?: 'prompt' | 'steer_if_supported' | 'interrupt' }) => Promise<{ ok: boolean; error?: string }>
@@ -32,6 +33,7 @@ installSessionActionsCommonModuleMocks({
         return createModalModuleMock({
             spies: {
                 alert: (...args: unknown[]) => modalAlertSpy(...args),
+                confirm: () => modalConfirmSpy(),
             },
         }).module;
     },
@@ -68,12 +70,13 @@ describe('SessionParticipantComposer', () => {
         resetSessionActionsCommonModuleMockState();
         agentInputSpy.mockClear();
         modalAlertSpy.mockClear();
+        modalConfirmSpy.mockClear();
         syncSubmitMessageSpy.mockClear();
         sessionExecutionRunSendSpy.mockClear();
         isExecutionRunNotRunningSendErrorSpy.mockClear();
     });
 
-    it('routes execution-run sends through sessionExecutionRunSend', async () => {
+    it('keeps the Run draft until the interrupt is confirmed', async () => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
 
         await renderScreen(<SessionParticipantComposer
@@ -94,6 +97,14 @@ describe('SessionParticipantComposer', () => {
             onChangeText: (text: string) => void;
             onSend: () => void;
         };
+        modalConfirmSpy.mockResolvedValueOnce(false);
+        await act(async () => {
+            agentInputProps.onSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        expect(sessionExecutionRunSendSpy).not.toHaveBeenCalled();
+
         await act(async () => {
             agentInputProps.onSend();
             await flushHookEffects({ cycles: 1, turns: 1 });

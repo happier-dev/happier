@@ -6099,7 +6099,6 @@ export const fr: TranslationStructure = {
                 viewLess: 'Voir moins',
                 steerNow: 'Orienter maintenant',
                 sendNow: 'Envoyer maintenant',
-                sendToAgentNow: 'Envoyer à l’agent maintenant',
                 sendNowInterrupt: 'Envoyer maintenant (interrompre)',
                 interruptAndRunNow: 'Interrompre et exécuter',
                 continueWaiting: 'Continuer d’attendre',
@@ -6136,9 +6135,7 @@ export const fr: TranslationStructure = {
             sendConfirm: {
                 title: 'Envoyer maintenant ?',
                 interruptTitle: 'Envoyer maintenant (interrompre) ?',
-                backgroundTitle: 'Envoyer à l’agent maintenant ?',
                 body: 'Cela arrêtera le tour en cours et enverra ce message immédiatement.',
-                backgroundBody: 'L’agent va le recevoir maintenant. Le travail en arrière-plan continuera.',
                 resumeBody: 'Cela reprendra la session et enverra ce message immédiatement.',
             },
             discarded: {

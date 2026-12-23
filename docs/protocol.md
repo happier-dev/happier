@@ -167,6 +167,13 @@ active. The CLI publishes the same work transitions to runtime activity and its
 public run observers. Reachability and retained handle lifetime remain separate
 from this current-work projection.
 
+Current development source accepts `delivery: 'steer'` on `execution.run.send`.
+It uses provider steering during an active turn and rejects the request with
+`execution_run_steer_unsupported` if steering is unavailable. An idle long-lived
+run can accept the same request as a new turn. The released `steer_if_supported`
+value retains its cancel-and-send fallback for existing callers that choose it.
+Older hosts reject the new delivery value before running the operation.
+
 ### Client -> server WebSocket events
 - `ping` -> callback `{}`
 
@@ -196,6 +203,7 @@ from this current-work projection.
   - `{ key, sessionId?, tokens, cost }`
   - Stores a session report by account, session, and caller-supplied key and optionally emits `ephemeral` usage for the session.
   - The development CLI uses a stable report key per live Claude inference when the assistant message supplies an inference ID. Repeated observations update the same report. Each report stays in its first receipt-time bucket. The relay continues to read older session-level reports as stored. Recovering a transcript does not reconstruct missing usage reports.
+  - Gemini ACP token counts travel in the session transcript as `token_count` records. The UI also reads `token-count` records already stored in existing Gemini transcripts.
 
 - `machine-alive`
   - `{ machineId, time }`

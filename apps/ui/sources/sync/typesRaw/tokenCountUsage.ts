@@ -41,15 +41,11 @@ function readContextUsedTokens(record: Record<string, unknown>): number | null {
 }
 
 function buildUsageDataFromTokenRecord(record: Record<string, unknown>): UsageData | null {
-    const input =
-        readTokenCountNumber(record, ['input', 'input_tokens', 'prompt_tokens']) ??
-        readTokenCountNumber(record, ['used']);
+    const input = readTokenCountNumber(record, ['input', 'input_tokens', 'prompt_tokens']);
     const output = readTokenCountNumber(record, ['output', 'output_tokens', 'completion_tokens']);
     const cacheRead = readTokenCountNumber(record, ['cache_read', 'cache_read_input_tokens', 'cached_read']);
     const cacheCreation = readTokenCountNumber(record, ['cache_creation', 'cache_creation_input_tokens', 'cache_write', 'cached_write']);
-
-    const hasAnyValue = input !== null || output !== null || cacheRead !== null || cacheCreation !== null;
-    if (!hasAnyValue) return null;
+    if (input === null && output === null && cacheRead === null && cacheCreation === null) return null;
 
     return {
         input_tokens: input ?? 0,
@@ -63,19 +59,18 @@ export function buildUsageDataFromTokenCountMessage(raw: unknown): UsageData | n
     const record = asRecord(raw);
     if (!record) return null;
 
-    const nestedTokens = asRecord(record.tokens);
-    const usage = nestedTokens
-        ? (buildUsageDataFromTokenRecord(nestedTokens) ?? buildUsageDataFromTokenRecord(record))
-        : buildUsageDataFromTokenRecord(record);
-    if (!usage) return null;
-
-    const contextUsedTokens = readContextUsedTokens(record) ?? (nestedTokens ? readContextUsedTokens(nestedTokens) : null);
-    const contextWindowTokens = readContextWindowTokens(record) ?? (nestedTokens ? readContextWindowTokens(nestedTokens) : null);
     const key = typeof record.key === 'string' ? record.key.trim() : '';
     const isTurnAggregate = TURN_AGGREGATE_USAGE_KEYS.has(key);
 
+    const nestedTokens = asRecord(record.tokens);
+    const usage = (nestedTokens && buildUsageDataFromTokenRecord(nestedTokens)) ?? buildUsageDataFromTokenRecord(record);
+
+    const contextUsedTokens = readContextUsedTokens(record) ?? (nestedTokens ? readContextUsedTokens(nestedTokens) : null);
+    const contextWindowTokens = readContextWindowTokens(record) ?? (nestedTokens ? readContextWindowTokens(nestedTokens) : null);
+    if (!usage && contextUsedTokens === null && contextWindowTokens === null) return null;
+
     return {
-        ...usage,
+        ...(usage ?? { input_tokens: 0, output_tokens: 0, context_only: true }),
         ...(contextUsedTokens !== null ? { context_used_tokens: contextUsedTokens } : {}),
         ...(contextWindowTokens !== null ? { context_window_tokens: contextWindowTokens } : {}),
         ...(isTurnAggregate ? { context_usage_scope: 'turn_aggregate' } : {}),

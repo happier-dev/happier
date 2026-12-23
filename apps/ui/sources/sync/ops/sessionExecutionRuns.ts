@@ -138,7 +138,7 @@ export async function sessionExecutionRunSend(
         const serverId = opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId);
         const payload: ExecutionRunSendRequest =
             request.delivery === undefined
-                ? { ...request, delivery: 'steer_if_supported' }
+                ? { ...request, delivery: 'steer' }
                 : request;
         const response = await sessionRpcWithServerScope<ExecutionRunSendResponse, ExecutionRunSendRequest>({
             sessionId,

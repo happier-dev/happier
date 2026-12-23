@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { buildTokenCountSessionMessageForForwarding } from '@/agent/acp/runtime/tokenCountForwarding';
+
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createTestAcpRuntime as createAcpRuntime } from '@/testkit/backends/acpRuntime';
@@ -170,5 +172,23 @@ describe('createAcpRuntime (token-count forwarding)', () => {
     expect(token.tokens.total).toBeGreaterThan(0);
     expect(token.tokens.input).toBe(1);
     expect(token.tokens.output).toBe(2);
+  });
+
+  it('preserves a missing total for window-only reports', () => {
+    const token = buildTokenCountSessionMessageForForwarding({
+      type: 'token-count',
+      tokens: { size: 1000 },
+    } as any);
+    expect(token).toBeTruthy();
+    expect(token!.tokens.size).toBe(1000);
+    expect('total' in token!.tokens).toBe(false);
+  });
+
+  it('derives total only from reported components', () => {
+    const token = buildTokenCountSessionMessageForForwarding({
+      type: 'token-count',
+      tokens: { input: 2, output: 3 },
+    } as any);
+    expect(token!.tokens.total).toBe(5);
   });
 });
