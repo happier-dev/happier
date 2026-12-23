@@ -66,7 +66,11 @@ async function harness(requireHomeApproval = false, approvalsCreate?: ActionExec
             approvalWaivedSurfaces: Object.fromEntries(ActionIdSchema.options.map(id => [id, ['cli']])),
             actions: { 'home.settings.set': { approvalRequiredSurfaces: requireHomeApproval ? ['cli'] : [] } },
         }),
-        ...(approvalsCreate ? { approvalsCreate } : {}),
+        // A command waits at its terminal for the answer (3f6f1486d80); this person says no.
+        ...(approvalsCreate ? { approvalsCreate,
+            approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject' as const, request }),
+            approvalsUpdate: async () => ({ ok: true }),
+        } : {}),
         executionRunStart: unused, executionRunList: unused, executionRunGet: unused, detachedExecutionRunSend: unused,
         executionRunStop: unused, executionRunAction: unused, executionRunWait: unused, sessionOpen: unused,
         sessionFork: unused, sessionRollback: unused, sessionSpawnNew: unused, pathsListRecent: unused,
@@ -205,7 +209,7 @@ describe('Home registry Settings Actions', () => {
         expect(http.mock.calls.every(([request]) => !String(request.url).endsWith('/settings/set'))).toBe(true);
     });
 
-    it('returns the incumbent Home approval artifact with the original request provenance and exact CAS intent', async () => {
+    it('asks for the Home approval with the original request and exact intent, and writes nothing after No', async () => {
         const requests: ApprovalRequest[] = [];
         // The persisted Artifact transport is a boundary; approval admission and origin construction stay real.
         const owner = await harness(true, async ({ request }) => {
@@ -217,7 +221,7 @@ describe('Home registry Settings Actions', () => {
             bypassApprovals: true, actionRequestId: 'original-settings-request', runtimeAccountId: 'other-account',
             serverId: 'other-focused-home',
             serverIdentityId: 'srv_settings_home',
-        })).toEqual({ ok: true, result: { kind: 'approval_request_created', artifactId: 'home-setting-approval', actionId: 'home.settings.set' } });
+        })).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         expect(requests).toHaveLength(1);
         expect(requests[0]).toMatchObject({
             actionId: 'home.settings.set', actionArgs: { expectedRevision: 3, values: { [key]: 900 } },

@@ -34,7 +34,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithSer
     };
 });
 
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { ensureSessionMetadataInventoryForServerAccountScope } from './fetchSessionMetadataInventoryForServerAccountScope';
+
+// Session displays are kept up only for a signed-in Account, so the credential names one.
+const HOME_B_TOKEN = createAccountTokenForTests('account-b', { currentAccount: true });
 
 function row(id: string, archivedAt: number | null = null): V2SessionRecord {
     return {
@@ -124,7 +128,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         });
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } }, request: createInventoryRequestBoundary(request), release: vi.fn(async () => {}),
+            context: { credentials: { token: HOME_B_TOKEN } }, request: createInventoryRequestBoundary(request), release: vi.fn(async () => {}),
         });
         storage.getState().applyServerScopedSessionListRows('home-b', [createSessionListRenderableSessionFixture({
             id: 'removed-after-completion', metadata: { path: '/previous', name: 'Previous member' },
@@ -216,7 +220,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         });
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } },
+            context: { credentials: { token: HOME_B_TOKEN } },
             request: createInventoryRequestBoundary(request),
             release: vi.fn(async () => {}),
         });
@@ -253,7 +257,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         });
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } }, request: createInventoryRequestBoundary(request), release: vi.fn(async () => {}),
+            context: { credentials: { token: HOME_B_TOKEN } }, request: createInventoryRequestBoundary(request), release: vi.fn(async () => {}),
         });
         const account = createLifetime();
         const ensure = () => ensureSessionMetadataInventoryForServerAccountScope({
@@ -296,7 +300,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         const release = vi.fn(async () => {});
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } },
+            context: { credentials: { token: HOME_B_TOKEN } },
             request: createInventoryRequestBoundary(request),
             release,
         });
@@ -347,7 +351,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         const release = vi.fn(async () => {});
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } },
+            context: { credentials: { token: HOME_B_TOKEN } },
             request: createInventoryRequestBoundary(request),
             release,
         });
@@ -387,7 +391,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         });
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } }, request: createInventoryRequestBoundary(request), release: vi.fn(async () => {}),
+            context: { credentials: { token: HOME_B_TOKEN } }, request: createInventoryRequestBoundary(request), release: vi.fn(async () => {}),
         });
         const account = createLifetime();
         await ensureSessionMetadataInventoryForServerAccountScope({
@@ -439,7 +443,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         });
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } },
+            context: { credentials: { token: HOME_B_TOKEN } },
             request: createInventoryRequestBoundary(request),
             release: vi.fn(async () => {}),
         });
@@ -527,7 +531,7 @@ describe('ensureSessionMetadataInventoryForServerAccountScope', () => {
         });
         boundary.captureAuthority.mockResolvedValue({
             scope: { serverId: 'home-b', accountId: 'account-b' },
-            context: { credentials: { token: 'token-b' } },
+            context: { credentials: { token: HOME_B_TOKEN } },
             request: createInventoryRequestBoundary(request),
             release: vi.fn(async () => {}),
         });

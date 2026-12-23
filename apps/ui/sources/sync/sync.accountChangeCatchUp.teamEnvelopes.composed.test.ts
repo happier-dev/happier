@@ -9,7 +9,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 describe('sync AccountChange catch-up projection · Team envelope repair', () => {
     it.each([
@@ -21,14 +21,25 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const owner = await createEncryptionFromAuthCredentials(credentials);
         const newcomer = await createEncryptionFromAuthCredentials({ token: 'hdr.eyJzdWIiOiJuZXcifQ.sig',
             secret: encodeBase64(new Uint8Array(32).fill(72), 'base64url') });
-        const recipient = (accountId: string, key: Uint8Array) => ({
-            account: { kind: 'account' as const, accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
-            readiness: { status: 'available' as const, contentPublicKey: encodeBase64(key, 'base64'),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key) }, envelopeStatus: 'missing' as const,
-        });
+        const homeId = 'srv_team_label_repair';
+        const [ownerCurrentness, newcomerCurrentness] = await Promise.all([
+            createSealingLegacyAccountEncryptionCurrentnessFixture({ homeId, accountId: ACCOUNT_ID, secret: new Uint8Array(32).fill(71) }),
+            createSealingLegacyAccountEncryptionCurrentnessFixture({ homeId, accountId: 'new', secret: new Uint8Array(32).fill(72) }),
+        ]);
+        // The Home names each member with the signed recipient that a label key is sealed to.
+        const recipient = (accountId: string, key: Uint8Array) => {
+            const { recipientEd25519Pk, signedXWingRecipient } = accountId === 'new' ? newcomerCurrentness : ownerCurrentness;
+            return {
+                account: { kind: 'account' as const, accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'available' as const, contentPublicKey: encodeBase64(key, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key) }, envelopeStatus: 'missing' as const,
+                recipientEd25519Pk, signedXWingRecipient,
+            };
+        };
         const binding = { entity, field, id: 'label-before-join' } as TeamLabelEnvelopeBindingV1;
-        const labelClient = createPrivateLabelClientForAccountContext({ accountId: ACCOUNT_ID, isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'e2ee', decryptEncryptionKey: key => owner.decryptEncryptionKey(key, { dataKeyPurpose: undefined }),
+        const labelClient = createPrivateLabelClientForAccountContext({ accountId: ACCOUNT_ID, homeId, isCurrent: () => true,
+            readXWingPublicKey: () => owner.readOwnAccountXWingPublicKey(),
+            resolveContentEncryptionMode: async () => 'e2ee', decryptEncryptionKey: key => owner.decryptEncryptionKey(key, { serverId: homeId, accountId: ACCOUNT_ID, dataKeyPurpose: 'private-label' }),
             request: async () => ({ ok: true, body: { contentEncryptionMode: 'e2ee', recipients: [recipient(ACCOUNT_ID, owner.contentDataKey)] } }),
         });
         const stored = await labelClient.seal({ owner: { kind: 'team', teamId: 'team-before-join' }, binding, value: 'Saved before join' });
@@ -36,9 +47,9 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const projection = { content: stored.content, recipientEnvelope: stored.recipients[0]!.envelope };
         let joined = false;
         let repaired: ReturnType<typeof TeamLabelEnvelopeRepairsV1Schema.parse> | null = null;
-        await restoreTestAccount({ credentials, accountMode: 'e2ee', physicalRequest: (url, init) => {
+        await restoreTestAccount({ credentials, accountMode: 'e2ee', serverIdentityId: homeId, physicalRequest: (url, init) => {
             if (new URL(url).pathname === '/v1/account/encryption/currentness') {
-                return Promise.resolve(jsonResponse(createAccountEncryptionCurrentnessFixtureForCredentials(credentials)));
+                return Promise.resolve(jsonResponse(ownerCurrentness));
             }
             if (new URL(url).pathname !== '/v2/teams/label-envelopes') return undefined;
             if (init?.method === 'PATCH') {
@@ -60,7 +71,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const newEnvelope = published.recipients.find(row => row.accountId === 'new');
         const reader = createPrivateLabelClientForAccountContext({ accountId: 'new', isCurrent: () => true,
             resolveContentEncryptionMode: async () => 'e2ee', request: async () => null,
-            decryptEncryptionKey: key => newcomer.decryptEncryptionKey(key, { dataKeyPurpose: undefined }) });
+            decryptEncryptionKey: key => newcomer.decryptEncryptionKey(key, { serverId: homeId, accountId: 'new', dataKeyPurpose: 'private-label' }) });
         expect(await reader.open({ binding, label: { content: published.content,
             recipientEnvelope: newEnvelope?.envelope ?? null }, readPolicy: { kind: 'team-resource' } })).toBe('Saved before join');
     });
@@ -71,7 +82,6 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const { default: nacl } = await import('tweetnacl');
         const { openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1 } =
             await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
-        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
         const { MachinePresetActionInputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
         const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
