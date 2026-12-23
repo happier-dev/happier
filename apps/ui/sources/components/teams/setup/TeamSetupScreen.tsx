@@ -84,6 +84,7 @@ import { useTeamSetupHeldReviews } from './useTeamSetupRepositoryProgress';
 import {
   useTeamSetupResources,
   type TeamSetupResources,
+  readTeamSetupOffer,
 } from './useTeamSetupResources';
 
 const NO_KEYS: readonly never[] = Object.freeze([]);
@@ -480,8 +481,10 @@ function TeamSetupPlanPage(
       else updated.add(sourceId);
       return updated;
     }), []);
-  if (!props.preview && (!resources.credentialsEnabled || resources.credentials.isCurrent) && sourcesState.status === 'ready' && sourcesState.coverage.complete
-    && !hasPreset && sourcesState.rows.length === 0 && sharedKeys.length === 0) {
+  if (!props.preview && readTeamSetupOffer({
+    hasPreset, sources: sourcesState,
+    keys: !resources.credentialsEnabled || resources.credentials.isCurrent ? sharedKeys.length : null,
+  }) === false) {
     return (
       <>
       <TeamSetupHeader context={context} lead={false} />

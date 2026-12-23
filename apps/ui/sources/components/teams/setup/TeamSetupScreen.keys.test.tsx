@@ -200,6 +200,7 @@ it.each([false, true])('lists shared keys and mirrors any Source link to the age
     body: {
       ok: true,
       sources: includeSource ? [ProjectSourceListItemV1Schema.parse({ id: 'team-notes', revision: 1, name: 'Team notes',
+        owner: { kind: 'account', accountId: 'member' },
         createdByAccountId: 'member', audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] })] : [],
       coverage: { complete: true, nextCursor: null },
     },

@@ -568,8 +568,8 @@ describe('TeamJoinScreen', () => {
         expect(runtimeFetchMock.mock.calls.some((call) => String(call[0]).includes('/accept'))).toBe(false);
 
         await rendered.pressByTestIdAsync('team-auth-entry-join');
-        await waitForTestId(rendered, 'team-auth-entry-admission-complete-action');
-        await rendered.pressByTestIdAsync('team-auth-entry-admission-complete-action');
+        await waitForTestId(rendered, 'team-auth-entry-admission-complete-setup');
+        await rendered.pressByTestIdAsync('team-auth-entry-admission-complete-setup');
         await waitForHomeGovernance(() => expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith(
             teamSetupPath({ serverId: 'srv_acme_home', teamId: 'team-1' }),
         ));
@@ -733,7 +733,8 @@ describe('TeamJoinScreen', () => {
 
         // Setup is an explicit arrival, not a bare route push: the Account was created
         // on this Home while another was focused.
-        await rendered.pressByTestIdAsync('team-auth-entry-admission-complete-action');
+        await waitForTestId(rendered, 'team-auth-entry-admission-complete-setup');
+        await rendered.pressByTestIdAsync('team-auth-entry-admission-complete-setup');
         const destination = teamSetupPath({ serverId: 'srv_acme_home', teamId: 'team-1' });
         await waitForHomeGovernance(() => {
             expect(committed).toHaveLength(1);

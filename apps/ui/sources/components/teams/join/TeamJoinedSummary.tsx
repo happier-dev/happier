@@ -3,6 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { TeamSharedResourceSummaryRowV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 
 import {
+  readTeamSetupOffer,
   useTeamSetupResourceSummary,
   type TeamSetupResourceContext,
 } from '@/components/teams/setup/useTeamSetupResources';
@@ -153,13 +154,33 @@ function JoinedReadFailure(props: Readonly<{ testID: string; read: JoinedReadFai
   );
 }
 
+/** Tells the card whether the Team shares anything to set up, before paint, once that is known. */
+function useReportedSetupOffer(offer: boolean | null, onSetupOffer: ((offered: boolean) => void) | undefined) {
+  React.useLayoutEffect(() => {
+    if (offer !== null) onSetupOffer?.(offer);
+  }, [offer, onSetupOffer]);
+}
+
+/** The Team's shared keys as the Home summary answered them. */
+function readSharedKeys(resources: ReturnType<typeof useTeamSetupResourceSummary>['sharedResources']) {
+  if (resources.status === 'error') return 'unreadable' as const;
+  if (resources.status !== 'ready' && resources.status !== 'refreshing') return null;
+  const row = findKind(resources.kinds, 'credentials');
+  if (!row) return 0;
+  return row.status === 'unavailable' ? 'unreadable' as const : row.count;
+}
+
 export const TeamJoinedSummary = React.memo(function TeamJoinedSummary(
   props: Readonly<{
     testID: string;
     context: TeamSetupResourceContext;
+    onSetupOffer?: (offered: boolean) => void;
   }>,
 ) {
   const resources = useTeamSetupResourceSummary(props.context);
+  useReportedSetupOffer(readTeamSetupOffer({
+    hasPreset: resources.preset !== null, sources: resources.sources.state, keys: readSharedKeys(resources.sharedResources),
+  }), props.onSetupOffer);
   const { kinds, status, error, reload } = resources.sharedResources;
   const presetName =
     resources.preset?.state.value && 'name' in resources.preset.state.value
@@ -193,6 +214,7 @@ export function TeamJoinedSummaryForTeam(props: Readonly<{
   testID: string;
   scope: ServerAccountScope;
   teamId: string;
+  onSetupOffer?: (offered: boolean) => void;
 }>) {
   const lifetime = useActiveServerAccountScopeLifetime();
   const admittedLifetime = lifetime && areServerAccountScopesEqual(lifetime.scope, props.scope) ? lifetime : null;
@@ -203,7 +225,11 @@ export function TeamJoinedSummaryForTeam(props: Readonly<{
   const teamRead = useHeldWhileAskingAgain(refused, binding.kind === 'resolving'
     || bound?.state.kind === 'loading' || bound?.state.kind === 'unobserved');
   // Another Account is active, or this Home's credential is now another Account's: the setup is not this one's to read.
-  if ((lifetime && !admittedLifetime) || (bound && !areServerAccountScopesEqual(props.scope, bound.scope))) {
+  const otherAccount = Boolean(lifetime && !admittedLifetime)
+    || (bound !== null && !areServerAccountScopesEqual(props.scope, bound.scope));
+  // Neither says the Team shares nothing: setup stays on offer, and its page says what is in the way.
+  useReportedSetupOffer(otherAccount || teamRead ? true : null, props.onSetupOffer);
+  if (otherAccount) {
     return <TeamJoinedSummaryView testID={props.testID} rows={NO_ROWS}
       condition={<TeamSetupOtherAccountNotice testID={`${props.testID}-other-account`} />} />;
   }
@@ -215,6 +241,7 @@ export function TeamJoinedSummaryForTeam(props: Readonly<{
   return (
     <TeamJoinedSummary
       testID={props.testID}
+      onSetupOffer={props.onSetupOffer}
       context={{ scope: bound.scope, address: bound.address, team: bound.state.team, lifetime: admittedLifetime }}
     />
   );

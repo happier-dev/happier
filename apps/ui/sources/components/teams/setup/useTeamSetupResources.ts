@@ -15,6 +15,23 @@ export type TeamSetupResourceContext = Readonly<Pick<TeamSectionContext, 'scope'
     preview?: boolean;
 }>;
 
+/**
+ * Whether a Team shares anything a member can set up: a Machine setup, a Project Source or a key.
+ * `null` while a read that could still change the answer is out. A read that failed or is incomplete
+ * counts as something, because the setup page is where that is said.
+ */
+export function readTeamSetupOffer(input: Readonly<{
+    hasPreset: boolean;
+    sources: ReturnType<typeof useProjectSources>['state'];
+    /** How many keys the Team shares; `null` until its owner answers. */
+    keys: number | 'unreadable' | null;
+}>): boolean | null {
+    const { sources, keys } = input;
+    if (input.hasPreset || sources.rows.length > 0 || keys === 'unreadable' || (keys !== null && keys > 0)) return true;
+    if (sources.status === 'initial' || sources.status === 'loading' || keys === null) return null;
+    return sources.status !== 'ready' || !sources.coverage.complete;
+}
+
 /** Preset and Source detail shared by Joined and Setup. */
 function useTeamSetupResourceDetails(context: TeamSetupResourceContext) {
     const defaults = context.team.policy.managedDefaults;

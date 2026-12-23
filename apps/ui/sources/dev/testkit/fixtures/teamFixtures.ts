@@ -390,6 +390,7 @@ export function teamProjectSourceFixture(input: Readonly<{
         id: input.id,
         revision: 1,
         name: input.name,
+        owner: { kind: 'account', accountId: 'account-ada' },
         audience: [{ principal: { kind: 'team', teamId: input.teamId ?? 'team-1' }, level: 'view' }],
         createdByAccountId: 'account-ada',
         repository: {

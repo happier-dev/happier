@@ -86,14 +86,28 @@ export function TeamJoinedCard(
   const admittedLabel = React.useRef<string | null>(null);
   if (syncedName?.label) admittedLabel.current = syncedName.label;
 
+  // The Team's own reads decide whether there is anything to set up. Known as the page opens, setup leads;
+  // known later, it follows Open <Team>, so the button under the person's finger never changes.
+  const [setupOffer, setSetupOffer] = React.useState<'leads' | 'follows' | 'none'>(props.summary ? 'leads' : 'none');
+  const opened = React.useRef(false);
+  const onSetupOffer = React.useCallback((offered: boolean) => {
+    setSetupOffer((current) => {
+      if (!offered) return 'none';
+      return current === 'none' ? (opened.current ? 'follows' : 'leads') : current;
+    });
+  }, []);
+  // Runs after the summary's own layout effect, so an answer it already had counts as known on opening.
+  React.useLayoutEffect(() => { opened.current = true; }, []);
+  const setup = setupOffer === 'none' ? undefined : props.setupContinuation;
+  const primaryDestination = setup && setupOffer === 'leads' ? 'setup' : 'team';
+
   const openTeamLabel = t('teams.join.openTeam', { team: props.teamName });
   const continueJoined = (destination: 'team' | 'setup') =>
     (destination === 'setup' ? props.setupContinuation?.onContinue ?? props.onOpenTeam : props.onOpenTeam)();
-  const continuationDestination = React.useRef<'team' | 'setup'>(props.setupContinuation ? 'setup' : 'team');
+  const continuationDestination = React.useRef<'team' | 'setup'>(primaryDestination);
   const [opening, finishJoined] = useHappyAction(async (destination: 'team' | 'setup') => {
     continuationDestination.current = destination;
-    const setup = destination === 'setup' ? props.setupContinuation : undefined;
-    if ((setup || hasNameDraft)
+    if (((destination === 'setup' && setup) || hasNameDraft)
       && !areServerAccountScopesEqual(getActiveServerAccountScope(), props.accountScope)) {
       const message = admittedLabel.current
         ? t('teams.join.nameAccountSwitched', { account: admittedLabel.current })
@@ -116,9 +130,9 @@ export function TeamJoinedCard(
     // Native confirmation and name saving finish here before the explicit continuation.
     if (focused.current) await continueJoined(destination);
   });
-  const openTeam = React.useCallback(() => {
-    finishJoined(props.setupContinuation ? 'setup' : 'team');
-  }, [finishJoined, props.setupContinuation]);
+  const continuePrimary = React.useCallback(() => {
+    finishJoined(primaryDestination);
+  }, [finishJoined, primaryDestination]);
 
   // The name draft belongs to the person editing it. An agent can set a name through the Account Action.
   const invokeJoined = async (destination: 'team' | 'setup') => {
@@ -131,18 +145,17 @@ export function TeamJoinedCard(
   };
   useCurrentUiContextLocalCommands(isFocused && accountExecution.ready && !hasNameDraft && !opening ? [
     { key: OPEN_TEAM_ACTION_ID, title: openTeamLabel, invoke: () => invokeJoined('team') },
-    ...(props.setupContinuation ? [
-      { key: 'team-joined-setup', title: props.setupContinuation.label, invoke: () => invokeJoined('setup') },
+    ...(setup ? [
+      { key: 'team-joined-setup', title: setup.label, invoke: () => invokeJoined('setup') },
     ] : []),
   ] : [], { contextKey: props.result.teamId });
 
   // The page heading already says "You've joined <Team>" (the family head and its title), so this body is
-  // what comes next: what the Team gives, the name colleagues see, then the family's answer: one primary (set up, or
-  // open the Team) and, when setup is offered, Open <Team> as the quiet second. Setup is offered, never required:
+  // what comes next: what the Team gives, the name colleagues see, then the family's answer: one primary and, when
+  // the Team shares something to set up, the other way on as the quiet second. Setup is offered, never required:
   // Home keeps the offer.
   const { theme } = useUnistyles();
   const pending = opening ? continuationDestination.current : null;
-  const primaryDestination = props.setupContinuation ? 'setup' : 'team';
   return (
     <View testID={props.testID} style={styles.body}>
       {props.summary ?? (props.setupContinuation && props.accountScope ? (
@@ -150,6 +163,7 @@ export function TeamJoinedCard(
           testID="team-join-joined-summary"
           scope={props.accountScope}
           teamId={props.result.teamId}
+          onSetupOffer={onSetupOffer}
         />
       ) : null)}
       {asksName ? (
@@ -165,7 +179,7 @@ export function TeamJoinedCard(
           autoFocus={autoFocus}
           editable={!opening}
           returnKeyType="go"
-          onSubmitEditing={openTeam}
+          onSubmitEditing={continuePrimary}
         />
       ) : null}
       {props.setupContinuation ? (
@@ -176,18 +190,24 @@ export function TeamJoinedCard(
         placement="column"
         primary={{
           testID: `${props.testID}-action`,
-          label: props.setupContinuation?.label ?? openTeamLabel,
-          onPress: openTeam,
+          label: setup && primaryDestination === 'setup' ? setup.label : openTeamLabel,
+          onPress: continuePrimary,
           disabled: opening,
           loading: pending === primaryDestination,
         }}
-        secondary={props.setupContinuation ? {
+        secondary={!setup ? undefined : primaryDestination === 'setup' ? {
           testID: `${props.testID}-open-team`,
           label: openTeamLabel,
           onPress: () => finishJoined('team'),
           disabled: opening,
           loading: pending === 'team',
-        } : undefined}
+        } : {
+          testID: `${props.testID}-setup`,
+          label: setup.label,
+          onPress: () => finishJoined('setup'),
+          disabled: opening,
+          loading: pending === 'setup',
+        }}
       />
     </View>
   );

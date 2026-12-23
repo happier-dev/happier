@@ -135,7 +135,8 @@ async function renderJoined(
   const renderCard = (credentials: AuthCredentials) => (
     <InjectedAuthProvider credentials={credentials}>
       <TeamJoinedCard
-        {...(params.setupContinuation ? { setupContinuation: params.setupContinuation } : {})}
+        // A Team known to share something as the page opens, so setup leads.
+        {...(params.setupContinuation ? { setupContinuation: params.setupContinuation, summary: <></> } : {})}
         testID="joined"
         result={{ outcome: params.outcome, teamId: 'team-1' }}
         teamName="Product Reliability"

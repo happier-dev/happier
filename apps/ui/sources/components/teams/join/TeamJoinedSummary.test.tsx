@@ -45,7 +45,6 @@ const { publishAppliedActiveServerSnapshot } =
 const { resolveServerProfileScopeIdForIdentifier } =
   await import('@/sync/domains/server/serverProfiles');
 const { TeamJoinedCard } = await import('./TeamJoinedCard');
-const { TeamJoinedSummaryForTeam } = await import('./TeamJoinedSummary');
 const { t } = await import('@/text');
 
 beforeEach(async () => {
@@ -105,13 +104,6 @@ async function renderJoined(
         label: 'Set up for Product Reliability',
         onContinue: onSetup,
       }}
-      summary={
-        <TeamJoinedSummaryForTeam
-          testID="joined-resources"
-          scope={scope}
-          teamId={TEAM_ID}
-        />
-      }
     />,
   );
   return { screen, onOpenTeam, onSetup };
@@ -119,7 +111,7 @@ async function renderJoined(
 
 function expectWaysOnKept(screen: Awaited<ReturnType<typeof renderScreen>>) {
   expect(screen.findByTestId('joined-action')).not.toBeNull();
-  expect(screen.findByTestId('joined-open-team')).not.toBeNull();
+  expect(screen.findByTestId('joined-setup') ?? screen.findByTestId('joined-open-team')).not.toBeNull();
 }
 
 it('says a cold refused summary read in its own place, keeps both ways on, and holds that place through Retry', async () => {
@@ -138,7 +130,7 @@ it('says a cold refused summary read in its own place, keeps both ways on, and h
   try {
     await waitForHomeGovernance(() =>
       expect(
-        screen.findByTestId('joined-resources-failed'),
+        screen.findByTestId('team-join-joined-summary-failed'),
         screen.getTextContent(),
       ).not.toBeNull(),
     );
@@ -157,21 +149,21 @@ it('says a cold refused summary read in its own place, keeps both ways on, and h
       },
     });
     const reads = homes.requestsFor(summaryPath).length;
-    await screen.pressByTestIdAsync('joined-resources-failed-retry');
+    await screen.pressByTestIdAsync('team-join-joined-summary-failed-retry');
     await waitForHomeGovernance(() =>
       expect(homes.requestsFor(summaryPath)).toHaveLength(reads + 1),
     );
     // The retried read is still out: the failure keeps its place rather than leaving a gap.
-    expect(screen.findByTestId('joined-resources-failed')).not.toBeNull();
+    expect(screen.findByTestId('team-join-joined-summary-failed')).not.toBeNull();
     release();
     await waitForHomeGovernance(() =>
       expect(screen.getTextContent()).toContain(
         t('teams.join.summary.sessions', { count: 2 }),
       ),
     );
-    expect(screen.findByTestId('joined-resources-failed')).toBeNull();
+    expect(screen.findByTestId('team-join-joined-summary-failed')).toBeNull();
 
-    await screen.pressByTestIdAsync('joined-open-team');
+    await screen.pressByTestIdAsync('joined-action');
     await waitForHomeGovernance(() =>
       expect(onOpenTeam).toHaveBeenCalledOnce(),
     );
@@ -190,12 +182,12 @@ it('says a cold refused Team read with the owner’s settled answer and keeps bo
   try {
     await waitForHomeGovernance(() =>
       expect(
-        screen.findByTestId('joined-resources-failed'),
+        screen.findByTestId('team-join-joined-summary-failed'),
         screen.getTextContent(),
       ).not.toBeNull(),
     );
     // A settled refusal is not offered a Retry that would ask the same question again.
-    expect(screen.findByTestId('joined-resources-failed-retry')).toBeNull();
+    expect(screen.findByTestId('team-join-joined-summary-failed-retry')).toBeNull();
     expect(homes.requestsFor(summaryPath)).toHaveLength(0);
     expectWaysOnKept(screen);
   } finally {
@@ -210,7 +202,7 @@ it('says the setup belongs to the Account that joined when another one is active
   try {
     await waitForHomeGovernance(() =>
       expect(
-        screen.findByTestId('joined-resources-other-account'),
+        screen.findByTestId('team-join-joined-summary-other-account'),
         screen.getTextContent(),
       ).not.toBeNull(),
     );
@@ -220,6 +212,40 @@ it('says the setup belongs to the Account that joined when another one is active
     expect(homes.requestsFor('/v1/teams/get')).toHaveLength(0);
     expect(homes.requestsFor(summaryPath)).toHaveLength(0);
     expectWaysOnKept(screen);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+function readWaysOn(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  return ['joined-action', 'joined-open-team', 'joined-setup'].filter(testID => screen.findByTestId(testID) !== null);
+}
+
+it.each([
+  ['leaves setup out when the Team shares none', [], false],
+  ['offers setup second once the Team turns out to share a key', [{ kind: 'credentials', status: 'available', count: 1 }], true],
+] as const)('opens with Open Team leading and %s', async (_name, kinds, offered) => {
+  const { serverId, scope } = await joinedHome(offered ? 'joined-keys' : 'joined-nothing');
+  homes.answer(serverId, '/v1/teams/get', {
+    body: teamSummaryFixture({ id: TEAM_ID, policy: teamPolicyFixture({ managedDefaults: null }) }),
+  });
+  let release!: () => void;
+  const respondAfter = new Promise<void>((resolve) => { release = resolve; });
+  homes.answer(serverId, summaryPath, { respondAfter, body: { teamId: TEAM_ID,
+    kinds: [{ kind: 'sessions', status: 'available', count: 2 }, ...kinds] } });
+  const { screen, onOpenTeam, onSetup } = await renderJoined(scope);
+  try {
+    await waitForHomeGovernance(() => expect(homes.requestsFor(summaryPath)).toHaveLength(1));
+    expect(readWaysOn(screen)).toEqual(['joined-action']);
+    release();
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain(t('teams.join.summary.sessions', { count: 2 })));
+    await waitForHomeGovernance(() => expect(homes.requests.some(({ path }) => path.startsWith('/v1/projects/sources'))).toBe(true));
+    await waitForHomeGovernance(() =>
+      expect(readWaysOn(screen)).toEqual(offered ? ['joined-action', 'joined-setup'] : ['joined-action']));
+    await screen.pressByTestIdAsync('joined-action');
+    await waitForHomeGovernance(() => expect(onOpenTeam).toHaveBeenCalledOnce());
+    expect(onSetup).not.toHaveBeenCalled();
   } finally {
     await screen.unmount();
   }
