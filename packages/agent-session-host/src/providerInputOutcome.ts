@@ -1,4 +1,7 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectProviderSessionFailureCause, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     SessionMessageAcceptedDeliveryFactsV1Schema,
@@ -157,6 +160,33 @@ export function resolveSessionProviderInputBlockReason(
 ): PendingDeliveryBlockedReason {
     return outcome.kind !== 'rejected_before_effect' ? 'delivery_outcome_uncertain'
         : isPreDispatchInputRejectionCodeV1(outcome.reason) ? 'provider_rejected_before_acceptance' : outcome.reason;
+}
+
+/** Preserve the refusing provider's typed, content-free cause on this exact Pending input. */
+export function projectSessionProviderInputRuntimeIssue(
+    outcome: SessionProviderInputOutcome,
+    occurredAt: number,
+): SessionRuntimeIssueV1 | undefined {
+    if (outcome.kind !== 'rejected_before_effect' || !outcome.diagnostic) return undefined;
+    const { diagnostic } = outcome;
+    const details = isRecord(diagnostic.details) ? diagnostic.details : undefined;
+    const httpStatus = details?.httpStatus;
+    let failureCause = details?.failureCause;
+    if (failureCause == null && outcome.reason === 'attachment_unavailable') {
+        failureCause = { phase: 'turn_start', failureReason: 'unknown', providerErrorCode: diagnostic.code, retryable: outcome.retryable };
+    }
+    if (failureCause == null && typeof httpStatus === 'number') {
+        failureCause = projectProviderSessionFailureCause(diagnostic, 'turn_start', {
+            httpStatus, diagnosticCode: diagnostic.code, retryable: outcome.retryable,
+            ...(typeof details?.vendorCode === 'string' ? { code: details.vendorCode } : {}),
+        });
+    }
+    const issue = SessionRuntimeIssueV1Schema.safeParse({
+        v: 1, scope: 'primary_session', status: 'failed', occurredAt,
+        code: diagnostic.code, source: details?.source ?? 'agent_session_error',
+        ...(failureCause ? { failureCause } : {}),
+    });
+    return issue.success ? projectSessionRuntimeIssueMetadataV1(issue.data) : undefined;
 }
 
 /**

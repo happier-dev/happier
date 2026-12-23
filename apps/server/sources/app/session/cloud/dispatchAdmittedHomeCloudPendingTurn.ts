@@ -1,6 +1,7 @@
 import {
     bindSessionProviderInputOutcome,
     createSessionProviderInputOutcomeNormalizer,
+    projectSessionProviderInputRuntimeIssue,
     readSessionProviderAcceptedDeliveryFacts,
     resolveSessionProviderInputBlockReason,
     type SessionProviderInputOutcome,
@@ -44,7 +45,8 @@ async function persistHomeCloudProviderInputOutcome(params: Readonly<{
         if (!result.ok) throw new PluginError({ code: result.error });
         return;
     }
-    const result = await blockPendingDelivery({ ...target, reason: resolveSessionProviderInputBlockReason(outcome) });
+    const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
+    const result = await blockPendingDelivery({ ...target, reason: resolveSessionProviderInputBlockReason(outcome), runtimeIssueV1 });
     await publishBlockedPendingDelivery({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
     if (!result.ok) throw new PluginError({ code: result.error });
 }

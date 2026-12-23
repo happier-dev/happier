@@ -4932,11 +4932,9 @@ export async function blockPendingDelivery(params: {
                     where: { sessionId_localId: { sessionId, localId } },
                     data: {
                         ...persisted,
-                        ...(reason === 'runtime_config_blocked' ? {
-                            deliveryFailure: params.runtimeIssueV1
-                                ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
-                                : getActivePrismaRuntime().DbNull,
-                        } : {}),
+                        deliveryFailure: params.runtimeIssueV1
+                            ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
+                            : getActivePrismaRuntime().DbNull,
                     },
                 });
                 await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });

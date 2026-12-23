@@ -1,6 +1,6 @@
 import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
-import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { bindToHostedSessionScope, readHostedSessionScope, sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
@@ -340,6 +340,7 @@ import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { SessionProviderInputConsumerSession } from '@/agent/runtime/session/input/_types';
 import {
     isReversibleSessionProviderInputBlockReason,
+    projectSessionProviderInputRuntimeIssue,
     type DurableProviderInputAcceptanceV1,
     type SessionProviderInputOutcome,
     readSessionProviderAcceptedDeliveryFacts,
@@ -6423,7 +6424,7 @@ export class ApiSessionClient extends EventEmitter {
         // A typed pre-dispatch rejection owns the effect decision even after native admission started.
         if (isPreDispatchInputRejectionCodeV1(outcome.reason) && !authority.executionRun) {
             if (await this.rejectPendingInputBeforeProviderDispatch(
-                localId, outcome.reason, authority.socket, authority.abortSignal, this.pendingProviderInputRuntimeIssue(outcome),
+                localId, outcome.reason, authority.socket, authority.abortSignal, projectSessionProviderInputRuntimeIssue(outcome, Date.now()),
             )) {
                 this.terminalPendingSettlementLocalIds.delete(localId);
                 this.wakePendingMaterialization();
@@ -6601,21 +6602,6 @@ export class ApiSessionClient extends EventEmitter {
         return didRequeueConditionalSteer;
     }
 
-    private pendingProviderInputRuntimeIssue(outcome: SessionProviderInputOutcome): SessionRuntimeIssueV1 | undefined {
-        const diagnostic = outcome.kind === 'rejected_before_effect' ? outcome.diagnostic : undefined;
-        const details = isRecord(diagnostic?.details) ? diagnostic.details : undefined;
-        const failureCause = details?.failureCause ?? (diagnostic && outcome.kind === 'rejected_before_effect'
-            && outcome.reason === 'attachment_unavailable' ? {
-                phase: 'turn_start', failureReason: 'unknown', providerErrorCode: diagnostic.code, retryable: outcome.retryable,
-            } : undefined);
-        const issue = diagnostic ? SessionRuntimeIssueV1Schema.safeParse({
-            v: 1, scope: 'primary_session', status: 'failed', occurredAt: Date.now(),
-            code: diagnostic.code, source: details?.source ?? 'agent_session_error',
-            ...(failureCause ? { failureCause } : {}),
-        }) : undefined;
-        return issue?.success ? projectSessionRuntimeIssueMetadataV1(issue.data) : undefined;
-    }
-
     private async blockPendingProviderInputDelivery(
         outcome: Exclude<SessionProviderInputOutcome, { kind: 'accepted' | 'custody_observed' }>,
         executionRun?: ExecutionRunPendingInputBinding,
@@ -6623,7 +6609,7 @@ export class ApiSessionClient extends EventEmitter {
     ): Promise<boolean> {
         const localId = outcome.localId;
         const reason = resolveSessionProviderInputBlockReason(outcome);
-        const runtimeIssueV1 = this.pendingProviderInputRuntimeIssue(outcome);
+        const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
         const didRequeueConditionalSteer = await this.blockPendingProviderInputDeliveryByReason(localId, reason, executionRun, signal,
             runtimeIssueV1);
         if (executionRun && !executionRun.isCurrent()) return false;

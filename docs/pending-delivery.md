@@ -261,7 +261,10 @@ permission authority. Execution Run input keeps its separate sidechain settlemen
 Provider acceptance retires Pending custody. A provider input refusal before
 acceptance can retain the original blocked input for explicit retry. The
 transcript projection places those Pending controls at the user anchor, before
-the corresponding failure. In 0.3 development, when the transition owner
+the corresponding failure. Home Cloud and Machine publishers carry available
+typed provider diagnoses on the refused input through `runtimeIssueV1`. The
+Pending read retains the delivery reason and exposes only the content-free
+runtime issue. In 0.3 development, when the transition owner
 confirms a native model apply refusal before prompt dispatch, the current runner
 settles the exact primary Pending input via pre-dispatch rejection. Home retains
 the original content and records `session_model_transition_apply_failed` for

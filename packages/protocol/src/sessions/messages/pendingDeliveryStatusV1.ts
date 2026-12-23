@@ -167,7 +167,7 @@ function readBlockedDeliveryStatus(
   issueValue: unknown,
 ): Extract<PendingDeliveryStatusV1, { status: 'blocked' }> {
   const reason = normalizePendingDeliveryBlockedReason(reasonValue) ?? 'unknown';
-  if (reason === 'runtime_config_blocked' && issueValue != null) {
+  if (issueValue != null) {
     const issue = SessionRuntimeIssueV1Schema.safeParse(issueValue);
     if (issue.success) return { status: 'blocked', reason, runtimeIssueV1: issue.data };
   }

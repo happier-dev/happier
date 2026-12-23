@@ -1,5 +1,4 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createJiti } from 'jiti';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -153,17 +152,16 @@ async function waitForSettlementAttempt(readAttempts: () => number, expected: nu
 }
 
 // Load the real plugin boundary during collection so source transforms do not consume the behavior deadline.
-const loader = createJiti(import.meta.url, { fsCache: false, moduleCache: true, interopDefault: false });
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../packages/plugins/claude/src/agent/runtime');
-const fixtures = await loader.import(`${pluginRoot}/engine.testkit.ts`) as {
+const fixtures = await import(/* @vite-ignore */ `${pluginRoot}/engine.testkit.ts`) as {
   createTerminalHostFixture(): { service: { injectUserPrompt: ReturnType<typeof vi.fn> } };
   createEventsFixture(): { service: unknown };
   createPluginContextFixture(terminal: unknown, events: unknown): unknown;
 };
-const leaf = await loader.import(`${pluginRoot}/terminal/unified/turnOperations.ts`) as {
+const leaf = await import(/* @vite-ignore */ `${pluginRoot}/terminal/unified/turnOperations.ts`) as {
   createClaudeUnifiedTerminalTurnOperations(params: unknown): { observeTerminalLifecycle(event: unknown): Promise<void>; isTurnInFlight(): boolean };
 };
-const native = await loader.import(`${pluginRoot}/nativeRuntime.ts`) as {
+const native = await import(/* @vite-ignore */ `${pluginRoot}/nativeRuntime.ts`) as {
   createClaudeNativeSessionRuntimeFromOperations(operations: unknown, request: unknown, context: unknown): AgentSessionRuntime;
 };
 
@@ -1838,7 +1836,7 @@ describe('ApiSessionClient provider-input settlement', () => {
       localId: 'rejected-local',
       userMessageSeq: 2,
       reason: 'provider_rejected_before_acceptance',
-      diagnostic: { code: 'provider_rejected', severity: 'error' },
+      diagnostic: { code: 'provider_request_rejected', severity: 'error', details: { httpStatus: 402 } },
       retryable: false,
     });
     const uncertain = client.observeProviderInputSettlement({
@@ -1854,6 +1852,10 @@ describe('ApiSessionClient provider-input settlement', () => {
     expect(blockDeliveryMock).toHaveBeenCalledWith(expect.objectContaining({
       localId: 'rejected-local',
       reason: 'provider_rejected_before_acceptance',
+      runtimeIssueV1: expect.objectContaining({
+        code: 'provider_request_rejected',
+        failureCause: expect.objectContaining({ httpStatus: 402 }),
+      }),
     }));
     expect(blockDeliveryMock).toHaveBeenCalledWith(expect.objectContaining({
       localId: 'uncertain-local',

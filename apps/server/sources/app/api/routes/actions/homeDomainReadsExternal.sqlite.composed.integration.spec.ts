@@ -50,6 +50,7 @@ import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/host
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
@@ -586,6 +587,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
+        { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
         { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'starts Cursor with owner Default', branch: 'default' },
@@ -621,6 +623,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
             usedOwnerCredential.push(headers.get('authorization') === `Basic ${Buffer.from(`${syntheticVendorCanary}:`).toString('base64')}`);
             if (url.pathname === `/v1/environments/${selectedEnvironment}`) {
+                if (branch === 'refusal') {
+                    return Response.json({ error: { code: 'UNAUTHORIZED', message: syntheticVendorCanary } }, { status: 401 });
+                }
                 return Response.json({ id: selectedEnvironment, name: 'Environment selected at birth' });
             }
             if (init?.method === 'POST' && (url.pathname === '/v1/agents' || url.pathname === agentPath + '/runs')) {
@@ -659,7 +664,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         try {
             let targetApp = app;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (branch === 'startup' || branch === 'quiet' || branch === 'retire') {
+            if (branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
@@ -674,6 +679,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
+                if (branch === 'refusal') sessionPendingRoutes(targetApp);
                 await targetApp.ready();
             }
             const connectFixture = (accountId: string, apiKey: string) => expect(mutateQualifiedConnectedServiceCredential({
@@ -724,6 +730,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
             } });
             const start = SessionSpawnNewHomeActionSuccessV1Schema.parse(started.json().execution.result);
             const { sessionId } = start;
+            if (branch === 'refusal') {
+                expect(start.initialInput?.status).toBe('accepted');
+                await vi.waitFor(async () => {
+                    const response = await targetApp.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ pending: [{ deliveryStatus: {
+                        status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                        runtimeIssueV1: { code: 'credential_unavailable' },
+                    } }] });
+                    expect(response.body).not.toContain(syntheticVendorCanary);
+                }, { timeout: 30_000 });
+                expect(vendorRequests).toEqual([`/v1/environments/${selectedEnvironment}`]);
+                expect(usedOwnerCredential).toEqual([true]);
+                return;
+            }
             await db.sessionGrant.create({ data: {
                 principalKind: 'account', sessionId, createdByAccountId: owner.id,
                 accountId: requester.id, accessLevel: 'edit', canApprovePermissions: true,
