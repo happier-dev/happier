@@ -729,6 +729,23 @@ describe('managed Machine Action executor', () => {
     });
   });
 
+  it('asks for the folder an Agent copies to a new Machine even when creating Machines needs no question', async () => {
+    let entered = 0;
+    const executor = createActionExecutor({
+      managedMachineAction: async () => { entered++; return { managedId: 'managed', operation: { operationId: 'operation' } }; },
+      approvalsCreate: async () => ({ artifactId: 'folder-review' }),
+    } as unknown as ActionExecutorDeps);
+    const acquire = (projectFiles: 'none' | 'copy_once') => executor.execute('machines.managed.acquire', { ...acquireInput, agentStart: {
+      creationKey: 'start-1', directory: { kind: 'managed' }, agentTarget,
+      sessionPlacement: { kind: 'managed', projectFiles: { kind: projectFiles },
+        projectFilesSource: { target: { serverId: 'home', machineId: 'laptop' }, directory: '/repo' } },
+    } }, { ...agentContext, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['agent'] } }) });
+    expect(await acquire('none')).toMatchObject({ ok: true, result: { managedId: 'managed' } });
+    const asked = await acquire('copy_once');
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'folder-review' } });
+    expect(entered).toBe(1);
+  });
+
   it('projects the source admission stamp from a reviewed Agent-start acquire before signing', async () => {
     const executor = createActionExecutor({ managedMachineAction: vi.fn() } as unknown as ActionExecutorDeps);
     const prepared = await executor.prepare('machines.managed.acquire', { ...acquireInput, agentStart: {

@@ -5990,8 +5990,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? admittedInput as AdmittedActionInputById[typeof PROJECT_STARTER_CREATE_ACTION_ID_V1] : undefined;
       // Admitted nested children retain their original sibling plan. A new
       // root carries reviewed authority only after its exact person approval.
+      // An admitted Start lists its own Project files steps.
+      const listsOwnSteps = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && hostReviewedChildren !== undefined;
       ctx = { ...ctx, hostReviewedChild: retainedChildParent
-        && (admittedReviewedChild || retainedChildParent.actionId === actionId
+        && (admittedReviewedChild && !listsOwnSteps || retainedChildParent.actionId === actionId
           && sameStrictJsonValue(retainedChildParent.input, admittedInput)) ? retainedChildPort
         : hostReviewedChildren || reviewAdmitted ? createHostReviewedChildPortV1({ actionId,
           input: admittedInput, context: ctx, ...(hostReviewedChildren ? { plan: hostReviewedChildren } : {}),

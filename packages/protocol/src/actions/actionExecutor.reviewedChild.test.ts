@@ -206,6 +206,60 @@ describe('generic reviewed host children', () => {
     expect(artifacts).toBe(0);
   });
 
+  it.each(['kept', 'dropped'] as const)('opens the Project folder a Start names when the reviewed creation of its computer carries that Start (port %s)', async parentPort => {
+    const start = SessionSpawnNewActionInputV2Schema.parse({
+      creationKey: 'start-on-new-computer', executionTarget: { serverId: 'home', machineId: 'guest' },
+      directory: { kind: 'managed' },
+      managedCreation: { homeId: 'home', managedId: 'managed', controller: { machineId: 'laptop', installationId: 'laptop-installation' } },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'native.agent', localId: 'agent' } },
+      sessionPlacement: { kind: 'managed', projectFiles: { kind: 'copy_once' },
+        projectFilesSource: { target: { serverId: 'home', machineId: 'laptop' }, directory: '/repo' } },
+    });
+    const acquire = { actionId: 'machines.managed.acquire', input: { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 } } };
+    const opened: unknown[] = [];
+    const executor = createActionExecutor({
+      actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+      // The spawn transport and Project Open's file access are external boundaries.
+      sessionSpawnNew: async ({ context: startContext }) => {
+        const open = (directory: string) => startContext!.hostReviewedChild!.invoke({
+          action: 'projects.open', role: 'session_project_files_source', input: {
+            serverId: 'home', machineId: 'laptop', source: { kind: 'folder', path: directory }, materialization: { kind: 'attach' },
+          } });
+        // A folder the Start does not name stays refused.
+        expect(await open('/other')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+        expect(opened).toEqual([]);
+        const source = await open('/repo');
+        if (!source.ok) throw new Error(JSON.stringify(source));
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+      projectsOpen: async request => {
+        opened.push(request);
+        return { kind: 'opened', workspace: { serverId: 'home', machineId: 'laptop', workspaceId: 'workspace', rootPath: '/repo' },
+          directory: '/repo', setup: 'notRequired', facts: { projectKey: 'project' } };
+      },
+    });
+    const input = projectNativeJsonValueForTransport(start);
+    const target = { kind: 'machine', machineId: 'guest' } as const;
+    // Home signs the Start itself for the new computer; the creation is only its reviewed parent.
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+      serverIdentityId: 'home', requestId: 'parent-request', accountId: 'owner', actionId: 'session.spawn_new',
+      custodianAccountId: 'owner', machineId: 'guest', installationId: 'guest-installation',
+      requestEnvelopeDigest: 'A'.repeat(43), target, authentication: { kind: 'account', tokenEpoch: 1 },
+    } });
+    const port = createHostReviewedChildPortV1({ ...acquire, reviewAdmitted: true,
+      context: { ...context, surface: 'ui', externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) },
+      plan: { children: [{ action: 'session.spawn_new', role: 'session.spawn_new', input }] },
+      policies: [{ action: 'session.spawn_new', role: 'session.spawn_new', surface: 'ui' }],
+      // The new computer's own host can hand the Start on without the parent's port.
+      execute: (value, childContext, actionId) => executor.execute(actionId, value,
+        parentPort === 'kept' ? childContext : { ...childContext, hostReviewedChild: undefined }) });
+    const result = await port.invoke({ action: 'session.spawn_new', role: 'session.spawn_new', input });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+    expect(opened).toHaveLength(1);
+  });
+
   it('restores only an exact verified signed leaf without inventing parent or credential consent', async () => {
     const input = { homeId: 'home', machineId: 'machine' };
     const child = { actionId: 'machines.setup.apply' as const, role: 'session_spawn_setup_apply',

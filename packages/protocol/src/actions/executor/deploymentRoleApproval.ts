@@ -124,15 +124,18 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   // The exact admitted child consumes its original closed plan, not another preparation or review.
   const admittedChild = isHostAdmittedReviewedChildPolicyV1(reviewedChild, actionId, params.input)
     || admittedLeaf?.actionId === actionId && sameStrictJsonValue(admittedLeaf.input, params.input);
+  // The person reviewed this exact Start inside its parent, including the folder it names, but the parent
+  // lists only the Start. The Start still lists its own Project files steps, answered by that same review.
+  const admittedStart = admittedChild && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
   // Create retains its exact-head person requirement. Configure retains its
   // demanded bindings writer after the destination proof and backup save.
-  if (admittedChild && actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+  if (admittedChild && !admittedStart && actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
     && actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1)
     return { admittedReviewedChild: true, reviewRequired: false };
   // A private-schema host original is still original work.
-  const machineRuntimeDemand = reviewedChild ? null
+  const machineRuntimeDemand = reviewedChild || admittedStart ? null
     : getActionSpec(actionId).machineRuntimeDemandForInput?.(params.input, context);
-  const prepared = params.prepared ?? (actionId === 'template.instantiate' && deps.prepareBotTemplateInstantiation
+  const prepared = admittedStart ? undefined : params.prepared ?? (actionId === 'template.instantiate' && deps.prepareBotTemplateInstantiation
     ? await deps.prepareBotTemplateInstantiation({ input: params.input,
       invokeChild: invokePreparationChild,
       context: { ...context, runActionOperation: context.runActionOperation ?? deps.runActionOperation } })
@@ -153,7 +156,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const projectFiles: Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'> | undefined = spawn
     ? await (deps.prepareSessionSpawnProjectFilesReview?.(spawn, context) ?? { children: sessionProjectFilesOpenChildrenV1(spawn) })
     : undefined;
-  const setup = spawn?.machineSetupPlanInput;
+  const setup = admittedStart ? undefined : spawn?.machineSetupPlanInput;
   if (setup) {
     if (!deps.machineSetupPlan) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
     const result = await deps.machineSetupPlan({ input: { ...setup, mode: 'effects' }, context, signal: context.signal });
@@ -165,8 +168,9 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       ...(approvalPreview === undefined ? {} : { preparation: approvalPreview }), machineSetup: plan.data,
     });
   }
-  const declarations = prepared || projectFiles || params.declaredChildren ? {
-    children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...(params.declaredChildren ?? [])],
+  const declaredChildren = admittedStart ? undefined : params.declaredChildren;
+  const declarations = prepared || projectFiles || declaredChildren ? {
+    children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...(declaredChildren ?? [])],
   } : undefined;
   const witness = context.presentUserApproval;
   const retained = params.approvalReplay || witness?.actionId === actionId
@@ -183,7 +187,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       && witness.artifactId === context.approvedActionReplay.artifactId && witness.actionId === actionId
       && witness.requestId === context.actionRequestId && witness.decidingAccountId
       && witness.inputDigest === computeActionInputApprovalDigestV1(actionId, params.input)));
-  if (retained && !reviewAccepted || params.approvalReplay && plan && !reviewAccepted) {
+  if (retained && !reviewAccepted || params.approvalReplay && plan && !reviewAccepted && !admittedStart) {
     if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
       const before = readReviewedDeploymentDomainRemovalsV1(retained);
       const after = readReviewedDeploymentDomainRemovalsV1(plan);
@@ -229,7 +233,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     const surface = resolveApprovalSurface(context);
     const policy = consumesReview && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }
-      : prepareHostReviewedChildPolicyV1(child, readChildPolicyContext(), scope?.approvalScope, params.reviewAdmitted);
+      : prepareHostReviewedChildPolicyV1(child, readChildPolicyContext(), scope?.approvalScope, admittedStart || params.reviewAdmitted);
     if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
   }

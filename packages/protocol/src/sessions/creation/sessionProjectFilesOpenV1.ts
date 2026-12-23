@@ -93,9 +93,10 @@ export function buildSessionProjectFilesSourceOpenInputV1(placement: SessionPlac
   });
 }
 
-/** Source attachment has its own Machine admission; destination spawn grants no source reads. */
-export function sessionProjectFilesOpenChildrenV1(input: Pick<SessionSpawnNewInputV2,
-  'sessionPlacement' | 'executionTarget'> & Readonly<{ projectFiles?: SessionProjectFilesV1 }>): HostReviewedChildrenPlanV1['children'] {
+/** Source attachment has its own Machine admission; destination spawn grants no source reads.
+ * The creation of a Machine lists the steps of the Start it carries before that Machine has an address. */
+export function sessionProjectFilesOpenChildrenV1(input: Pick<SessionSpawnNewInputV2, 'sessionPlacement'>
+  & Partial<Pick<SessionSpawnNewInputV2, 'executionTarget'>> & Readonly<{ projectFiles?: SessionProjectFilesV1 }>): HostReviewedChildrenPlanV1['children'] {
   const { projectFiles: choice } = readSessionPlacementProjectFilesV1(input.sessionPlacement, input.projectFiles);
   if (choice?.kind === 'none') return [];
   const source = (choice?.kind !== 'git_clone' || !choice.source || !choice.branch) && input.sessionPlacement
@@ -108,7 +109,8 @@ export function sessionProjectFilesOpenChildrenV1(input: Pick<SessionSpawnNewInp
         input: projectNativeJsonValueForTransport({ ...source, cloneSource: true }) }] : []),
     ] : []),
     ...(sessionProjectFilesConsumeRequesterAccountContentV1(input)
-      ? [{ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target, scopeInput: { ...input.executionTarget } }] : []),
+      ? [{ ...SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target,
+        ...(input.executionTarget ? { scopeInput: { ...input.executionTarget } } : {}) }] : []),
   ];
 }
 

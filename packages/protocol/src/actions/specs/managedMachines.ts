@@ -25,6 +25,7 @@ import { readMachineProvisionerActionRolesV1 } from '../../plugins/contributions
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { MANAGED_MACHINE_INPUT_FIELDS } from './machineInputHints.js';
 import { managedAcquireApprovalPresentation } from './managedAcquireApproval.js';
+import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import {
   isMachineSetupCombinedActionIdV1,
   isMachineSetupOperationActionIdV1,
@@ -136,11 +137,14 @@ function createManagedMachineActionSpecs() {
     ...(isMachineSetupCombinedActionIdV1(actionId) ? { requesterAccountContentDemandForInput: () => true } : {}),
     ...(actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? { hostReviewedChildren: (normalizedInput: unknown) => {
       const input = normalizedInput as ManagedAcquireInputV1;
+      // The Start opens the folder it names, so the creation asks for that too. The new Machine doesn't ask again.
+      const startChildren = input.agentStart ? [{ action: 'session.spawn_new' as const, role: 'session.spawn_new' },
+        ...sessionProjectFilesOpenChildrenV1(input.agentStart)] : [];
       if (!('enrollmentIdentity' in input)) {
         // The preset declaration is private. Its custodian opens the exact
         // admitted carrier before issuing provider children through the
         // opaque-preset reviewed-child owner.
-        return input.agentStart ? [{ action: 'session.spawn_new' as const, role: 'session.spawn_new' }] : [];
+        return startChildren;
       }
       // The guest operands arrive after enrollment. Declare only work already
       // demanded by this normalized creation, without inventing guest inputs.
@@ -156,7 +160,7 @@ function createManagedMachineActionSpecs() {
         ...(resolveManagedMachineEnrollmentAgentIsolationV1(input.enrollmentIdentity)
           ? [{ action: 'machines.agentIsolation.preview' as const, role: 'machines.agentIsolation.preview' },
             { action: 'machines.agentIsolation.set' as const, role: 'machines.agentIsolation.set' }] : []),
-        ...(input.agentStart ? [{ action: 'session.spawn_new' as const, role: 'session.spawn_new' }] : []),
+        ...startChildren,
       ];
     } } : {}),
     ...(isManagedDirectConfirmationActionIdV1(actionId)
