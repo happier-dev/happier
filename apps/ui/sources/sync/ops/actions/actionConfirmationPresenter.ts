@@ -14,6 +14,8 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
@@ -26,6 +28,12 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
   return accountErasureFailureNotice(new HappyError(failure.error, false, {
     code: failure.errorCode, details: failure.details, failureCause: failure.failureCause,
   }));
+}
+
+/** The key that leaves this device with these sign-ins. One recovery key among them is what a person must have saved. */
+function readRemovedAccountKey(signIns: readonly (AuthCredentials | null)[]): 'recovery' | 'device' | null {
+  const keys = signIns.filter(signIn => signIn !== null && holdsAccountE2eeMaterial(signIn));
+  return keys.length === 0 ? null : keys.some(isLegacyAuthCredentials) ? 'recovery' : 'device';
 }
 
 /** One native presenter for finite Actions and their host Resource admissions. Policy stays with the receiving executor. */
@@ -97,8 +105,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const homeDir = targetMachineId
       ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
+    const removedAccountKey = actionId === 'account.signOut' ? readRemovedAccountKey([accountContext.credentials])
+      : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
+        TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeId(profile) }).catch(() => null)))) : null;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
-      preview: reviewPreview, kind: 'confirmation', subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
+      preview: reviewPreview, kind: 'confirmation', removedAccountKey, subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
     const presentation = present(preview);
     const creationReview = isSessionSpawnNewActionIdV1(actionId)
       ? (context as UiActionExecutorContext).sessionCreationReview : undefined;

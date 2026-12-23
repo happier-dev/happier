@@ -15,6 +15,8 @@ import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn, type LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
@@ -56,6 +58,7 @@ const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/action
 const restoreExecutor = await installRealActionExecutorModuleLoader();
 await import('@/components/approvals/ActionConfirmationReview');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
 const { default: AccountScreen } = await import('@/app/(app)/settings/account');
 afterAll(restoreExecutor);
 
@@ -63,15 +66,21 @@ let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restoreStorage: (() => void) | undefined;
 const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+const accountSecret = new Uint8Array(32).fill(7);
+const recoveryKeySignIn = { ...credentials, secret: Buffer.from(accountSecret).toString('base64url') };
+// A device paired from another one keeps the Account's content key without the recovery key it comes from.
+const pairedSignIn = { ...credentials, encryption: deriveRecoveryContentKey(accountSecret) };
 
 async function mount(waiveDeletion = false, refuseDeletion = false,
     erase?: () => Promise<Response>, retireRoute = false,
     signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = [],
-    legacySignIns: LegacySignInsStatus = 'none') {
+    legacySignIns: LegacySignInsStatus = 'none', signedInWith: AuthCredentials = credentials) {
     let remainingSignIns = signIns;
     homes = await serveAccountHomes({ homes: [
         { key: 'other', serverUrl: 'https://other-home.test', accountId: 'account-other', currentAccount: true },
-        { key: 'focused', serverUrl: 'https://studio-home.test', accountId: 'account-a', credentials,
+        { key: 'focused', serverUrl: 'https://studio-home.test', accountId: 'account-a', credentials: signedInWith,
+            ...(signedInWith === credentials ? {} : { accountMode: 'e2ee' as const,
+                encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret: accountSecret }) }),
             settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 ...(waiveDeletion ? { approvalWaivedSurfaces: { 'account.delete': ['ui'] } } : {}) }) } },
     ], route: request => {
@@ -105,7 +114,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         leaveAccountRoute = () => setVisible(false);
         return visible ? <AccountScreen /> : null;
     }
-    screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
+    screen = await renderScreen(<AuthProvider initialCredentials={signedInWith}>
         {retireRoute ? <AccountRoute /> : <AccountScreen />}
     </AuthProvider>);
     if (retireRoute) replace.mockImplementation(() => leaveAccountRoute());
@@ -217,6 +226,25 @@ describe('Settings → Account logout redirect', () => {
             expect(await storedCredential('other')).not.toBeNull();
             expect(alertAsync).not.toHaveBeenCalled();
         });
+
+    it.each([
+        { signIn: 'its recovery key', signedInWith: recoveryKeySignIn, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesRecoveryKey' },
+        { signIn: 'a paired device key', signedInWith: pairedSignIn, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesDeviceKey' },
+        { signIn: 'no Account key', signedInWith: credentials, keyLoss: null },
+    ])('says that leaving removes the key when this device holds $signIn, for this Home and for all', async ({ signedInWith, keyLoss }) => {
+        const { screen } = await mount(false, false, undefined, false, undefined, [], 'none', signedInWith);
+        for (const [button, actionId] of [['settings-account-logout', 'account.signOut'],
+            ['settings-account-forget-all-credentials', 'account.credentials.forgetAll']] as const) {
+            show.mockClear();
+            reviewAnswers.push(false);
+            await screen.pressByTestIdAsync(button);
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ actionId }) })));
+            const said = String((show.mock.lastCall![0] as { chrome?: { subtitle?: unknown } }).chrome?.subtitle ?? '');
+            expect(said.match(/settingsAccount\.deviceSignIns\.logoutRemoves\w+/g), actionId).toEqual(keyLoss ? [keyLoss] : null);
+        }
+        expect(await storedCredential('focused')).toEqual(signedInWith);
+    });
 
     it('completes local logout while reporting an unconfirmed Home sign-out', async () => {
         const { screen } = await mount(false, false, undefined, false, async () => new Response(null, { status: 503 }));

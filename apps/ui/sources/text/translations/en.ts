@@ -19388,6 +19388,8 @@ const enSettingsAccount = {
       confirmTitle: ({name}: { name: string }) => `Sign out ${name}?`,
       consequence: "The device loses access to your account the next time it connects. It keeps anything it already downloaded, and your recovery key stays the same. Sessions, Workflows and wakes it started on other people’s Machines will stop. Its notifications and Live Activities stop now. If your account is encrypted, the device also keeps its encryption key, so replace your recovery key too if the device is lost.",
       logoutConsequence: "This device will be signed out of your account. Sessions, Workflows and wakes it started on other people’s Machines will stop. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now.",
+      logoutRemovesRecoveryKey: "This also removes your encryption key from this device, so make sure you’ve saved your recovery key.",
+      logoutRemovesDeviceKey: "This also removes the encryption key from this device. To read your encrypted content here again, approve the sign-in on another device or enter your recovery key.",
       loadFailed: "Couldn’t load signed-in devices.",
       legacyTitle: "Signed in before this update",
       legacyDescription: "They can’t be listed one by one. Signing them out keeps this device signed in.",
@@ -19611,19 +19613,13 @@ const enSettingsAccount = {
   dangerZone: 'Danger zone',
   logout: 'Logout',
   logoutSubtitle: 'Sign out of this Home on this device',
-  logoutConfirm:
-    'Are you sure you want to logout? Make sure you have backed up your recovery key!',
   currentHome: 'Current Home',
   logoutHome: ({ home }: { home: string }) => `Sign out of ${home}`,
   logoutHomeSubtitle: ({ home }: { home: string }) =>
     `Sign out of ${home} on this device. Other saved Homes and your sign-in service stay signed in.`,
-  logoutHomeConfirm: ({ home }: { home: string }) =>
-    `Sign out of ${home} on this device? Other saved Homes and your sign-in service will stay signed in.`,
   forgetAllCredentials: 'Forget all credentials',
   forgetAllCredentialsSubtitle:
     'Sign out of every Home and sign-in service on this device',
-  forgetAllCredentialsConfirm:
-    'Forget every Home and sign-in-service credential on this device? Your saved Home list will remain available.',
   deleteAccount: 'Delete account',
   deleteAccountSubtitle:
     'Permanently delete this account and its data from this Home',

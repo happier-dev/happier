@@ -61,6 +61,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     sessionTeamName?: string | null;
     /** The target Machine's readable path form (home-relative), when the presenting app knows its home. */
     formatPath?: ((path: string) => string) | null;
+    /** The Account key this sign-out removes from this device: the recovery key itself, or a paired device's own key. */
+    removedAccountKey?: 'recovery' | 'device' | null;
 }>;
 
 /** Public presentation facts for the integration named by this incoming message. */
@@ -423,8 +425,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
     const storeBilling = erasure.success && erasure.data.storeCancellations?.length
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
+    const keyLoss = input.removedAccountKey === 'recovery' ? t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey')
+        : input.removedAccountKey === 'device' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey') : null;
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
-        : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.logoutConsequence')
+        : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
+        : keyLoss !== null ? keyLoss
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
         : spec.id === ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 ? t('settingsAccount.rotateRecoveryKeyConsequence')
