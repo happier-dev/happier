@@ -332,7 +332,7 @@ export const en = {
         HAPPY_EXIT_ON_FATAL: 'Exit after a fatal error',
         HAPPIER_API_CORS_MAX_AGE_SECONDS: 'Browser preflight cache',
         HAPPIER_SERVER_IDENTITY_ID: 'Home identity',
-        HAPPIER_MANAGED_RELAY_PURPOSE: 'Managed relay purpose',
+        HAPPIER_MANAGED_RELAY_PURPOSE: 'Kind of Home',
         HAPPIER_PERSONAL_HOME_RELOCATION_OPERATION_ID: 'Relocation operation',
         HAPPIER_SERVER_STARTUP_RECEIPT_PATH: 'Startup receipt file',
         HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: 'Startup receipt nonce',
