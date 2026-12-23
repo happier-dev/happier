@@ -105,7 +105,8 @@ const INVOICE_COLUMNS = [
   column('number', 'text', 'text'),
   { ...column('status', 'invoice_status', 'text'), allowedValues: ['draft', 'open', 'paid', 'uncollectible', 'void'] },
   column('amount_cents', 'int4', 'integer'),
-  column('currency', 'bpchar(3)', 'text'),
+  // A second enum column, so Filter's menu holds two value steps.
+  { ...column('currency', 'currency_code', 'text'), allowedValues: ['CHF', 'EUR', 'GBP', 'USD'] },
   column('due_at', 'timestamptz', 'temporal'),
   column('paid_at', 'timestamptz', 'temporal', true),
   column('memo', 'text', 'text', true),

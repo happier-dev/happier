@@ -255,7 +255,7 @@ function FilterAdder(
                   id: enumChoiceId(column.name, value, id), label, kind: 'checkbox',
                   checked: checked?.column === column.name && checked.values.has(id),
                 })),
-                { id: ENUM_APPLY_ID, label: translate('plugins.database.filter.apply', 'Add filter'),
+                { id: ENUM_APPLY_PREFIX + column.name, label: translate('plugins.database.filter.apply', 'Add filter'),
                   disabled: checked?.column !== column.name || checked.values.size === 0 },
               ],
           },
@@ -288,7 +288,7 @@ function FilterAdder(
       });
       return;
     }
-    if (choice || id === ENUM_APPLY_ID) {
+    if (choice || id.startsWith(ENUM_APPLY_PREFIX)) {
       const picked = choice ? [choice] : (columns.find(column => column.name === checked?.column)?.allowedValues ?? [])
         .filter(text => checked?.values.has(text)).map(text => ({ column: checked!.column, operator: 'eq' as const, text }));
       const filters = picked.map(({ column, operator, text }): DatabaseFilterV1 =>
@@ -326,7 +326,8 @@ function FilterAdder(
 const NO_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
 const CONDITION_PREFIX = 'condition:';
 const ENUM_CHOICE_PREFIX = 'enum:';
-const ENUM_APPLY_ID = 'enum-apply';
+// A menu's row ids are unique across all its columns, so each column's Add filter names its own.
+const ENUM_APPLY_PREFIX = 'enum-apply:';
 type CheckedValues = Readonly<{ column: string; values: ReadonlySet<string> }>;
 function enumChoiceId(column: string, operator: 'eq' | 'ne', text: string) {
   return ENUM_CHOICE_PREFIX + JSON.stringify([column, operator, text]);
