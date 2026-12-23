@@ -26,6 +26,8 @@ import { useActiveServerAccountScope, storage } from '@/sync/domains/state/stora
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { AgentStateSchema, type AgentState } from '@happier-dev/session-core/state';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import { SharePrincipalNamesContext } from '@/components/sharing/sharePrincipalNames';
+import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 
@@ -37,7 +39,8 @@ const noop = () => {};
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
-  'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset'] as const;
+  'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
+  'homeDefaultsLeftOut', 'homeDefaultsCleared', 'teamDefaultsLeftOut', 'teamDefaultsCleared', 'groupDefaultsLeftOut'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -54,6 +57,29 @@ const PROJECT_DEFAULTS_SCENES: Readonly<Partial<Record<ApprovalCardScene, Readon
   projectDefaultsCleared: null, projectDefaultsClearedSettled: null,
   projectProfileLeftOut: { preferredLocalCheckout: 'own_worktree' }, projectProfileLeftOutSettled: { preferredLocalCheckout: 'own_worktree' },
 };
+
+/** The Team and Group the `team…` and `group…` scenes act on, named as an authorized read would name them. */
+const POLICY_TEAM_ID = '3d703df7-5a51-4be7-91ec-dc877ae861ab';
+const POLICY_GROUP_ID = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+const POLICY_PRINCIPAL_NAMES: ReadonlyMap<string, string> = new Map([
+  [sharePrincipalKey({ kind: 'team', teamId: POLICY_TEAM_ID }), 'Field guide'],
+  [sharePrincipalKey({ kind: 'group', teamId: POLICY_TEAM_ID, groupId: POLICY_GROUP_ID }), 'Design reviewers, Field guide'],
+]);
+/** Replaced Home, Team or Group defaults: one Machine choice that leaves the approval profile out, or all of them cleared. */
+function readPolicyDefaultsScene(scene: ApprovalCardScene, serverId: string) {
+  const machineOnly = { placement: { kind: 'machine', target: { serverId, machineId: SCRIPT_MACHINE.id } } };
+  const team = { v: 1, teamId: POLICY_TEAM_ID };
+  switch (scene) {
+    case 'homeDefaultsLeftOut': return { actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 4, sessionDefaults: machineOnly } };
+    case 'homeDefaultsCleared': return { actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 4, sessionDefaults: null } };
+    case 'teamDefaultsLeftOut': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team, managedDefaults: { team: machineOnly,
+      groups: { [POLICY_GROUP_ID]: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID } } } } };
+    case 'teamDefaultsCleared': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team, managedDefaults: null } };
+    case 'groupDefaultsLeftOut': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team,
+      managedGroupDefaults: { teamGroupId: POLICY_GROUP_ID, defaults: machineOnly } } };
+    default: return null;
+  }
+}
 
 /** Where a waiting request's approval profile came from; by default, from a pull request comment that started its Run. */
 const REASON_SOURCES: Readonly<Partial<Record<ApprovalCardScene, string>>> = {
@@ -112,6 +138,11 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
       decision: { kind: 'approve', decidedAtMs: 2 },
       execution: { executedAtMs: 3, ok: true, result: { ok: true, sessionDefaults: { revision: 3, defaults: projectDefaults } } },
     }) as ApprovalRequest;
+  }
+  const policyDefaults = readPolicyDefaultsScene(scene, scope.serverId);
+  if (policyDefaults) {
+    return { ...base, ...policyDefaults, status: 'open', executionOriginV1: origin(policyDefaults.actionId),
+      summary: buildApprovalPreviewSummary(getActionSpec(policyDefaults.actionId), policyDefaults.actionArgs) } as ApprovalRequest;
   }
   // An Agent asks to rename the Project, or to give it back its default name.
   if (scene === 'projectRename' || scene === 'projectRenameReset') {
@@ -331,7 +362,7 @@ export function ApprovalCardSpecimen(
   const scope = useActiveServerAccountScope();
   const source = useSpecimenTranscriptSource(props.scene === 'question' ? QUESTION_AGENT_STATE : null);
   React.useEffect(() => {
-    if (!['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) || !scope) return;
+    if (!scope || !['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) && !readPolicyDefaultsScene(props.scene, scope.serverId)) return;
     const machines = Object.values(storage.getState().machines);
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
   }, [props.scene, scope]);
@@ -365,10 +396,12 @@ export function ApprovalCardSpecimen(
       scope ? sceneRequests(props.scene, scope) : [],
     [props.scene, scope],
   );
+  const principalNames = React.useMemo(() => scope ? { serverId: scope.serverId, names: POLICY_PRINCIPAL_NAMES } : null, [scope]);
   if (!scope) return null;
   return (
     <View style={styles.page} testID="dev-approval-card">
       <View style={styles.tray}>
+        <SharePrincipalNamesContext.Provider value={principalNames}>
         <SessionTranscriptSourceProvider source={source}>
           {props.scene === 'delivery' || (props.scene.startsWith('project') && props.scene.endsWith('Settled')) ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
@@ -395,6 +428,7 @@ export function ApprovalCardSpecimen(
             onScroll={noop}
           />}
         </SessionTranscriptSourceProvider>
+        </SharePrincipalNamesContext.Provider>
       </View>
     </View>
   );
