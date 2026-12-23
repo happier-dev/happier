@@ -73,12 +73,13 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
     });
 
     it('keeps a group neutral when a child run has an unknown outcome', async () => {
+        const completed = { ...createToolCallMessageFixture().tool, state: 'completed' as const };
         const screen = await renderHeaderRow({
             toolMessages: [
-                createToolCallMessageFixture({ id: 'm1', createdAt: 1, tool: { state: 'completed' } }),
+                createToolCallMessageFixture({ id: 'm1', createdAt: 1, tool: completed }),
                 createToolCallMessageFixture({
                     id: 'm2', createdAt: 2,
-                    tool: { name: 'SubAgent', state: 'completed', result: { status: 'unknown', sidechainId: 'child' } },
+                    tool: { ...completed, name: 'SubAgent', result: { status: 'unknown', sidechainId: 'child' } },
                 }),
             ],
         });
