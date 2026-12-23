@@ -401,6 +401,39 @@ describe('requestDaemonSelfRestart', () => {
     expect(result.status).toBe('exited');
   });
 
+  it.each(['retires', 'fails to retire'] as const)('%s its owned runtime after confirmation and exits', async outcome => {
+    const events: string[] = [];
+    const result = await requestDaemonSelfRestart({
+      runtimeId: 'runtime-1', expectedCliVersion: '2.0.0', ownPid: process.pid, timeoutMs: 25, pollMs: 1, env: {},
+      spawnDetachedDaemonStartSyncImpl: async () => ({ unref: () => {} }),
+      readDaemonStateImpl: async () => makeState({ runtimeId: 'runtime-1' }),
+      confirmReplacementStateImpl: async () => true,
+      onReplacementConfirmed: async () => { events.push('confirmed'); },
+      retireOwnedRuntimeBeforeExit: async () => {
+        events.push('retire');
+        await Promise.resolve();
+        events.push('retirement settled');
+        if (outcome === 'fails to retire') throw new Error('service did not stop');
+      },
+      exitProcess: code => { events.push(`exit:${code}`); },
+    });
+    expect(result).toEqual({ status: 'exited' });
+    expect(events).toEqual(['confirmed', 'retire', 'retirement settled', 'exit:0']);
+  });
+
+  it('keeps its owned runtime when the replacement is not confirmed', async () => {
+    const retire = vi.fn(async () => {});
+    const result = await requestDaemonSelfRestart({
+      runtimeId: 'runtime-1', expectedCliVersion: '2.0.0', ownPid: process.pid, timeoutMs: 10, pollMs: 1, env: {},
+      spawnDetachedDaemonStartSyncImpl: async () => ({ unref: () => {} }),
+      readDaemonStateImpl: async () => makeState({ runtimeId: 'runtime-1' }),
+      confirmReplacementStateImpl: async () => false,
+      retireOwnedRuntimeBeforeExit: retire, exitProcess: () => {},
+    });
+    expect(result).toEqual({ status: 'replacement_not_confirmed' });
+    expect(retire).not.toHaveBeenCalled();
+  });
+
   it('counts successor spawn against the same restart confirmation deadline', async () => {
     const readDaemonState = vi.fn(async () => makeState({ runtimeId: 'runtime-1' }));
     const exitProcess = vi.fn();

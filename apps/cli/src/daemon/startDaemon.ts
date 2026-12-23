@@ -1416,8 +1416,11 @@ export async function startDaemon(
     const spawnWebhookTimeoutByKey = new Map<SessionTrackingKey, NodeJS.Timeout>();
     let hasPendingRunnerRestarts = () => false;
     // Project services keep serving across a handover; what the successor cannot adopt retires.
-    const retireRuntimeForSelfRestartHandover = async () =>
+    // The successor holds the Machine connection now, so this process first gives up reconnecting to it.
+    const retireRuntimeForSelfRestartHandover = async () => {
+      await apiMachineForSessions?.retireServerConnection();
       await disposePluginRuntimeRegistry({ retainProjectServices: true });
+    };
     const beforeShutdown = createBeforeShutdownDrain({
       hasPendingRunnerRestarts: () => hasPendingRunnerRestarts(),
       admissionDrain,

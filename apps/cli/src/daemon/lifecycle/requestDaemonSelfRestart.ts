@@ -243,6 +243,12 @@ export async function requestDaemonSelfRestart(params: Readonly<{
   pollMs: number;
   postConfirmationOverlapMs?: number;
   onReplacementConfirmed?: () => Promise<void>;
+  /**
+   * Retires what this process owns and the successor cannot adopt (plugin runtimes and their
+   * daemon-custody services), which would otherwise keep running detached with no owner.
+   * Session runners are not owned here and keep running.
+   */
+  retireOwnedRuntimeBeforeExit?: () => Promise<void>;
   /** Present when the successor connects to this daemon's server, so the socket can be handed over. */
   observeMachineConnectionOnline?: ObserveMachineConnectionOnline;
   takeover?: boolean;
@@ -320,6 +326,10 @@ export async function requestDaemonSelfRestart(params: Readonly<{
     : 'not_connected';
   // Once the server moved the socket, exit before this daemon's reconnect could claim it back.
   if (handover !== 'handed_over') await delay(postConfirmationOverlapMs);
+  // The successor already serves; a failed retirement must not keep this incumbent alive.
+  await params.retireOwnedRuntimeBeforeExit?.().catch((error: unknown) => {
+    logger.warn('[DAEMON RUN] Owned runtime retirement failed before self-restart exit', { error });
+  });
   logger.debug('[DAEMON RUN] Exiting current daemon process after self-restart handover.', { handover });
   exitProcess(0);
   return { status: 'exited' };

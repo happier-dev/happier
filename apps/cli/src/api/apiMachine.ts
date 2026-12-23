@@ -7091,6 +7091,13 @@ export class ApiMachineClient {
         return this.socket?.connected ? this.socket : null;
     }
 
+    /** Ends this process's Machine connection without a reconnect, which would take it back from a successor. */
+    async retireServerConnection(): Promise<void> {
+        this.activeTransportGeneration += 1;
+        this.teardownActiveSocket();
+        await this.connectionSupervisor?.stop();
+    }
+
     requestServerTransportReconnect(): boolean {
         const supervisor = this.connectionSupervisor;
         const scope = supervisor?.captureProbeReportScope?.();
@@ -7490,14 +7497,11 @@ export class ApiMachineClient {
         this.accountEncryptionCurrentness = null;
         await this.executionRunAccountSnapshots?.dispose();
         this.executionRunAccountSnapshots = null;
-        this.activeTransportGeneration += 1;
-        this.teardownActiveSocket();
+        const serverConnectionRetired = this.retireServerConnection();
         this.connectedServicesProjectionRetry.close();
         this.pendingChangesSyncDemand = null;
         this.machineControlReadinessRetry.close();
-        if (this.connectionSupervisor) {
-            await this.connectionSupervisor.stop();
-        }
+        await serverConnectionRetired;
         await this.connectedServicesProjectionRetry.waitForIdle();
         await this.rpcHandlerManager.waitForIdle();
         await this.disposeRpcLifecycleRegistrations();
