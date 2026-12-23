@@ -1177,9 +1177,11 @@ export class ConnectedServiceRefreshCoordinator {
       credentials: this.params.credentials,
       binding,
     });
-    const now = this.params.now();
     const expiresAt = stored ? this.resolveExpiresAtForSource(stored) : null;
-    const diagnose = (status: ConnectedServiceCredentialRefreshStatus) => buildRefreshDiagnostic({
+    const diagnose = (
+      status: ConnectedServiceCredentialRefreshStatus,
+      now = this.params.now(),
+    ) => buildRefreshDiagnostic({
       binding,
       reason: options.reason,
       status,
@@ -1203,16 +1205,18 @@ export class ConnectedServiceRefreshCoordinator {
         diagnostic: diagnose('blocked_by_credential_health'),
       };
     }
+    // The credential can expire while its health is being read.
+    const now = this.params.now();
     if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt <= now) {
       // Another machine owns this revision, so its next rotation does too.
       return {
         status: 'lease_not_acquired',
         credential: null,
         credentialRevision,
-        diagnostic: diagnose('lease_not_acquired'),
+        diagnostic: diagnose('lease_not_acquired', now),
       };
     }
-    return { status: 'refreshed', credential: stored.record, credentialRevision, diagnostic: diagnose('refreshed') };
+    return { status: 'refreshed', credential: stored.record, credentialRevision, diagnostic: diagnose('refreshed', now) };
   }
 
   private async finalizeRefreshResult(
