@@ -1163,6 +1163,18 @@ export async function refreshAuthenticatedServerFeaturesSnapshot(params: {
     );
 }
 
+/** Wait for the existing signed observation to finish applying the Home descriptor. */
+export async function waitForPendingAuthenticatedHomeDescriptor(serverId: string, signal: AbortSignal): Promise<void> {
+    const readKey = resolveSameHomeReadKey(getCacheKey(serverId));
+    if (!pendingReadKeys.has(readKey) || !authenticatedSnapshotKeys.has(readKey)) return;
+    try {
+        await cache.waitForPending(readKey, signal);
+    } catch (error) {
+        if (signal.aborted || !(error instanceof Error) || error.name !== 'AbortError') throw error;
+        // A retired observation has no descriptor to apply. The caller still checks its scope.
+    }
+}
+
 export function getCachedServerFeaturesSnapshot(params?: { serverId?: string }): ServerFeaturesSnapshot | null {
     const cacheKey = getCacheKey(params?.serverId);
     restorePublicSnapshot(cacheKey);

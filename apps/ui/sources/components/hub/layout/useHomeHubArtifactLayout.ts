@@ -16,6 +16,7 @@ import { loadHomeHubLayoutWarmCache, peekHomeHubLayoutWarmCache, saveHomeHubLayo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { waitForPendingAuthenticatedHomeDescriptor } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readConfirmedUsagePlanCount, subscribeUsagePlanCount } from '@/sync/api/account/usageQueryInvalidation';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -131,7 +132,11 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
                 return account;
             };
             const transport: HomeHubArtifactTransportV1 = {
-                read: async (id, options) => (await getContext()).workflowArtifacts.read(id, options),
+                read: async (id, options) => {
+                    // Signed Features can reapply Home's transport during initial sign-in.
+                    await waitForPendingAuthenticatedHomeDescriptor(server.serverId, controller.signal);
+                    return (await getContext()).workflowArtifacts.read(id, options);
+                },
                 create: async input => (await getContext()).homeHubArtifactTransport.create(input),
                 update: async input => (await getContext()).workflowArtifacts.update(input),
             };

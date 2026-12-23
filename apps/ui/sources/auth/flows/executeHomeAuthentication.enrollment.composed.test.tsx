@@ -1,9 +1,12 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
+import { View } from 'react-native';
 import { afterAll, expect, it, vi } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionRequestV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { AccountPqEnrollmentMutationRequestV1Schema, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -84,6 +87,8 @@ it.each([
     let prepareRequestCount = 0;
     let enrollRequestCount = 0;
     let verifiedEnrollment = false;
+    const layoutArtifactId = buildHomeHubArtifactIdV1(accountId);
+    let layoutReads = 0;
     const releasePrepare = createDeferred<void>();
     const replyToAuthenticatedFeatures = createDeferred<void>();
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -168,6 +173,17 @@ it.each([
             verifiedEnrollment = Boolean(await verifyAccountPqEnrollmentV1(enrollment, facts));
             return Response.json({ status: 'enrolled', enrollment });
         }
+        if (pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+            const { artifactIds } = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init.body)));
+            if (artifactIds.includes(layoutArtifactId)) layoutReads++;
+            return Response.json({ items: artifactIds.map(artifactId => ({
+                artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+            })) });
+        }
+        if (pathname === `/v1/artifacts/${layoutArtifactId}` && init?.method !== 'POST') {
+            layoutReads++;
+            return Response.json({ error: 'artifact_not_found' }, { status: 404 });
+        }
         if (pathname === '/v1/account/profile') return Response.json({ id: previousSignIn ? previousAccountId : accountId });
         if (pathname === '/v1/account/settings') return Response.json({ settings: null, settingsVersion: 0 });
         if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
@@ -190,7 +206,13 @@ it.each([
     const releaseLaunch = holdLaunchCurtain();
     const profiles = await import('@/sync/domains/server/serverProfiles');
     const connection = await import('@/sync/runtime/orchestration/connectionManager');
-    const { AuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+    const { AuthProvider, getCurrentAuth, useAuth } = await import('@/auth/context/AuthContext');
+    const { useHomeHubArtifactLayout } = await import('@/components/hub/layout/useHomeHubArtifactLayout');
+    function ObserveHomeLayout() {
+        const auth = useAuth();
+        const layout = useHomeHubArtifactLayout(auth.isAuthenticated);
+        return layout.status === 'ready' && layout.hasSnapshot ? <View testID="home-layout-ready" /> : null;
+    }
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { executeHomeAuthentication } = await import('./executeHomeAuthentication');
     await profiles.upsertServerProfile({ serverUrl });
@@ -245,7 +267,10 @@ it.each([
             nativeAdmission={{ kind: 'native_email_verification', token: 'V'.repeat(43) }}
             onAuthenticated={onAuthenticated} onBack={() => {}} /></ModalProvider>;
     }
-    const screen = await renderScreen(<AuthProvider initialCredentials={hasPreviousAccount ? previous : null}>{authSurface}</AuthProvider>);
+    const screen = await renderScreen(<AuthProvider initialCredentials={hasPreviousAccount ? previous : null}>
+        {authSurface}
+        {reapplyDescriptor && <ObserveHomeLayout />}
+    </AuthProvider>);
     try {
         if (oauth) {
             await vi.waitFor(async () => {
@@ -303,6 +328,10 @@ it.each([
         releasePrepare.resolve();
         await vi.waitFor(() => expect(verifiedEnrollment).toBe(true));
         expect({ prepare: prepareRequestCount, enroll: enrollRequestCount }).toEqual({ prepare: 1, enroll: 1 });
+        if (reapplyDescriptor) {
+            await vi.waitFor(() => expect(screen.findByTestId('home-layout-ready')).not.toBeNull());
+            expect(layoutReads).toBe(1);
+        }
     } finally {
         replyToAuthenticatedFeatures.resolve();
         finishLaunchCurtain();

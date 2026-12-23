@@ -67,6 +67,12 @@ export class AsyncTtlCache<T> {
     pending.controller.abort();
   }
 
+  async waitForPending(key: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const pending = this.#inflight.get(key);
+    if (pending) await this.#observe(key, pending, signal);
+  }
+
   async runDedupe<R>(
     key: string,
     run: (context: AsyncTtlCacheRunContext) => Promise<R>,
