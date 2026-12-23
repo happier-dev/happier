@@ -1059,7 +1059,6 @@ describe('mounted Design panel result', () => {
         expect(handoffs).toHaveLength(handoffsBeforeDetails + 1);
         expect(handoffs.at(-1)?.[1]).toMatchObject({
             destination: { ref, revision: saved, frameId: 'f1', frameRevision: savedFrame.frameRevision },
-            displayedVersion: 'Your refinement · Revision 4',
         });
         // A separate card adopts the new head without changing these already-mounted Details bytes.
         const other = await mount('widget', launchInput);

@@ -87,9 +87,3 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
         },
     };
 }
-
-export function designRevisionLabel(original: ArtifactRevisionV1, displayed: ArtifactRevisionV1) {
-    return sameDesignRevision(original, displayed)
-        ? 'Original exploration · As drawn'
-        : `Your refinement · Revision ${displayed.bodyVersion}`;
-}

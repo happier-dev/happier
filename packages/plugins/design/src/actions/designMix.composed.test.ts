@@ -76,14 +76,17 @@ it('delivers the rejected round draft through Session handoff and preserves the 
         const { destination } = selection;
         const draftFrame = work('The rejected round writes this.').frames[frameId]!;
         await expect(f.invoke(ids.mixHandoff, {
-            destination, variants: [], draftFrame, displayedVersion: 'Round 1',
+            destination, variants: [], draftFrame,
             sessionId: session.sessionId, idempotencyKey: 'implement-rejected-round',
         })).resolves.toMatchObject({ kind: 'sendResult' });
         const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
         expect(JSON.parse(outcome.context!)).toMatchObject({ bundle: { destination: { frame: draftFrame } } });
-        expect(sentInput(f.sends).text).toContain('Round 1');
+        // What is sent says which saved revision it is, and that these changes aren't saved in it.
+        expect(sentInput(f.sends).text).toContain(`revision ${destination.revision.bodyVersion}`);
+        await expect(f.invoke(ids.mixHandoff, { destination, variants: [], displayedVersion: 'Round 3',
+            sessionId: session.sessionId, idempotencyKey: 'implement-claimed-version' })).rejects.toThrow();
         expect(f.revisions.get(destination.ref.artifactId)).toEqual(destination.revision);
     } finally { await f.dispose(); }
 });

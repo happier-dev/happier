@@ -71,8 +71,9 @@ export function readApprovalDeclaredModelSelection(
     : undefined;
 }
 
-/** An engine choice (`{ agentTarget, modelSelection }`) reads by its model, or by its Agent when it leaves the model to it. */
+/** An engine choice (`{ agentTarget, modelSelection }`) reads by its model, or by its Agent when it leaves the model to it or names it by key. */
 export function readApprovalEngineReference(value: unknown): ApprovalActionReference | undefined {
+  if (typeof value === 'string') return readApprovalAgentReference(value);
   if (!isRecord(value) || value.agentTarget === undefined || !holdsOnly(value, ['agentTarget', 'modelSelection'])) return undefined;
   const agent = readApprovalAgentReference(value.agentTarget);
   if (!agent || value.modelSelection == null) return agent;

@@ -1090,7 +1090,8 @@ function describeApprovalStructuredValue(values: readonly unknown[], widgetStruc
   references?: ApprovalStructuredReferences): readonly ApprovalStructuredValueEntry[] | undefined {
   const containsDeclaration = (Array.isArray(values[0]) || isRecord(values[0]))
     && (references?.fields.has(references.path) === true || hasDeclaredApprovalReadingBelow(values[0], references));
-  if (values.length !== 1 || isApprovalScalar(values[0]) && !containsDeclaration) return undefined;
+  const namesEngines = Array.isArray(values[0]) && values[0].some(value => readApprovalEngineReference(value) !== undefined);
+  if (values.length !== 1 || isApprovalScalar(values[0]) && !containsDeclaration && !namesEngines) return undefined;
   const output: ApprovalStructuredValueEntry[] = [];
   appendApprovalStructuredMembers(values[0], 0, output, widgetStructure, references);
   return output;

@@ -76,7 +76,6 @@ const applyInput = z.strictObject({
 const handoffInput = z.strictObject({
     ...mixShape,
     intentNotes,
-    displayedVersion: z.string().optional(),
     draftFrame: DesignFrameV1Schema.optional(),
     sessionId: designId,
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
@@ -245,6 +244,9 @@ function proposalAnchor(frame: DesignFrameV1, input: MixInput): string {
     return nodeId;
 }
 
+/** The design and revision that are sent, read from what is sent. */
+const implementFields = [{ path: 'destination.ref', title: 'Design' }, { path: 'destination.revision.bodyVersion', title: 'Revision' }];
+
 export const designMixActions = {
     [ids.mixApply]: {
         ...defineDesignAccountAction(ids.mixApply, { key: 'plugins.design.actions.mix.apply', fallback: 'Apply Design mix' }, applyInput, true, async (input, context): Promise<JsonValue> => {
@@ -313,7 +315,9 @@ export const designMixActions = {
             }
             // An already-saved frame can be opened by its exact revision.
             const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
-            const text = ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', input.displayedVersion, authoredInstructions(input)].filter(Boolean).join('\n\n');
+            const { bodyVersion } = input.destination.revision;
+            const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.` : `This is revision ${bodyVersion}.`;
+            const text = ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', version, authoredInstructions(input)].filter(Boolean).join('\n\n');
             const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
                 v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
                 delivery: 'send', idempotencyKey: input.idempotencyKey,
@@ -323,7 +327,9 @@ export const designMixActions = {
             return projectNativeJsonValueForTransport(result);
         }, { confirmInUi: true, surfaces: [...designAccountActionSurfaces] }),
         confirmVerb: 'Implement',
-        confirmation: { title: 'Implement this design?', body: 'This session gets the design and starts building it.', confirmLabel: 'Implement', inputFields: [{ path: 'displayedVersion', title: 'Version' }] },
+        confirmation: { title: 'Implement this design?', body: 'This session gets the design and starts building it.', confirmLabel: 'Implement', inputFields: implementFields,
+            variant: { when: { op: 'truthy' as const, path: 'draftFrame' }, title: 'Implement this unsaved round?',
+                body: 'This session gets a round that isn’t saved in the design, and starts building it.', confirmLabel: 'Implement', inputFields: implementFields } },
         sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
     },
 };

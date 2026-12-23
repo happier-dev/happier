@@ -62,7 +62,8 @@ export const designProposalActions = {
         ...defineDesignAccountAction(ids.proposalsCreate, { key: 'plugins.design.actions.proposals.create', fallback: 'Propose a Design edit' }, DesignProposalCreateInputSchema, true,
             ({ designName, ...input }, context) => proposeCanvasEdit(input, context, { designName }), { invokingUi: true }),
         confirmation: { title: 'Share this proposal?', body: 'Reviewers can choose whether to apply it.', confirmLabel: 'Propose',
-            inputFields: [{ path: 'designName', title: 'Design' }, { path: 'rationale', title: 'Why' }] },
+            // The title comes from the design itself; `designName` only words the transcript receipt.
+            inputFields: [{ path: 'target.ref', title: 'Design' }, { path: 'rationale', title: 'Why' }] },
         resultSchema: designActionJsonSchema(DesignProposalCreateResultSchema),
     },
 };

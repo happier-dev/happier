@@ -171,7 +171,10 @@ export const designPanelResultActions = {
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId], ...(hypothesis ? { hypothesis } : {}) };
             }, { settings: true, confirmation: { title: 'Save this design?',
                 body: 'It is saved to your Home and shown on the session’s Board.', confirmLabel: 'Save',
-                inputFields: [{ path: 'title', title: 'Design' }, { path: 'hypothesis', title: 'Idea' }] } }),
+                inputFields: [{ path: 'title', title: 'Design' }, { path: 'hypothesis', title: 'Idea' }],
+                variant: { when: { op: 'truthy', path: 'bestRef' }, title: 'Save this round?',
+                    body: 'If the review found it better, it becomes the design’s next revision.', confirmLabel: 'Save',
+                    inputFields: [{ path: 'bestRef', title: 'Design' }, { path: 'title', title: 'Name after saving' }] } } }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),
     },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {

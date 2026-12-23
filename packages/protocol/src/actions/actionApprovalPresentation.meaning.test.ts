@@ -215,6 +215,15 @@ describe('Action arguments read by meaning', () => {
       expect.objectContaining({ title: 'Engines', entries: ['flash', 'pro'].map((id, index) => ({ label: String(index + 1), value: id, depth: 0,
         reference: { kind: 'providerModel', id, connectionId: 'pc-router', agentTargetKey: 'agent:happier.agent.claude/claude' } })) }),
     ]);
+    // An engine picked from a menu arrives as its Agent's key, alone or in a list.
+    const key = 'agent:happier.agent.claude/claude';
+    const picked = describeApprovalRequestFields({ kind: 'plugin_target_action', input: { engines: [key], judgeEngine: key }, secretInputPaths: [],
+      inputFields: [{ path: 'engines', title: 'Improve with' }, { path: 'judgeEngine', title: 'Review with' }] }).rows
+      .filter(row => row.kind !== 'value' || !row.technical);
+    expect(picked).toEqual([
+      expect.objectContaining({ title: 'Improve with', entries: [expect.objectContaining({ reference: { kind: 'agent', id: 'claude' } })] }),
+      expect.objectContaining({ title: 'Review with', reference: { kind: 'agent', id: 'claude' } }),
+    ]);
     // The exact operands stay one disclosure away.
     expect(rows).toContainEqual(expect.objectContaining({ path: 'input.engines', technical: true, value: JSON.stringify([engine('flash'), engine('pro')]) }));
   });

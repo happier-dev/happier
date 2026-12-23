@@ -14,7 +14,7 @@ import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { designBrowserMedia } from '../render/designBrowserMedia.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
-import { DesignImprovementRoundIdentitySchema, designDisplayedRevision, designRevisionLabel, sameDesignRevision, type DesignImprovementRoundIdentity } from './designDisplayedRevision.js';
+import { DesignImprovementRoundIdentitySchema, designDisplayedRevision, sameDesignRevision, type DesignImprovementRoundIdentity } from './designDisplayedRevision.js';
 import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
 import { duplicateDesignArtifact } from './designArtifactWrites.js';
@@ -345,13 +345,12 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string,
-        displayedVersion?: string, retained?: DesignPanelCandidateSelection['retainedDraft']) {
+        retained?: DesignPanelCandidateSelection['retainedDraft']) {
         const frame = opened.work.frames[frameId];
         if (!sessionId || !frame) throw new Error('This Design frame could not be sent to the Session.');
         const handoff = await deliverToAgent({
             sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [],
-            ...(retained ? { displayedVersion: `Round ${retained.round}`, draftFrame: frame }
-                : displayedVersion ? { displayedVersion } : {}),
+            ...(retained ? { draftFrame: frame } : {}),
             destination: { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
                 frameRevision: retained?.baseFrameRevision ?? frame.frameRevision },
         });
@@ -665,7 +664,7 @@ export async function mountDesignPage(context: RenderContext) {
                     },
                 } : {}),
                 ...(frameId ? { onImplement: (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) =>
-                    sendToAgent(saved, id, originalRevision ? designRevisionLabel(originalRevision, saved.revision) : undefined),
+                    sendToAgent(saved, id),
                 } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),
                 ...(basis.breakpointProjection ? {
@@ -803,7 +802,7 @@ export async function mountDesignPage(context: RenderContext) {
                     onSavedRevision: async saved => {
                         await displayed.write(ref, saved, { ...options, round: candidate.round }, 'refined', original);
                     },
-                    onImplement: (saved, id) => sendToAgent(saved, id, designRevisionLabel(original ?? ref.revision, saved.revision)),
+                    onImplement: (saved, id) => sendToAgent(saved, id),
                     async reopen(requested) {
                         const next = await readWork(ref.artifactId, requested);
                         const current = openedWork(next, next.breakpointProjection
@@ -877,7 +876,7 @@ export async function mountDesignPage(context: RenderContext) {
             // Details is a multiple-instance placement: one tab per Work, so reopening a Work reuses its tab.
             }, { ...options, instanceKey: candidate.ref.artifactId }),
             onImplement: candidate => sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
-                candidate.original ? designRevisionLabel(candidate.original, candidate.ref.revision) : undefined, candidate.retainedDraft),
+                candidate.retainedDraft),
             onRefine: refine,
             onPreviewDraft(opened, frameId) {
                 // Never saved, so it is drawn as a frozen preview: read-only, outside the live room and its discussions.
@@ -1023,7 +1022,7 @@ export async function mountDesignPage(context: RenderContext) {
                         run(async () => {
                             if (appliedRevision) {
                                 const saved = await controls.readPinned({ ...input.destination, revision: appliedRevision });
-                                await sendToAgent(saved, composed.frame.frameId, designRevisionLabel(original, saved.revision));
+                                await sendToAgent(saved, composed.frame.frameId);
                                 return;
                             }
                             const handoff = await deliverToAgent(projectNativeJsonValueForTransport({
