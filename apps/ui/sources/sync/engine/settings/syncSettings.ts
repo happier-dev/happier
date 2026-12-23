@@ -94,7 +94,7 @@ import {
 import { areAccountSettingsRawObjectsEqual } from './writeback/accountSettingsRawEquality';
 import { confirmAccountSettingsHead, readRetainedAccountSettingsRawSnapshot, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
-import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
+import { ACCOUNT_SETTINGS_WRITE_ATTEMPTS, accountSettingsDocumentRefused, isAccountSettingsDocumentRefused, postAccountSettingsV2 } from './writeback/postAccountSettingsV2';
 import { assertUiAccountEncryptionModeAllowed } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -731,6 +731,16 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         return nextPendingSettings;
     }
 
+    /** The Home's document is the current value again; a newer change of the same setting still waits its turn. */
+    function withdrawRefusedPendingSettings(raw: Record<string, unknown> | null, version: number): void {
+        const remaining = clearCommittedPendingSettings(pendingServerSettings, { preserveMigratedSessionOrganizationSettings: true });
+        if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, version, raw);
+        if (!isSettingsScopeActive()) return;
+        const held = normalizeSettingsForLocalStorage({ raw: raw ?? {}, mode: accountMode });
+        storage.getState().applySettingsLocal(Object.fromEntries(Object.keys(pendingServerSettings)
+            .filter(key => !(key in remaining)).map(key => [key, held[key as keyof Settings]])) as Partial<Settings>);
+    }
+
     function shouldStripMigratedSessionOrganizationSettings(): boolean {
         return settingsScope
             ? legacySessionOrganizationImportCompletedThisRun || hasCompletedLegacySessionOrganizationImport(settingsScope)
@@ -1029,6 +1039,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     if (!oneShotWriteIssued) throw error;
                     return await recoverOneShotOutcomeUnknown(version);
                 }
+                if (isAccountSettingsDocumentRefused(error)) withdrawRefusedPendingSettings(baseline.raw, version);
                 throw error;
             }
 
@@ -1149,6 +1160,11 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 continue;
             }
 
+            // The Home says "too large" with a 200: for a waiting change that is a final refusal too.
+            if (data.error === 'invalid' && !params.oneShotServerSettingsMutation) {
+                withdrawRefusedPendingSettings(baseline.raw, version);
+                throw accountSettingsDocumentRefused(`Failed to sync settings: ${data.error}`);
+            }
             throw new Error(`Failed to sync settings: ${data.error}`);
         }
     } else if (Object.keys(pendingSettings).length > 0) {

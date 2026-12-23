@@ -45,7 +45,7 @@ import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actio
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
     readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { machineDirectConnectionStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
-import { acceptsSettingsFallbackKeyV1, BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, readSettingsDeclarationChoicesV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { acceptsSettingsFallbackKeyV1, BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, readBuiltInSettingsPermissionChangingV1, readSettingsDeclarationChoicesV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { ProjectAtmosphereSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { normalizeProjectAtmosphere, readAtmospherePresentationSetting, editAtmospherePresentationSetting } from '@/components/atmosphere/atmosphereSettings';
@@ -81,6 +81,8 @@ type SettingsDeclarationOwner = Readonly<{
     writeAccountSettings: (delta: SettingsWriteDelta, actionRequestId?: string) => Promise<void>;
     mutateAccountSettings: (mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>, options?: RawSettingsMutationOptions)
         => Promise<void | OneShotAccountSettingsMutationResult<void>>;
+    /** Keeps the person's own change on this device until the Home has it; false when it must go to the Home directly. */
+    applyOwnAccountSetting?: (change: (settings: Settings, raw: Readonly<Record<string, unknown>>) => SettingsWriteDelta) => boolean;
     readAccountSettingsSnapshot?: () => Promise<Readonly<{ raw: Record<string, unknown>; version: number }>>;
     readLocalSettings: () => LocalSettings;
     writeLocalSettings: (delta: Partial<LocalSettings>) => void;
@@ -105,6 +107,25 @@ type SettingsDeclarationActionResult = z.output<(typeof SettingsDeclarationActio
     | Readonly<{ profiles: readonly ReadableApprovalProfileV1[] }>
     | ReturnType<typeof refuse> | ActionApprovalRequestCreatedResult;
 class ConditionalSettingConflict extends Error {}
+
+/**
+ * Whether a change of this setting may wait on the device. A permission or other consequential setting may not: a
+ * loosening that takes effect days later is worse than an error now. Nor may a setting that is one part of a stored
+ * value: sent late, it would take back what another device decided in the rest of that value. Shortcuts share theirs
+ * only with each other.
+ */
+export function isAccountSettingAllowedToWait(anchor: string): boolean {
+    const declaration = readBuiltInSettingDeclarationV1(anchor);
+    const storage = declaration?.storage;
+    return storage?.scope === 'account' && storage.access === 'read_write' && !declaration?.sensitive
+        && declaration?.agentSafety !== 'danger' && !readBuiltInSettingsPermissionChangingV1({ anchor })
+        && (storage.owner === 'commandStorage' || Boolean(storage.key) && !storage.kind && !storage.path && !storage.owner);
+}
+
+/** An Agent, the CLI or an Automation hears only what the Home answered. */
+function isOwnPress(context: ActionExecutorContext | undefined): boolean {
+    return context?.surface === 'ui' && context.authority === 'present_user' && context.actionCaller?.kind === 'host';
+}
 
 /** The declared operation for an anchor across built-in and installed Settings pages. */
 export function readSettingsDeclarationOperation(anchor: string, _settings: Settings) {
@@ -762,6 +783,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 });
                 return receipt.success ? { ...response, reversal: receipt.data } : response;
             }
+            const mayWait = isOwnPress(context) && isAccountSettingAllowedToWait(ref.anchor);
             // Scalar choice descriptors remain useful even when a local domain owner also
             // accepts a strict compound intent (for example theme mode plus profile selection).
             const structuredLocalIntent = 'kind' in binding && binding.kind === 'localOwner'
@@ -810,14 +832,18 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                     : (settings: Settings) => binding.mutate(settings, parsedValue.value);
                 throwIfAborted(context?.signal);
                 if (!mutate) return refuse('setting_value_unavailable');
+                const reduce = (settings: Settings, raw: Readonly<Record<string, unknown>>) => {
+                    const delta = reduceAccountSettingIntent({ anchor: ref.anchor, raw, settings,
+                        value: parsedValue.value, mutate });
+                    if (!delta) throw new RejectedSettingMutation();
+                    return delta;
+                };
                 try {
+                    if (mayWait && owner.applyOwnAccountSetting?.(reduce)) return { anchor: ref.anchor, value: parsedValue.value };
                     const result = await owner.mutateAccountSettings((raw) => {
                         throwIfAborted(context?.signal);
                         const settings = settingsParse(raw);
-                        const delta = reduceAccountSettingIntent({ anchor: ref.anchor, raw, settings,
-                            value: parsedValue.value, mutate });
-                        if (!delta) throw new RejectedSettingMutation();
-                        return { ...raw, ...normalizeVoiceSettingsLocalDelta(delta, settings) };
+                        return { ...raw, ...normalizeVoiceSettingsLocalDelta(reduce(settings, raw), settings) };
                     });
                     if (!result || result.status === 'applied') clearAutomaticVoiceMachine(parsedValue.value);
                 } catch (error) {
@@ -833,7 +859,8 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const scalarValue = SettingsDeclarationValueV1Schema.parse(value.data);
             if (binding.scope === 'account') {
                 // The key and scalar value were admitted by the typed declaration and its exact canonical schema.
-                await owner.writeAccountSettings({ [binding.key]: scalarValue } as SettingsWriteDelta, context?.actionRequestId);
+                const delta = { [binding.key]: scalarValue } as SettingsWriteDelta;
+                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) await owner.writeAccountSettings(delta, context?.actionRequestId);
             } else {
                 owner.writeLocalSettings({ [binding.key]: scalarValue } as Partial<LocalSettings>);
             }

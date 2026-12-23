@@ -2646,13 +2646,16 @@ function deferActionPort<T>(create: () => T): () => T {
         setClientEncryptionRequirement(accountContext, enabled) } : {}),
       writeAccountSettings: async (delta, actionRequestId) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
+        await sync.sendWaitingAccountSettings(accountContext.accountLifetime.scope);
         await accountContext.mutateRawSettings((raw) => ({ ...raw, ...delta }), { actionRequestId });
       },
       mutateAccountSettings: async (mutate, options) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
+        await sync.sendWaitingAccountSettings(accountContext.accountLifetime.scope);
         return await accountContext.mutateRawSettings(mutate, options);
       },
       ...(accountContext ? { readAccountSettingsSnapshot: accountContext.readRawSettingsSnapshot,
+        applyOwnAccountSetting: change => sync.applyOwnAccountSetting(accountContext.accountLifetime.scope, change),
         accountScope: accountContext.accountLifetime.scope } : {}),
       readLocalSettings: () => storage.getState().localSettings,
       writeLocalSettings: (delta) => {

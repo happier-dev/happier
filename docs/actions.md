@@ -3343,6 +3343,17 @@ The reset applies only while the affected raw values still match; unrelated
 Settings writes can advance the Account version without blocking it.
 Omitting `expected` retains the ordinary default-value reset.
 
+In 0.3 development, a person's own press on an ordinary Account setting in the app is kept
+in the scoped pending-settings record on that device before the Home answers. A reload, a
+closed page or a lost connection keeps it, and the existing Settings sync sends it later.
+The Home's value and the reason return if the Home refuses the document. A pending key
+replaces the Home's current value when it is sent, including a newer change from another
+device. Only a setting that is its whole stored value may wait, and shortcuts, which share theirs
+only with each other. Settings that are one part of a shared value (notifications, Voice),
+settings declared `permissionChanging`, sensitive or `agentSafety: 'danger'`, conditional
+writes, and every Agent, CLI, plugin or Automation caller write directly and report only
+what the Home answered.
+
 In 0.3 development, Agent permission defaults, enabled state and executable-source
 preferences use the declared `settings.set` anchors `agents.defaultPermission`,
 `agents.enabled` and `agents.executableSource`. Their value is

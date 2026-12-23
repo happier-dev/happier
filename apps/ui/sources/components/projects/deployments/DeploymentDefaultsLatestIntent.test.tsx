@@ -92,7 +92,8 @@ it.each(['account', 'project'] as const)('retains rapid %s defaults edits and ne
         await act(async () => failure.resolve());
         await vi.waitFor(() => expect(database().props.selectedId).toBe('branch'));
         expect(await persisted()).toMatchObject({ previewDatabase: 'branch', alertChannels: [] });
-        expect(writes).toBe(3);
+        // The Account setting waits on this device, so the newer choice is asked for once itself.
+        expect(writes).toBe(owner === 'account' ? 4 : 3);
     } finally { first.resolve(); failure.resolve(); standardCleanup(); context.dispose(); await account.dispose(); }
 });
 

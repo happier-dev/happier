@@ -51,6 +51,7 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happie
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createConnectedPurposeCatalogHttpBoundary, type ConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -414,6 +415,9 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                     // Retain same-version fixture setup; it is not server ingress.
                     storage.setState({ settings: localSettings(next), settingsVersion, settingsScope: scope });
                 }
+                // The Home's push hands the App this version together with its document.
+                retainAccountSettingsRawSnapshot(scope, settingsVersion,
+                    openAccountSettingsStoredContent({ content: settingsContent, encryption, expectedMode: mode }).raw);
             }
             notify();
         },

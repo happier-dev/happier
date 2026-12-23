@@ -496,6 +496,7 @@ import {
     type SyncSettingsParams,
 } from './engine/settings/syncSettings';
 import { removeCommittedPendingSettings } from './engine/settings/writeback/accountSettingsRawDeltaMerge';
+import { isAccountSettingsDocumentRefused } from './engine/settings/writeback/postAccountSettingsV2';
 import {
     prepareAccountSettingsForDaemonSpawn as prepareAccountSettingsForDaemonSpawnEngine,
     type PreparedAccountSettingsForDaemonSpawn,
@@ -710,6 +711,7 @@ import {
     markAccountSettingsHeadUnverified,
     readAccountSettingsChangedKeysForVersion,
     readRetainedAccountSettingsRawSnapshot,
+    readRetainedAccountSettingsRaw,
 } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { loadAuthoringMemoryProjection, saveAuthoringMemoryProjection } from '@/sync/domains/state/authoringMemoryPersistence';
 import {
@@ -1646,6 +1648,8 @@ class Sync {
       private artifactDataKeys: ArtifactDataKeyCache = new Map(); // Unwrapped artifact data keys + the envelope each came from, so an unchanged envelope is never re-opened
       private artifactBodyHydrations = createScopedBatchResolutionSingleFlight<PromiseSettledResult<void>>();
     private settingsSync: InvalidateSync;
+    /** Aborted when this Account is left, so the settings queue goes on with the next one. */
+    private settingsLifetime = new AbortController();
     private profileSync: InvalidateSync;
     private machinesSync: InvalidateSync;
     private machineCensusValidator: { value: string; isCurrent(): boolean } | null = null;
@@ -3847,6 +3851,8 @@ class Sync {
     }
 
     private resetServerScopedRuntimeState = (targetToReset?: SyncServerTarget | null) => {
+        this.settingsLifetime.abort();
+        this.settingsLifetime = new AbortController();
         this.bootstrapPauseWaitController?.abort();
         this.retirePendingInitialChangesCursorPrefetch();
         this.bootstrapForegroundReady = null;
@@ -7797,6 +7803,30 @@ class Sync {
             schedulePendingSettingsFlush: () => this.schedulePendingSettingsFlush(),
             source: options.source,
         });
+    }
+
+    /**
+     * A person's own change of an ordinary setting: it is on this device before the Home has it, so a reload,
+     * a closed page or a lost connection cannot drop it. False when this Account's settings are not held here.
+     */
+    applyOwnAccountSetting = (scope: AccountSettingsScope,
+        change: (settings: Settings, raw: Readonly<Record<string, unknown>>) => AccountSettingsWriteDelta): boolean => {
+        const { settings, settingsScope, settingsVersion } = storage.getState();
+        const raw = readRetainedAccountSettingsRaw(scope);
+        if (!raw || settingsVersion === null || !areAccountSettingsScopesEqual(settingsScope, scope)
+            || !areAccountSettingsScopesEqual(this.pendingSettingsScope, scope)) return false;
+        this.applySettings(change(settings, { ...raw, ...this.pendingSettings }), { expectedSettingsScope: scope, source: 'ui' });
+        if (!this.pendingSettingsDirty) return true;
+        this.flushPendingSettingsForCurrentScopeNow();
+        this.settingsSync.invalidate();
+        return true;
+    }
+
+    /** Edits keep their entry order: what waits here goes first, or it would follow and undo a later direct write. */
+    sendWaitingAccountSettings = async (scope: AccountSettingsScope): Promise<void> => {
+        if (!areAccountSettingsScopesEqual(this.pendingSettingsScope, scope) || Object.keys(this.pendingSettings).length === 0) return;
+        this.flushPendingSettingsForCurrentScopeNow();
+        await this.syncSettings();
     }
 
     /** Every reader joins the one queue; the Account lifetime hook releases mounted demand. */
@@ -12105,7 +12135,21 @@ class Sync {
                 }
             },
         };
-        await syncSettingsEngine(settingsSyncParams);
+        const { signal } = this.settingsLifetime;
+        const sent = syncSettingsEngine(settingsSyncParams).catch(async (error: unknown) => {
+            if (!isAccountSettingsDocumentRefused(error)) throw error;
+            // Loaded with the refusal: its copy owner reaches far more than a start-up needs.
+            const { presentSettingWriteFailure } = await import('@/components/settings/shell/writeFailure');
+            // The person may have left this Account while that loaded.
+            if (!signal.aborted) presentSettingWriteFailure(error);
+        });
+        // Leaving ends the wait. A late answer is dropped with that Account's connection, so its change stays in its own
+        // record and is sent again on the next visit.
+        await new Promise<void>((resolve, reject) => {
+            const leave = () => { fireAndForget(sent, { tag: 'Sync.settings.leftAccount' }); resolve(); };
+            signal.addEventListener('abort', leave, { once: true });
+            void sent.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+        });
     }
 
     public prepareAccountSettingsForDaemonSpawn = async (): Promise<PreparedAccountSettingsForDaemonSpawn> => {
