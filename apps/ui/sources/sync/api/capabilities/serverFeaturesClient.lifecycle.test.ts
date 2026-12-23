@@ -148,7 +148,7 @@ it.each([
     { home: 'Iroh', read: 'undecided', endpoint: { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] } },
     { home: 'Iroh', read: 'authenticated', endpoint: { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] } },
     { home: 'HTTPS-only', read: 'undecided', endpoint: { kind: 'https', url: 'https://saved-address.example.test' } },
-] as const)('holds the $read read of a signed-in $home Home until its transport is selected, then reads once through it', async ({ read, endpoint }) => {
+] as const)('holds the $read read of a signed-in $home Home until its transport is selected, then reads once through it', async ({ home: homeKind, read, endpoint }) => {
     const serverUrl = 'https://saved-address.example.test';
     const runtimeOrigin = 'http://127.0.0.1:43117';
     const profile = await upsertAndActivateServer({ serverUrl });
@@ -179,13 +179,16 @@ it.each([
             scopedTransport: { canonicalServerUrl: serverUrl, runtimeOrigin, carrier: 'iroh', release: async () => {} },
         })).toMatchObject({ status: 'ready', serverIdentityId: 'srv_selected_transport' });
         expect(await getServerFeaturesSnapshot()).toMatchObject({ status: 'ready' });
-        expect(requests).toEqual([[`${runtimeOrigin}/v1/features/authenticated`, `Bearer ${credentials.token}`]]);
+        // The selected address is plain HTTP. Without an Iroh endpoint the App first asks, unsigned, which Home answers there (a5d18f00ec3).
+        const asked = homeKind === 'HTTPS-only' ? [[`${runtimeOrigin}/v1/features`, null]] : [];
+        const expected = [...asked, [`${runtimeOrigin}/v1/features/authenticated`, `Bearer ${credentials.token}`]];
+        expect(requests).toEqual(expected);
 
         // A reconnect that lost the transport keeps the known features and signs nothing until one is selected again.
         expect(releaseActiveServerRuntimeOrigin(lease)).toBe(true);
         expireServerFeaturesSnapshotForReconnect({ serverId: home.id });
         expect(await getServerFeaturesSnapshot({ force: true })).toMatchObject({ status: 'ready' });
-        expect(requests).toHaveLength(1);
+        expect(requests).toEqual(expected);
     } finally {
         await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: profile.id });
     }
