@@ -23,6 +23,7 @@ import type {
 
 import { fetchAuthEntry } from '@/auth/entry/authEntryClient';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import {
     useAccountServiceEntryOptions,
@@ -405,6 +406,9 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             : { kind: 'loading', requestKey });
 
         const readEntry = async () => {
+            // An invitation link opened from another app mounts this before the app is active, when a certificate can't be used yet.
+            await waitForRuntimeActive(controller.signal);
+            if (controller.signal.aborted) return null;
             // A signed-in read uses its Account's own connection to this Home.
             const acquired = accountScope ? null : await acquireHomeAuthenticationTransport({
                 serverIdentityId: resolvedTarget.serverIdentityId,

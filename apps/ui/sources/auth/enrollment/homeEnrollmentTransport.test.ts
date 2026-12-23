@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } from './homeEnrollmentTransport';
+import { acquireHomeAuthenticationTransport, buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } from './homeEnrollmentTransport';
 
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
@@ -18,9 +18,13 @@ const network = vi.fn();
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'ios' }, AppState: { currentState: 'active' } });
+    return createReactNativeWebMock({ Platform: { OS: 'ios' }, AppState: { currentState: 'active', addEventListener(_event: string, listener: () => void) {
+        appState.changed = listener;
+        return { remove() { appState.changed = undefined; } };
+    } } });
 });
 
+const appState = vi.hoisted((): { changed?: () => void } => ({}));
 const nativeCertificate = vi.hoisted(() => ({ protectedOrigin: '' }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     homeClientCertificateNative: {
@@ -34,6 +38,26 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         addListener() { return { remove() {} }; },
     },
 }));
+
+it('prepares the certificate once the app a link opened becomes active', async () => {
+    nativeCertificate.protectedOrigin = 'https://protected-home.test';
+    AppState.currentState = 'inactive';
+    try {
+        const opening = acquireHomeAuthenticationTransport({ runtimeOrigin: nativeCertificate.protectedOrigin, certificateScope: 'home' });
+        const settled = vi.fn();
+        void opening.then(settled, settled);
+        await vi.waitFor(() => expect(appState.changed ?? settled.mock.calls[0]).toBeDefined());
+        expect(settled).not.toHaveBeenCalled();
+        AppState.currentState = 'active';
+        appState.changed?.();
+        const { transport, close } = await opening;
+        expect(transport.certificateEndpoint?.bindingId).toBe('enrollment-certificate');
+        await close();
+    } finally {
+        AppState.currentState = 'active';
+        nativeCertificate.protectedOrigin = '';
+    }
+});
 
 describe('resolveHomeEnrollmentTransport', () => {
     it('sends every request with the saved certificate even when the caller did not mention one', async () => {

@@ -71,7 +71,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 import { MMKV } from 'react-native-mmkv';
-import { Platform } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -82,6 +82,11 @@ import { NativeEmailPasswordProvisionResponseV1Schema } from '@happier-dev/proto
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('team-join-screen', { preserveGenerations: true });
+const appStateListeners = new Set<(state: AppStateStatus) => void>();
+AppState.addEventListener = ((_event: string, listener: (state: AppStateStatus) => void) => {
+    appStateListeners.add(listener);
+    return { remove: () => { appStateListeners.delete(listener); } };
+}) as typeof AppState.addEventListener;
 const homeBoundary = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homeBoundary);
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -249,6 +254,24 @@ it('describes the invitation and its sign-in ways through the certificate its Ho
     const admitted = { origin: 'http://127.0.0.1:49181', certificate: 'join-admission' };
     expect(read('/v1/auth/entry')).toEqual([{ ...admitted, path: '/v1/auth/entry' }]);
     expect(read('/v1/team-invitations/preview')).toEqual([{ ...admitted, path: '/v1/team-invitations/preview' }]);
+});
+
+it('reads a signed-in invitation once the app its link opened becomes active', async () => {
+    await addCapableHome('Acme', 'https://acme-home.example');
+    await setServerProfileIdentityForUrl('https://acme-home.example', 'srv_acme_home');
+    const previous = AppState.currentState;
+    AppState.currentState = 'inactive';
+    try {
+        await renderScreen(<TeamJoinScreen token={TOKEN} homeTarget="srv_acme_home" />);
+        await settle();
+        const entries = () => runtimeFetchMock.mock.calls.filter(([url]) => String(url).endsWith('/v1/auth/entry'));
+        expect(entries()).toHaveLength(0);
+        AppState.currentState = 'active';
+        await act(async () => { for (const listener of [...appStateListeners]) listener('active'); });
+        await waitForHomeGovernance(() => expect(entries()).toHaveLength(1));
+    } finally {
+        AppState.currentState = previous;
+    }
 });
 
 describe('the exact Home contextual entry refusal', () => {

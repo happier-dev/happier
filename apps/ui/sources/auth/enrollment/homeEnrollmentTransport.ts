@@ -12,6 +12,7 @@ import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
 import type { IrohHomeTunnelVerification } from '@/sync/runtime/nativeIrohTunnels/types';
 import { HappyError } from '@/utils/errors/errors';
+import { waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 
@@ -281,6 +282,8 @@ export async function acquireHomeAuthenticationTransport(
     transport?: HomeAuthenticationTransport,
 ): Promise<Readonly<{ transport: HomeAuthenticationTransport; close: () => Promise<void> }>> {
     const { certificateScope, signal } = target;
+    // A link opened from another app mounts its screen before this app is active, and certificates are refused until then.
+    await waitForRuntimeActive(signal);
     signal?.throwIfAborted();
     if (transport?.homeCarrier || transport?.certificateEndpoint) {
         return { transport, close: async () => {} };
