@@ -19641,6 +19641,12 @@ const enSettingsAccount = {
   restoreRequiredTitle: 'Restore required',
   restoreRequiredBody:
     'Restore your account with your Recovery Key.',
+  accountKeyReplacement: {
+    title: 'Replace the key on this device?',
+    message: 'This sign-in replaces the key saved on this device for this Home. If that key isn’t saved anywhere else, you’ll lose access to the encrypted content only it can open.',
+    confirm: 'Replace key',
+    kept: 'You kept the key on this device, so this sign-in wasn’t added.',
+  },
   firstKeyRecovery: {
     title: 'Finish encryption setup',
     description:

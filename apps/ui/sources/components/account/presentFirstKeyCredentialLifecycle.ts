@@ -8,30 +8,20 @@ import {
 import { Modal } from '@/modal';
 import { presentSharedReadersEncryptionNotice } from '@/components/settings/account/presentSharedReadersEncryptionNotice';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { decodeBase64 } from '@/encryption/base64';
 import { t } from '@/text';
-import { SecretKeyBackupModal } from './SecretKeyBackupModal';
+import { confirmAccountKeyDiscard } from './confirmAccountKeyDiscard';
 import {
     FirstKeyRecoveryModal,
     type FirstKeyRecoveryActionResult,
 } from './FirstKeyRecoveryModal';
 
-/** The Home may be gone for good. Offer the key first, then ask once more with what is at stake. */
-async function confirmUnreachableHomeDiscard(secret: string | undefined): Promise<boolean> {
-    if (secret) await new Promise<void>((resolve) => {
-        Modal.show({
-            component: SecretKeyBackupModal,
-            props: { secret: decodeBase64(secret, 'base64url'), onSaved: resolve, onDefer: resolve },
-            onRequestClose: () => resolve(),
-            onHostUnmount: () => resolve(),
-        });
-    });
-    return await Modal.confirm(
-        t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'),
-        t('settingsAccount.firstKeyRecovery.homeUnreachableWarning'),
-        { cancelText: t('common.cancel'), confirmText: t('settingsAccount.firstKeyRecovery.abandon'), destructive: true },
-    );
-}
+/** The Home may be gone for good. */
+const confirmUnreachableHomeDiscard = (secret: string | undefined) => confirmAccountKeyDiscard({
+    recoveryKey: secret,
+    title: t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'),
+    message: t('settingsAccount.firstKeyRecovery.homeUnreachableWarning'),
+    confirmText: t('settingsAccount.firstKeyRecovery.abandon'),
+});
 
 export async function presentFirstKeyCredentialLifecycle(
     params: Readonly<{

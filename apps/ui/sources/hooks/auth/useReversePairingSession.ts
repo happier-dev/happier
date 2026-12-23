@@ -27,6 +27,7 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
 import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { confirmAccountKeyReplacement } from '@/components/account/confirmAccountKeyDiscard';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import { admitDirectHomeQrV2 } from '@happier-dev/cli-common/homeEnrollment';
@@ -41,7 +42,7 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
     | Readonly<{ phase: 'expired'; descriptor: HomeConnectionDescriptorV1; renew: boolean }>
     | Readonly<{ phase: 'invalid'; descriptor?: HomeConnectionDescriptorV1; reason?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED }>
-    | Readonly<{ phase: 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
+    | Readonly<{ phase: 'rejected' | 'account_key_kept' | 'pairing_disabled' | 'code_generation_failed' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{
         phase: 'retryable_error';
         descriptor?: HomeConnectionDescriptorV1;
@@ -408,6 +409,17 @@ export function useReversePairingSession(params: Readonly<{
                     return;
                 }
                 adoptionDescriptor = published;
+            }
+            // A repair replaces exactly the sign-in it checked, for the same Account and key.
+            if (!repairCredentials) {
+                const replaces = await confirmAccountKeyReplacement({
+                    serverUrl: adoptionDescriptor.canonicalServerUrl, serverId: adoptionDescriptor.homeServerIdentityId,
+                }, result.credentials);
+                if (!isCurrent(attempt)) return;
+                if (!replaces) {
+                    publish(attempt, { phase: 'account_key_kept', descriptor });
+                    return;
+                }
             }
             let adoptedProfileId: string;
             try {

@@ -17010,6 +17010,12 @@ settingsSession: {
   },
 
   settingsAccount: {
+    accountKeyReplacement: {
+      title: 'Substituir a chave neste dispositivo?',
+      message: 'Este login substitui a chave salva neste dispositivo para este Home. Se essa chave não estiver salva em outro lugar, você perderá o acesso ao conteúdo criptografado que só ela pode abrir.',
+      confirm: 'Substituir chave',
+      kept: 'Você manteve a chave neste dispositivo, então este login não foi adicionado.',
+    },
     firstKeyRecovery: {
       title: 'Concluir configuração da criptografia',
       description: 'O Happier ainda mantém a chave de recuperação de uma configuração de criptografia que pode já ter sido concluída. Conclua a configuração antes de sair ou trocar de conta.',

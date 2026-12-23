@@ -13970,6 +13970,12 @@ settingsSession: {
         accountServiceLinkedHomes: "已連結的 Home",
         accountServiceRefreshedAt: ({ time }: { time: string }) => `已於 ${time} 重新整理`,
         accountServiceAdvancedSummary: "服務識別 · 診斷",
+        accountKeyReplacement: {
+            title: '取代此裝置上的金鑰？',
+            message: '這次登入會取代此裝置上為此 Home 儲存的金鑰。如果該金鑰沒有儲存在其他地方，你將無法存取只有它才能開啟的加密內容。',
+            confirm: '取代金鑰',
+            kept: '你保留了此裝置上的金鑰，因此未新增這次登入。',
+        },
         firstKeyRecovery: {
             keyInUse: "你的帳戶已在使用此金鑰，因此無法捨棄。請選擇「完成加密設定」。",
             homeUnreachable: "Happier 目前無法向此 Home 確認。你的復原金鑰已保留。請在 Home 可連線時重試。",

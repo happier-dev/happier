@@ -37,7 +37,9 @@ export type AuthCredentialLifecycleResult =
         kind: 'finish_encryption_setup';
         recovery: AccountEncryptionFirstKeyRecoveryHandle;
     }>
-    | Readonly<{ kind: 'recovery_failed' }>;
+    | Readonly<{ kind: 'recovery_failed' }>
+    /** The person chose to keep the Account key a different Account's sign-in would replace. */
+    | Readonly<{ kind: 'kept' }>;
 
 type AuthLogoutOptions = Readonly<{
     beforeMutation?: () => void | Promise<void>;
@@ -238,6 +240,10 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             if (guard.kind !== 'allowed') {
                 return guard;
             }
+        }
+        if (!options?.expectedCredentials) {
+            const { confirmAccountKeyReplacement } = await import('@/components/account/confirmAccountKeyDiscard');
+            if (!await confirmAccountKeyReplacement(target, newCredentials)) return { kind: 'kept' };
         }
         const previousCredentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
         let retirePendingArchives = false;

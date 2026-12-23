@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { confirmAccountKeyReplacement } from '@/components/account/confirmAccountKeyDiscard';
 import { useFirstRunRouteMove, useFirstRunWorkflowMotion } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { holdFirstArrivalStep } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useStepFocal } from '@/components/ui/motion/stepMotion/useStepFocal';
@@ -261,6 +262,7 @@ const SCANNER_RESULT_HEADINGS: Readonly<Record<HomeEnrollmentScannerResult, Read
     invalid_request: { titleKey: 'connect.pairingInvalidTitle', iconName: 'link-break' },
     already_requested: { titleKey: 'connect.pairingUsedTitle', iconName: 'qr-code' },
     rejected: { titleKey: 'connect.pairingRejectedTitle', iconName: 'hand' },
+    account_key_kept: { titleKey: 'connect.pairingUnfinishedTitle', iconName: 'hand' },
     [PAIRING_CONTENT_RELINK_REQUIRED]: { titleKey: 'settingsAccount.restoreRequiredTitle', iconName: 'warning' },
     wrong_target: { titleKey: 'connect.pairingWrongHomeTitle', iconName: 'house' },
     unknown_pairing_envelope: { titleKey: 'connect.updateRequiredTitle', iconName: 'arrow-clockwise' },
@@ -533,7 +535,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     ): Promise<
         | Readonly<{ kind: 'completed'; profile: ServerProfile }>
         | ScannedHomeEnrollmentPartialCommit
-        | Readonly<{ kind: 'failed' }>
+        | Readonly<{ kind: 'failed' | 'kept' }>
     > => {
         try {
             const descriptor = observedDescriptor;
@@ -542,6 +544,9 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             if (!enrolledIdentity || enrolledIdentity !== descriptor.homeServerIdentityId) return { kind: 'failed' };
             // Lane 04 owns the complete credential/profile transaction, including
             // same-identity canonical URL migration and obsolete-scope cleanup.
+            if (!await confirmAccountKeyReplacement({ serverUrl: descriptor.canonicalServerUrl, serverId: descriptor.homeServerIdentityId }, credentials)) {
+                return { kind: 'kept' };
+            }
             const profile = await adoptHomeProfileWithCredentials({
                 descriptor,
                 source: 'qr',
@@ -1170,6 +1175,10 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             };
                         }
                         publishTerminalResult('partial_commit');
+                        return;
+                    }
+                    if (stored.kind === 'kept') {
+                        publishTerminalResult('account_key_kept');
                         return;
                     }
                     if (stored.kind === 'failed') {

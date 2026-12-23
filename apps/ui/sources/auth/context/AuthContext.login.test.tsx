@@ -778,6 +778,57 @@ describe('AuthContext.login', () => {
         }
     });
 
+    it('asks before a sign-in removes the key saved on this device, after offering a copy of it', async () => {
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const saved = { token: buildTokenWithSub('server-test'), secret: LEGACY_SECRET };
+        const paired = { token: saved.token, encryption: {
+            publicKey: encodeBase64(contentKeyPair.publicKey), machineKey: encodeBase64(contentKeyPair.secretKey) } };
+        const other = { token: buildTokenWithSub('another-account') };
+        await storeCredentials(home, saved);
+        const steps: string[] = [];
+        let answer = false;
+        const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+            const { secret, onDefer } = config.props as { secret: Uint8Array; onDefer: () => void };
+            steps.push(`offered ${encodeBase64(secret, 'base64url')}`);
+            onDefer();
+            return 'key-copy';
+        });
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async title => { steps.push(title); return answer; });
+        const screen = await mountAuth(null);
+        const signIn = async (credentials: AuthCredentials) => {
+            steps.length = 0;
+            let result: unknown;
+            await act(async () => { result = await getCurrentAuth()!.loginWithCredentials(credentials, { target: home }); });
+            return result;
+        };
+        const asked = [`offered ${LEGACY_SECRET}`, t('settingsAccount.accountKeyReplacement.title')];
+        try {
+            // The same Account with nothing to lose: its key simply stays.
+            await expect(signIn({ token: saved.token })).resolves.toEqual({ kind: 'completed' });
+            expect(steps).toEqual([]);
+            await expect(readCredentials(home)).resolves.toMatchObject(saved);
+
+            // Another Account, and a paired device's key that can't stand in for the recovery key.
+            for (const next of [other, paired]) {
+                await expect(signIn(next)).resolves.toEqual({ kind: 'kept' });
+                expect(steps).toEqual(asked);
+                await expect(readCredentials(home)).resolves.toMatchObject(saved);
+            }
+
+            answer = true;
+            await expect(signIn(other)).resolves.toEqual({ kind: 'completed' });
+            expect(steps).toEqual(asked);
+            await expect(readCredentials(home)).resolves.toEqual(other);
+        } finally {
+            show.mockRestore();
+            confirm.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('remembers how this device last signed in, keeps it across logout, and leaves it for credential replacements', async () => {
         const { clearPersistence } = await import('@/sync/domains/state/persistence');
         await clearPersistence();

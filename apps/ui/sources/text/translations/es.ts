@@ -16900,6 +16900,12 @@ settingsSession: {
   },
 
   settingsAccount: {
+    accountKeyReplacement: {
+      title: '¿Reemplazar la clave de este dispositivo?',
+      message: 'Este inicio de sesión reemplaza la clave guardada en este dispositivo para este Home. Si esa clave no está guardada en ningún otro lugar, perderás el acceso al contenido cifrado que solo ella puede abrir.',
+      confirm: 'Reemplazar la clave',
+      kept: 'Conservaste la clave de este dispositivo, así que este inicio de sesión no se añadió.',
+    },
     firstKeyRecovery: {
       title: 'Terminar la configuración del cifrado',
       description: 'Happier todavía conserva la clave de recuperación de una configuración de cifrado que puede haberse completado. Termina la configuración antes de cerrar sesión o cambiar de cuenta.',

@@ -3209,7 +3209,8 @@ export function moveCredentialMaterialToSignIn(
     return { ...material, token: signIn.token, ...(refreshCredential ? { refreshCredential } : {}) };
 }
 
-function credentialsForAuthenticationRefresh(
+/** What a sign-in leaves saved: the new credentials, with any key kept for the same Account. Null refuses the write. */
+export function credentialsForAuthenticationRefresh(
     previous: AuthCredentials | null,
     incoming: AuthCredentials,
     verifiedPlainAccount = false,

@@ -16324,6 +16324,12 @@ settingsSession: {
         requireE2eeNeedsEncryptionTitle: 'Activa primer el xifratge',
         requireE2eeNeedsEncryptionDescription: 'Activa el xifratge d’extrem a extrem per a aquest compte abans d’exigir-lo.',
         secretKeyMissing: 'Clau de recuperació no disponible. Restaura el teu compte primer.',
+        accountKeyReplacement: {
+            title: 'Vols substituir la clau d’aquest dispositiu?',
+            message: 'Aquest inici de sessió substitueix la clau desada en aquest dispositiu per a aquest Home. Si aquesta clau no està desada enlloc més, perdràs l’accés al contingut xifrat que només ella pot obrir.',
+            confirm: 'Substitueix la clau',
+            kept: 'Has conservat la clau d’aquest dispositiu, així que aquest inici de sessió no s’ha afegit.',
+        },
         firstKeyRecovery: {
             title: 'Acaba de configurar el xifratge', description: 'Happier encara conserva la clau de recuperació d’una configuració de xifratge que potser ja s’ha completat. Acaba la configuració abans de tancar la sessió o canviar de compte.',
             warning: 'Pot ser que el xifratge ja s’hagi aplicat. Descartar aquesta clau de recuperació pot fer que perdis l’accés al compte permanentment.', finish: 'Acaba de configurar el xifratge', keep: 'Conserva la clau de recuperació', abandon: 'Descarta la clau de recuperació', abandonConfirmTitle: 'Vols descartar la clau de recuperació?',

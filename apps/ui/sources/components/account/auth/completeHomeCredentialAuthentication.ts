@@ -136,6 +136,7 @@ export async function completeHomeCredentialAuthentication(params: Readonly<{
                 await TokenStorage.setRecoveryKeyReminderDismissed(false, reminderTarget).catch(() => false);
                 await discloseProvisionedRecoveryKey(params.outcome.recoverySecret, reminderTarget);
             }
+            if (persistence.kind === 'kept') return 'retired';
             throw new HappyError('Native credentials did not complete their lifecycle on this device', false, {
                 kind: 'auth',
                 code: 'operation_failed',

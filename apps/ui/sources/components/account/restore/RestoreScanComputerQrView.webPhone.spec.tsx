@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { HomeQrInviteV2Schema, HomeQrPairingStatusV2Schema, computeHomeQrBindingProofV2,
     createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2,
@@ -795,7 +796,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
                 setVisibility('visible');
                 await vi.advanceTimersByTimeAsync(2_000);
             });
-            await completion;
+            await act(async () => { await completion; });
             expect(http.register).toHaveBeenCalledTimes(2);
             expect(screen.getTextContent()).toContain('connect.homeAddedPreservedFocusBody');
         } finally {
@@ -932,6 +933,22 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-retry') !== null).toBe(!needsNewCode);
         expect(screen.findByTestId('restore-enrollment-scan-new') !== null).toBe(needsNewCode);
         expect(boundary.alert).not.toHaveBeenCalled(); await expectNoAdoption();
+    });
+    it('keeps the key saved for this Home when the person declines a scanned sign-in for another Account', async () => {
+        const { Modal } = await import('@/modal');
+        const key = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
+        const saved = { token: createAccountTokenForTests('earlier-account'),
+            encryption: { machineKey: encodeBase64(key.secretKey), publicKey: encodeBase64(key.publicKey) } };
+        const read = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
+        await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }, saved);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        http.poll.mockImplementation(request => authorized(request));
+        const screen = await mount();
+        await scan(screen);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('settingsAccount.accountKeyReplacement.kept');
+        expect(await read()).toEqual(saved);
+        expect(boundary.replace).not.toHaveBeenCalled();
     });
     it('cancels a pre-request attempt quietly and ignores a stale successful registration', async () => {
         const held = hold(); http.register.mockImplementation(() => held.promise);

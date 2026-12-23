@@ -16410,6 +16410,12 @@ settingsSession: {
   },
 
   settingsAccount: {
+    accountKeyReplacement: {
+      title: '替换此设备上的密钥？',
+      message: '此次登录会替换此设备上为此 Home 保存的密钥。如果该密钥没有保存在其他地方，你将无法访问只有它才能打开的加密内容。',
+      confirm: '替换密钥',
+      kept: '你保留了此设备上的密钥，因此未添加此次登录。',
+    },
     firstKeyRecovery: {
       title: '完成加密设置',
       description: 'Happier 仍保留着一次可能已完成的加密设置的恢复密钥。请在退出登录或切换账户前完成设置。',

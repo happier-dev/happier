@@ -17349,6 +17349,12 @@ settingsSession: {
         restoreRequiredTitle: 'Wiederherstellung nötig',
         restoreRequiredBody:
             'Stell dein Konto mit deinem Wiederherstellungsschlüssel wieder her.',
+        accountKeyReplacement: {
+            title: 'Den Schlüssel auf diesem Gerät ersetzen?',
+            message: 'Diese Anmeldung ersetzt den Schlüssel, der auf diesem Gerät für dieses Home gespeichert ist. Wenn er sonst nirgends gespeichert ist, verlierst du den Zugriff auf die verschlüsselten Inhalte, die nur er öffnen kann.',
+            confirm: 'Schlüssel ersetzen',
+            kept: 'Du hast den Schlüssel auf diesem Gerät behalten, deshalb wurde diese Anmeldung nicht hinzugefügt.',
+        },
         firstKeyRecovery: {
             title: 'Einrichtung der Verschlüsselung abschließen',
             description:

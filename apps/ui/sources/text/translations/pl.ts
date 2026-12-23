@@ -16734,6 +16734,12 @@ settingsSession: {
   },
 
   settingsAccount: {
+    accountKeyReplacement: {
+      title: 'Zastąpić klucz na tym urządzeniu?',
+      message: 'To logowanie zastąpi klucz zapisany na tym urządzeniu dla tego Home. Jeśli ten klucz nie jest zapisany nigdzie indziej, utracisz dostęp do zaszyfrowanych treści, które tylko on może otworzyć.',
+      confirm: 'Zastąp klucz',
+      kept: 'Klucz na tym urządzeniu został zachowany, więc to logowanie nie zostało dodane.',
+    },
     firstKeyRecovery: {
       title: 'Dokończ konfigurację szyfrowania',
       description: 'Happier nadal przechowuje klucz odzyskiwania dla konfiguracji szyfrowania, która mogła już się zakończyć. Dokończ konfigurację przed wylogowaniem lub zmianą konta.',

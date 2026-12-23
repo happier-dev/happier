@@ -17130,6 +17130,12 @@ settingsSession: {
         perMonth: 'Al mese (USD, facoltativo)',
         invalidAmount: 'Inserisci un importo pari o superiore a zero.',
       },
+    accountKeyReplacement: {
+      title: 'Sostituire la chiave su questo dispositivo?',
+      message: 'Questo accesso sostituisce la chiave salvata su questo dispositivo per questo Home. Se la chiave non è salvata altrove, perderai l’accesso ai contenuti crittografati che solo lei può aprire.',
+      confirm: 'Sostituisci la chiave',
+      kept: 'Hai conservato la chiave su questo dispositivo, quindi questo accesso non è stato aggiunto.',
+    },
     firstKeyRecovery: {
       title: 'Completa la configurazione della crittografia',
       description: 'Happier conserva ancora la chiave di recupero di una configurazione della crittografia che potrebbe essere già stata completata. Completa la configurazione prima di uscire o cambiare account.',

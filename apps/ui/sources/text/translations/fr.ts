@@ -17126,6 +17126,12 @@ settingsSession: {
     restoreRequiredTitle: "Restauration requise",
     restoreRequiredBody:
       "Restaure ton compte avec ta clé de récupération.",
+    accountKeyReplacement: {
+      title: 'Remplacer la clé sur cet appareil ?',
+      message: 'Cette connexion remplace la clé enregistrée sur cet appareil pour ce Home. Si cette clé n’est enregistrée nulle part ailleurs, tu perdras l’accès au contenu chiffré qu’elle seule peut ouvrir.',
+      confirm: 'Remplacer la clé',
+      kept: 'Tu as gardé la clé sur cet appareil, cette connexion n’a donc pas été ajoutée.',
+    },
     firstKeyRecovery: {
       title: 'Terminer la configuration du chiffrement',
       description: 'Happier conserve encore la clé de récupération d’une configuration du chiffrement qui est peut-être déjà terminée. Termine la configuration avant de te déconnecter ou de changer de compte.',
