@@ -667,4 +667,54 @@ describe('captured SCM comparison storage', () => {
       await deleteCapturedScmComparison({ cwd: worktreePath, sessionId, comparisonId: captured.comparison.id });
     }
   }));
+
+  it('batches verification Git subprocesses across files per layer during investigation preparation and skips reading file records on delete', async () => runWithScmAccountScope('capture-comparison-batch-cost', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-investigate-batch-' });
+    directories.push(fixture.rootPath);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+    const fileCount = 20;
+    for (let i = 0; i < fileCount; i++) {
+      await writeFile(join(fixture.rootPath, `file-${i}.txt`), `initial ${i}\nline two ${i}\n`);
+    }
+    git('add', '.');
+    git('commit', '-m', 'seed files');
+    for (let i = 0; i < fileCount; i++) {
+      await writeFile(join(fixture.rootPath, `file-${i}.txt`), `staged ${i}\nline two ${i}\n`);
+    }
+    git('add', '.');
+    for (let i = 0; i < fileCount; i++) {
+      // Mix trailing-newline and no-trailing-newline files to prove exact patch framing.
+      await writeFile(join(fixture.rootPath, `file-${i}.txt`), i % 2 === 0 ? `unstaged ${i}\nline two ${i}` : `unstaged ${i}\nline two ${i}\n`);
+    }
+    const sessionId = randomUUID();
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, sessionId, source: { kind: 'workingTree' } });
+    const investigationDir = join(fixture.rootPath, '.happier-investigation-test');
+    directories.push(investigationDir);
+    const verifyCommands: Array<readonly string[]> = [];
+    const observingSource = {
+      ...localWorkspaceSource,
+      spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+        const args = request.args.filter(arg => arg !== '--no-optional-locks' && arg !== '--no-replace-objects');
+        if (args[0] === 'read-tree' || args[0] === 'apply' || (args[0] === 'diff' && args[1] === '--cached')) {
+          verifyCommands.push(args);
+        }
+        return localWorkspaceSource.spawn(request);
+      },
+    };
+    try {
+      const prepared = await runWithWorkspaceSource(observingSource, () =>
+        prepareCapturedScmComparisonInvestigation({
+          cwd: fixture.rootPath,
+          sessionId,
+          comparisonId: captured.comparison.id,
+          directory: investigationDir,
+        }));
+      expect(await readFile(join(prepared.beforeDirectory, 'file-0.txt'), 'utf8')).toBe('initial 0\nline two 0\n');
+      expect(await readFile(join(prepared.afterDirectory, 'file-0.txt'), 'utf8')).toBe('unstaged 0\nline two 0');
+      // 20 files × 2 layers = 40 sections. Batched verification runs at most 2 layers × 3 commands = 6 (not 120!).
+      expect(verifyCommands.length).toBeLessThanOrEqual(8);
+    } finally {
+      await deleteCapturedScmComparison({ cwd: fixture.rootPath, sessionId, comparisonId: captured.comparison.id });
+    }
+  }));
 });

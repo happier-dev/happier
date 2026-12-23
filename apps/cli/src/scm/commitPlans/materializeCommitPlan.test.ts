@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { captureScmComparison } from '../comparisons/captureScmComparison';
 import { materializeScmCommitPlan, mergeScmCommitPlanHookTree, validateScmCommitPlanHookSelections } from './materializeCommitPlan';
 import { runWithScmAccountScope } from '../accountScope';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 const repositories: string[] = [];
 function repository(content: string): string {
@@ -243,5 +245,47 @@ describe('exact cumulative commit plan materialization', () => {
             acceptedHookTreeOid: targets.steps[0]!.targetTreeOid,
             remainingSteps: targets.steps.map((step) => ({ ...step, changeRefs })) }))
             .rejects.toMatchObject({ reason: 'overlapping_selection', path: 'changes.txt', changeRefs });
+    }));
+
+    it('batches ls-tree and update-index Git subprocesses instead of spawning per file per group', async () => runWithScmAccountScope('materialize-commit-plan-batch-cost', async () => {
+        const cwd = repository('base\n');
+        const fileCount = 20;
+        for (let i = 0; i < fileCount; i++) {
+            writeFileSync(join(cwd, `file-${i}.txt`), `before ${i}\n`);
+        }
+        git(cwd, ['add', '.']);
+        git(cwd, ['commit', '-m', 'seed 20 files']);
+        for (let i = 0; i < fileCount; i++) {
+            writeFileSync(join(cwd, `file-${i}.txt`), `after ${i}\n`);
+        }
+        const { comparison } = await captureScmComparison({ cwd, source: { kind: 'workingTree' } });
+        const allRefs = comparison.inventory.files.flatMap((file) => file.occurrences.map((occ) => occ.id));
+        expect(allRefs).toHaveLength(fileCount);
+        const firstHalf = allRefs.slice(0, 10);
+        const secondHalf = allRefs.slice(10);
+
+        const commands: Array<readonly string[]> = [];
+        const observingSource = {
+            ...localWorkspaceSource,
+            spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+                const args = request.args.filter(arg => arg !== '--no-optional-locks' && arg !== '--no-replace-objects');
+                if (args[0] === 'ls-tree' || args[0] === 'update-index') commands.push(args);
+                return localWorkspaceSource.spawn(request);
+            },
+        };
+        const result = await runWithWorkspaceSource(observingSource, () => materializeScmCommitPlan({
+            cwd, comparison,
+            groups: [
+                { id: 'group-1', changeRefs: firstHalf },
+                { id: 'group-2', changeRefs: secondHalf },
+            ],
+        }));
+        expect(result.steps).toHaveLength(2);
+        expect(git(cwd, ['show', `${result.steps[0]!.targetTreeOid}:file-0.txt`])).toBe('after 0\n');
+        expect(git(cwd, ['show', `${result.steps[1]!.targetTreeOid}:file-19.txt`])).toBe('after 19\n');
+        // Before batching: 2*(10+20) = 60 ls-tree + (10+20) = 30 update-index = 90 spawns.
+        // After batching: <= 3 ls-tree (once per unique tree OID) + 2 update-index (once per group) = <= 5 spawns.
+        expect(commands.filter(args => args[0] === 'ls-tree').length).toBeLessThanOrEqual(3);
+        expect(commands.filter(args => args[0] === 'update-index').length).toBeLessThanOrEqual(2);
     }));
 });

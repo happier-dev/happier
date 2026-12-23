@@ -147,15 +147,6 @@ async function withHostStoredComparison<T>(input: Readonly<{ comparisonId: strin
   }
 }
 
-async function readStoredComparison(input: Readonly<{ comparisonId: string; sessionId?: string }>) {
-  return withStoredComparison(input, async (reader, sessionId) => {
-    const files = [];
-    for (let position = 0; position < reader.totalFiles; position++) files.push(await reader.readFile(position, 'full'));
-    return { stored: { ...reader.stored, comparison: { ...reader.stored.comparison,
-      inventory: { ...reader.stored.comparison.inventory, files } } }, sessionId };
-  });
-}
-
 /** The capture owner supplies both immutable surrounding-file endpoints to an analysis Run. */
 export async function prepareCapturedScmComparisonInvestigation(requested: Readonly<{
   cwd: string; comparisonId: string; sessionId?: string; directory: string;
@@ -163,8 +154,20 @@ export async function prepareCapturedScmComparisonInvestigation(requested: Reado
   const input = withAdmittedReadScope(requested);
   const selected = readScmComparisonOperations();
   if (selected) return selected.investigate(input);
-  const captured = await readCapturedScmComparison(input);
-  const { stored, sessionId } = await withStoredComparison(input, async (reader, sessionId) => ({ stored: reader.stored, sessionId }));
+  const { captured, stored, sessionId } = await withCapturedScmComparison(input, async (qualified, reader, storageSessionId) => {
+    const needsFullFiles = !reader.stored.workspaceReturn && qualified.comparison.source.kind !== 'pullRequest';
+    if (!needsFullFiles) return { captured: qualified, stored: reader.stored, sessionId: storageSessionId };
+    const files = [];
+    for (let position = 0; position < reader.totalFiles; position++) files.push(await reader.readFile(position, 'full'));
+    return {
+      captured: {
+        ...qualified,
+        comparison: { ...qualified.comparison, inventory: { ...qualified.comparison.inventory, files } },
+      },
+      stored: reader.stored,
+      sessionId: storageSessionId,
+    };
+  });
   if (stored.workspaceReturn) {
     const shelf = comparisonShelf.getStore();
     if (shelf) {
@@ -197,38 +200,68 @@ export async function prepareCapturedScmComparisonInvestigation(requested: Reado
       const repository = captured.comparison.repository.rootPath;
       let index: string | undefined;
       if (captured.comparison.source.kind === 'workingTree') {
-        const { stored } = await readStoredComparison(input);
         const indexRef = `${resolveCapturedScmComparisonRefPrefix({ ...input, sessionId: stored.sessionId })}index`;
         index = stored.retainedRefs.find(ref => ref.ref === indexRef)?.oid;
         if (!index) throw new Error('Captured staged lineage is unavailable');
       }
-      const created = await createScmTemporaryIndex({ cwd: repository, seed: { kind: 'tree', treeOid: endpoints.before } });
-      if (!created.success) throw new Error(created.error);
-      try {
-        for (const file of captured.comparison.inventory.files) {
-          if (file.evidence.state !== 'available') continue;
-          const sections = splitUnifiedDiffByFile(file.evidence.unifiedDiff ?? '', { preserveText: true });
-          const layers = [...new Set(file.occurrences.map(change => change.layer ?? 'combined'))];
-          if (sections.length !== layers.length) throw new Error('Captured file lineage is unavailable');
-          for (const [position, section] of sections.entries()) {
-            const layer = layers[position];
-            const before = index && layer !== 'staged' ? index : endpoints.before;
-            const after = index && layer === 'staged' ? index : endpoints.after;
-            const restored = await runGitCheckpointCommand({ cwd: repository, args: ['read-tree', before], env: created.tempIndex.env });
-            if (!restored.success) throw new Error(restored.stderr);
-            const applied = await runGitCheckpointCommand({ cwd: repository,
-              args: ['apply', '--cached', '--binary', '--unidiff-zero', '--whitespace=nowarn'], stdin: section, env: created.tempIndex.env });
-            if (!applied.success) throw new Error(applied.stderr);
-            const paths = file.changeKind === 'renamed' && file.previousPath ? [file.previousPath, file.path] : [file.path];
-            // Native Git proves resulting object bytes/modes and rename/deletion
-            // membership. Current diff context/formatting is not a data witness.
+      const groups = new Map<string, { before: string; after: string; items: Array<{ section: string; paths: string[] }> }>();
+      for (const file of captured.comparison.inventory.files) {
+        if (file.evidence.state !== 'available') continue;
+        const sections = splitUnifiedDiffByFile(file.evidence.unifiedDiff ?? '', { preserveText: true });
+        const layers = [...new Set(file.occurrences.map(change => change.layer ?? 'combined'))];
+        if (sections.length !== layers.length) throw new Error('Captured file lineage is unavailable');
+        const paths = file.changeKind === 'renamed' && file.previousPath ? [file.previousPath, file.path] : [file.path];
+        for (const [position, section] of sections.entries()) {
+          const layer = layers[position];
+          const before = index && layer !== 'staged' ? index : endpoints.before;
+          const after = index && layer === 'staged' ? index : endpoints.after;
+          const key = `${before}\0${after}`;
+          let group = groups.get(key);
+          if (!group) {
+            group = { before, after, items: [] };
+            groups.set(key, group);
+          }
+          group.items.push({ section, paths });
+        }
+      }
+      if (groups.size > 0) {
+        const created = await createScmTemporaryIndex({ cwd: repository, seed: { kind: 'tree', treeOid: endpoints.before } });
+        if (!created.success) throw new Error(created.error);
+        const verifyBatch = async (before: string, after: string, items: readonly Readonly<{ section: string; paths: readonly string[] }>[]) => {
+          const restored = await runGitCheckpointCommand({ cwd: repository, args: ['read-tree', before], env: created.tempIndex.env });
+          if (!restored.success) throw new Error(restored.stderr);
+          const stdin = items.map(item => item.section.endsWith('\n') ? item.section : `${item.section}\n`).join('');
+          const applied = await runGitCheckpointCommand({ cwd: repository,
+            args: ['apply', '--cached', '--binary', '--unidiff-zero', '--whitespace=nowarn'], stdin, env: created.tempIndex.env });
+          if (!applied.success) throw new Error(applied.stderr);
+          const allPaths = [...new Set(items.flatMap(item => item.paths))];
+          // Native Git proves resulting object bytes/modes and rename/deletion
+          // membership. Current diff context/formatting is not a data witness.
+          for (let offset = 0; offset < allPaths.length; offset += 500) {
+            const chunk = allPaths.slice(offset, offset + 500);
             const witness = await runGitCheckpointCommand({ cwd: repository,
               args: ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--raw', '--no-abbrev', '-z', after,
-                '--', ...paths.map(path => `:(literal)${path}`)], env: created.tempIndex.env });
+                '--', ...chunk.map(path => `:(literal)${path}`)], env: created.tempIndex.env });
             if (!witness.success || witness.stdout !== '') throw new Error('Captured comparison evidence does not agree with its raw endpoint lineage');
           }
-        }
-      } finally { await created.tempIndex.cleanup(); }
+        };
+        try {
+          for (const group of groups.values()) {
+            const pathCounts = new Map<string, number>();
+            for (const item of group.items) {
+              for (const path of new Set(item.paths)) pathCounts.set(path, (pathCounts.get(path) ?? 0) + 1);
+            }
+            const batchable: Array<{ section: string; paths: string[] }> = [];
+            const individual: Array<{ section: string; paths: string[] }> = [];
+            for (const item of group.items) {
+              if (item.paths.every(path => pathCounts.get(path) === 1)) batchable.push(item);
+              else individual.push(item);
+            }
+            if (batchable.length > 0) await verifyBatch(group.before, group.after, batchable);
+            for (const item of individual) await verifyBatch(group.before, group.after, [item]);
+          }
+        } finally { await created.tempIndex.cleanup(); }
+      }
     } catch (error) {
       throw Object.assign(new Error('Captured comparison evidence is unavailable for surrounding-file investigation', { cause: error }), { code: 'DIFF_UNAVAILABLE' });
     }
@@ -342,12 +375,12 @@ async function qualifyCapturedScmComparison(input: ReadCapturedScmComparisonInpu
 }
 
 async function withCapturedScmComparison<T>(input: ReadCapturedScmComparisonInput,
-  consume: (captured: CapturedScmComparison, reader: StoredScmComparisonReader) => Promise<T>): Promise<T> {
+  consume: (captured: CapturedScmComparison, reader: StoredScmComparisonReader, storageSessionId: string | undefined) => Promise<T>): Promise<T> {
   try {
     return await withStoredComparison(input, async (reader, sessionId) => {
       // Validate the retained authority once before disclosing selected records.
       const captured = await qualifyCapturedScmComparison(input, reader.stored, sessionId);
-      return await consume(captured, reader);
+      return await consume(captured, reader, sessionId);
     });
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'DIFF_UNAVAILABLE') throw error;
@@ -425,8 +458,7 @@ export async function deleteCapturedScmComparison(input: Readonly<{
 }>): Promise<void> {
   const selected = readScmComparisonOperations();
   if (selected) return selected.delete(input);
-  await readCapturedScmComparison(input);
-  const { stored } = await readStoredComparison(input);
+  const stored = await withCapturedScmComparison(input, async (_captured, reader) => reader.stored);
   const prefix = resolveCapturedScmComparisonRefPrefix(input);
   // Validate every target before deleting any of them; session checkpoint pins are never targets.
   for (const retained of stored.retainedRefs) {

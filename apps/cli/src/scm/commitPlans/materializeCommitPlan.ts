@@ -64,10 +64,14 @@ async function treeEdits(cwd: string, before: string, after: string): Promise<re
 }>[]> {
     const read = await readGitComparisonFiles({ cwd, before, after });
     if (!read.enumerationComplete || read.reasons.length) throw new ScmCommitPlanMaterializationConflict('stale_evidence', read.reasons.join('\n') || 'Hook selection comparison is unavailable');
+    const [beforeEntries, afterEntries] = await Promise.all([
+        readTreeEntries(cwd, before, read.files.map(file => file.previousPath ?? file.path)),
+        readTreeEntries(cwd, after, read.files.map(file => file.path)),
+    ]);
     return Promise.all(read.files.map(async (file) => {
         const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
-        const source = await entry(cwd, before, file.previousPath ?? file.path);
-        const destination = await entry(cwd, after, file.path);
+        const source = beforeEntries.get(file.previousPath ?? file.path);
+        const destination = afterEntries.get(file.path);
         const wholeFile = file.changeKind !== 'modified' || file.binary !== false || source?.mode !== destination?.mode;
         if (wholeFile) return { paths, wholeFile, hunks: [] };
         const diff = await readGitCheckpointDiffOutput({ cwd, args: ['--binary', '--full-index', '--unified=0', before, after, '--', ...paths] });
@@ -113,7 +117,25 @@ async function tree(cwd: string, oid: string | undefined): Promise<string> {
     return (await git(cwd, ['rev-parse', '--verify', `${oid}^{tree}`])).trim();
 }
 
-async function entry(cwd: string, treeOid: string, path: string): Promise<TreeEntry | undefined> {
+type TreeEntryLookup = ReadonlyMap<string, ReadonlyMap<string, TreeEntry>>;
+
+async function readTreeEntries(cwd: string, treeOid: string, paths: readonly string[]): Promise<Map<string, TreeEntry>> {
+    const uniquePaths = [...new Set(paths)];
+    const result = new Map<string, TreeEntry>();
+    for (let offset = 0; offset < uniquePaths.length; offset += 500) {
+        const chunk = uniquePaths.slice(offset, offset + 500);
+        const entries = (await git(cwd, ['ls-tree', '-z', treeOid, '--', ...chunk])).split('\0');
+        for (const value of entries) {
+            const match = /^(\d+) (?:blob|commit|tree) ([a-f0-9]+)\t([\s\S]*)$/.exec(value);
+            if (match) result.set(match[3]!, { mode: match[1]!, oid: match[2]! });
+        }
+    }
+    return result;
+}
+
+async function entry(cwd: string, treeOid: string, path: string, lookup?: TreeEntryLookup): Promise<TreeEntry | undefined> {
+    const cachedTree = lookup?.get(treeOid);
+    if (cachedTree) return cachedTree.get(path);
     const entries = (await git(cwd, ['ls-tree', '-z', treeOid, '--', path])).split('\0');
     for (const value of entries) {
         const match = /^(\d+) (?:blob|commit|tree) ([a-f0-9]+)\t([\s\S]*)$/.exec(value);
@@ -172,10 +194,10 @@ async function blobText(cwd: string, oid: string): Promise<string> {
     return text;
 }
 
-async function selectedEntry(cwd: string, input: LayerFile, selected: ReadonlySet<string>): Promise<TreeEntry | undefined> {
+async function selectedEntry(cwd: string, input: LayerFile, selected: ReadonlySet<string>, lookup?: TreeEntryLookup): Promise<TreeEntry | undefined> {
     const refs = input.occurrences.filter((occurrence) => selected.has(occurrence.id));
-    const source = await entry(cwd, input.beforeTree, input.file.previousPath ?? input.file.path);
-    const destination = await entry(cwd, input.afterTree, input.file.path);
+    const source = await entry(cwd, input.beforeTree, input.file.previousPath ?? input.file.path, lookup);
+    const destination = await entry(cwd, input.afterTree, input.file.path, lookup);
     if (refs.length === input.occurrences.length) return destination;
     if (!source || !destination || source.mode !== destination.mode || !['100644', '100755'].includes(source.mode)
         || input.file.binary || input.file.previousPath || input.file.changeKind !== 'modified' || !input.hunks.length) {
@@ -190,7 +212,7 @@ async function selectedEntry(cwd: string, input: LayerFile, selected: ReadonlySe
 }
 
 /** Map index-source lines through captured staged edits, never through content search. */
-async function selectedUnstagedSubset(cwd: string, input: LayerFile, staged: readonly LayerFile[], selected: ReadonlySet<string>): Promise<TreeEntry> {
+async function selectedUnstagedSubset(cwd: string, input: LayerFile, staged: readonly LayerFile[], selected: ReadonlySet<string>, lookup?: TreeEntryLookup): Promise<TreeEntry> {
     const dependencies = staged.flatMap((layer) => layer.occurrences.filter((ref) => !selected.has(ref.id)).map((ref) => ref.id));
     const conflict = (refs: readonly string[] = dependencies): never => {
         throw new ScmCommitPlanMaterializationConflict('unrepresentable_selection',
@@ -199,9 +221,9 @@ async function selectedUnstagedSubset(cwd: string, input: LayerFile, staged: rea
     if (staged.length !== 1 || input.file.changeKind !== 'modified' || input.file.previousPath || input.file.binary || !input.hunks.length) return conflict();
     const layer = staged[0]!;
     if (layer.file.changeKind !== 'modified' || layer.file.previousPath || layer.file.binary || !layer.hunks.length || !layer.file.beforeBlobId || !layer.file.afterBlobId) return conflict();
-    const source = await entry(cwd, layer.beforeTree, layer.file.path);
-    const index = await entry(cwd, layer.afterTree, layer.file.path);
-    const destination = await entry(cwd, input.afterTree, input.file.path);
+    const source = await entry(cwd, layer.beforeTree, layer.file.path, lookup);
+    const index = await entry(cwd, layer.afterTree, layer.file.path, lookup);
+    const destination = await entry(cwd, input.afterTree, input.file.path, lookup);
     if (!source || !index || !destination || source.mode !== index.mode || index.mode !== destination.mode || !['100644', '100755'].includes(source.mode)) return conflict();
     const before = (await blobText(cwd, source.oid)).match(/[^\n]*\n|[^\n]+$/g) ?? [];
     type SourceLine = Readonly<{ text: string; currentLine: number }> | Readonly<{ text: string; dependency: string }>;
@@ -338,6 +360,24 @@ export async function materializeScmCommitPlan(input: Readonly<{
     for (const id of allSelected) if (!layers.some((value) => value.occurrences.some((ref) => ref.id === id))) {
         throw new ScmCommitPlanMaterializationConflict('stale_evidence', 'Selected occurrence has no captured immutable layer', byId.get(id)!.path, [id]);
     }
+    // Batch-read referenced tree entries once per distinct tree OID instead of spawning ls-tree per file per group.
+    const pathsByTree = new Map<string, Set<string>>();
+    const addTreePath = (treeOid: string, path: string) => {
+        let paths = pathsByTree.get(treeOid);
+        if (!paths) {
+            paths = new Set<string>();
+            pathsByTree.set(treeOid, paths);
+        }
+        paths.add(path);
+    };
+    for (const layer of layers) {
+        addTreePath(layer.beforeTree, layer.file.previousPath ?? layer.file.path);
+        addTreePath(layer.afterTree, layer.file.path);
+    }
+    const entriesByTree = new Map<string, Map<string, TreeEntry>>(await Promise.all(
+        [...pathsByTree.entries()].map(async ([treeOid, paths]) =>
+            [treeOid, await readTreeEntries(cwd, treeOid, [...paths])] as const),
+    ));
     const created = await createScmTemporaryIndex({ cwd, seed: { kind: 'tree', treeOid: baseTreeOid } });
     if (!created.success) throw new ScmCommitPlanMaterializationConflict('stale_evidence', created.error);
     const steps: Array<{ groupId: string; targetTreeOid: string }> = [];
@@ -346,6 +386,7 @@ export async function materializeScmCommitPlan(input: Readonly<{
         for (const group of input.groups) {
             for (const id of group.changeRefs) cumulative.add(id);
             await git(cwd, ['read-tree', baseTreeOid], { env: created.tempIndex.env });
+            const updateParts: string[] = [];
             for (const layer of layers) {
                 if (!layer.occurrences.some((ref) => cumulative.has(ref.id))) continue;
                 let target: TreeEntry | undefined;
@@ -354,12 +395,16 @@ export async function materializeScmCommitPlan(input: Readonly<{
                     const prerequisite = layers.filter((value) => value.layer === 'staged'
                         && (paths.has(value.file.path) || (value.file.previousPath !== undefined && paths.has(value.file.previousPath))));
                     const missing = prerequisite.flatMap((value) => value.occurrences.filter((ref) => !cumulative.has(ref.id)).map((ref) => ref.id));
-                    if (missing.length) target = await selectedUnstagedSubset(cwd, layer, prerequisite, cumulative);
+                    if (missing.length) target = await selectedUnstagedSubset(cwd, layer, prerequisite, cumulative, entriesByTree);
                 }
-                target ??= await selectedEntry(cwd, layer, cumulative);
-                const updates = [...(layer.file.changeKind === 'renamed' && layer.file.previousPath ? [`0 ${'0'.repeat(baseTreeOid.length)}\t${layer.file.previousPath}\0`] : []),
-                    `${target?.mode ?? '0'} ${target?.oid ?? '0'.repeat(baseTreeOid.length)}\t${layer.file.path}\0`].join('');
-                await git(cwd, ['update-index', '-z', '--index-info'], { env: created.tempIndex.env, stdin: updates });
+                target ??= await selectedEntry(cwd, layer, cumulative, entriesByTree);
+                if (layer.file.changeKind === 'renamed' && layer.file.previousPath) {
+                    updateParts.push(`0 ${'0'.repeat(baseTreeOid.length)}\t${layer.file.previousPath}\0`);
+                }
+                updateParts.push(`${target?.mode ?? '0'} ${target?.oid ?? '0'.repeat(baseTreeOid.length)}\t${layer.file.path}\0`);
+            }
+            if (updateParts.length > 0) {
+                await git(cwd, ['update-index', '-z', '--index-info'], { env: created.tempIndex.env, stdin: updateParts.join('') });
             }
             steps.push({ groupId: group.id, targetTreeOid: (await git(cwd, ['write-tree'], { env: created.tempIndex.env })).trim() });
         }
