@@ -54,7 +54,6 @@ type DeploymentEditorsTranslations = Readonly<{
   chooseCertificate: string;
   chooseKey: string;
   secretRotated: string;
-  referenceAddressChanged: string;
   referenceUnchecked: string;
   referenceChangedTitle: string;
   referenceChangedBody: string;
@@ -540,7 +539,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Point at another service',
     referenceTarget: 'Service',
     secretRotated: 'New revision saved · redeploy to apply',
-    referenceAddressChanged: 'Address changed · redeploy to apply',
     referenceUnchecked: 'Couldn’t check this address',
     referenceChangedTitle: 'An address this app uses has changed',
     referenceChangedBody: 'The running release still uses the old one. Deploy again to use the new one.',
@@ -691,7 +689,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Указать на другой сервис',
     referenceTarget: 'Сервис',
     secretRotated: 'Сохранена новая версия · разверните заново',
-    referenceAddressChanged: 'Адрес изменился · разверните заново',
     referenceUnchecked: 'Не удалось проверить адрес',
     referenceChangedTitle: 'Адрес, который использует приложение, изменился',
     referenceChangedBody: 'Работающий релиз использует старый. Разверните заново, чтобы использовать новый.',
@@ -856,7 +853,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Wskaż inną usługę',
     referenceTarget: 'Usługa',
     secretRotated: 'Zapisano nową wersję · wdróż ponownie',
-    referenceAddressChanged: 'Adres się zmienił · wdróż ponownie',
     referenceUnchecked: 'Nie udało się sprawdzić adresu',
     referenceChangedTitle: 'Adres używany przez aplikację się zmienił',
     referenceChangedBody: 'Działające wydanie używa starego. Wdróż ponownie, aby użyć nowego.',
@@ -1022,7 +1018,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Apuntar a otro servicio',
     referenceTarget: 'Servicio',
     secretRotated: 'Nueva revisión guardada · vuelve a desplegar',
-    referenceAddressChanged: 'La dirección ha cambiado · vuelve a desplegar',
     referenceUnchecked: 'No se pudo comprobar esta dirección',
     referenceChangedTitle: 'Ha cambiado una dirección que usa la app',
     referenceChangedBody: 'La versión en marcha usa la anterior. Vuelve a desplegar para usar la nueva.',
@@ -1188,7 +1183,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Pointer vers un autre service',
     referenceTarget: 'Service',
     secretRotated: 'Nouvelle révision enregistrée · redéployez',
-    referenceAddressChanged: 'Adresse modifiée · redéployez pour appliquer',
     referenceUnchecked: 'Impossible de vérifier cette adresse',
     referenceChangedTitle: 'Une adresse utilisée par l’app a changé',
     referenceChangedBody: 'La version en cours utilise l’ancienne. Redéployez pour utiliser la nouvelle.',
@@ -1354,7 +1348,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Punta a un altro servizio',
     referenceTarget: 'Servizio',
     secretRotated: 'Nuova revisione salvata · distribuisci di nuovo',
-    referenceAddressChanged: 'Indirizzo cambiato · distribuisci di nuovo',
     referenceUnchecked: 'Impossibile controllare l’indirizzo',
     referenceChangedTitle: 'Un indirizzo usato dall’app è cambiato',
     referenceChangedBody: 'La release in esecuzione usa quello vecchio. Distribuisci di nuovo per usare quello nuovo.',
@@ -1519,7 +1512,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Apontar para outro serviço',
     referenceTarget: 'Serviço',
     secretRotated: 'Nova revisão guardada · implante de novo',
-    referenceAddressChanged: 'Endereço alterado · implante de novo',
     referenceUnchecked: 'Não foi possível verificar o endereço',
     referenceChangedTitle: 'Um endereço usado pela app mudou',
     referenceChangedBody: 'A versão em execução usa o antigo. Implante de novo para usar o novo.',
@@ -1685,7 +1677,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Apunta a un altre servei',
     referenceTarget: 'Servei',
     secretRotated: 'Nova revisió desada · torna a desplegar',
-    referenceAddressChanged: 'Adreça canviada · torna a desplegar',
     referenceUnchecked: 'No s’ha pogut comprovar l’adreça',
     referenceChangedTitle: 'Ha canviat una adreça que fa servir l’app',
     referenceChangedBody: 'La versió en marxa fa servir l’antiga. Torna a desplegar per fer servir la nova.',
@@ -1850,7 +1841,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: 'Auf einen anderen Dienst zeigen',
     referenceTarget: 'Dienst',
     secretRotated: 'Neue Revision gespeichert · neu deployen',
-    referenceAddressChanged: 'Adresse geändert · erneut deployen',
     referenceUnchecked: 'Adresse konnte nicht geprüft werden',
     referenceChangedTitle: 'Eine Adresse, die die App nutzt, hat sich geändert',
     referenceChangedBody: 'Das laufende Release nutzt noch die alte. Deploye erneut, um die neue zu nutzen.',
@@ -2015,7 +2005,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: '指向另一个服务',
     referenceTarget: '服务',
     secretRotated: '已保存新版本 · 重新部署以生效',
-    referenceAddressChanged: '地址已更改 · 重新部署以生效',
     referenceUnchecked: '无法检查此地址',
     referenceChangedTitle: '应用使用的某个地址已更改',
     referenceChangedBody: '运行中的版本仍使用旧地址。重新部署后才会使用新地址。',
@@ -2180,7 +2169,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: '指向另一個服務',
     referenceTarget: '服務',
     secretRotated: '已儲存新版本 · 重新部署以套用',
-    referenceAddressChanged: '位址已變更 · 重新部署以套用',
     referenceUnchecked: '無法檢查此位址',
     referenceChangedTitle: '應用程式使用的某個位址已變更',
     referenceChangedBody: '執行中的版本仍使用舊位址。重新部署後才會使用新位址。',
@@ -2345,7 +2333,6 @@ export const deploymentEditorsTranslations = {
     addReferenceTitle: '別のサービスを指す',
     referenceTarget: 'サービス',
     secretRotated: '新しいリビジョンを保存 · 再デプロイで反映',
-    referenceAddressChanged: 'アドレスが変更されました · 再デプロイで反映',
     referenceUnchecked: 'このアドレスを確認できませんでした',
     referenceChangedTitle: 'アプリが使うアドレスが変更されました',
     referenceChangedBody: '実行中のリリースは古いアドレスを使っています。新しいアドレスを使うには、もう一度デプロイします。',

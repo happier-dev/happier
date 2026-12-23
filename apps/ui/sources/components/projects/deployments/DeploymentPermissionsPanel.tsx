@@ -24,6 +24,7 @@ import { normalizeActionsSettings } from '@/components/settings/actions/normaliz
 import { resolveActionSettingsTargetControlState } from '@/components/settings/actions/resolveActionSettingsControlState';
 import { executeActionPolicyWrite } from '@/components/settings/actions/useActionPolicyWriter';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
@@ -40,6 +41,7 @@ import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { ENVIRONMENT_APPROVAL_AUDIENCE, environmentApprovalScopes } from './environmentAgentApproval';
 import { DeploymentPlatformAccess } from './DeploymentPlatformAccess';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
+import { useDeploymentAccountSetting } from './useDeploymentAccountDefaults';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
@@ -204,9 +206,13 @@ function EnvironmentApprovals(props: Readonly<{
   accountScope: ServerAccountScope | null;
   accountLifetime?: ServerAccountScopeLifetime;
 }>) {
-  const { settings: accountSettings } = useScopedAccountSettingsValues(props.accountScope, ['actionsSettingsV1']);
-  const rawSettings = accountSettings?.actionsSettingsV1;
+  // A Home this device has not opened yet holds no settings here: its Account's own reader answers, and until it does
+  // no row claims a choice.
+  const { settings: accountSettings } = useScopedAccountSettingsValues(props.accountScope, ['actionsSettingsV1'], { requireAccepted: true });
+  const read = useDeploymentAccountSetting(accountSettings === null ? props.accountLifetime ?? null : null, 'actionsSettingsV1');
+  const rawSettings = accountSettings?.actionsSettingsV1 ?? read.value;
   const settings = React.useMemo(() => normalizeActionsSettings(rawSettings), [rawSettings]);
+  const known = rawSettings !== null;
   const { execute } = useMountedActionExecution(props.accountScope, { accountLifetime: props.accountLifetime });
   const { scope, approvalScope, admitted } = React.useMemo(() => environmentApprovalScopes(props.environment), [props.environment]);
   const prefix = 'project-deployments.environment.permissions.approvals';
@@ -230,7 +236,11 @@ function EnvironmentApprovals(props: Readonly<{
       description={props.environment.purpose === 'preview' ? t('projects.deployments.settingsSections.previewEditor.inherited')
         : t('projects.deployments.editors.approvalsDescription')}
     >
-      {rows.map(row => row.notice ? (
+      {known ? null : read.error ? (
+        <SurfaceStateCard testID={`${prefix}.unavailable`} size="line" kind="unavailable" title={t('common.requestFailed')}
+          action={{ label: t('common.retry'), onPress: read.retry }} />
+      ) : <SurfaceStateCard testID={`${prefix}.loading`} size="line" kind="loading" title={t('common.loading')} />}
+      {known && rows.map(row => row.notice ? (
         <ActionApprovalLooseningNotice
           key={`${row.actionId}:loosening`}
           testID={`${prefix}.${row.actionId}.loosening`}
@@ -238,7 +248,7 @@ function EnvironmentApprovals(props: Readonly<{
           description={t('projects.deployments.editors.approvalsLoosening', { environment: props.environmentName })}
         />
       ) : null)}
-      {rows.map(row => (
+      {known && rows.map(row => (
         <ActionScopedApprovalRow
           key={row.actionId}
           testIDPrefix={`${prefix}.${row.actionId}`}

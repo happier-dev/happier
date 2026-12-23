@@ -97,10 +97,15 @@ describe('Environment → Permissions: layout (dPerm KEEP, R2-D6)', () => {
 });
 
 describe('Environment → Permissions: approvals', () => {
-  it('reads and writes the Environment Home’s approval policy while another Home is focused', async () => {
+  it.each(['retained', 'cold plain', 'cold e2ee'] as const)('reads and writes the %s Environment Home’s approval policy while another Home is focused', async (cache) => {
     const { Modal } = await import('@/modal');
     const { storage } = await import('@/sync/domains/state/storage');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    if (cache === 'cold e2ee') {
+      const settings = account.persistedSettings;
+      await account.dispose();
+      account = await createSecretSettingsTestHarness({ mode: 'e2ee', settings });
+    }
     const detail = manager({ id: 'scoped-approvals', serverId: account.scope.serverId });
     const mounted = await captureLazyActionAccountContext(account.scope.serverId);
     const initialSettings = account.persistedSettings;
@@ -112,18 +117,40 @@ describe('Environment → Permissions: approvals', () => {
         surface: 'agent', mode,
       }),
     });
-    account.replaceSettings(policy('required'), { version: 7 });
+    if (cache !== 'retained') {
+      const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+      const { accountSettingsScopeKeySuffix } = await import('@/sync/domains/settings/scope/accountSettingsScope');
+      const { readPersistedAccountSettingsForScope } = await import('@/sync/domains/state/accountSettingsPersistence');
+      getPersistenceStorage().delete(`account-settings:v2:${accountSettingsScopeKeySuffix(account.scope)}`);
+      account.replaceSettings(policy('required'), { version: 7, publish: false });
+      expect(readPersistedAccountSettingsForScope(account.scope, true)).toBeNull();
+    } else {
+      account.replaceSettings(policy('required'), { version: 7 });
+    }
     const { settingsScope, settings, settingsVersion } = storage.getState();
     const otherScope = { serverId: 'other-focused-home', accountId: 'other-focused-account' };
     const otherSettings = policy('waived');
     storage.setState({ settingsScope: otherScope, settings: otherSettings, settingsVersion: 1 });
     const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const settingsGetCount = () => account.request.mock.calls.filter(([url, init]) =>
+      new URL(String(url)).pathname === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET').length;
+    const beforeMount = settingsGetCount();
     try {
       const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never}
         lifetime={mounted.accountLifetime} machineName={() => 'vps-1'} />);
       try {
         const deploy = `${prefix}.approvals.deployments.deploy`;
-        expect(screen.findByTestId(`${deploy}:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
+        const askFirstId = `${deploy}:mode:ask_first`;
+        if (cache !== 'retained') {
+          // Until that Home answers, no row claims a choice.
+          expect(screen.findByTestId(`${deploy}:mode:default`)?.props.accessibilityState.checked).not.toBe(true);
+          await vi.waitFor(() => expect(screen.findByTestId(askFirstId)).not.toBeNull());
+        }
+        expect(screen.findByTestId(askFirstId)?.props.accessibilityState.checked).toBe(true);
+        const mountSettingsReads = settingsGetCount() - beforeMount;
+        if (cache === 'retained') expect(mountSettingsReads).toBe(0);
+        else expect(mountSettingsReads).toBeGreaterThan(0);
+        expect(account.settingsWrites).toHaveLength(0);
         expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(false);
         await screen.pressByTestIdAsync(`${deploy}:mode:allowed`);
         await vi.waitFor(() => {

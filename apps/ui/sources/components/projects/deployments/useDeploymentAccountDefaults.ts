@@ -1,25 +1,30 @@
 import * as React from 'react';
-import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
+import type { Settings } from '@/sync/domains/settings/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
 
 /** One consumed preference key; a non-focused Home still reads its own Account owner. */
-export function useDeploymentAccountDefaults(lifetime: ServerAccountScopeLifetime | null) {
-    const [value, setValue] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; preferences: DeploymentCreationDefaultsV1 }> | null>(null);
+export function useDeploymentAccountSetting<K extends keyof Settings>(lifetime: ServerAccountScopeLifetime | null, key: K) {
+    const [held, setHeld] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; value: Settings[K] }> | null>(null);
     const [error, setError] = React.useState(false);
     const [retry, setRetry] = React.useState(0);
     React.useEffect(() => {
         setError(false);
         if (!lifetime) return;
-        return subscribeScopedAccountSettings(lifetime, ['deploymentDefaultsV1'], settings => {
+        return subscribeScopedAccountSettings(lifetime, [key], settings => {
             if (!lifetime.isCurrent()) return;
-            if (settings) setValue({ lifetime, preferences: settings.deploymentDefaultsV1 });
+            if (settings) setHeld({ lifetime, value: settings[key] });
             setError(settings === null);
         });
-    }, [lifetime, retry]);
-    const accept = React.useCallback((preferences: DeploymentCreationDefaultsV1) => {
-        if (lifetime?.isCurrent()) setValue({ lifetime, preferences });
+    }, [key, lifetime, retry]);
+    const accept = React.useCallback((value: Settings[K]) => {
+        if (lifetime?.isCurrent()) setHeld({ lifetime, value });
     }, [lifetime]);
-    return { preferences: value?.lifetime === lifetime ? value.preferences : null, error, accept,
+    return { value: held?.lifetime === lifetime ? held.value : null, error, accept,
         retry: React.useCallback(() => setRetry(value => value + 1), []) };
+}
+
+export function useDeploymentAccountDefaults(lifetime: ServerAccountScopeLifetime | null) {
+    const { value: preferences, ...read } = useDeploymentAccountSetting(lifetime, 'deploymentDefaultsV1');
+    return { preferences, ...read };
 }
