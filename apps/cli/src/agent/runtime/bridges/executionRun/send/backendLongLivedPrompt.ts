@@ -493,6 +493,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         }
       }
       await ctrl2.streamWriter?.flushAll({ reason: 'turn-end' });
+      // Stop owns the terminal result once it cancels this controller. Runtime
+      // disposal may release its completion waiter without an error.
+      if (ctrl2.cancelled) return;
 
       // Decode the exact Agent text first, then mask the decoded result's Agent-authored strings
       // while the registered secrets are live. The profile does the same for what it publishes.
@@ -538,6 +541,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         await args.sendAcp(args.parentProvider, { type: 'message', message: rawText, sidechainId: run.sidechainId });
       }
     } catch (e: any) {
+      if (ctrl2.cancelled) return;
       const failedTurn = readRuntimeTurnFailureAlreadySurfacedEvent(e);
       if (failedTurn?.diagnostic.code === 'agent_context_window_exceeded' && ctrl2.turnEpoch === thisEpoch) {
         ctrl2.turnInFlight = false;

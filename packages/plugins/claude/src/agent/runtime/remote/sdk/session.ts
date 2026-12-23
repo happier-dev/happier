@@ -2295,7 +2295,10 @@ export function createClaudeAgentSdkTurnOperations(
                     // publication, so a fresh quota turn can retain its identity.
                     await resumeIdentityOwner?.settleCurrentCandidate();
                 }
-                if (!isSdkResultMessage(message) && (params.publishSdkMessages === true
+                // The failed-turn issue carries the allowance message and its reset.
+                // Publishing it as assistant output would append it to the recovered answer.
+                const isUsageLimitFailure = nextProviderFailure?.usageLimit?.limitCategory === 'usage_limit';
+                if (!isUsageLimitFailure && !isSdkResultMessage(message) && (params.publishSdkMessages === true
                     || (params.publishTranscriptMessages === true && message.type === 'stream_event'))) {
                     const runtimeEvent = mapSdkRuntimeEvent({
                         message,
@@ -2318,7 +2321,7 @@ export function createClaudeAgentSdkTurnOperations(
                             && providerActivityLedger.resolveNativeChild(providerSessionId, toolUseId, turnQuery) !== null,
                     })
                     : null;
-                if (nextProviderFailure?.failureCause?.phase !== 'authentication'
+                if (!isUsageLimitFailure && nextProviderFailure?.failureCause?.phase !== 'authentication'
                     && nextProviderFailure?.preview !== null
                     && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
                     && toolRuntimeEvents?.projectedTaskResult !== true) {
