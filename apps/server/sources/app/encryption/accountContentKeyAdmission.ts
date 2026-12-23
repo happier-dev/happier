@@ -380,14 +380,6 @@ async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAc
     return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBindingOnce(state.enrollment, state.expected);
 }
 
-/** The caller supplies only Account IDs it has already admitted to the resource audience. */
-export async function readCurrentAccountPqBindingProofsInTx(
-    tx: Tx, accountIds: readonly string[],
-): Promise<ReadonlyMap<string, AccountPqCurrentBindingProof>> {
-    const recipients = await readCurrentAccountResourceRecipientsInTx(tx, accountIds);
-    return new Map([...recipients].map(([accountId, recipient]) => [accountId, recipient.signedXWingRecipient]));
-}
-
 export type CurrentAccountResourceRecipient = Readonly<ResourceCurrentAccountRecipientV1 & {
     recipient: VerifiedOtherResourceRecipientV1;
 }>;

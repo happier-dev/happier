@@ -1,4 +1,4 @@
-import { decryptSecretStringV1, decryptSecretValueV1, decryptSecretValueWithKeysV1, deriveSettingsSecretsKeySetV1, deriveSettingsSecretsKeyV1, encryptSecretStringV1, resealSecretsDeepV1, sealSecretsDeepV1, unsealAccountSettingsSecrets, unsealSecretsDeepV1, unsealSecretsDeepWithKeysV1, type SettingsSecretsKeySetV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { decryptSecretStringV1, decryptSecretValueV1, decryptSecretValueWithKeysV1, deriveSettingsSecretsKeySetV1, encryptSecretStringV1, resealSecretsDeepV1, sealSecretsDeepV1, unsealAccountSettingsSecrets, unsealSecretsDeepWithKeysV1, type SettingsSecretsKeySetV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { EncryptedStringV1Schema, SecretStringV1Schema, type EncryptedStringV1, type SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -11,10 +11,6 @@ export type EncryptedString = EncryptedStringV1;
 
 export const SecretStringSchema = SecretStringV1Schema;
 export type SecretString = SecretStringV1;
-
-export async function deriveSettingsSecretsKey(masterSecret: Uint8Array): Promise<Uint8Array> {
-  return deriveSettingsSecretsKeyV1(masterSecret);
-}
 
 export function deriveSettingsSecretsKeySet(material: AccountScopedCryptoMaterial): SettingsSecretsKeySetV1 {
   return deriveSettingsSecretsKeySetV1(material);
@@ -111,26 +107,11 @@ export function resealSecretsDeep<T>(
   return resealSecretsDeepV1(input, { ...params, randomBytes: getRandomBytes });
 }
 
-export function unsealSecretsDeep<T>(input: T, key: Uint8Array | null): T {
-  return unsealSecretsDeepV1(input, key);
-}
-
 export function unsealSecretsDeepWithKeys<T>(
   input: T,
   keys: ReadonlyArray<Uint8Array | null | undefined>,
 ): T {
   return unsealSecretsDeepWithKeysV1(input, keys);
-}
-
-export function unsealSecretsDeepWithKeysForPlainStorage<T>(
-  input: T,
-  keys: ReadonlyArray<Uint8Array | null | undefined>,
-): T {
-  const unsealed = unsealSecretsDeepWithKeysV1(input, keys);
-  if (hasSecretValueUnsafeForPlainStorage(unsealed)) {
-    throw new LocalSettingsSecretUnavailableError();
-  }
-  return unsealed;
 }
 
 export function unsealAccountSettingsSecretsForPlainStorage<T>(input: T, params: Parameters<typeof unsealAccountSettingsSecrets>[1]): T {
