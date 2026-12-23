@@ -642,7 +642,7 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
     const materialColor = useHappierMaterialColorResolver();
     // The pane's text edge: the scope row starts under the pane title, its rows' marks and section labels.
     const contentInsetPx = usePaneContentInsetPx();
-    const themeBorderDefault = props.theme.colors.border?.default ?? props.theme.colors.divider;
+    const themeBorderDefault = props.theme.colors.border?.default;
     const themeSurfaceBase = props.theme.colors.surface?.base ?? props.theme.colors.surface;
     const themeTextPrimary = props.theme.colors.text?.primary ?? props.theme.colors.text;
     const themeTextSecondary = props.theme.colors.text?.secondary ?? props.theme.colors.textSecondary;

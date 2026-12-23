@@ -210,7 +210,7 @@ function PinnedBand(props: Readonly<{ pinned: boolean; onLayout: (event: LayoutC
             }]}
         >
             <ItemGroup surface="none" header="none">
-                <View style={[styles.bandContent, { borderBottomColor: showsEdge ? theme.colors.divider : 'transparent' }]}>
+                <View style={[styles.bandContent, { borderBottomColor: showsEdge ? theme.colors.border.default : 'transparent' }]}>
                     {props.children}
                 </View>
             </ItemGroup>

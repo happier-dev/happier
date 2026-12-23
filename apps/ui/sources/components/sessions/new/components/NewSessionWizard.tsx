@@ -694,7 +694,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
             {renderIconNode('check-circle', 24, selectedIndicatorColor, { opacity: selected ? 1 : 0 })}
         </View>
     );
-    const defaultBorderColor = theme.colors.border?.default ?? theme.colors.divider;
+    const defaultBorderColor = theme.colors.border?.default;
     const canvasBackgroundColor = theme.colors.background?.canvas
         ?? theme.colors.groupped?.background
         ?? theme.colors.input?.background
