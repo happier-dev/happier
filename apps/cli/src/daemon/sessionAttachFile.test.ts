@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { configuration as cleanupConfiguration } from '@/configuration';
@@ -96,6 +96,29 @@ describe('createSessionAttachFile', () => {
     } finally {
       signal.mockRestore();
       Object.defineProperty(cleanupConfiguration, 'happyHomeDir', { value: originalHome });
+    }
+  });
+
+  test('removes partial startup data if the filesystem write fails', async () => {
+    const { baseDir } = await createHappyHomeFixture();
+    const writeError = Object.assign(new Error('Filesystem is full'), { code: 'ENOSPC' });
+    vi.resetModules();
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const fs = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...fs,
+        writeFile: async (path: string) => {
+          await fs.writeFile(path, 'partial', { mode: 0o600 });
+          throw writeError;
+        },
+      };
+    });
+    try {
+      const { createInitialSessionTitleFile } = await import('./sessionAttachFile');
+      await expect(createInitialSessionTitleFile('A private title')).rejects.toBe(writeError);
+      await expect(readdir(baseDir)).resolves.toEqual([]);
+    } finally {
+      vi.doUnmock('node:fs/promises');
     }
   });
 

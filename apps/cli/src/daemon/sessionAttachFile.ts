@@ -59,9 +59,6 @@ async function createSessionStartupFile(params: {
   const filePath = resolve(join(baseDir, `${safeFileLabel}-${randomUUID()}.json`));
   assertSessionAttachFilePathWithinBaseDir(baseDir, filePath);
 
-  const payloadJson = JSON.stringify(params.payload);
-  await writeFile(filePath, payloadJson, { mode: 0o600 });
-
   const cleanup = async () => {
     try {
       await unlink(filePath);
@@ -71,6 +68,13 @@ async function createSessionStartupFile(params: {
       throw error;
     }
   };
+
+  try {
+    await writeFile(filePath, JSON.stringify(params.payload), { mode: 0o600 });
+  } catch (error) {
+    await cleanup().catch(() => {}); // The shared cleanup already reports failed removal.
+    throw error;
+  }
 
   logger.debug('[daemon] Created session attach file', { filePath });
 

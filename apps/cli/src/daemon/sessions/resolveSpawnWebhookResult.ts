@@ -5,12 +5,32 @@ function isPidPlaceholderSessionId(value: string): boolean {
   return /^PID-\d+$/.test(value);
 }
 
+export function withReportedInitialTitle(
+  result: Extract<SpawnSessionResult, { type: 'success' }>,
+  tracked: TrackedSession | undefined,
+  requestedTitle: string | undefined,
+): Extract<SpawnSessionResult, { type: 'success' }> {
+  if (
+    !requestedTitle || !result.sessionId || tracked?.happySessionId !== result.sessionId
+    || tracked.happySessionMetadataFromLocalWebhook?.summary?.text !== requestedTitle
+  ) {
+    return result;
+  }
+  return { ...result, initialTitleAccepted: true };
+}
+
 export function resolveSpawnWebhookResult(params: Readonly<{
   pid: number;
   result: SpawnSessionResult;
   pidToTrackedSession: Map<number, TrackedSession>;
+  requestedInitialTitle?: string;
   warn: (message: string) => void;
 }>): SpawnSessionResult {
+  if (params.result.type === 'success') {
+    return params.requestedInitialTitle
+      ? withReportedInitialTitle(params.result, params.pidToTrackedSession.get(params.pid), params.requestedInitialTitle)
+      : params.result;
+  }
   if (params.result.type !== 'error' || params.result.errorCode !== SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT) {
     return params.result;
   }
@@ -36,7 +56,7 @@ export function resolveSpawnWebhookResult(params: Readonly<{
     params.warn(
       `[DAEMON RUN] Session webhook timed out for PID ${params.pid}, but canonical session id ${trackedSessionId} is already tracked; continuing`,
     );
-    return { type: 'success', sessionId: trackedSessionId };
+    return withReportedInitialTitle({ type: 'success', sessionId: trackedSessionId }, tracked, params.requestedInitialTitle);
   }
 
   params.warn(

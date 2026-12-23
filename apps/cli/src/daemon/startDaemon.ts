@@ -181,7 +181,7 @@ import { waitForTerminatingSessionRunnerExit } from './sessions/waitForTerminati
 import { waitForTrackedRunnerProcessesExit } from './sessions/waitForTrackedRunnerProcessesExit';
 import { readProcessRunState } from './processRunState';
 import { isTrackedSessionRunnerCurrent, readTrackedSessionRunner } from './sessionRunnerProcessIdentity';
-import { resolveSpawnWebhookResult } from './sessions/resolveSpawnWebhookResult';
+import { resolveSpawnWebhookResult, withReportedInitialTitle } from './sessions/resolveSpawnWebhookResult';
 import {
   classifyTrackedSessionRunnerPresence,
   isSessionRunnerActive as isSessionRunnerActiveInDaemon,
@@ -3021,19 +3021,21 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           pid: number;
           spawnNonce?: string;
           fallbackSessionId?: string;
-          initialTitleAccepted?: true;
+          requestedInitialTitle?: string;
         }>): Extract<SpawnSessionResult, { type: 'success' }> => {
           const trackedSessionId = resolveCanonicalTrackedSessionId(params.pid);
           const fallbackSessionId = typeof params.fallbackSessionId === 'string' ? params.fallbackSessionId.trim() : '';
           const sessionId = trackedSessionId || fallbackSessionId;
           const spawnNonce = normalizeSpawnNonceForAck(params.spawnNonce);
-          return {
+          const result: Extract<SpawnSessionResult, { type: 'success' }> = {
             type: 'success',
             runnerAcceptance: 'newly_accepted',
             ...(sessionId ? { sessionId } : { sessionIdStatus: 'pending' as const }),
             ...(spawnNonce ? { spawnNonce } : {}),
-            ...(params.initialTitleAccepted ? { initialTitleAccepted: params.initialTitleAccepted } : {}),
           };
+          return sessionId && params.requestedInitialTitle
+            ? withReportedInitialTitle(result, pidToTrackedSession.get(params.pid), params.requestedInitialTitle)
+            : result;
         };
         const resolveTrackedSpawnByNonce = async (spawnNonce: string): Promise<SpawnSessionResult | null> => {
           for (const [pid, tracked] of pidToTrackedSession) {
@@ -4063,10 +4065,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               sessionAttachFilePath = attach.filePath;
               sessionAttachCleanup = attach.cleanup;
             } else if (freshInitialTitle) {
-              const titleFile = await createInitialSessionTitleFile(freshInitialTitle);
-              initialTitleFilePath = titleFile.filePath;
-              sessionAttachCleanup = titleFile.cleanup;
+              try {
+                const titleFile = await createInitialSessionTitleFile(freshInitialTitle);
+                initialTitleFilePath = titleFile.filePath;
+                sessionAttachCleanup = titleFile.cleanup;
+              } catch {
+                logger.infoFile('[DAEMON RUN] Initial title handoff unavailable (initial_title_handoff_failed)');
+              }
             }
+            const requestedInitialTitle = initialTitleFilePath ? freshInitialTitle : undefined;
 
             const stackProcessKindOverride = resolveStackProcessKindOverrideForSessionSpawn(process.env);
             const extraEnvForChildWithMessage = {
@@ -4143,7 +4150,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               trackedSession: TrackedSession,
               actualSpawnOptions: SpawnSessionOptions,
               createWebhookCompletion: () => ReturnType<typeof waitForSessionWebhook>,
-            ): Promise<Readonly<{ acceptedResult: SpawnSessionResult; webhookCompletion: Promise<SpawnSessionResult> }>> => {
+            ): Promise<Readonly<{ acceptedResult: SpawnSessionResult; webhookCompletion: ReturnType<typeof waitForSessionWebhook> }>> => {
               const pid = trackedSession.pid;
               pidToTrackedSession.set(pid, trackedSession);
               if (spawnResourceCleanupOnExit) {
@@ -4201,7 +4208,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 pid: webhookCompletion.getCurrentPid(),
                 spawnNonce: trackedSpawnOptions.spawnNonce,
                 fallbackSessionId: normalizedExistingSessionId,
-                ...(initialTitleFilePath ? { initialTitleAccepted: true } : {}),
+                ...(requestedInitialTitle ? { requestedInitialTitle } : {}),
               });
               daemonSpawnAttemptRegistry.rememberAccepted({
                 spawnNonce: trackedSpawnOptions.spawnNonce,
@@ -4214,14 +4221,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             const monitorRunnerWebhook = (params: {
               pid: number;
               logLabel: string;
-              completion: Promise<SpawnSessionResult>;
+              webhookCompletion: NonNullable<typeof runnerWebhookCompletion>;
               onSuccess?: (result: Extract<SpawnSessionResult, { type: 'success' }>) => Promise<void>;
             }): Promise<void> => {
-              return params.completion.then(async (result) => {
+              return params.webhookCompletion.then(async (result) => {
                 let resolved = resolveSpawnWebhookResult({
-                  pid: params.pid,
+                  pid: params.webhookCompletion.getCurrentPid(),
                   result,
                   pidToTrackedSession,
+                  ...(requestedInitialTitle ? { requestedInitialTitle } : {}),
                   warn: (message) => logger.warn(message),
                 });
                 if (resolved.type === 'success' && observedSpawnExit) resolved = exitedBeforeFinalizationResult();
@@ -4259,10 +4267,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             };
             const armRunnerWebhookFinalization = (
               registration: ReturnType<typeof registerAcceptedRunner>,
-              params: Omit<Parameters<typeof monitorRunnerWebhook>[0], 'completion'>,
+              params: Omit<Parameters<typeof monitorRunnerWebhook>[0], 'webhookCompletion'>,
             ): void => {
               const finalization = registration.then(({ webhookCompletion }) => monitorRunnerWebhook({
-                ...params, completion: webhookCompletion,
+                ...params, webhookCompletion,
               }), () => undefined);
               const tracked = pidToTrackedSession.get(params.pid);
               if (!tracked) throw new Error('Accepted runner tracking is unavailable');

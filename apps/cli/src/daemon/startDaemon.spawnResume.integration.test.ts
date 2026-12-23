@@ -1530,7 +1530,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     }
   });
 
-  it('settles an accepted nonce when the child exits before its webhook', async () => {
+  it.each(['child_exit', 'titled_report', 'legacy_report', 'title_file_failed'] as const)('settles a titled launch nonce for %s', async (outcome) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
     process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
@@ -1547,6 +1547,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       return completion;
     });
     let run: Promise<void> | null = null;
+    const { createInitialSessionTitleFile } = await import('./sessionAttachFile');
+    const createTitleFile = vi.mocked(createInitialSessionTitleFile).mockClear();
+    if (outcome === 'title_file_failed') {
+      createTitleFile.mockRejectedValueOnce(Object.assign(new Error('Filesystem is full'), { code: 'ENOSPC' }));
+    }
     const featureDecisionModule = await import('@/features/featureDecisionService');
     const featureDecisionSpy = vi.spyOn(featureDecisionModule, 'resolveCliFeatureDecisionForServer')
       .mockImplementation(async ({ featureId, env }) => {
@@ -1596,7 +1601,6 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         runnerAcceptance: 'newly_accepted',
         spawnNonce: 'spawn-nonce-fast-ack',
         sessionIdStatus: 'pending',
-        initialTitleAccepted: true,
       });
       expect(claimRunner).toHaveBeenCalledTimes(1);
       expect(sessionRegistryCapture.writeSessionMarker).toHaveBeenCalledTimes(1);
@@ -1626,27 +1630,39 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(sessionRegistryCapture.writeSessionMarker).toHaveBeenCalledTimes(1);
       const launchedChildEnv = (spawnHappyCLI.mock.calls[0]?.[1] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
       expect(readPendingFirstInputFromEnv(launchedChildEnv)).toEqual(spawnOptions.pendingFirstInput);
-      expect(launchedChildEnv?.HAPPIER_DAEMON_INITIAL_TITLE_FILE).toBe('/tmp/initial-title.json');
+      expect(launchedChildEnv?.HAPPIER_DAEMON_INITIAL_TITLE_FILE).toBe(outcome === 'title_file_failed' ? undefined : '/tmp/initial-title.json');
       expect(Object.values(launchedChildEnv ?? {})).not.toContain(JSON.stringify(spawnOptions.initialTitle));
-      const { createInitialSessionTitleFile } = await import('./sessionAttachFile');
-      expect(createInitialSessionTitleFile).toHaveBeenCalledExactlyOnceWith(spawnOptions.initialTitle);
+      expect(createTitleFile).toHaveBeenCalledExactlyOnceWith(spawnOptions.initialTitle);
 
       const childExitError = {
         type: 'error' as const,
         errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK' as const,
         errorMessage: 'Child process exited before session webhook (pid=12345, code=1, signal=null)',
       };
-      webhookControl.resolve?.(childExitError);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
       const resolveSpawnSessionByNonce = harness.getResolveSpawnSessionByNonce();
-      expect(resolveSpawnSessionByNonce).not.toBeNull();
-      await expect(resolveSpawnSessionByNonce?.('spawn-nonce-fast-ack')).resolves.toEqual({
-        status: 'error',
-        errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK',
-        errorMessage: childExitError.errorMessage,
-      });
-      await expect(spawnSession(spawnOptions)).resolves.toEqual(childExitError);
+      if (outcome === 'child_exit') {
+        webhookControl.resolve?.(childExitError);
+        await vi.waitFor(async () => expect(await resolveSpawnSessionByNonce?.(spawnOptions.spawnNonce)).toEqual({
+          status: 'error', errorCode: childExitError.errorCode, errorMessage: childExitError.errorMessage,
+        }));
+        await expect(spawnSession(spawnOptions)).resolves.toEqual(childExitError);
+      } else {
+        const { createOnHappySessionWebhook } = await import('./sessions/onHappySessionWebhook');
+        const report = vi.mocked(createOnHappySessionWebhook).mock.results.at(-1)?.value;
+        if (!report) throw new Error('Expected the daemon session report handler');
+        const sessionId = 'sess_titled_launch';
+        await report(sessionId, {
+          flavor: 'codex',
+          hostPid: 12345,
+          path: '/tmp', host: 'fixture-host', homeDir: '/tmp',
+          happyHomeDir: '/tmp/happy-home', happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools',
+          startedBy: 'daemon',
+          ...(outcome === 'titled_report' ? { summary: { text: spawnOptions.initialTitle, updatedAt: 8 } } : {}),
+        });
+        await vi.waitFor(async () => expect(await resolveSpawnSessionByNonce?.(spawnOptions.spawnNonce)).toEqual({
+          status: 'success', sessionId, ...(outcome === 'titled_report' ? { initialTitleAccepted: true } : {}),
+        }));
+      }
       expect(spawnHappyCLI).toHaveBeenCalledTimes(1);
 
       harness.requestShutdown('happier-cli');

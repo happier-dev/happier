@@ -492,11 +492,14 @@ first turn. This field takes precedence over a user-authored
 `TITLE:` directive. The CLI keeps the pending prompt text intact across the
 spawn boundary, including when a released daemon ignores the new field.
 
-An `initialTitleAccepted: true` acknowledgement travels in the existing spawn
-result or nonce resolution. It lets the CLI skip its post-spawn title update.
-Released daemons such as `cli-v0.2.27` and `cli-v0.2.28` omit the acknowledgement
-and still get the existing post-spawn title update. On nonce recovery with no
-acknowledgement, a title already authored on the Session survives.
+For a fresh runner, the daemon confirms the title from the runner's existing
+readiness report. An `initialTitleAccepted: true` acknowledgement travels in
+the existing spawn result or nonce resolution and lets the CLI skip its
+post-spawn title update. That update remains the fallback when the title
+file cannot be created or the runner does not confirm the title. Released
+daemons such as `cli-v0.2.27` and `cli-v0.2.28` also use this fallback. On nonce
+recovery with no acknowledgement, a title already authored on the Session
+survives.
 Replay-seeded Sessions commit the title with the new row. When a retry rejoins
 an authenticated row, it fills a missing title before attaching and preserves
 a later authored title.

@@ -20,6 +20,25 @@ describe('resolveSpawnWebhookResult', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it.each(['Requested title', 'A different title', undefined])('confirms the requested title only when the exact runner reports it (%s)', (reportedTitle) => {
+    const trackedSession = {
+      startedBy: 'daemon', pid: 123, happySessionId: 'session-1',
+      ...(reportedTitle ? { happySessionMetadataFromLocalWebhook: { summary: { text: reportedTitle, updatedAt: 8 } } } : {}),
+    } as TrackedSession;
+    const result = { type: 'success', sessionId: 'session-1' } as const;
+    const request = {
+      pid: 123,
+      result,
+      pidToTrackedSession: new Map([[123, trackedSession]]),
+      warn: vi.fn(),
+      requestedInitialTitle: 'Requested title',
+    };
+
+    expect(resolveSpawnWebhookResult(request)).toEqual({
+      ...result, ...(reportedTitle === request.requestedInitialTitle ? { initialTitleAccepted: true } : {}),
+    });
+  });
+
   it('converts webhook-timeout errors to success when tracked session already has a canonical session id', () => {
     const trackedSession = {
       startedBy: 'daemon',
