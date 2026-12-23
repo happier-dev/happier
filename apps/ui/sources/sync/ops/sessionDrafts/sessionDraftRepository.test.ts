@@ -1928,13 +1928,13 @@ describe('sessionDraftRepository', () => {
         const composers = [
             { composer: 'Session', textId: 'composer.text',
                 patch: (value: typeof mine) => value,
-                read: (document: SessionDraftDocumentV2 | null) => {
+                read: (document: SessionDraftDocumentV2) => {
                     const composer = requireComposerDraftDocument(document).composer;
                     return { text: composer.text.value, mentions: composer.mentions.value };
                 } },
             { composer: 'Run', textId: `extensions.happier.executionRunLauncherV1:${run}:text`,
                 patch: (value: typeof mine) => ({ executionRunLauncher: { key: run, patch: value } }),
-                read: (document: SessionDraftDocumentV2 | null) => Object.fromEntries((['text', 'mentions'] as const).map((field) => [field,
+                read: (document: SessionDraftDocumentV2) => Object.fromEntries((['text', 'mentions'] as const).map((field) => [field,
                     getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath(run, field))?.value])) },
         ];
 
@@ -1967,7 +1967,8 @@ describe('sessionDraftRepository', () => {
                 expect(composer.read(here.getSessionDraftSnapshot(scope, sessionAddress)!.document)).toEqual(chosen);
                 expect(await here.flushSessionDraft({ scope, address: sessionAddress })).toEqual({ status: 'clean' });
                 const saved = remote.readCurrent()?.content;
-                expect(composer.read(saved?.t === 'plain' ? saved.v.document : null)).toEqual(chosen);
+                if (saved?.t !== 'plain') throw new Error('expected a plain saved draft');
+                expect(composer.read(saved.v.document)).toEqual(chosen);
             });
 
         it.each(['keepDevice', 'useSynced'] as const)('keeps them together when only the text was still waiting: %s', async (action) => {
