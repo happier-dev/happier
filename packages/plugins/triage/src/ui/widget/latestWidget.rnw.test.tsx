@@ -61,7 +61,7 @@ const INSTANCE = '11111111-1111-4111-8111-111111111111';
 const TITLE = 'Replace the duplicated normalizer';
 
 function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {}, withPersonal = false,
-    failing: Readonly<{ now: boolean }> = { now: false }, morePullRequests = 0,
+    failing: Readonly<{ now: boolean; partial?: true; listed?: readonly string[] }> = { now: false }, morePullRequests = 0,
     /** The first pull request's own facts, as its source reports them. */
     pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean; otherRepository?: string }> = {},
     /** The source is set up for the person (an Account-data instance, as Reviews is) and lists no row yet. */
@@ -105,9 +105,13 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
         descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
         operations: { ...admitted[0]!.operations, scan: personalScan },
     } as unknown as TriageAdmittedSourceV1);
-    const executeScan: TriageAdmittedOperationExecutorV1 = async operation => failing.now && operation !== personalScan ? {
-        kind: 'failed', failure: { class: 'transient', code: 'provider-busy' },
-    } satisfies TriageScanResultV1 : operation === personalScan ? {
+    const executeScan: TriageAdmittedOperationExecutorV1 = async operation => failing.now && operation !== personalScan ? (failing.partial ? {
+        kind: 'complete', observations: (failing.listed ?? []).map((title, index) => ({ kind: 'present' as const,
+            localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: `${90 + index}` },
+            locator: testkitLocator(), snapshot: testkitSnapshot({ title }), viewer: testkitViewer(), sourceUpdatedAtMs: 1_000 + index,
+        })), evidence: { kind: 'partial', reason: 'lane-unresolved',
+            failure: { class: 'transient', code: 'provider-busy' } },
+    } : { kind: 'failed', failure: { class: 'transient', code: 'provider-busy' } }) satisfies TriageScanResultV1 : operation === personalScan ? {
         kind: 'complete', evidence: { kind: 'walkFinished' },
         observations: Array.from({ length: 6 }, (_, index) => ({ kind: 'present',
             localRef: internalTaskLocalRefV1(`personal-${index}`), locator: testkitLocator(),
@@ -289,6 +293,49 @@ describe('the New for you widget', () => {
         }
         await vi.waitFor(() => widget.getByText('Example forge · example/repository could not be read'));
         await expect(widget.getByText('Personal task 5')).resolves.toBeDefined();
+    });
+
+    it.each([
+        ['no row', [] as readonly string[]],
+        ['some rows', ['Listed before the failure'] as readonly string[]],
+    ])('claims neither nothing new nor an old list while a failed source with %s waits for its sibling, then names it and recovers', async (_label, listed) => {
+        const failing: { now: boolean; partial: true; listed: readonly string[] } = { now: true, partial: true, listed };
+        const harness = createListHarness(false, {}, true, failing);
+        const siblingId = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
+        let release = (): void => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let answered = false;
+        let published: unknown;
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const widget = await mountWidget(scope, async input => {
+            const parsed = TriageListEntriesInputV1Schema.parse(input);
+            const reads = (id: string) => parsed.sources.kind === 'selected' && parsed.limit > 0
+                && parsed.sources.sourceInstances.some(source => source.sourceInstanceId === id);
+            if (reads(siblingId)) await held;
+            const result = await harness.executeAction(input);
+            if (reads(INSTANCE)) answered = true;
+            return result;
+        }, enrichment => { published = enrichment; }, { targetedContributions: harness.targetedContributions });
+        try {
+            await vi.waitFor(() => expect(answered).toBe(true));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+            await expect(widget.queryByText('Nothing new right now')).resolves.toBeUndefined();
+            await expect(widget.queryByText('Showing the last known list')).resolves.toBeUndefined();
+            await expect(listed[0] ? widget.getByText(listed[0]) : widget.getByRole('progressbar', { name: 'Loading the latest entries' }))
+                .resolves.toBeDefined();
+        } finally {
+            release();
+        }
+        await vi.waitFor(() => widget.getByText('Example forge · example/repository could not be read'));
+
+        failing.now = false;
+        const mountId = (published as { detail?: { mountedAction?: { mountId?: string } } })?.detail?.mountedAction?.mountId;
+        if (!mountId) throw new Error('Expected widget mountedAction');
+        await act(async () => {
+            await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountId, { kind: 'refresh' }, new AbortController().signal);
+        });
+        await vi.waitFor(() => widget.getByText(TITLE));
+        await expect(widget.queryByText('Example forge · example/repository could not be read')).resolves.toBeUndefined();
     });
 
     it('fills the PR glance from its own view even when newer personal tasks exceed the glance size', async () => {

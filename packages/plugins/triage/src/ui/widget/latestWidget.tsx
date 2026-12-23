@@ -155,8 +155,10 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
   const shellState = resolveTriageListShellState(snapshot, { tasks: tasksOnly, readSourceDescriptor });
   // While the host's band speaks for its Machine's outage, that is the widget's one notice (the page's rule).
   const hostOutage = readTriageHostOutageV1(surfaceContext);
+  // While a source is still being read, a warning without a named failure is not settled: the rows are new, not the last known.
+  const readWarning = shellState.kind === 'window' && shellState.showReadWarning && !(shellState.readingSources && shellState.failure === null);
   const degraded = shellState.kind === 'window' && !hostOutage.speaks
-    && (shellState.showReadWarning || tasksOnly && snapshot.window?.coverage === 'partial');
+    && (readWarning || tasksOnly && snapshot.window?.coverage === 'partial');
   // Tasks retains its Item layout and its existing degraded row budget.
   const presentation = useWidgetPresentation();
   const footprint = presentation?.footprint;
@@ -282,7 +284,7 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
   // that failed when there is one; its words stay quiet and only the dot carries the warning (owner tone ruling
   // 2026-10-31). Unfinished coverage is said only on My tasks, whose "most pressing first" it would falsify; the
   // newest entries read so far are still the newest.
-  const degradedLine = shellState.kind !== 'window' || hostOutage.speaks ? null : shellState.showReadWarning
+  const degradedLine = shellState.kind !== 'window' || hostOutage.speaks ? null : readWarning
     ? <Status testID="triage-latest-widget.degraded" tone="warning" presentation="inline" label={shellState.failure === null
       ? text('plugins.triage.surface.lastKnown', 'Showing the last known list')
       : readTriageListFailureNotice(shellState.failure, text).title} />
@@ -296,7 +298,8 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
 
   if (hostOutage.settled && shellState.kind === 'unavailable' && rows?.length === 0) return <>{header}{offlineNothingCached}</>;
 
-  if (rows === undefined) {
+  // A window that holds no row while a source is still being read has not answered yet.
+  if (rows === undefined || shellState.kind === 'initial') {
     if (snapshot.error !== undefined) {
       return (
         <>{header}<ErrorState
