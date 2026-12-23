@@ -2910,6 +2910,35 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
+  it('reports the started Session when clearing its draft empties the docked composer', async () => {
+    const context = await setupTaskHarness();
+    const { writeNewSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const sessionId = 'cleared-draft-session';
+    const draftId = 'cleared-draft';
+    const prompt = 'Start here';
+    writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: prompt }, materializationIntent: 'userEdit' });
+    context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
+    context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => ({ ...spawnSuccess(sessionId),
+      executionTarget: { serverId: context.scope.serverId, machineId: 'm1' },
+      initialInput: { status: 'accepted' as const, localId: 'first-turn' } }));
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const host = { kind: 'docked' as const, params: { draftId, draftAfterSend: 'open' }, demanded: true,
+      createdSessionPresentation: 'inPlace' as const, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {} };
+    const router = { push: vi.fn(), replace: vi.fn() };
+    // The Project's folder and Preset are read from the draft, so both go with it.
+    const draftShown = () => getSessionDraftSnapshot(context.scope, { kind: 'newSession', draftId }) !== null;
+    const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
+      draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
+      allowedTargetServerIds: [context.scope.serverId], draftId, launchUserAttemptId: 'cleared-attempt',
+      promptStore: createNewSessionPromptStore(prompt), router, getRequestedPath: () => draftShown() ? '/tmp' : '',
+    })), { wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(draftShown()).toBe(false);
+      expect(router.replace, JSON.stringify(context.modalAlertSpy.mock.calls)).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`), expect.anything());
+    } finally { await hook.unmount(); }
+  });
+
   it.each([
     { outcome: 'accepted', surface: 'page' },
     { outcome: 'refused', surface: 'page' },

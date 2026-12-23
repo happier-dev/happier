@@ -1603,8 +1603,10 @@ export function useCreateNewSession(params: Readonly<{
                     selectedProfileId: latest.selectedProfileId,
                 });
             };
+            // Clearing this launch's own draft empties the form it was read from; nobody chose something else.
+            let launchedDraftCleared = false;
             const isLaunchScopeStillCurrent = (): boolean => (
-                resolveCurrentLaunchScopeKey() === launchScopeKey
+                launchedDraftCleared || resolveCurrentLaunchScopeKey() === launchScopeKey
             );
             const isLaunchScopeStillActive = (): boolean => (
                 (mountedRef.current || launchOutlivesSurfaceRef.current) && isLaunchScopeStillCurrent()
@@ -3273,6 +3275,7 @@ export function useCreateNewSession(params: Readonly<{
                     if (!opts?.deferAcceptedDraftClearToDocument && mountedRef.current && submittedLaunch.isSubmittedDraftShown()) {
                         current.disableDraftPersistence?.();
                     }
+                    launchedDraftCleared = isLaunchScopeStillCurrent();
                     await clearCompletedDraft(launchAttempt.attemptId);
                     if (hasSeededPostCreateAction) handOffAdmittedLaunch();
                     if (opts?.onAfterCreatedSettled && isLaunchScopeStillActive()) {
