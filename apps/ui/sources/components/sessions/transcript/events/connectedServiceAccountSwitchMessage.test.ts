@@ -39,7 +39,7 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
             labelsByKey: undefined,
         });
 
-        expect(message).toBe('Switched Claude subscription group Team Pool from leeroy to leeroy');
+        expect(message).toBe('Switched Claude group Team Pool from leeroy to leeroy');
         expect(message).not.toContain('batiplus');
         expect(message).not.toContain('from group');
         expect(message).not.toContain('to profile');
@@ -58,7 +58,7 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
             labelsByKey: undefined,
         });
 
-        expect(message).toBe('Switched Claude subscription group team-pool from leeroy to leeroy');
+        expect(message).toBe('Switched Claude group team-pool from leeroy to leeroy');
         expect(message).not.toContain('group Claude');
     });
 
@@ -123,7 +123,8 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
                 email: input.email ?? null, accountId: input.accountId ?? null, labelKind: input.labelKind }),
         });
         expect(message).toBe(hidden
-            ? 'Switched ChatGPT account from Same name · wo•••@e•••.com to Same name · pe•••@e•••.com'
+            // The provider's own name for an account is hidden with its address (a240e5b9711).
+            ? 'Switched ChatGPT account from wo•••@e•••.com to pe•••@e•••.com'
             : 'Switched ChatGPT account from Same name · work@example.com to Same name · personal@example.com');
         if (hidden) expect(message).not.toContain('@example.com');
     });
@@ -143,8 +144,9 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
                 presentIdentity: input => presentConnectedAccountIdentity({ hidden, label: input.label ?? null,
                     email: input.email ?? null, accountId: input.accountId ?? null, labelKind: input.labelKind }),
             });
-            const accountName = hidden ? 'Same name · wo•••@e•••.com' : 'Same name · work@example.com';
-            expect(message).toContain(fromProfileId === 'work' ? `from ${accountName} to Happier` : `from Happier to ${accountName}`);
+            const work = hidden ? 'wo•••@e•••.com' : 'Same name · work@example.com';
+            const other = hidden ? 'ot•••@e•••.com' : 'Happier';
+            expect(message).toContain(fromProfileId === 'work' ? `from ${work} to ${other}` : `from ${other} to ${work}`);
             expect(message).not.toContain(hidden ? 'pe•••@e•••.com' : 'personal@example.com');
         }
     });
