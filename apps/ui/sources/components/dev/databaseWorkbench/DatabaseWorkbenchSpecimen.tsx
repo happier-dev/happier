@@ -2,11 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type {
+  PluginUiActionControlExecution,
   PluginUiHostApi,
   SurfaceContext,
 } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   DATABASE_ACCESS_READ_ACTION_ID_V1,
   DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -171,20 +173,20 @@ const READ_SETUP_STATEMENTS = {
 } as const;
 
 /** What the read-setup Actions settle with in each `?review=` state: the owner's typed refusals, as a host delivers them. */
-function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined, input: Record<string, unknown>) {
+function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined, input: Record<string, unknown>): PluginUiActionControlExecution | null {
   if (review === 'read-setup-refused')
-    return { ok: false, errorCode: 'database_editing_off', error: 'database_editing_off' } as const;
+    return { ok: false, errorCode: 'database_editing_off', error: 'database_editing_off' };
   if (review === 'read-setup-writer')
-    return { ok: false, errorCode: 'write_connection_setup_required', error: 'write_connection_setup_required' } as const;
+    return { ok: false, errorCode: 'write_connection_setup_required', error: 'write_connection_setup_required' };
   if (review === 'read-setup-binding' && input.mode === 'apply')
     return { ok: false, errorCode: 'database_read_role_binding_failed', effectAttempted: true,
       error: 'The database login and its Saved Secret were created, but binding it did not complete. Use the existing read-only login to finish.',
       details: { role: READ_ROLE, savedSecretRef: formatSharedSavedSecretRefV1('railway-billing-reader'), resourceRevision: 3 },
-      failureCause: { phase: 'database.read_access.binding', errorClass: 'PluginError', errorCode: 'deployment_conflict', httpStatus: null } } as const;
+      failureCause: projectActionFailureCauseV1(new PluginError({ code: 'deployment_conflict' }), 'database.read_access.binding') };
   if (review === 'read-setup-failed' && input.mode === 'apply')
     return { ok: false, errorCode: 'database_read_role_failed', effectAttempted: false, requestId: 'req_01JDX4Q8M2ZK7',
       error: 'The database refused to create the read-only login.',
-      failureCause: { phase: 'database.read_access.create', errorClass: 'DatabaseError', errorCode: '42501', httpStatus: null } } as const;
+      failureCause: projectActionFailureCauseV1(Object.assign(new Error(), { code: '42501' }), 'database.read_access.create', { allowUnknownErrorCode: true }) };
   return null;
 }
 
