@@ -8,6 +8,7 @@ import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteMo
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { renderScreen } from '@/dev/testkit';
 import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
+import { createExperimentalProviderModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
@@ -472,6 +473,26 @@ describe('NewSessionEngineOptionDetail', () => {
         }));
     });
 
+    it('offers a model that still needs confirmation when the detail reads its own catalog', async () => {
+        const modelId = 'unconfirmed-model';
+        providerProjectionSpy.mockReturnValue({
+            data: createExperimentalProviderModelProjectionFixture({
+                agentTargetKey: formatBackendTargetKeyV2(backendTarget), modelId }),
+            error: null, pendingApproval: null, loading: false, status: 'success', refreshFailures: [],
+            combinedProjectionRequested: false, refresh: vi.fn(async () => {}), refreshWithResult: vi.fn(async () => null),
+        });
+
+        await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget} selectedMachineId="machine-1" capabilityServerId="server-1" cwd="/repo"
+            selectedModelId="preset-fast" selectedSessionModeId="default" selectedConfigOverrides={{}}
+            onSelectionChange={() => {}}
+        />);
+
+        const option = renderedModelPickerOptions().find(candidate => candidate.value?.modelId === modelId);
+        expect(option).toBeTruthy();
+        expect(option.disabled).not.toBe(true);
+    });
+
     it('uses its host projection for saved and connected-account models when no bindings are selected', async () => {
         providerProjectionSpy.mockImplementation((input) => ({
             data: null,
@@ -496,8 +517,9 @@ describe('NewSessionEngineOptionDetail', () => {
             onSelectionChange={() => {}}
         />);
 
-        expect(providerProjectionSpy).toHaveBeenCalledTimes(1);
-        expect(providerProjectionSpy).toHaveBeenCalledWith(expect.objectContaining({
+        // No nested picker adds a second, source-only read beside this one.
+        expect(providerProjectionSpy).toHaveBeenCalled();
+        for (const [input] of providerProjectionSpy.mock.calls) expect(input).toEqual(expect.objectContaining({
             connectedServices: { v: 2, bindingsByServiceId: {} },
             includeSavedConnections: true,
         }));

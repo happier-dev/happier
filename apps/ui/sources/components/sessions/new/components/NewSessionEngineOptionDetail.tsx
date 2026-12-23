@@ -35,6 +35,7 @@ import {
     resolveCanonicalNativeModelSelectionRef,
 } from '@/sync/domains/models/modelOptions';
 import { t } from '@/text';
+import { useConfirmExperimentalProviderModel } from '@/providers/hooks/useConfirmExperimentalProviderModel';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import {
     SessionModelPicker,
@@ -449,6 +450,14 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         ...(selectedPickerValue ? { currentSelection: selectedPickerValue } : {}),
     });
     const providerProjection = props.providerProjection ?? localProviderProjection;
+    // Whoever reads the catalog also confirms its unverified models; otherwise they could only be shown disabled.
+    const localExperimentalConfirmation = useConfirmExperimentalProviderModel({
+        enabled: !props.experimentalConfirmation && providersFeatureEnabled,
+        machineId: props.selectedMachineId,
+        serverId: props.capabilityServerId,
+        agentTargetKey,
+        refresh: providerProjection.refresh,
+    });
 
     const unifiedProbe = React.useMemo(() => {
         return mergeOptionPickerProbes([
@@ -575,7 +584,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                     },
                 });
             }}
-            experimentalConfirmation={props.experimentalConfirmation}
+            experimentalConfirmation={props.experimentalConfirmation ?? localExperimentalConfirmation}
             onToggleFavorite={props.onToggleFavoriteModel ? (ref, reasoningEffort, savedModelLabel) => {
                 const key = sessionModelSelectionKey(sessionModelPickerValueFromRef(ref));
                 const group = providerGroups.find((candidate) => candidate.rows.some((row) => (
