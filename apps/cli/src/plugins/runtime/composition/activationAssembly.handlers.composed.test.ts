@@ -137,3 +137,48 @@ it('reads the installed demand-only Action database after restarting the runtime
         await rm(happyHomeDir, { recursive: true, force: true });
     }
 });
+
+
+it('keeps the database of an Action activated while its successor registry was preparing', async () => {
+    const pluginId = 'acme.late-demand-database';
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-late-demand-database-'));
+    try {
+        const installed = await createDatabaseActionFixture(pluginId, happyHomeDir);
+        const runtimeOptions = {
+            contributes: installed.registry.contributes,
+            generationAuthority: installed.committed,
+            daemonDatabaseLimits: DEFAULT_PLUGIN_DAEMON_DATABASE_LIMITS_POLICY,
+        };
+        await installed.dispose();
+        const serving = await createAdmittedPluginRuntimeFixture({ happyHomeDir, runtimeOptions });
+        try {
+            const retained = serving.controller.retainServingSlots!(new Set());
+            const candidate = await resolveExecutablePluginRuntimeRegistry({
+                ...runtimeOptions,
+                happyHomeDir,
+                generation: serving.registry.generation + 1,
+                runtimeRegistryController: serving.controller,
+                targetedContributions: serving.controller.getTargetedContributionsOwner(),
+                retainedActivationRegistryLeases: retained.leases,
+                servingPluginOccurrences: retained.occurrencesByPluginId,
+            });
+            let adopted = false;
+            try {
+                expect(candidate.activatedPluginIds.has(pluginId)).toBe(false);
+                expect(await executeDatabaseAction(serving.registry, pluginId)).toMatchObject({ ok: true, result: { reads: 1 } });
+                expect(await serving.controller.adoptPreparedRuntimeRegistry({
+                    registry: candidate, changedPluginIds: [], runningSessionDisposition: 'retainRunningSessions',
+                })).toMatchObject({ ok: true, registry: candidate });
+                adopted = true;
+                const read = await executeDatabaseAction(candidate, pluginId, false);
+                expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { reads: 1 } });
+            } finally {
+                if (!adopted) await candidate.dispose();
+            }
+        } finally {
+            await serving.dispose();
+        }
+    } finally {
+        await rm(happyHomeDir, { recursive: true, force: true });
+    }
+});

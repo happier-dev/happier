@@ -9422,7 +9422,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const component = serving.retainPluginActivationComponent?.(pluginId);
                 if (!component) return;
                 activationAssembly.retainComponent(component);
-                if (eventDemandPluginIds.has(pluginId) && component.daemonDatabase) {
+                if (component.daemonDatabase) {
                     retainedDatabaseBindings.set(pluginId, component.daemonDatabase);
                 }
                 return component.registry;

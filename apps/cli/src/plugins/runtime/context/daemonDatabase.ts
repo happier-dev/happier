@@ -3,7 +3,8 @@ import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginDaemonDatabaseContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/daemonDatabases';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
@@ -138,10 +139,14 @@ function fail(code: string, message: string, retryable = false): never {
 
 function projectDatabaseOpenError(error: unknown): unknown {
     if (isPluginError(error)) return error;
-    const code = isNonArrayRecord(error) && typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code)
-        ? ` (${error.code})`
-        : '';
-    return new PluginContextServiceError('daemon_database_unavailable', `Could not open plugin daemon database storage${code}`);
+    const failureCause = projectActionFailureCauseV1(error, 'plugin.daemon_database_open', {
+        allowUnknownErrorCode: isNonArrayRecord(error) && typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code),
+    });
+    return new PluginError({
+        code: 'daemon_database_unavailable',
+        message: 'Could not open plugin daemon database storage',
+        failureCause,
+    });
 }
 
 function requirePositiveSafeInteger(value: number, name: string): number {

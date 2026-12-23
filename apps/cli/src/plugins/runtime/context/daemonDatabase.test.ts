@@ -139,7 +139,8 @@ describe('plugin daemon database owner', () => {
             await writeFile(join(directory, 'damaged.sqlite'), 'invalid sqlite bytes');
             const service = host.bind(input);
             await expect(service.database('damaged', definition)).rejects.toMatchObject({
-                code: 'daemon_database_unavailable', message: expect.stringContaining('ERR_SQLITE_ERROR'),
+                code: 'daemon_database_unavailable',
+                data: { failureCause: { phase: 'plugin.daemon_database_open', errorCode: 'ERR_SQLITE_ERROR' } },
             });
             const database = await service.database('healthy', definition);
             expect(await database.query('SELECT value FROM events')).toEqual([]);
