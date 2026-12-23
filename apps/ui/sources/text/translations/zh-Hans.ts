@@ -2791,7 +2791,7 @@ export const zhHans: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "文档", audience: "访问对象", anonymous: "拥有链接的任何人", signedIn: "已登录的访问者", consent: "要求同意", networkOff: "禁用网络访问", preserveExisting: "保留现有发布" },
-    projectFields: { project: "项目" },
+    projectFields: { project: "项目", yourDefaults: "你的默认设置", sharedDefaults: "共享默认设置", profileNotSet: "此处未设置。如果之前在此设置过配置文件，它将被移除。", profileEachAccount: "每个人自己的账户设置" },
     requesterRunsAs: "运行身份",
     requesterWritesWith: "写入凭据",
     requesterAction: "操作",

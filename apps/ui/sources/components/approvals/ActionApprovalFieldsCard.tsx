@@ -649,7 +649,7 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
                 value: entry.homeSetting?.cleared ? t('homeSettings.row.notSet')
                     : entry.value === null ? null
                     : governance && isGovernancePrincipal(entry.reference) ? t('common.unavailable')
-                    : literalApprovalValue({ ...entry, value: entry.value }, entry.label),
+                    : literalApprovalValue({ ...entry, value: entry.value }, readApprovalFieldLabel(entry.label)),
                 ...(entry.reference ? { source: { reference: scopeApprovalReferenceToHome(entry.reference, serverId, homeAlias), serverId, exactRead: false } } : {}),
             };
         }) };
@@ -864,7 +864,8 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
             if (entry.value === null) { trail.push(readApprovalFieldLabel(entry.label)); return; }
             // Versions and empty values do not identify the effect. Exact ids behind resolved
             // names do, so the disclosure retains only those references.
-            if (entry.reference || entry.technical && entry.label !== 'V'
+            // A member the request leaves out has no value to show.
+            if (entry.reference && entry.value !== '' || entry.technical && entry.label !== 'V'
                 && !['', '{}', '[]', 'null'].includes(entry.value)) {
                 lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(entry.label)].join(' › '), value: entry.value });
             }

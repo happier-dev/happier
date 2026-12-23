@@ -31,7 +31,6 @@ import { presentApprovalFailureOutcome } from '@/components/tools/shell/approval
 import { DiscussionReplyDestinationResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentActionApproval, readApprovalPreviewSummary } from './actionApprovalPresentation';
-import { approvalProfileDefaultNoneTitle } from './approvalProfileDefaultChoiceCopy';
 
 it.each([
     { actionId: 'machines.managed.delete', actionArgs: { homeId: 'home-a', managedId: 'managed-a', expectedRevision: 2,
@@ -1332,7 +1331,8 @@ it.each([
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             title: 'Child session', approvalProfileId: 'profile-1' } },
     // VC p73: a Project's cleared profile read only as a technical null under its Session defaults.
-    { name: 'a Project profile clear', actionId: 'projects.organization.update' as const, reads: () => approvalProfileDefaultNoneTitle(),
+    // A Project's null profile is a choice: the person's own Account settings apply, not "None" (SEC-REVIEW F2).
+    { name: 'a Project profile clear', actionId: 'projects.organization.update' as const, reads: () => t('approvalProfilePage.startAccount'),
         actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
             sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } },
 ])('reads the approval profile a request runs under before Details, as its permission: $name', async ({ actionId, actionArgs, reads }) => {
@@ -1346,6 +1346,50 @@ it.each([
     // A placement on the approval's own Home never takes the lead from what the person decides.
     expect(shut).not.toContain('home-a');
     await screen.unmount();
+});
+
+const PROJECT_DEFAULTS_REPLACEMENTS = [
+    { name: 'cleared', defaults: null },
+    { name: 'emptied', defaults: {} },
+    { name: 'checkout only', defaults: { preferredLocalCheckout: 'own_worktree' } },
+] as const;
+it.each(PROJECT_DEFAULTS_REPLACEMENTS.flatMap(({ name, defaults }) => [
+    { name: `Project defaults ${name}`, group: () => t('approvals.projectFields.yourDefaults'), defaults, request: {
+        actionId: 'projects.organization.update' as const, actionArgs: { projectRef: { serverId: 'home-a', projectKey: 'field-guide' },
+            expectedRevision: 'absent', sessionDefaults: { expectedRevision: 2, defaults } } } },
+    { name: `Source defaults ${name}`, group: () => t('approvals.projectFields.sharedDefaults'), defaults, request: {
+        actionId: 'projects.sources.update' as const, actionArgs: { serverId: 'home-a', sourceId: 'source', expectedRevision: 4,
+            patch: { name: 'A long Source name that fills the whole first line of a phone card', sessionDefaults: { expectedRevision: 2, defaults } } } } },
+]))('says a replaced Session-defaults group drops its approval profile, ahead of the fold: $name', async ({ request, defaults, group }) => {
+    // SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1: defaults are replaced whole, so leaving the profile out removes it.
+    // These three requests showed nothing about it (a harmless checkout choice at most) while a strict profile went away.
+    expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+    const notSet = t('approvals.projectFields.profileNotSet');
+    for (const collapsed of [true, false]) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard collapsed={collapsed} serverId="home-a"
+            presentation={describeApprovalActionFields(request)} />);
+        const text = screen.getTextContent();
+        const fold = text.includes(t('approvals.details')) ? t('approvals.details') : t('approvals.technicalDetails');
+        expect(text.indexOf(notSet)).toBeGreaterThanOrEqual(0);
+        expect(text.indexOf(notSet)).toBeLessThan(text.indexOf(fold));
+        // The profile reads first in its group: a long Source name can't push it down.
+        if (request.actionId === 'projects.sources.update') expect(text.indexOf(notSet)).toBeLessThan(text.indexOf('A long Source name'));
+        if (defaults === null) expect(text).toContain(t('approvals.clearsField', { field: group() }));
+        expect(text).not.toMatch(/approvals\.projectFields\./);
+        await screen.unmount();
+    }
+});
+
+it('reads a shared Source default\'s null profile as each person\'s own Account settings, never "None" (SEC-REVIEW F2)', async () => {
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a"
+        presentation={describeApprovalActionFields({ actionId: 'projects.sources.update', actionArgs: { serverId: 'home-a', sourceId: 'source',
+            expectedRevision: 4, patch: { sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } } })} />);
+    expect(screen.getTextContent()).toContain(t('approvals.projectFields.profileEachAccount'));
+    await screen.unmount();
+    // The reviewed field list keeps the Source revision the update is checked against (under Technical details).
+    expect(describeApprovalActionFields({ actionId: 'projects.sources.update', actionArgs: { serverId: 'home-a', sourceId: 'source',
+        expectedRevision: 4, patch: { sessionDefaults: { expectedRevision: 2, defaults: null } } } }).rows
+        .find(row => row.path === 'expectedRevision')).toMatchObject({ value: '4' });
 });
 
 it('labels a grouped value by its declared words, never its translation key (VC p73)', async () => {

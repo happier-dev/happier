@@ -1094,9 +1094,11 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'approvalProfile') {
         const label = t('teams.settings.memberDefaults.approvalProfile');
-        // A detached Session follows the person's Account settings; a default picker's null is its None choice.
-        if (reference.id === null) return { text: reference.unset === 'accountSettings'
-            ? t('approvalProfilePage.startAccount') : approvalProfileDefaultNoneTitle(), named: true, label };
+        // A null profile says what applies instead (the person's own, or each person's own, Account settings); a
+        // profile left out of replaced defaults says it goes; a default picker's null is its None choice.
+        if (reference.id === null) return { text: reference.unset === 'accountSettings' ? t('approvalProfilePage.startAccount')
+            : reference.unset === 'eachAccountSettings' ? t('approvals.projectFields.profileEachAccount')
+            : reference.unset === 'notSet' ? t('approvals.projectFields.profileNotSet') : approvalProfileDefaultNoneTitle(), named: true, label };
         // A built-in profile is not an Artifact; it reads by its one translated name.
         const builtInName = builtInApprovalProfileTitle(reference.id);
         if (builtInName) return { text: builtInName, named: true, label };

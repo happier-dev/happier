@@ -365,6 +365,12 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
     /** A supplied null on these paths explicitly clears the field; omitted values do not. In-process review metadata only. */
     clearInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
+    /**
+     * Members whose absence changes something, because the request replaces their whole group. Review reads each one
+     * first in its group, and reads it when the request leaves it out or clears its group, through
+     * `referenceForField(path, undefined)`. In-process review metadata only.
+     */
+    absentInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Maps keyed by Home settings registry keys. The viewing Account supplies labels; a supplied null explicitly clears that entry. */
     homeSettingMapInputPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** Input paths whose literal people compare character by character (a host key fingerprint): clients set it in the code face. */

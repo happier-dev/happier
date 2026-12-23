@@ -2205,7 +2205,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   },
   approvals: {
     publicLinkFields: { document: "文件", audience: "存取對象", anonymous: "擁有連結的任何人", signedIn: "已登入的檢視者", consent: "要求同意", networkOff: "停用網路存取", preserveExisting: "保留現有發佈" },
-    projectFields: { project: "專案" },
+    projectFields: { project: "專案", yourDefaults: "你的預設設定", sharedDefaults: "共用預設設定", profileNotSet: "此處未設定。如果先前在此設定過設定檔，它將被移除。", profileEachAccount: "每個人自己的帳戶設定" },
     requesterRunsAs: "執行身分",
     requesterWritesWith: "寫入憑證",
     requesterAction: "操作",

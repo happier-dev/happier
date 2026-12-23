@@ -2793,7 +2793,7 @@ export const it: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Documento", audience: "Pubblico", anonymous: "Chiunque abbia il link", signedIn: "Persone con accesso effettuato", consent: "Richiedi consenso", networkOff: "Disattiva accesso alla rete", preserveExisting: "Mantieni pubblicazione esistente" },
-    projectFields: { project: "Progetto" },
+    projectFields: { project: "Progetto", yourDefaults: "I tuoi valori predefiniti", sharedDefaults: "Valori predefiniti condivisi", profileNotSet: "Qui non ne è impostato nessuno. Un eventuale profilo impostato qui in precedenza viene rimosso.", profileEachAccount: "Le impostazioni dell’account di ciascuno" },
     requesterRunsAs: "Eseguita come",
     requesterWritesWith: "Scrive con",
     requesterAction: "Azione",

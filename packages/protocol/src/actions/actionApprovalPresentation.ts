@@ -218,6 +218,12 @@ export type ApprovalStructuredAnswersProjection =
  * group heading (`value: null`) whose members follow one level deeper. Every leaf of the literal
  * appears exactly once, in order, so the entries are a faithful reading of the same value.
  */
+/**
+ * What a null profile falls back to: the person's own Account settings (`accountSettings`), each person's own when
+ * the choice is shared (`eachAccountSettings`), or, left out of a replaced group (`notSet`), whatever other defaults apply.
+ */
+export type ApprovalProfileUnsetReading = 'accountSettings' | 'eachAccountSettings' | 'notSet';
+
 export type ApprovalStructuredValueEntry = Readonly<{
   label: string; value: string | null; depth: number;
   /** A declared reference (a Home, a session, an Account): people read it by its name. */
@@ -283,7 +289,7 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'teamCredentialLimit'; id: string; resourceId: string; resourceRevision: number }>
   | Readonly<{ kind: 'teamCredentialAudience'; id: string; resourceId: string; audience: 'group' | 'teamMembership' }>
   /** An explicit null is the default picker’s None choice, or, with `unset`, what the target falls back to. An omitted field has no reference. */
-  | Readonly<{ kind: 'approvalProfile'; id: string | null; unset?: 'accountSettings' }>
+  | Readonly<{ kind: 'approvalProfile'; id: string | null; unset?: ApprovalProfileUnsetReading }>
   | Readonly<{ kind: 'setting'; id: string }>
   | Readonly<{ kind: 'providerConnection'; id: string; displayName?: string; catalogSourceKey?: string; agentTargetKey?: string }>
   | Readonly<{ kind: 'providerModel'; id: string; connectionId: string; agentTargetKey: string; catalogSourceKey?: string }>
@@ -817,6 +823,7 @@ type ApprovalStructuredReferences = Readonly<{
   input?: unknown;
   parent?: unknown;
   clearPaths?: readonly string[];
+  absentPaths?: readonly string[];
   codePaths?: readonly string[];
   homeSettingMapPaths?: readonly string[];
   referenceForField?: NonNullable<ActionSpec['approvalPresentation']>['referenceForField'];
@@ -839,6 +846,8 @@ function appendApprovalStructuredEntries(
     return;
   }
   if (value === null && references?.clearPaths?.includes(references.path)) {
+    // A cleared group also drops its declared members: they read first, beside the clear.
+    appendAbsentApprovalMembers(null, depth, output, references);
     output.push({ label, value: 'null', depth, valueFormat: 'clear' });
     return;
   }
@@ -991,8 +1000,25 @@ function appendApprovalStructuredMembers(value: unknown, depth: number, output: 
   const members: [string | undefined, string, unknown][] = Array.isArray(value)
     ? value.map((item, index) => [undefined, String(index + 1), item])
     : Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, humanizeApprovalKey(key), item]);
-  for (const [key, label, item] of members) appendApprovalStructuredEntries(key, label, item, depth, output, widgetStructure,
+  const absent = references?.absentPaths;
+  const leads = (key: string | undefined) => key !== undefined && absent !== undefined && absent.some(path =>
+    path === `${references!.path}.${key}` || path.startsWith(`${references!.path}.${key}.`));
+  // A declared member, or the group that holds it, reads first, so a long sibling can't push it down.
+  const ordered = absent ? [...members.filter(([key]) => leads(key)), ...members.filter(([key]) => !leads(key))] : members;
+  if (references && isRecord(value)) appendAbsentApprovalMembers(value, depth, output, references);
+  for (const [key, label, item] of ordered) appendApprovalStructuredEntries(key, label, item, depth, output, widgetStructure,
     references ? { ...references, path: `${references.path}.${key ?? '[]'}`, parent: value } : undefined);
+}
+
+/** A declared member the request leaves out of the group it replaces (or clears) reads as what that removes. */
+function appendAbsentApprovalMembers(group: Record<string, unknown> | null, depth: number, output: ApprovalStructuredValueEntry[],
+  references: ApprovalStructuredReferences): void {
+  for (const path of references.absentPaths ?? []) {
+    const key = path.slice(references.path.length + 1);
+    if (!path.startsWith(`${references.path}.`) || key.includes('.') || group !== null && Object.hasOwn(group, key)) continue;
+    const reference = references.referenceForField?.(path, undefined, references.input, group ?? undefined);
+    if (reference) output.push({ label: references.fields.get(path)?.title ?? humanizeApprovalKey(key), value: '', depth, reference });
+  }
 }
 
 function describeHomeSettingsApprovalEntries(values: Record<string, unknown>): readonly ApprovalStructuredValueEntry[] {
@@ -1510,7 +1536,8 @@ export function describeApprovalActionFields(input: Readonly<{
     ...(spec.inputSchema === MachinePoolCreateActionInputV1Schema ? ['poolId'] : []),
   ];
   const codePaths = spec.approvalPresentation?.codeInputPaths ?? [];
-  for (const path of [...technicalPaths, ...codePaths, ...(review?.clearInputPaths ?? []), ...(review?.homeSettingMapInputPaths ?? [])]) {
+  for (const path of [...technicalPaths, ...codePaths, ...(review?.clearInputPaths ?? []), ...(review?.absentInputPaths ?? []),
+    ...(review?.homeSettingMapInputPaths ?? [])]) {
     const segments = path.split('.');
     while (segments.length > 0) {
       const prefix = segments.join('.');
@@ -1624,7 +1651,7 @@ export function describeApprovalActionFields(input: Readonly<{
         {
           path: field.path, fields: referenceFields, input: presentationInput, referenceForField, technicalPaths,
           formatFieldChoice: input.context?.formatFieldChoice,
-          clearPaths: review?.clearInputPaths, codePaths, homeSettingMapPaths: review?.homeSettingMapInputPaths,
+          clearPaths: review?.clearInputPaths, absentPaths: review?.absentInputPaths, codePaths, homeSettingMapPaths: review?.homeSettingMapInputPaths,
         }) : undefined);
     if (input.actionId === 'mcp.servers.tools.set' && field.path === 'tools') {
       const settings: Readonly<Record<string, string>> = { off: 'Off', ask: 'Ask', allow: 'Allow', inherit: 'Use server default' };
