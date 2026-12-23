@@ -17,6 +17,7 @@ const markerEntry = (runId: string) => `run-${createHash('sha256').update(JSON.s
 const filesystemBoundary = vi.hoisted(() => ({
   afterRead: null as null | ((path: unknown) => Promise<void>),
   afterProtectedRead: null as null | ((path: unknown) => Promise<void>),
+  beforeOpen: null as null | ((path: unknown) => void),
   writeFileSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['writeFile']>) => void>(),
   openSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['open']>) => void>(),
   readdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['readdir']>) => void>(),
@@ -60,6 +61,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
     open: async (...args: Parameters<typeof actual.open>) => {
       filesystemBoundary.openSpy(...args);
+      filesystemBoundary.beforeOpen?.(args[0]);
       const handle = await actual.open(...args);
       const close = handle.close.bind(handle);
       vi.spyOn(handle, 'close').mockImplementation(async () => {
@@ -79,6 +81,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return actual.writeFile(...args);
     },
   };
+});
+
+// The Windows programs that read access rules; every path has the expected ones.
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, execFile: (...args: unknown[]) => {
+    const command = String(args[0]);
+    if (!command.endsWith('.exe')) return Reflect.apply(actual.execFile, undefined, args);
+    (args.at(-1) as (error: null, stdout: string, stderr: string) => void)(null, command.endsWith('whoami.exe') ? '"USER","S-1-5-21-123"' : JSON.stringify({
+      ownerSid: 'S-1-5-21-123', protected: true, reparsePoint: false, rules: ['S-1-5-21-123', 'S-1-5-18'].map(sid => ({
+        sid, type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' })) }), '');
+  } };
 });
 
 describe('executionRunRegistry', () => {
@@ -1008,6 +1022,31 @@ describe('executionRunRegistry', () => {
       expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['execution_run'] });
       expect(await registry.readRetainedExecutionRunHomeKeys()).toEqual([state.runId]);
     } finally { inventory.dispose(); diagnostic.mockRestore(); }
+  });
+
+  it('shows a Run again after Windows let another program hold its file during one read', async () => {
+    const registry = executionRunRegistry;
+    await registry.retainExecutionRunState({ runId: 'held-file', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: '',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      status: 'running', startedAtMs: 1 });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.stubEnv('SystemRoot', 'C:\\WINDOWS');
+    try {
+      filesystemBoundary.beforeOpen = path => {
+        if (!basename(String(path)).startsWith('state-')) return;
+        filesystemBoundary.beforeOpen = null;
+        throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      };
+      const unavailable = vi.fn();
+      expect(await registry.readRetainedExecutionRunRecords(unavailable)).toEqual([]);
+      expect(unavailable).toHaveBeenCalledTimes(1);
+      expect((await registry.readRetainedExecutionRunRecords()).map(record => record.state.runId)).toEqual(['held-file']);
+    } finally {
+      filesystemBoundary.beforeOpen = null;
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('deletes history after queued checkpoints, including the released marker filename', async () => {

@@ -71,15 +71,13 @@ describe('writeSecureMcpRuntimeConfigFile', () => {
     }
   });
 
-  it('fails closed unless Windows directory and file ACLs are applied and verified before returning', async () => {
+  it('writes a Windows config only into a folder that is already protected, and checks the file before returning', async () => {
     const tmpRoot = await mkdtemp(join(tmpdir(), 'happier-mcp-config-windows-acl-'));
     const securedRoot = join(tmpRoot, 'secured');
-    let protectedFileWasEmpty = false;
+    let heldWhenProtected: string[] | undefined;
     const windowsAclBoundary: WindowsProtectedLocalStateAclBoundary = {
       applyAndVerify: vi.fn(async ({ path, kind }) => {
-        if (kind === 'file') {
-          protectedFileWasEmpty = (await readFile(path, 'utf8')) === '';
-        }
+        if (kind === 'directory') heldWhenProtected ??= await readdir(path);
       }),
       verify: vi.fn(async () => undefined),
     };
@@ -93,9 +91,8 @@ describe('writeSecureMcpRuntimeConfigFile', () => {
         protectedLocalStateOptions: { platform: 'win32', windowsAclBoundary },
       });
 
-      expect(protectedFileWasEmpty).toBe(true);
+      expect(heldWhenProtected).toEqual([]);
       expect(windowsAclBoundary.applyAndVerify).toHaveBeenCalledWith({ path: securedRoot, kind: 'directory' });
-      expect(windowsAclBoundary.applyAndVerify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file' }));
       expect(windowsAclBoundary.verify).toHaveBeenCalledWith({ path: configPath, kind: 'file' });
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
@@ -130,9 +127,7 @@ describe('writeSecureMcpRuntimeConfigFile', () => {
     const windowsAclBoundary: WindowsProtectedLocalStateAclBoundary = {
       applyAndVerify: vi.fn(async ({ path, kind }) => {
         events.push(`apply:${kind}`);
-        if (kind === 'file') {
-          expect(await readFile(path, 'utf8')).toBe('');
-        }
+        expect(await readdir(path)).toEqual([]);
       }),
       verify: vi.fn(async ({ path, kind }) => {
         events.push(`verify:${kind}`);
@@ -159,7 +154,7 @@ describe('writeSecureMcpRuntimeConfigFile', () => {
       expect(dirname(configPath)).not.toBe(unsafeDeterministicRoot);
       await expect(readFile(unsafeMarkerPath, 'utf8')).resolves.toBe('must-remain');
       expect(events.indexOf('apply:directory')).toBeGreaterThanOrEqual(0);
-      expect(events.indexOf('apply:file')).toBeGreaterThan(events.indexOf('apply:directory'));
+      expect(events.indexOf('verify:file')).toBeGreaterThan(events.indexOf('apply:directory'));
       await expect(readFile(configPath, 'utf8')).resolves.toBe('{"token":"protected-after-directory-acl"}');
     } finally {
       if (configPath) await rm(dirname(configPath), { recursive: true, force: true });

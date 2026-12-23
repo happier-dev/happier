@@ -250,6 +250,15 @@ function assertProtectedPathSync(
 }
 
 /**
+ * Checks a file this call has just made in an admitted folder. Windows gave it the folder's own
+ * access rules, so only its identity is left to check; reading it later checks the rules again.
+ */
+async function assertCreatedFile(path: string, options: ProtectedLocalStateOptions): Promise<void> {
+  if (resolvePlatform(options) === 'win32') await assertProtectedIdentity(path, 'file', options);
+  else await assertProtectedPath(path, 'file', options);
+}
+
+/**
  * Applies the restrictive shape this module guarantees: mode `0700`/`0600` on
  * POSIX, and an owner-plus-LOCAL SYSTEM protected DACL on Windows. Windows is
  * the platform that cannot express the POSIX mode, so it is the platform that
@@ -460,11 +469,6 @@ async function createProtectedLocalStateFileInAdmittedParent(
       platform,
       expectedUid: platform === 'win32' ? undefined : resolveExpectedUid(options),
     });
-    if (platform === 'win32') {
-      // The file is still empty here. Apply and verify its restrictive DACL
-      // before any protected bytes become observable through the path.
-      await resolveWindowsAclBoundary(options).applyAndVerify({ path, kind: 'file' });
-    }
     await handle.writeFile(contents);
     if (options.durability !== 'cache') await handle.sync();
   } catch (error) {
@@ -474,7 +478,7 @@ async function createProtectedLocalStateFileInAdmittedParent(
   }
   try {
     await handle.close();
-    await assertProtectedPath(path, 'file', options);
+    await assertCreatedFile(path, options);
   } catch (error) {
     await rm(path, { force: true }).catch(() => {});
     throw error;
@@ -652,7 +656,7 @@ export async function writeProtectedLocalStateFileAtomic(
   try {
     await rename(temporaryPath, path);
     published = true;
-    await assertProtectedPath(path, 'file', options);
+    await assertCreatedFile(path, options);
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => {});
     if (published) {
@@ -686,7 +690,7 @@ export async function publishProtectedLocalStateFileIfAbsent(
       throw error;
     }
     try {
-      await assertProtectedPath(path, 'file', options);
+      await assertCreatedFile(path, options);
     } catch (error) {
       await rm(path, { force: true }).catch(() => {});
       throw error;

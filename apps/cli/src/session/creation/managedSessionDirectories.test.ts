@@ -14,7 +14,7 @@ vi.mock('@/configuration', () => ({ configuration: { activeServerDir: '/unused' 
 vi.mock('@/ui/logger', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
-  return { ...actual, rm: vi.fn(actual.rm), readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat) };
+  return { ...actual, rm: vi.fn(actual.rm), readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat), rename: vi.fn(actual.rename) };
 });
 
 const roots: string[] = [];
@@ -26,6 +26,7 @@ afterEach(async () => {
   vi.mocked(fs.rm).mockReset();
   vi.mocked(fs.readdir).mockReset();
   vi.mocked(fs.lstat).mockReset();
+  vi.mocked(fs.rename).mockReset();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 async function fixture() {
@@ -265,22 +266,12 @@ describe('managed session directory ownership', () => {
   });
 
   it('retains crash-before-bind ownership when the filesystem rejects the post-spawn binding write', async () => {
-    const { activeServerDir } = await fixture();
-    let failWrites = false;
-    const owner = createManagedSessionDirectories({ activeServerDir, protection: {
-      platform: 'win32', windowsAclBoundary: {
-        async applyAndVerify({ path }) {
-          if (failWrites && path.endsWith('.tmp')) throw new Error('binding write unavailable');
-        },
-        async verify() {},
-      },
-    } });
+    const { owner } = await fixture();
     const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'post-spawn-bind' });
-    failWrites = true;
+    vi.mocked(fs.rename).mockRejectedValueOnce(new Error('binding write unavailable'));
     await expect(owner.bind({ allocationId: allocation.allocationId, sessionId: 'session' })).rejects.toThrow('binding write unavailable');
     expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId: null }]);
     await expect(access(allocation.directory)).resolves.toBeUndefined();
-    failWrites = false;
     expect(await owner.resolveForSession({ sessionId: 'session', sessionCreationTag: 'post-spawn-bind', path: allocation.directory })).toMatchObject({ ok: true });
     expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId: 'session' }]);
   });
@@ -289,17 +280,14 @@ describe('managed session directory ownership', () => {
     const { activeServerDir } = await fixture();
     const bindFailure = Object.assign(new Error('Binding write refused'), { code: 'EACCES' });
     const cleanupFailure = Object.assign(new Error('Account allocation record unavailable'), { code: 'EIO' });
-    let payloadProtected = false;
     let bindingRefused = false;
+    vi.mocked(fs.rename).mockImplementationOnce(async () => {
+      bindingRefused = true;
+      throw bindFailure;
+    });
     const owner = createManagedSessionDirectories({ activeServerDir, protection: {
       platform: 'win32', windowsAclBoundary: {
-        async applyAndVerify({ path }) {
-          if (path === replacement.directory) payloadProtected = true;
-          if (payloadProtected && path.endsWith('.tmp')) {
-            bindingRefused = true;
-            throw bindFailure;
-          }
-        },
+        async applyAndVerify() {},
         async verify({ path }) {
           if (bindingRefused && basename(path) === `${replacement.allocationId}.json`) throw cleanupFailure;
         },
@@ -366,16 +354,8 @@ describe('managed session directory ownership', () => {
   });
 
   it('compensates a new consent allocation when its pre-admission binding write fails', async () => {
-    const { activeServerDir } = await fixture();
-    let recordWrites = 0;
-    const owner = createManagedSessionDirectories({ activeServerDir, protection: {
-      platform: 'win32', windowsAclBoundary: {
-        async applyAndVerify({ path }) {
-          if (path.endsWith('.tmp') && ++recordWrites === 2) throw new Error('binding write unavailable');
-        },
-        async verify() {},
-      },
-    } });
+    const { owner } = await fixture();
+    vi.mocked(fs.rename).mockRejectedValueOnce(new Error('binding write unavailable'));
     const replacement = owner.prepareForCreation({ sessionCreationTag: 'resume:session:consent-request' });
     await expect(owner.prepareForSpawn({ directory: '/unproven', existingSessionId: 'session',
       approvedNewDirectoryCreation: true, resumeRequestId: 'consent-request' })).rejects.toThrow('binding write unavailable');

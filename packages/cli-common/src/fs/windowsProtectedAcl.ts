@@ -1,10 +1,12 @@
 import { execFile, spawnSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import { win32 } from 'node:path';
 
 import { toWindowsExtendedLengthPathForFs } from '../firstPartyRuntime/runtimeFsPath.js';
 import { requireWindowsSystemToolPath } from '../process/windows/windowsSystemToolPath.js';
 
 export type WindowsProtectedPathKind = 'directory' | 'file';
+type WindowsProtectedPath = Readonly<{ path: string; kind: WindowsProtectedPathKind }>;
 
 export type WindowsProtectedAclCommandResult = Readonly<{
   exitCode: number;
@@ -44,50 +46,55 @@ type WindowsAclSnapshot = Readonly<{
     type: string;
     inherited: boolean;
     rights: string;
+    appliesTo: string;
   }>[];
 }>;
 
 const LOCAL_SYSTEM_SID = 'S-1-5-18';
+const ADMINISTRATORS_SID = 'S-1-5-32-544';
+/** Every file and folder made inside gets the same two entries. */
+const WINDOWS_ACL_FOLDER_AND_CONTENTS = 'ContainerInherit, ObjectInherit/None';
 const WINDOWS_SID_PATTERN = /^S-\d(?:-\d+)+$/u;
 const WINDOWS_ACL_STDERR_LIMIT = 512;
 const WINDOWS_ACL_POWERSHELL_ERROR_POLICY = [
   '$ErrorActionPreference = "Stop"',
   'trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
 ].join('\n');
+// Loading PowerShell's own access-rule and JSON commands takes three times as long as this whole
+// step, so both scripts use .NET directly. SIDs, rights and flags need no JSON escaping.
+const WINDOWS_ACL_READ_LINES = [
+  '$acl = $item.GetAccessControl()',
+  '$sidType = [System.Security.Principal.SecurityIdentifier]',
+  '$rules = foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {',
+  `  '{"sid":"' + $rule.IdentityReference.Value + '","type":"' + $rule.AccessControlType + '","inherited":' + $rule.IsInherited.ToString().ToLowerInvariant() +`,
+  `    ',"rights":"' + $rule.FileSystemRights + '","appliesTo":"' + $rule.InheritanceFlags + '/' + $rule.PropagationFlags + '"}'`,
+  '}',
+  '$reparsePoint = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0',
+  `[Console]::Out.Write('{"ownerSid":"' + $acl.GetOwner($sidType).Value + '","protected":' + $acl.AreAccessRulesProtected.ToString().ToLowerInvariant() +`,
+  `  ',"reparsePoint":' + $reparsePoint.ToString().ToLowerInvariant() + ',"rules":[' + ($rules -join ',') + ']}')`,
+];
+const WINDOWS_ACL_ITEM_LINE = '$item = if ($Kind -eq "directory") { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }';
 const WINDOWS_ACL_INSPECTION_SCRIPT = [
   WINDOWS_ACL_POWERSHELL_ERROR_POLICY,
   '& {',
-  'param([string]$Path)',
-  '$acl = Get-Acl -LiteralPath $Path -ErrorAction Stop',
-  '$attributes = [System.IO.File]::GetAttributes($Path)',
-  '$rules = @($acl.Access | ForEach-Object {',
-  '  [pscustomobject]@{',
-  '    sid = $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value',
-  '    type = $_.AccessControlType.ToString()',
-  '    inherited = $_.IsInherited',
-  '    rights = $_.FileSystemRights.ToString()',
-  '  }',
-  '})',
-  '[pscustomobject]@{',
-  '  ownerSid = ([System.Security.Principal.NTAccount]::new($acl.Owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value',
-  '  protected = $acl.AreAccessRulesProtected',
-  '  reparsePoint = (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)',
-  '  rules = $rules',
-  '} | ConvertTo-Json -Depth 5 -Compress',
-  '} ',
+  'param([string]$Path, [string]$Kind)',
+  WINDOWS_ACL_ITEM_LINE,
+  ...WINDOWS_ACL_READ_LINES,
+  '}',
 ].join('\n');
+/** Sets the rules and answers with what Windows then has, in one start. */
 const WINDOWS_ACL_APPLY_SCRIPT = [
   WINDOWS_ACL_POWERSHELL_ERROR_POLICY,
   '& {',
   'param([string]$Path, [string]$Sid, [string]$SystemSid, [string]$Kind)',
-  '$acl = Get-Acl -LiteralPath $Path -ErrorAction Stop',
+  WINDOWS_ACL_ITEM_LINE,
+  // Only the access rules are written; the owner and the audit rules stay.
+  '$changed = $item.GetAccessControl()',
   '$inheritance = if ($Kind -eq "directory") { "OICI" } else { "" }',
   '$sddl = "D:P(A;$inheritance;FA;;;$Sid)(A;$inheritance;FA;;;$SystemSid)"',
-  '$acl.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)',
-  // Persist only the modified DACL. The PowerShell file-system provider can
-  // attempt to write the audit ACL even when callers have changed only access rules.
-  '$item = if ($Kind -eq "directory") { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }',
-  '$item.SetAccessControl($acl)',
+  '$changed.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)',
+  '$item.SetAccessControl($changed)',
+  ...WINDOWS_ACL_READ_LINES,
   '}',
 ].join('\n');
 
@@ -190,6 +197,7 @@ function parseWindowsAclSnapshot(result: WindowsProtectedAclCommandResult): Wind
       || typeof rule.type !== 'string'
       || typeof rule.inherited !== 'boolean'
       || typeof rule.rights !== 'string'
+      || typeof rule.appliesTo !== 'string'
     ) {
       throw new Error('Windows protected ACL verification returned an invalid rule');
     }
@@ -197,9 +205,21 @@ function parseWindowsAclSnapshot(result: WindowsProtectedAclCommandResult): Wind
   return candidate as WindowsAclSnapshot;
 }
 
-function verifyWindowsAclSnapshot(snapshot: WindowsAclSnapshot, currentUserSid: string, path: string): void {
-  if (snapshot.ownerSid !== currentUserSid) throw new Error('Windows protected path has an unexpected owner SID');
-  if (!snapshot.protected) throw new Error('Windows protected path still inherits ACL entries');
+/**
+ * A folder carries its own two entries and hands them to everything made inside it.
+ * A file may carry them itself or have them from such a folder; what counts is that nobody else
+ * is named. Windows makes Administrators the owner of what an elevated process creates.
+ */
+function verifyWindowsAclSnapshot(
+  snapshot: WindowsAclSnapshot,
+  currentUserSid: string,
+  { path, kind }: Readonly<{ path: string; kind: WindowsProtectedPathKind }>,
+): void {
+  const inherits = kind === 'file' && !snapshot.protected;
+  if (snapshot.ownerSid !== currentUserSid && !(inherits && snapshot.ownerSid === ADMINISTRATORS_SID)) {
+    throw new Error('Windows protected path has an unexpected owner SID');
+  }
+  if (kind === 'directory' && !snapshot.protected) throw new Error('Windows protected path still inherits ACL entries');
   if (snapshot.reparsePoint) throw new Error('Windows protected path must not be a reparse point');
   const details = `path=${JSON.stringify(path)}, rules=${JSON.stringify(snapshot.rules)}`;
   if (snapshot.rules.length !== 2) throw new Error(`Windows protected path has unexpected ACL entries (${details})`);
@@ -209,13 +229,33 @@ function verifyWindowsAclSnapshot(snapshot: WindowsAclSnapshot, currentUserSid: 
     if (
       !expectedSids.delete(rule.sid)
       || rule.type !== 'Allow'
-      || rule.inherited
+      || rule.inherited !== inherits
       || rule.rights !== 'FullControl'
     ) {
       throw new Error(`Windows protected path has an unsafe ACL entry (${details})`);
     }
   }
   if (expectedSids.size !== 0) throw new Error(`Windows protected path is missing a required ACL entry (${details})`);
+}
+
+/**
+ * The folders this process has found protected. Each check starts Windows programs, and what is
+ * made inside a protected folder is protected by it, so a folder is set and checked once per
+ * process. A folder put in its place is another one and is checked again.
+ */
+function createProtectedFolders(): Readonly<{ has(path: string): boolean; add(path: string): void }> {
+  const folders = new Map<string, string>();
+  const identify = (path: string): string | null => {
+    const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return stats?.isDirectory() && stats.ino !== 0n ? `${stats.dev}:${stats.ino}` : null;
+  };
+  return {
+    has: (path: string) => folders.has(path) && folders.get(path) === identify(path),
+    add(path: string) {
+      const identity = identify(path);
+      if (identity) folders.set(path, identity);
+    },
+  };
 }
 
 // icacls.exe and Windows PowerShell fail with "path not found" past MAX_PATH unless they
@@ -228,8 +268,8 @@ function applyArgs(input: Readonly<{ path: string; kind: WindowsProtectedPathKin
   return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_APPLY_SCRIPT, toolPath(input.path), sid, LOCAL_SYSTEM_SID, input.kind];
 }
 
-function inspectionArgs(path: string): string[] {
-  return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECTION_SCRIPT, toolPath(path)];
+function inspectionArgs({ path, kind }: WindowsProtectedPath): string[] {
+  return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECTION_SCRIPT, toolPath(path), kind];
 }
 
 export function createWindowsProtectedAclBoundary(params: Readonly<{
@@ -244,19 +284,31 @@ export function createWindowsProtectedAclBoundary(params: Readonly<{
   };
   const resolveSid = () => currentUserSidPromise ??= runChecked('whoami.exe', ['/user', '/fo', 'csv', '/nh'])
     .then((result) => parseCurrentUserSid(result.stdout));
-  const verify = async (input: Readonly<{ path: string; kind: WindowsProtectedPathKind }>) => {
-    const sid = await resolveSid();
-    const result = await runChecked('powershell.exe', inspectionArgs(input.path));
-    verifyWindowsAclSnapshot(parseWindowsAclSnapshot(result), sid, input.path);
+  const folders = createProtectedFolders();
+  /** Refuses the path, or says whether what is made inside gets its rules. */
+  const read = async (input: WindowsProtectedPath, sid: string, args: readonly string[]) => {
+    const snapshot = parseWindowsAclSnapshot(await runChecked('powershell.exe', args));
+    verifyWindowsAclSnapshot(snapshot, sid, input);
+    return input.kind === 'file' || snapshot.rules.every(rule => rule.appliesTo === WINDOWS_ACL_FOLDER_AND_CONTENTS);
+  };
+  const apply = async (input: WindowsProtectedPath, sid: string) => {
+    if (!(await read(input, sid, applyArgs(input, sid)))) throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
+    if (input.kind === 'directory') folders.add(input.path);
   };
   return Object.freeze({
     async applyAndVerify(input) {
+      if (input.kind === 'directory' && folders.has(input.path)) return;
       const sid = await resolveSid();
       await runChecked('icacls.exe', [toolPath(input.path), '/setowner', `*${sid}`]);
-      await runChecked('powershell.exe', applyArgs(input, sid));
-      await verify(input);
+      await apply(input, sid);
     },
-    verify,
+    async verify(input) {
+      if (input.kind === 'directory' && folders.has(input.path)) return;
+      const sid = await resolveSid();
+      // Nobody else gets into a folder that keeps its rules to itself, but what is made in it would lack them: set them again.
+      if (!(await read(input, sid, inspectionArgs(input)))) await apply(input, sid);
+      else if (input.kind === 'directory') folders.add(input.path);
+    },
   });
 }
 
@@ -273,18 +325,30 @@ export function createWindowsProtectedAclBoundarySync(params: Readonly<{
   const resolveSid = () => currentUserSid ??= parseCurrentUserSid(
     runChecked('whoami.exe', ['/user', '/fo', 'csv', '/nh']).stdout,
   );
-  const verify = (input: Readonly<{ path: string; kind: WindowsProtectedPathKind }>) => {
-    const sid = resolveSid();
-    const result = runChecked('powershell.exe', inspectionArgs(input.path));
-    verifyWindowsAclSnapshot(parseWindowsAclSnapshot(result), sid, input.path);
+  const folders = createProtectedFolders();
+  /** Refuses the path, or says whether what is made inside gets its rules. */
+  const read = (input: WindowsProtectedPath, sid: string, args: readonly string[]) => {
+    const snapshot = parseWindowsAclSnapshot(runChecked('powershell.exe', args));
+    verifyWindowsAclSnapshot(snapshot, sid, input);
+    return input.kind === 'file' || snapshot.rules.every(rule => rule.appliesTo === WINDOWS_ACL_FOLDER_AND_CONTENTS);
+  };
+  const apply = (input: WindowsProtectedPath, sid: string) => {
+    if (!read(input, sid, applyArgs(input, sid))) throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
+    if (input.kind === 'directory') folders.add(input.path);
   };
   return Object.freeze({
     applyAndVerify(input) {
+      if (input.kind === 'directory' && folders.has(input.path)) return;
       const sid = resolveSid();
       runChecked('icacls.exe', [toolPath(input.path), '/setowner', `*${sid}`]);
-      runChecked('powershell.exe', applyArgs(input, sid));
-      verify(input);
+      apply(input, sid);
     },
-    verify,
+    verify(input) {
+      if (input.kind === 'directory' && folders.has(input.path)) return;
+      const sid = resolveSid();
+      // Nobody else gets into a folder that keeps its rules to itself, but what is made in it would lack them: set them again.
+      if (!read(input, sid, inspectionArgs(input))) apply(input, sid);
+      else if (input.kind === 'directory') folders.add(input.path);
+    },
   });
 }

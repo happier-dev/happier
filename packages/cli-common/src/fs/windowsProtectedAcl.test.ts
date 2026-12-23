@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { promisify } from 'node:util';
@@ -55,8 +55,8 @@ describe('Windows protected ACL boundary', () => {
           protected: true,
           reparsePoint: false,
           rules: [
-            { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+            { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
           ],
         }), '');
       }
@@ -70,7 +70,6 @@ describe('Windows protected ACL boundary', () => {
     expect(childProcessMocks.execFile.mock.calls.map(([command]) => command)).toEqual([
       'C:\\WINDOWS\\System32\\whoami.exe',
       'C:\\WINDOWS\\System32\\icacls.exe',
-      'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     ]);
     for (const [, , options] of childProcessMocks.execFile.mock.calls.slice(2)) {
@@ -105,8 +104,8 @@ describe('Windows protected ACL boundary', () => {
           protected: true,
           reparsePoint: false,
           rules: [
-            { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+            { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
           ],
         }),
         stderr: '',
@@ -121,7 +120,6 @@ describe('Windows protected ACL boundary', () => {
     expect(childProcessMocks.spawnSync.mock.calls.map(([command]) => command)).toEqual([
       'C:\\WINDOWS\\System32\\whoami.exe',
       'C:\\WINDOWS\\System32\\icacls.exe',
-      'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     ]);
     for (const [, , options] of childProcessMocks.spawnSync.mock.calls.slice(2)) {
@@ -169,8 +167,8 @@ describe('Windows protected ACL boundary', () => {
           protected: true,
           reparsePoint: false,
           rules: [
-            { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+            { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+            { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
           ],
         }),
         stderr: '',
@@ -184,7 +182,6 @@ describe('Windows protected ACL boundary', () => {
       'whoami.exe',
       'icacls.exe',
       'powershell.exe',
-      'powershell.exe',
     ]);
     expect(runCommand.mock.calls[1]?.[1]).toEqual(expect.arrayContaining(['/setowner', '*S-1-5-21-123']));
     const applyCommand = runCommand.mock.calls[2]?.[1] ?? [];
@@ -194,17 +191,16 @@ describe('Windows protected ACL boundary', () => {
 
   it('replaces unrelated explicit grants when applying a protected directory ACL', async () => {
     const expectedRules = [
-      { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-      { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+      { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' },
+      { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' },
     ];
-    let rules = [...expectedRules, { sid: 'S-1-5-32-545', type: 'Allow', inherited: false, rights: 'Read' }];
+    let rules = [...expectedRules, { sid: 'S-1-5-32-545', type: 'Allow', inherited: false, rights: 'Read', appliesTo: 'ContainerInherit, ObjectInherit/None' }];
     const runCommand = vi.fn(async (command: string, args: readonly string[]) => {
       if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
       if (command === 'icacls.exe') return { exitCode: 0, stdout: 'processed', stderr: '' };
       if (args[3]?.includes('SetSecurityDescriptorSddlForm')) {
         expect(args).toContain('directory');
         rules = expectedRules;
-        return { exitCode: 0, stdout: '', stderr: '' };
       }
       return {
         exitCode: 0,
@@ -222,17 +218,16 @@ describe('Windows protected ACL boundary', () => {
 
   it('replaces unrelated explicit grants through the synchronous boundary too', () => {
     const expectedRules = [
-      { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-      { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+      { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+      { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
     ];
-    let rules = [...expectedRules, { sid: 'S-1-5-32-545', type: 'Allow', inherited: false, rights: 'Read' }];
+    let rules = [...expectedRules, { sid: 'S-1-5-32-545', type: 'Allow', inherited: false, rights: 'Read', appliesTo: 'None/None' }];
     const runCommand = vi.fn<WindowsProtectedAclCommandRunnerSync>((command, args) => {
       if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
       if (command === 'icacls.exe') return { exitCode: 0, stdout: 'processed', stderr: '' };
       if (args[3]?.includes('SetSecurityDescriptorSddlForm')) {
         expect(args).toContain('file');
         rules = expectedRules;
-        return { exitCode: 0, stdout: '', stderr: '' };
       }
       return {
         exitCode: 0,
@@ -250,7 +245,7 @@ describe('Windows protected ACL boundary', () => {
 
   it('identifies the rejected path and access rules when verification cannot prove the DACL', () => {
     const path = 'C:\\Users\\user\\private.json';
-    const extraRule = { sid: 'S-1-5-32-545', type: 'Allow', inherited: false, rights: 'Read' };
+    const extraRule = { sid: 'S-1-5-32-545', type: 'Allow', inherited: false, rights: 'Read', appliesTo: 'None/None' };
     const boundary = createWindowsProtectedAclBoundarySync({
       runCommand(command) {
         if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
@@ -261,8 +256,8 @@ describe('Windows protected ACL boundary', () => {
             protected: true,
             reparsePoint: false,
             rules: [
-              { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-              { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+              { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+              { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
               extraRule,
             ],
           }),
@@ -288,8 +283,10 @@ describe('Windows protected ACL boundary', () => {
     const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
     if (!systemRoot) throw new Error('Windows system root is unavailable');
     const root = await mkdtemp(join(tmpdir(), 'happier-acl-'));
-    const boundary = mode === 'async' ? createWindowsProtectedAclBoundary() : createWindowsProtectedAclBoundarySync();
-    const verify = async (path = root) => await boundary.verify({ path, kind: 'directory' });
+    // Each process checks a folder once; a new boundary stands for the next process.
+    const open = () => mode === 'async' ? createWindowsProtectedAclBoundary() : createWindowsProtectedAclBoundarySync();
+    const boundary = open();
+    const verify = async (path = root) => await open().verify({ path, kind: 'directory' });
     try {
       // Synthetic distribution module: Windows PowerShell must not load the
       // incompatible Security module advertised by its caller's search path.
@@ -307,16 +304,105 @@ describe('Windows protected ACL boundary', () => {
       await writeFile(file, 'fixture');
       await boundary.applyAndVerify({ path: file, kind: 'file' });
       await boundary.applyAndVerify({ path: file, kind: 'file' });
+      const made = join(root, 'made-inside.json');
+      await writeFile(`${made}.tmp`, 'fixture', { flag: 'wx' });
+      await rename(`${made}.tmp`, made);
+      await boundary.verify({ path: made, kind: 'file' });
+      await promisify(execFile)(win32.join(systemRoot, 'System32', 'icacls.exe'), [made, '/grant', '*S-1-5-32-545:R']);
+      await expect(Promise.resolve().then(() => boundary.verify({ path: made, kind: 'file' }))).rejects.toThrow(/ACL entries/u);
       await promisify(execFile)(win32.join(systemRoot, 'System32', 'icacls.exe'), [
         root, '/grant', '*S-1-5-32-545:R',
       ]);
       await expect(verify()).rejects.toThrow(/ACL entries/u);
-      await boundary.applyAndVerify({ path: root, kind: 'directory' });
+      await open().applyAndVerify({ path: root, kind: 'directory' });
       await expect(verify()).resolves.toBeUndefined();
+      // The same two people, but for the folder alone: checking it sets the rules again.
+      const user = (await promisify(execFile)(win32.join(systemRoot, 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'])).stdout.match(/S-1[-\d]+/u)![0];
+      await promisify(execFile)(win32.join(systemRoot, 'System32', 'icacls.exe'), [root, '/grant:r', `*${user}:F`, '*S-1-5-18:F']);
+      await verify();
+      const later = join(root, 'made-later.json');
+      await writeFile(later, 'fixture');
+      await boundary.verify({ path: later, kind: 'file' });
       await expect(verify(join(root, 'missing'))).rejects.toThrow(/powershell\.exe.*exit 1/u);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  }, 120_000);
+
+  describe('a file made inside a protected folder', () => {
+    const USER = 'S-1-5-21-123';
+    const inherited = (sid: string) => ({ sid, type: 'Allow', inherited: true, rights: 'FullControl', appliesTo: 'None/None' });
+    const check = (snapshot: object, kind: 'file' | 'directory' = 'file') => createWindowsProtectedAclBoundarySync({
+      runCommand: command => ({ exitCode: 0, stderr: '', stdout: command === 'whoami.exe' ? `"USER","${USER}"` : JSON.stringify({
+        ownerSid: USER, protected: false, reparsePoint: false, rules: [inherited(USER), inherited('S-1-5-18')], ...snapshot }) }),
+    }).verify({ path: 'C:\\private\\state.json', kind });
+
+    it.each([
+      { owner: 'the person', snapshot: {} },
+      { owner: 'Administrators, as Windows records it for an elevated process', snapshot: { ownerSid: 'S-1-5-32-544' } },
+    ])('is accepted with the folder\'s two entries, owned by $owner', ({ snapshot }) => {
+      expect(() => check(snapshot)).not.toThrow();
+    });
+
+    it.each([
+      { why: 'a third account may read it', snapshot: { rules: [inherited(USER), inherited('S-1-5-18'), inherited('S-1-5-32-545')] }, reason: /unexpected ACL entries/u },
+      { why: 'another person owns it', snapshot: { ownerSid: 'S-1-5-21-999' }, reason: /unexpected owner/u },
+      { why: 'it is a link', snapshot: { reparsePoint: true }, reason: /reparse point/u },
+    ])('is refused when $why', ({ snapshot, reason }) => {
+      expect(() => check(snapshot)).toThrow(reason);
+    });
+
+    it('is no reason to accept a folder that has no entries of its own', () => {
+      expect(() => check({}, 'directory')).toThrow(/inherits ACL/u);
+    });
+
+    it.each([
+      { reached: true, name: 'accepts it once they do' },
+      { reached: false, name: 'refuses it when they still do not' },
+    ])('sets the rules of a folder whose entries do not reach the files made in it, and $name', ({ reached }) => {
+      const started: string[] = [];
+      let set = false;
+      const boundary = createWindowsProtectedAclBoundarySync({ runCommand(command, args) {
+        started.push(command);
+        if (command === 'whoami.exe') return { exitCode: 0, stderr: '', stdout: `"USER","${USER}"` };
+        if (args[3]!.includes('SetSecurityDescriptorSddlForm')) set = true;
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ ownerSid: USER, protected: true, reparsePoint: false,
+          rules: [USER, 'S-1-5-18'].map(sid => ({ ...inherited(sid), inherited: false,
+            appliesTo: set && reached ? 'ContainerInherit, ObjectInherit/None' : 'None/None' })) }) };
+      } });
+      const verify = () => boundary.verify({ path: 'C:\\private', kind: 'directory' });
+      if (reached) expect(verify).not.toThrow();
+      else expect(verify).toThrow(/does not pass on/u);
+      expect(started).toEqual(['whoami.exe', 'powershell.exe', 'powershell.exe']);
+    });
+  });
+
+  it.each(['async', 'sync'] as const)('sets and checks a folder once per process, and again when another folder takes its place (%s)', async mode => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-acl-once-'));
+    const folder = join(root, 'private');
+    const file = join(folder, 'state.json');
+    await mkdir(folder);
+    await writeFile(file, 'fixture');
+    const commands: string[] = [];
+    const runCommand = (command: string) => {
+      commands.push(command);
+      return { exitCode: 0, stderr: '', stdout: command === 'whoami.exe' ? '"USER","S-1-5-21-123"' : JSON.stringify({
+        ownerSid: 'S-1-5-21-123', protected: true, reparsePoint: false,
+        rules: ['S-1-5-21-123', 'S-1-5-18'].map(sid => ({ sid, type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'ContainerInherit, ObjectInherit/None' })) }) };
+    };
+    const boundary = mode === 'async' ? createWindowsProtectedAclBoundary({ runCommand: async command => runCommand(command) })
+      : createWindowsProtectedAclBoundarySync({ runCommand });
+    const started = async (act: () => Promise<void> | void) => { commands.length = 0; await act(); return commands.length; };
+    try {
+      expect(await started(() => boundary.applyAndVerify({ path: folder, kind: 'directory' }))).toBe(3);
+      expect(await started(() => boundary.applyAndVerify({ path: folder, kind: 'directory' }))).toBe(0);
+      expect(await started(() => boundary.verify({ path: folder, kind: 'directory' }))).toBe(0);
+      expect(await started(() => boundary.verify({ path: file, kind: 'file' }))).toBe(1);
+      expect(await started(() => boundary.verify({ path: file, kind: 'file' }))).toBe(1);
+      await rename(folder, join(root, 'old'));
+      await mkdir(folder);
+      expect(await started(() => boundary.verify({ path: folder, kind: 'directory' }))).toBe(1);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('fails closed when verification reports an inherited ACL', () => {
@@ -339,7 +425,7 @@ describe('Windows protected ACL boundary', () => {
       },
     });
 
-    expect(() => boundary.applyAndVerify({ path: 'C:\\unsafe.json', kind: 'file' })).toThrow(/inherits ACL/u);
+    expect(() => boundary.applyAndVerify({ path: 'C:\\unsafe.json', kind: 'file' })).toThrow(/unexpected ACL entries/u);
   });
 
   it.each(['async', 'sync'] as const)('preserves bounded diagnostics for a malformed %s inspection result', async mode => {
@@ -372,12 +458,12 @@ describe('Windows protected ACL boundary', () => {
         return { exitCode: 3, stdout: '', stderr: `${target}: The system cannot find the path specified.` };
       }
       opened.push(target);
-      if (command === 'icacls.exe' || args[3]?.includes('SetSecurityDescriptorSddlForm')) {
+      if (command === 'icacls.exe') {
         return { exitCode: 0, stdout: '', stderr: '' };
       }
       return { exitCode: 0, stdout: JSON.stringify({ ownerSid: 'S-1-5-21-123', protected: true, reparsePoint: false, rules: [
-        { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
-        { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+        { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
+        { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl', appliesTo: 'None/None' },
       ] }), stderr: '' };
     };
     const boundary = mode === 'async'
@@ -388,7 +474,7 @@ describe('Windows protected ACL boundary', () => {
     await boundary.verify({ path: '\\\\server\\share\\private.json', kind: 'file' });
 
     expect(opened).toEqual([
-      `\\\\?\\${longPath}`, `\\\\?\\${longPath}`, `\\\\?\\${longPath}`,
+      `\\\\?\\${longPath}`, `\\\\?\\${longPath}`,
       '\\\\?\\UNC\\server\\share\\private.json',
     ]);
   });

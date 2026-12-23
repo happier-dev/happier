@@ -25,34 +25,18 @@ afterEach(async () => {
 });
 
 describe('daemon-owned connected-account request-auth capability file', () => {
-  it('protects the Windows request-auth directory and empty temporary file before publishing capability bytes', async () => {
+  it('has the Windows request-auth folder protected before a capability is written into it', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-request-auth-windows-custody-'));
     roots.push(root);
-    const capabilityPath = join(root, 'request-auth', 'capability.json');
-    const events: string[] = [];
+    const folder = join(root, 'request-auth');
+    const heldWhenProtected: string[][] = [];
     const protectedLocalStateOptions: ProtectedLocalStateOptions = {
       platform: 'win32',
       windowsAclBoundary: {
-        async applyAndVerify({ path, kind }) {
-          if (kind === 'directory') {
-            events.push(`directory-protected:${path}`);
-            return;
-          }
-          expect(path).not.toBe(capabilityPath);
-          await expect(readFile(path, 'utf8')).resolves.toBe('');
-          events.push(`temporary-protected-empty:${path}`);
+        async applyAndVerify({ path }) {
+          if (path === folder) heldWhenProtected.push(await readdir(path));
         },
-        async verify({ path, kind }) {
-          if (kind === 'directory') {
-            events.push(`directory-verified:${path}`);
-            return;
-          }
-          const contents = await readFile(path, 'utf8');
-          expect(contents).toContain('"capability"');
-          events.push(path === capabilityPath
-            ? 'published-capability-verified'
-            : `temporary-capability-verified:${path}`);
-        },
+        async verify() {},
       },
     };
     const descriptor = await writeConnectedAccountRequestAuthCapabilityFile({
@@ -63,14 +47,8 @@ describe('daemon-owned connected-account request-auth capability file', () => {
       protectedLocalStateOptions,
     });
 
-    expect(descriptor.path).toBe(capabilityPath);
-    const temporaryProtected = events.findIndex((event) => event.startsWith('temporary-protected-empty:'));
-    const temporaryVerified = events.findIndex((event) => event.startsWith('temporary-capability-verified:'));
-    const publishedVerified = events.indexOf('published-capability-verified');
-    expect(events.findIndex((event) => event.startsWith('directory-protected:'))).toBeGreaterThanOrEqual(0);
-    expect(temporaryProtected).toBeGreaterThanOrEqual(0);
-    expect(temporaryVerified).toBeGreaterThan(temporaryProtected);
-    expect(publishedVerified).toBeGreaterThan(temporaryVerified);
+    expect(descriptor.path).toBe(join(folder, 'capability.json'));
+    expect(heldWhenProtected[0]).toEqual([]);
   });
 
   it('fails closed when the Windows capability verifier cannot prove the protected ACL', async () => {

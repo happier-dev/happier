@@ -568,8 +568,6 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
     const projected = input.projections?.get(path);
     try {
       if (keyIdentity !== undefined && observation !== null && projected?.observation === observation) {
-        // Windows ACLs are outside the stat identity checked above.
-        if (process.platform === 'win32') await verifyProtectedLocalStatePath(path, 'file');
         records.set(projected.runId, projected.value);
         continue;
       }
@@ -604,7 +602,7 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
       // Terminal GC can retire ephemeral state after the directory scan.
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') { unavailableRetainedEntries.delete(path); continue; }
       onUnavailable?.();
-      // An ACL repair on Windows can leave the stat identity unchanged.
+      // On Windows a repaired ACL or a program that let go of the file leaves its stat identity unchanged.
       reportUnavailableRetainedEntry(path, process.platform === 'win32' ? null : observation, {
         code: 'execution_run_state_unavailable', entry, reason: 'read_failed',
       }, '[executionRunRegistry] Retained execution state could not be opened');

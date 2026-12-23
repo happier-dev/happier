@@ -107,7 +107,8 @@ export function createHappierTempDir({ purpose, root, lifetime }, { platform = p
     else chmodSync(directory, 0o700);
     const owner = { v: 1, purpose, pid: process.pid, processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid),
       pidNamespace: readPidNamespace() };
-    writeExclusiveSecureFileSync(getHappierTempDirOwnerPath(directory), JSON.stringify(owner), windowsAcl);
+    // The marker lies in the protected root and takes its Windows access rules from there.
+    writeExclusiveSecureFileSync(getHappierTempDirOwnerPath(directory), JSON.stringify(owner));
     if (lifetime === 'process') {
       if (processDirectories.size === 0) process.once('exit', removeProcessDirectories);
       processDirectories.add(directory);

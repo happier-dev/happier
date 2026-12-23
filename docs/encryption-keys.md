@@ -15,10 +15,12 @@ Device-local sealing is deliberately separate from account encryption:
   CLI/daemon writes — device-local key, bearer credentials, capability file,
   machine-local records alike. POSIX installations enforce a private parent
   (owner-owned, no `0077` bits) and a `0600` file mode; Windows cannot express a
-  POSIX mode, so it applies and then verifies a protected DACL (inheritance
-  disabled, owner plus `LOCAL SYSTEM`, full control, no reparse point) through
-  `packages/cli-common/src/fs/windowsProtectedAcl.ts`. A Windows install where that
-  DACL cannot be proven fails closed rather than publishing an unprotected file;
+  POSIX mode, so each process applies and then verifies a protected DACL once per
+  private folder (inheritance disabled, owner plus `LOCAL SYSTEM`, full control, no
+  reparse point) through `packages/cli-common/src/fs/windowsProtectedAcl.ts`. A file
+  made in that folder inherits exactly those two entries, so writing it needs no DACL
+  of its own; every read checks the file's own DACL. A folder whose DACL cannot be
+  proven receives no file, and a file with any other entry is refused;
 - the key is 32 random bytes and is never derived from a bearer token, account key,
   installation signing identity, Machine identity, or server response;
 - local secret payloads use AES-256-GCM with a random 12-byte nonce and

@@ -96,44 +96,24 @@ describe('protected local state', () => {
     ]);
   });
 
-  it('protects the directory and empty temporary file before atomically publishing secret bytes on Windows', async () => {
+  it('has the Windows folder protected before a secret file exists in it, and asks nothing more for the file', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-protected-local-state-'));
     roots.push(root);
-    const path = join(root, 'state', 'secret.json');
-    const events: string[] = [];
-    const options: ProtectedLocalStateOptions = {
-      platform: 'win32',
-      windowsAclBoundary: {
-        async applyAndVerify({ path: protectedPath, kind }) {
-          if (kind === 'directory') {
-            events.push(`directory-protected:${protectedPath}`);
-            return;
-          }
-          await expect(readFile(protectedPath, 'utf8')).resolves.toBe('');
-          events.push(`temporary-protected-empty:${protectedPath}`);
-        },
-        async verify({ path: verifiedPath, kind }) {
-          if (kind === 'directory') {
-            events.push(`directory-verified:${verifiedPath}`);
-            return;
-          }
-          await expect(readFile(verifiedPath, 'utf8')).resolves.toBe('secret');
-          events.push(verifiedPath === path
-            ? 'published-secret-verified'
-            : `temporary-secret-verified:${verifiedPath}`);
-        },
-      },
+    const directory = join(root, 'state');
+    const path = join(directory, 'secret.json');
+    const asked: string[] = [];
+    const record = (act: string) => async ({ path: candidate, kind }: { path: string; kind: string }) => {
+      asked.push(`${act}:${kind}`);
+      expect({ candidate, files: await readdir(directory) }).toEqual({ candidate: directory, files: [] });
     };
 
-    await writeProtectedLocalStateFileAtomic(path, 'secret', options);
+    await writeProtectedLocalStateFileAtomic(path, 'secret', {
+      platform: 'win32',
+      windowsAclBoundary: { applyAndVerify: record('apply'), verify: record('verify') },
+    });
 
-    const temporaryProtected = events.findIndex((event) => event.startsWith('temporary-protected-empty:'));
-    const temporaryVerified = events.findIndex((event) => event.startsWith('temporary-secret-verified:'));
-    const publishedVerified = events.indexOf('published-secret-verified');
-    expect(events.findIndex((event) => event.startsWith('directory-protected:'))).toBeGreaterThanOrEqual(0);
-    expect(temporaryProtected).toBeGreaterThanOrEqual(0);
-    expect(temporaryVerified).toBeGreaterThan(temporaryProtected);
-    expect(publishedVerified).toBeGreaterThan(temporaryVerified);
+    expect(asked).toEqual(['apply:directory', 'verify:directory']);
+    await expect(readFile(path, 'utf8')).resolves.toBe('secret');
   });
 
   it('refuses an inherited Windows directory ACL before creating a secret file', async () => {
@@ -332,30 +312,6 @@ describe('protected local state publication', () => {
     await expect(publish(path, 'unpublished', {
       windowsAclBoundary: { async applyAndVerify() {}, async verify() {} },
     })).rejects.toMatchObject({ code: 'EIO', message: 'file close failed' });
-    await expect(readdir(directory)).resolves.toEqual([]);
-  });
-
-  it.each([
-    { name: 'exclusive create', publish: createProtectedLocalStateFileExclusive },
-    { name: 'atomic replacement', publish: writeProtectedLocalStateFileAtomic },
-    { name: 'hard-link publication', publish: publishProtectedLocalStateFileIfAbsent },
-  ])('removes published bytes when final protection fails for $name', async ({ publish }) => {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-protected-refusal-'));
-    roots.push(directory);
-    const path = join(directory, 'state.json');
-    const protectionError = new Error('published file ACL could not be verified');
-
-    await expect(publish(path, 'saved', {
-      platform: 'win32',
-      windowsAclBoundary: {
-        async applyAndVerify() {},
-        async verify({ path: candidate }) {
-          if (candidate === path) throw protectionError;
-        },
-      },
-    })).rejects.toBe(protectionError);
-
-    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readdir(directory)).resolves.toEqual([]);
   });
 

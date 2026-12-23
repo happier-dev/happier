@@ -65,6 +65,18 @@ describe('Happier temporary directory ownership', () => {
       expect(() => statSync(directory)).toThrow();
       expect(() => statSync(getHappierTempDirOwnerPath(directory))).toThrow();
     } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+
+  it('protects its Windows root and the new folder, and asks nothing more for the marker made inside the root', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-temp-owner-windows-'));
+    const asked: string[] = [];
+    const record = ({ path }: { path: string }) => { asked.push(path); };
+    try {
+      const directory = createHappierTempDir({ purpose: 'fixture', root },
+        { platform: 'win32', windowsAclBoundary: { applyAndVerify: record, verify: record } });
+      expect(readHappierTempDirOwner(directory)?.purpose).toBe('fixture');
+      expect(asked).toEqual([getHappierTempRoot(root), directory]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('never treats an unavailable start witness as gone, and detects a reused PID', () => {
