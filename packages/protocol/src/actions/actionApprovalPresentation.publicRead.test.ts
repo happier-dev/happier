@@ -30,6 +30,16 @@ describe('public approval read schema', () => {
     expect(JSON.stringify(publicRead)).not.toContain(code);
   });
 
+  it('leaves the App an Action runs in out of the public answer, whose older readers refuse unknown fields', () => {
+    const request = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'acme.database/actions/open', input: {}, secretInputPaths: [],
+      sourceCustody: { kind: 'development', registeredRootId: 'root' }, policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+      summary: 'Open', answeringApp: { id: 'socket-1', deviceLabel: 'Studio Mac' } });
+    const { answeringApp, ...before } = request;
+    expect(projectApprovalRequestForPublicRead(request)).toEqual(projectApprovalRequestForPublicRead(before));
+    expect(describeApprovalRequestFields(request).rows).toContainEqual(expect.objectContaining({ title: 'App', value: answeringApp?.deviceLabel }));
+  });
+
   it('reads the identity-only skill acknowledgment already persisted by older observation projection', () => {
     const result = { ok: true, skillId: 'review', revision: '1:1' };
     expect(getActionSpec('skills.create').outputSchema.safeParse(result).success).toBe(true);

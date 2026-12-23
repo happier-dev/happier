@@ -147,8 +147,10 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   if (target.success) {
     const projectInput = (input: unknown) => target.data.secretInputPaths === undefined ? null
       : projectTargetActionApprovalInput(input, target.data.secretInputPaths)?.input ?? null;
+    // Readers check this answer against a closed schema, and older ones don't know the App. The review reads the stored request.
+    const { answeringApp: _answeringApp, ...disclosed } = target.data;
     return {
-      ...target.data,
+      ...disclosed,
       input: projectInput(target.data.input),
       ...(target.data.executionOriginV1
         ? { executionOriginV1: projectPublicApprovalExecutionOrigin(target.data.executionOriginV1) } : {}),
