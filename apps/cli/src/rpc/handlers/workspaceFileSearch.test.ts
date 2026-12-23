@@ -274,8 +274,8 @@ describe('workspace file content search through the registered daemon owner', ()
 
         const admission = (sessionActionOrigin?: {
             v: 1;
-            caller: { kind: 'session'; sessionId: string };
-            sourceTurnId?: string;
+            caller: { kind: 'session'; sessionId: string; starterDepth: number; turnDepth: number };
+            sourceTurnId: string;
             callerPermissionMode: null;
             requestId: string;
         }) => ({
@@ -293,10 +293,10 @@ describe('workspace file content search through the registered daemon owner', ()
 
         const [sessionOne, sessionTwo, appSearch] = await Promise.all([
             handler({ rootPath: project, query: 'alpha-needle' }, admission({
-                v: 1, caller: { kind: 'session', sessionId: 'session-1' }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-1',
+                v: 1, caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-1',
             })),
             handler({ rootPath: project, query: 'beta-needle' }, admission({
-                v: 1, caller: { kind: 'session', sessionId: 'session-2' }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-2',
+                v: 1, caller: { kind: 'session', sessionId: 'session-2', starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-2',
             })),
             handler({ rootPath: project, query: 'alpha-needle' }, admission()),
         ]);
@@ -344,7 +344,7 @@ describe('workspace file content search through the registered daemon owner', ()
             },
             sessionActionOrigin: {
                 v: 1 as const,
-                caller: { kind: 'session' as const, sessionId },
+                caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
                 sourceTurnId,
                 callerPermissionMode: null,
                 requestId: `req-${sessionId}-${sourceTurnId}`,
@@ -357,7 +357,7 @@ describe('workspace file content search through the registered daemon owner', ()
         try {
             const first = runWithWorkspaceSource(observedSource, () =>
                 handler({ rootPath: project, query: 'never-matches' }, turnContext('session-1', 'turn-1')));
-            firstOutcome = first.then(value => ({ value }), error => ({ error }));
+            firstOutcome = first.then((value: unknown) => ({ value }), (error: unknown) => ({ error }));
             await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(1); }, { timeout: 5_000 });
             const firstPid = spawnedPids[0]!;
             expect(isPidAlive(firstPid)).toBe(true);
@@ -365,7 +365,7 @@ describe('workspace file content search through the registered daemon owner', ()
             // Second Session of the same person on the same project is NOT cancelled by session-1.
             const otherSession = runWithWorkspaceSource(observedSource, () =>
                 handler({ rootPath: project, query: 'never-matches' }, turnContext('session-2', 'turn-1', otherSessionController.signal)));
-            otherSessionOutcome = otherSession.then(value => ({ value }), error => ({ error }));
+            otherSessionOutcome = otherSession.then((value: unknown) => ({ value }), (error: unknown) => ({ error }));
             await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(2); }, { timeout: 5_000 });
             const otherSessionPid = spawnedPids[1]!;
             expect(isPidAlive(firstPid)).toBe(true);

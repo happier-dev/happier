@@ -37,12 +37,10 @@ function createSearchAbortError(message: string, code: string): Error {
 
 function resolveWorkspaceSearchCallerKey(context: RpcHandlerContext | undefined): string {
     const actorAccountId = context?.machineAdmission?.actorAccountId
-        ?? context?.callerInputAuthorization?.binding.accountId;
+        ?? context?.callerInputAuthorization?.binding.accountId
+        ?? context?.directWorkspaceRequester?.requester.accountId;
     if (typeof actorAccountId === 'string' && actorAccountId.trim().length > 0) {
         return `account:${actorAccountId.trim()}`;
-    }
-    if (context?.directWorkspaceRequester?.kind === 'member') {
-        return `member:${context.directWorkspaceRequester.accountId}`;
     }
     return 'installed';
 }
