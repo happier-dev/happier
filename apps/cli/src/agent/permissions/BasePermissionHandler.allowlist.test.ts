@@ -1301,6 +1301,11 @@ describe('BasePermissionHandler allowlist', () => {
       )),
       createExpectedAbsent: vi.fn(async (input) => {
         if (stored) return { status: 'conflict' as const };
+        // The exact turn's claim is already on the request before anything durable is written.
+        expect(session.agentState.requests['response-turn-custody']).toEqual(expect.objectContaining({
+          turnId: 'turn-a',
+          permissionResponseClaimV1: expect.objectContaining({ origin: 'remoteMediation', turnId: 'turn-a' }),
+        }));
         stored = { identity: input.identity, kind: input.kind, record: input.record, revision: 'ssr1.turn-custody' };
         return { status: 'created' as const, stored };
       }),
@@ -1368,18 +1373,11 @@ describe('BasePermissionHandler allowlist', () => {
       expect(recordStore.createExpectedAbsent).not.toHaveBeenCalled();
       expect(await settledState(pending)).toBe('pending');
 
-      const exact = handler.respondToMediatedPendingPermission(response as never);
-      expect(session.agentState.requests['response-turn-custody']).toEqual(expect.objectContaining({
-        turnId: 'turn-a',
-        permissionResponseClaimV1: expect.objectContaining({
-          origin: 'remoteMediation',
-          turnId: 'turn-a',
-        }),
-      }));
-      await expect(exact).resolves.toEqual(expect.objectContaining({
+      await expect(handler.respondToMediatedPendingPermission(response as never)).resolves.toEqual(expect.objectContaining({
         status: 'applied',
         requestId: 'response-turn-custody',
       }));
+      expect(recordStore.createExpectedAbsent).toHaveBeenCalledTimes(1);
       await expect(pending).resolves.toEqual({ decision: 'approved' });
     } finally {
       await handler.reset();
@@ -1549,9 +1547,10 @@ describe('BasePermissionHandler allowlist', () => {
   it('omits remote requests whose existing request id cannot address the host mediation ledger', async () => {
     const session = new FakeSession();
     const handler = new TestPermissionHandler(session as any);
-    const requestId = 'remote\u0001ineligible';
+    const requestId = 'x'.repeat(257);
     const pending = handler.request(requestId, 'Bash', { command: ['bash', '-lc', 'echo invalid-id'] }, {
       causalPermissionContext: {
+        turnId: 'turn-ineligible',
         causalPermissionAuthority: {
           kind: 'admittedSessionInputV1',
           admittedPermissionCeiling: 'default',
@@ -1575,7 +1574,7 @@ describe('BasePermissionHandler allowlist', () => {
       })).toEqual({ requests: [], truncated: false, nextCursor: null });
       await expect(handler.respondToMediatedPendingPermission({
         sessionId: session.sessionId,
-        turnId: `turn-${requestId}`,
+        turnId: 'turn-ineligible',
         requestId,
         sourceRef: 'binding:ops',
         sourceRevisionOrEpoch: '42',
