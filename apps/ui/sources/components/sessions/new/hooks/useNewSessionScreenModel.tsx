@@ -1243,9 +1243,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : resolveManagedSessionDefaults({ ...managedSessionDefaults.read.context, agentTargetKey: '' }).startAsPresetId.value ?? null,
     [authoredAgentChoice, managedSessionDefaults.read.context, projectContext, resumeSessionId, sourceContextState.sourceContext]);
     const hasActionDefault = persistedDraft?.actionDefault !== undefined;
-    const secrets = useSavedSecretCatalogPersonalSecrets({
-        demanded: newSessionRouteIsFocused && newSessionLayoutPresented,
-    });
     const { profiles: launchProfiles, hasCompleteData, stale, status: profileCatalogStatus } = useHomeAiLaunchProfileCatalog(
         accountSettingsScope, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
     );
@@ -1269,6 +1266,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
         return [...builtInProfiles, ...profiles];
     }, [favoriteProfileIds, lastUsedProfile, profileEnabledById, profiles, providerSettingsForProfileIntent.migration, secretBindingsByProfileId]);
+
+    // Saved Secret values are opened only when a Preset can ask for one.
+    const presetUsesSecret = React.useMemo(() => allProfiles.some((profile) =>
+        getSecretSatisfaction({ profile, secrets: [] }).hasSecretRequirements), [allProfiles]);
+    const secrets = useSavedSecretCatalogPersonalSecrets({
+        demanded: newSessionRouteIsFocused && newSessionLayoutPresented && presetUsesSecret,
+    });
 
     const profileMap = useProfileMap(allProfiles);
     const selectableProfiles = React.useMemo(() => {

@@ -2,10 +2,12 @@ import { rememberLastUsedBackendSelection, readLastUsedBackendSelection } from '
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
@@ -32,13 +34,14 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { createE2eeAccountScopedStorageFixture, createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
+import { createProfileCatalogHttpResponse } from './newSessionScreenModelTestHelpers';
 import { applyConnectedAccountCatalogSnapshot, getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { refreshMachineAgents, useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -57,6 +60,7 @@ import { readAccountAgentProviderRequirements } from '@/providers/catalog/accoun
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/domains/authoringMemory';
 import { buildRememberedEngineSelectionScopeKeyForTargetKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
@@ -77,9 +81,6 @@ import { applyTeamProjection, resetTeamsSnapshotsForTests } from '@/sync/store/t
 import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
-// Register the external presentation boundary before eager runtime imports.
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
-
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
@@ -95,9 +96,13 @@ const authoringRoute = vi.hoisted(() => ({
     backendTargetKey: undefined as string | undefined,
     dataId: undefined as string | undefined,
 }));
-installNewSessionScreenModelCommonModuleMocks({ storage: async (importOriginal) => importOriginal(),
-    text: async () => vi.importActual<typeof import('@/text')>('@/text'),
-    routerConfig: { pathname: '/new', params: () => ({ ...authoringRoute }) } });
+// Before the static imports: they load the text and the dialogs too, and the launcher must use those same instances.
+await vi.hoisted(async () => {
+    const { installNewSessionScreenModelCommonModuleMocks } = await import('./newSessionScreenModelTestHelpers');
+    installNewSessionScreenModelCommonModuleMocks({ storage: async (importOriginal) => importOriginal(),
+        text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+        routerConfig: { pathname: '/new', params: () => ({ ...authoringRoute }) } });
+});
 installDisconnectedServerSocketBoundary();
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: rpc }));
@@ -112,8 +117,6 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
 });
 
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
-// The composer's own text module: this suite replaces it after the static imports above have loaded.
-const { t } = await import('@/text');
 const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
 const declaration = { purpose: 'model_upstream', service, credentialKinds: ['oauth' as const] };
 const connectedDescriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
@@ -163,10 +166,13 @@ describe('New Session selected credential launch gate', () => {
         const purposeValue = { v: 1 as const, bindings: [] };
         const acpRecord = { v: 1 as const, definitions: [] };
         let secretMaterialReads = 0;
+        const presets: Array<ReturnType<typeof createEmptyCustomProfile>> = [];
         mountedConnection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/account/saved-secrets/resources/materials') secretMaterialReads++;
+                const presetRows = createProfileCatalogHttpResponse(path, { profiles: presets, profileEnabledById: {} });
+                if (presetRows) return Promise.resolve(presetRows);
                 if (path === '/v1/features') return Promise.resolve(Response.json(features));
                 if (path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'codex' } } }));
@@ -298,7 +304,10 @@ describe('New Session selected credential launch gate', () => {
                 expect(selected.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
             }
             if (source === 'native') {
-                await act(async () => { storage.setState({ settings: { ...storage.getState().settings } }); });
+                // Only a Preset that asks for a secret needs to know which saved secrets there are.
+                presets.push({ ...createEmptyCustomProfile(), id: 'needs-secret', name: 'Needs a secret',
+                    envVarRequirements: [{ name: 'EXAMPLE_API_KEY', kind: 'secret', required: true }] });
+                await act(async () => { await refreshProfileCatalog(scope); });
                 await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforeComposer).toBe(1));
             }
         } finally { await hook.unmount(); authoringRoute.agentType = 'claude'; }
@@ -794,8 +803,9 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedIn' as const, connected: false, selected: 'required-catalog-unavailable', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
-        { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: false },
-        { native: 'signedOut' as const, connected: false, selected: 'provider-unavailable', acpReady: true, ready: false },
+        // Uncertain Provider facts never hold Start: the Machine's own start answers with the exact reason.
+        { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'provider-unavailable', acpReady: true, ready: true },
     ])('loads readiness with the picker closed and keeps Start on the exact launch credential: %j', async (scenario) => {
         await prepareSessionDraftPersistenceStorage();
         const bridge = await loadSyncSingletonForTests();
@@ -851,6 +861,8 @@ describe('New Session selected credential launch gate', () => {
                 }
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
                     status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: purposeValue } } }));
+                if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Promise.resolve(Response.json(
+                    ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'deleted', revision: 1 })));
                 if (path === '/v1/account/entity-rows/acp') return scenario.acpReady
                     ? Promise.resolve(Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: acpRecord } }))
                     : pendingAcpRead.promise;
@@ -876,6 +888,9 @@ describe('New Session selected credential launch gate', () => {
                 'happier.agent.claude/claude-subscription': connectedDescriptor,
             } } }, agentsById: { claude: {
             id: 'claude', identity: consumer, isBuiltIn: true, title: 'Claude', connectedAccounts: [declaration],
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        }, codex: { // A computer always reports several Agents; with a single one there is nothing to pick.
+            id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true, title: 'Codex',
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
         const agentTargetKey = 'agent:happier.agent.claude/claude';
@@ -937,7 +952,10 @@ describe('New Session selected credential launch gate', () => {
                 if (scenario.selected === 'account-provider' && payload?.connectedServices) return accountProjection;
                 return providerProjection;
             }
-            if (method === 'capabilities.detect') return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: Date.now(), data: nativeFacts(nativeStatus) } } };
+            if (method === 'capabilities.detect') return { protocolVersion: 1, results: {
+                'cli.claude': { ok: true, checkedAt: Date.now(), data: nativeFacts(nativeStatus) },
+                'cli.codex': { ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn') },
+            } };
             return { jobs: [] };
         });
         const draftId = randomUUID();
@@ -1014,19 +1032,33 @@ describe('New Session selected credential launch gate', () => {
             } finally { await screen.unmount(); }
             return;
         }
+        const pickWorkAccount = async (props: Pick<Extract<ReturnType<typeof useNewSessionScreenModel>, { variant: 'simple' }>['simpleProps'], 'agentInputExtraActionChips'>) => {
+            const renderAccounts = props.agentInputExtraActionChips
+                ?.find(chip => chip.key === 'new-session-connected-services-auth')?.collapsedContentPopover?.renderContent;
+            if (typeof renderAccounts !== 'function') throw new Error('Expected the account picker');
+            const picker = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+                {renderAccounts({ maxHeight: 560, requestClose: () => {} })}
+            </InjectedAuthProvider>);
+            const sections: SelectionListProps['rootStep']['sections'] = picker.findByType(SelectionList).props.rootStep.sections;
+            const work = sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                .find(option => option.label.includes('Work'));
+            if (!work?.onSelect) throw new Error('Expected the connected account to be offered');
+            await act(async () => { work.onSelect?.(); });
+            await picker.unmount();
+        };
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
         try {
             await vi.waitFor(() => expect(machineAgentInventoryStore.read(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id)))
-                .toMatchObject({ status: 'ready', agents: [{ agentId: 'claude', installed: true }] }));
+                .toMatchObject({ status: 'ready', agents: expect.arrayContaining([expect.objectContaining({ agentId: 'claude', installed: true })]) }));
             await flushHookEffects();
             if (lateDraft) {
                 const cold = hook.getCurrent();
                 if (cold.variant !== 'simple') throw new Error('Expected cold simple launcher');
                 expect(cold.simpleProps.canCreate).toBe(false);
                 if (editedLateDraft) {
-                    // The blocker is the composer's status line: its primary action is the one-tap connected account.
-                    expect(cold.simpleProps.connectionStatus?.action?.testID).toBe('new-session-agent-blocker.connected');
-                    await act(async () => { cold.simpleProps.connectionStatus?.action?.onPress(); });
+                    // No account is the default here, so the status line offers the sign-in and the person picks the account.
+                    expect(cold.simpleProps.connectionStatus?.action?.testID).toBe('new-session-agent-blocker.action');
+                    await pickWorkAccount(cold.simpleProps);
                     await vi.waitFor(() => {
                         const edited = hook.getCurrent();
                         if (edited.variant !== 'simple') throw new Error('Expected edited simple launcher');
@@ -1139,8 +1171,9 @@ describe('New Session selected credential launch gate', () => {
                 if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
                 expect(current.simpleProps.canCreate).toBe(false);
                 expect(current.simpleProps.connectionStatus?.text).not.toContain('unreachable');
-                expect(current.simpleProps.connectionStatus?.detail).toBe('Retry (Error unreachable)');
-                expect(current.simpleProps.connectionStatus?.action?.label).toBe('Retry');
+                expect(current.simpleProps.connectionStatus?.detail).toBe(
+                    t('errors.errorWithCode', { message: t('common.retry'), code: 'unreachable' }));
+                expect(current.simpleProps.connectionStatus?.action?.label).toBe(t('common.retry'));
                 const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
                 const panel = await renderScreen(<NewSessionSimplePanel {...current.simpleProps} />);
                 try {
@@ -1223,7 +1256,7 @@ describe('New Session selected credential launch gate', () => {
                 } finally { await inventory.unmount(); }
             }
             if (!scenario.ready && scenario.connected) {
-                await act(async () => { model.simpleProps.connectionStatus?.action?.onPress(); });
+                await pickWorkAccount(model.simpleProps);
                 await act(async () => { await flushHookEffects(); });
                 const recovered = hook.getCurrent();
                 if (recovered.variant !== 'simple') throw new Error('Expected recovered simple launcher');
@@ -1350,11 +1383,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         }] });
         if (input.definitionInventory) {
             acpRecord.definitions[0]!.launch = { kind: 'uv', package: 'kiro-acp', version: '1', args: [] };
+            acpRecord.definitions[0]!.auth = { support: 'login_terminal', loginCommand: { command: 'kiro-cli', args: ['login'] } };
             acpRecord.definitions.push({ ...acpRecord.definitions[0]!, id: 'review', name: 'review', title: 'Configured Review',
                 launch: { kind: 'uv', package: 'review-acp', version: '1', args: [] } });
         }
         let definitionFacts = input.definitionInventory ? acpRecord.definitions.map((definition, index) =>
-            MachineAgentInventoryItemSchema.parse({ ...nativeFacts('signedIn'), agentId: 'custom-acp',
+            MachineAgentInventoryItemSchema.parse({ ...nativeFacts('signedIn'),
+                agentId: buildConfiguredAcpAgentSelectionV1(definition.id).agentId,
                 definitionId: definition.id, title: definition.title, installed: index === 0,
                 managed: true, fit: { kind: 'can_run', via: 'uv' },
                 install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null } })) : [];
@@ -1486,13 +1521,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             ...(input.actionDefault ? { actionDefault: input.actionDefault } : {}),
             permissionMode: 'default', updatedAt: 1 } });
         return {
-            scope, draftId, profileId, home: connection.home,
+            scope, draftId, profileId, home: connection.home, credentials: connection.credentials,
             accountSettingsWrites: () => accountSettingsWrites,
             async refreshDefinitions(selected: 'kiro' | 'review', status: 'signedOut' | 'missing') {
                 acpRecord.definitions.reverse();
                 definitionFacts = acpRecord.definitions.map(definition => MachineAgentInventoryItemSchema.parse({
                     ...nativeFacts(definition.id === selected && status === 'signedOut' ? 'signedOut' : 'signedIn'),
-                    agentId: 'custom-acp', definitionId: definition.id, title: definition.title,
+                    agentId: buildConfiguredAcpAgentSelectionV1(definition.id).agentId, definitionId: definition.id, title: definition.title,
                     managed: true, fit: { kind: 'can_run', via: 'uv' },
                     installed: definition.id !== selected || status !== 'missing',
                     install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
@@ -2170,7 +2205,6 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             return model.simpleProps;
         };
         try {
-            const { t } = await import('@/text');
             await vi.waitFor(() => assertSelection(configuredKey));
             await act(async () => { assertSelection(configuredKey).onAgentPickerSelect?.(reviewKey); });
             await vi.waitFor(() => assertSelection(reviewKey, 'Configured Review', t('machineAgents.setUp')));
@@ -2296,7 +2330,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
     });
 
     it.each(['fresh', 'late'] as const)('settles Agent picker updates on a %s scoped draft', async (phase) => {
-        const fixture = await restoreCatalogAuthoringFixture({ name: `picker-depth-${phase}`, target: bundledTarget, seedDraft: false });
+        const fixture = await restoreCatalogAuthoringFixture({ name: `picker-depth-${phase}`, target: bundledTarget, seedDraft: false, definitionInventory: true });
         const { AgentInputChipPickerPanel } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPanel');
         const { NewSessionEngineOptionDetail } = await import('../components/NewSessionEngineOptionDetail');
         let renders = 0;
@@ -2309,9 +2343,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             if (current.variant !== 'simple') throw new Error('Expected simple launcher');
             const onSelect = current.simpleProps.onAgentPickerSelect;
             if (!onSelect) throw new Error('Expected Agent picker selection');
-            return <AgentInputChipPickerPanel title="Agent" options={current.simpleProps.agentPickerOptions ?? []}
+            return <InjectedAuthProvider credentials={fixture.credentials}><AgentInputChipPickerPanel title="Agent" options={current.simpleProps.agentPickerOptions ?? []}
                 selectedOptionId={current.simpleProps.agentPickerSelectedOptionId}
-                onSelect={onSelect} onRequestClose={close} />;
+                onSelect={onSelect} onRequestClose={close} /></InjectedAuthProvider>;
         }
         const screen = await renderScreen(<PickerHarness />);
         const hook = { getCurrent: () => current, unmount: () => screen.unmount() };
@@ -2376,9 +2410,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         function PickerHarness() {
             current = useNewSessionScreenModel({ draftId: fixture.draftId });
             if (current.variant !== 'simple') throw new Error('Expected simple launcher');
-            return <AgentInputChipPickerPanel title="Agent" options={current.simpleProps.agentPickerOptions ?? []}
+            return <InjectedAuthProvider credentials={fixture.credentials}><AgentInputChipPickerPanel title="Agent" options={current.simpleProps.agentPickerOptions ?? []}
                 selectedOptionId={current.simpleProps.agentPickerSelectedOptionId}
-                onSelect={current.simpleProps.onAgentPickerSelect ?? close} onRequestClose={close} />;
+                onSelect={current.simpleProps.onAgentPickerSelect ?? close} onRequestClose={close} /></InjectedAuthProvider>;
         }
         const screen = await renderScreen(<PickerHarness />);
         try {
@@ -2469,6 +2503,8 @@ describe('New Session ACP catalog authority and retained authoring', () => {
     it('honors an explicit bundled route over a remembered configured target while ACP is loading', async () => {
         const fixture = await restoreCatalogAuthoringFixture({ name: 'bundled-route', target: configuredTarget });
         await fixture.withdraw('loading');
+        // A route with a prompt is a link: it proposes its Agent for review instead of choosing it.
+        authoringRoute.prompt = undefined;
         authoringRoute.backendTargetKey = bundledKey;
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
         try {
