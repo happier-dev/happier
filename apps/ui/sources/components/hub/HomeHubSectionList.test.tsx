@@ -167,14 +167,16 @@ describe('HomeHubSectionList (the column contract)', () => {
         ]);
     });
 
-    it('uses the saved Small presentation when the desktop trio stacks on a phone', async () => {
+    it('keeps the Small body at the regular height in a desktop trio and in the phone stack', async () => {
         const gridId = 'home-hub.cards:root';
         const screen = await renderScreen(
             <HomeHubSectionList
                 sections={[builtin('automations'), widget('your-home', 'small'), widget('services', 'small')]}
-                renderSection={(section, _index, placement) => section.id === 'your-home'
-                    ? resolveHomeHubCardPresentation('small', placement).size
-                    : null}
+                renderSection={(section, _index, placement) => {
+                    if (section.id !== 'your-home') return null;
+                    const { size, footprint } = resolveHomeHubCardPresentation('small', placement);
+                    return `${size}:${footprint.height}`;
+                }}
             />,
         );
         const measure = async (width: number) => {
@@ -182,9 +184,9 @@ describe('HomeHubSectionList (the column contract)', () => {
             await act(async () => grid.props.onLayout({ nativeEvent: { layout: { width, height: 844 } } }));
         };
         await measure(1440);
-        expect(screen.getTextContent()).toBe('medium');
+        expect(screen.getTextContent()).toBe('small:regular');
         await measure(390);
-        expect(screen.getTextContent()).toBe('small');
+        expect(screen.getTextContent()).toBe('small:regular');
     });
 
     it('lets the lead card (Machines with no machine yet, 58d AF1) lead the cards on its own row, Get set up after them; the rest keep their order', async () => {

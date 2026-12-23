@@ -110,8 +110,9 @@ export function resolveWidgetRowOwnerSizeV1(kind: WidgetSurfaceRefV1['owner']['k
   return sibling ?? size;
 }
 /**
- * A half-column compact card placed in a row of three (Home's smalls row) keeps its column and takes the row's
- * regular height: a Small presents as its Medium, so its states have the room a card's states need.
+ * The size whose footprint a half-column compact card takes in a row of small cards (Home's three across, a phone's
+ * stack): its column at the regular height (a Small's is its Medium's), so the row stands at one height and a state
+ * has room. It sizes the card, never the body: the card keeps presenting its own size inside that footprint.
  */
 export function resolveWidgetRowOfThreeSizeV1(kind: WidgetSurfaceRefV1['owner']['kind'], size: WidgetSizeV1, declaration?: WidgetSizeDeclarationV1): WidgetSizeV1 {
   const own = getWidgetSizeFootprintV1(kind, size);

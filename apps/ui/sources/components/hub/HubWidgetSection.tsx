@@ -9,7 +9,7 @@ import { useLayoutPresentationActive, usePresentedValue } from '@/components/ui/
 
 import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { WidgetSurface, type WidgetSurfaceProps } from '@/components/widgets/surface/WidgetSurface';
-import { getWidgetSizeFootprintV1, type WidgetInputBindingsV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetInputBindingsV1, WidgetSizeV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
@@ -141,9 +141,10 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     useWidgetFramePlacementDemand(props.instance.id, demandBuiltinId,
         prepainting || switchedOff || !presented ? false : measured ? active : null);
     // Home's one placement rule (built-in cards present through it too).
-    const size = resolveHomeHubCardPresentation(savedSize, { ownsRow: props.ownsRow === true,
-        inRowOfThree: props.inRowOfThree === true, leads: props.leads === true }, descriptor?.sizeDeclaration).size;
-    const widgetPresentation = React.useMemo(() => ({ size, footprint: getWidgetSizeFootprintV1('home', size)! }), [size]);
+    const widgetPresentation = React.useMemo(() => resolveHomeHubCardPresentation(savedSize, {
+        ownsRow: props.ownsRow === true, inRowOfThree: props.inRowOfThree === true, leads: props.leads === true,
+    }, descriptor?.sizeDeclaration), [savedSize, props.ownsRow, props.inRowOfThree, props.leads, descriptor?.sizeDeclaration]);
+    const { size } = widgetPresentation;
 
     const { onBodyLayout } = lastBodyHeight;
 

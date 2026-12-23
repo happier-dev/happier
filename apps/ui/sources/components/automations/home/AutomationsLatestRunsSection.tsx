@@ -25,15 +25,15 @@ import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRout
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
-import { View } from 'react-native';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { TickRibbon, type TickRibbonTick } from '@happier-dev/plugin-ui/presentation';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { WidgetSummaryPicture } from '@/components/widgets/frame/WidgetSummaryPicture';
 import {
     automationRunStatusTone,
     projectLatestAutomationRuns,
@@ -131,6 +131,17 @@ export function latestRunsEmptyBody(onNewWorkflow?: () => void): WidgetFrameBody
     };
 }
 
+/** The Runs could not be read and none are held. The `/dev/home` small cards draw it too. */
+export function latestRunsErrorBody(onRetry: () => void): WidgetFrameBody {
+    return {
+        kind: 'error',
+        title: t('homeWidgets.latestRunsErrorTitle'),
+        reason: t('homeWidgets.latestRunsErrorReason'),
+        action: { label: t('common.retry'), onPress: onRetry },
+        diagnosticCode: 'home_automations_read_failed',
+    };
+}
+
 export const AutomationsLatestRunsSection = React.memo(function AutomationsLatestRunsSection(props: HubSectionProps) {
     const support = useAutomationsSupport();
     if (!support.enabled) return null;
@@ -158,6 +169,11 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
         triggerSets,
         count: HOME_WIDGET_BODY_ROWS,
     }), [automationSlice.automations, triggerSets, visibleRuns]);
+
+    const countedRows = React.useMemo(() => {
+        const runs = runWindow.rows.flatMap(row => row.automation ? [row.automation] : []);
+        return projectLatestAutomationRuns({ automations: EMPTY_AUTOMATION_DEFINITIONS, runs, count: runs.length });
+    }, [runWindow.rows]);
 
     const [definitions, setDefinitions] = React.useState<'loading' | 'loaded' | 'failed'>('loading');
     const [retryRevision, retryDefinitions] = React.useReducer((revision: number) => revision + 1, 0);
@@ -202,16 +218,10 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
     if (hasRows) {
         body = {
             kind: 'content',
-            children: <LatestRunsBody rows={rows} historyComplete={!runWindow.hasMore} onOpen={openRun} />,
+            children: <LatestRunsBody rows={rows} countedRows={countedRows} historyComplete={!runWindow.hasMore} onOpen={openRun} />,
         };
     } else if (failed) {
-        body = {
-            kind: 'error',
-            title: t('homeWidgets.latestRunsErrorTitle'),
-            reason: t('homeWidgets.latestRunsErrorReason'),
-            action: { label: t('common.retry'), onPress: refresh },
-            diagnosticCode: 'home_automations_read_failed',
-        };
+        body = latestRunsErrorBody(refresh);
     } else if (runWindow.knownAt === null || (definitions === 'loading' && !automationSlice.hasAny)) {
         // First load only. Automations this device already knows, or an answered read that found none,
         // answer at once; the refresh behind them (each return to Home) never puts a known answer back into a skeleton.
@@ -257,16 +267,15 @@ const TONE_ICON: Readonly<Record<Exclude<LatestAutomationRunTone, 'active'>, Ico
 /** The live card and the Home specimen share the same body over their admitted Run rows. */
 export function LatestRunsBody(props: Readonly<{
     rows: readonly LatestAutomationRunRow[];
+    /** Every Run the card has read, which its Small body counts; the rows it lists when absent. */
+    countedRows?: readonly LatestAutomationRunRow[];
     historyComplete: boolean;
     onOpen: (row: LatestAutomationRunRow) => void;
 }>) {
     // Small has room for no list (lab Small): how the runs went, and the runs themselves on a time ribbon.
-    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.rows} historyComplete={props.historyComplete} />;
+    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.countedRows ?? props.rows} historyComplete={props.historyComplete} />;
     return <>{props.rows.map(row => <LatestRunRow key={row.run.id} row={row} onOpen={props.onOpen} />)}</>;
 }
-
-/** The ribbon's room in the Small body, under its axis labels. */
-const GLANCE_PLOT_HEIGHT_PX = 56;
 
 /**
  * Latest runs at Small (Home widgets r5): the summary on the left (how many went well of those counted, today when the
@@ -286,24 +295,23 @@ const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ 
     const domain = React.useMemo(() => ({ start: first - (nowMs - first) * 0.08 - 1, end: nowMs }), [first, nowMs]);
     const reading = [t('homeWidgets.latestRunsSummaryOf', { succeeded: summary.succeededCount, total: summary.runCount }),
         t('homeWidgets.latestRunsWentWell', { period: summary.period, total: summary.runCount })].join(' ');
+    // Today's Runs start at a time of day; older ones say how long ago the first was.
+    const startLabel = summary.period === 'today' && ticks.length > 0
+        ? formatWithCachedDateTimeFormatter(first, undefined, { hour: 'numeric', minute: '2-digit' }) : formatShortRelativeTime(first);
     return (
-        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 }}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-                <WidgetSummary testID="home-automations.summary" hairline={false}
-                    figure={t('homeWidgets.latestRunsSummaryOf', { succeeded: summary.succeededCount, total: summary.runCount })}
-                    unit={t('homeWidgets.latestRunsWentWell', { period: summary.period, total: summary.runCount })}
-                    {...(summary.longestDurationMs === null ? {}
-                        : { sentence: t('homeWidgets.latestRunsLongest', { duration: formatElapsedDuration(summary.longestDurationMs) }) })} />
-            </View>
-            {ticks.length > 0 ? (
-                <View style={{ flex: 1, minWidth: 0 }}>
-                    <CorePluginUiPresentationScope>
-                        <TickRibbon theme={pluginTheme} testID="home-automations.ribbon" label={reading} ticks={ticks} domain={domain}
-                            plotHeight={GLANCE_PLOT_HEIGHT_PX} markColor={theme.colors.text.primary} startLabel={formatShortRelativeTime(first)} endLabel={t('homeWidgets.latestRunsNow')} />
-                    </CorePluginUiPresentationScope>
-                </View>
-            ) : null}
-        </View>
+        <WidgetSummaryPicture testID="home-automations"
+            summary={{
+                figure: t('homeWidgets.latestRunsSummaryOf', { succeeded: summary.succeededCount, total: summary.runCount }),
+                unit: t('homeWidgets.latestRunsWentWell', { period: summary.period, total: summary.runCount }),
+                ...(summary.longestDurationMs === null ? {}
+                    : { sentence: t('homeWidgets.latestRunsLongest', { duration: formatElapsedDuration(summary.longestDurationMs) }) }),
+            }}
+            picture={ticks.length === 0 ? null : room => (
+                <CorePluginUiPresentationScope>
+                    <TickRibbon theme={pluginTheme} testID="home-automations.ribbon" label={reading} ticks={ticks} domain={domain}
+                        height={room.height} markColor={theme.colors.text.primary} startLabel={startLabel} endLabel={t('homeWidgets.latestRunsNow')} />
+                </CorePluginUiPresentationScope>
+            )} />
     );
 });
 

@@ -35,6 +35,11 @@ export type HappierWidgetSummaryProps = Readonly<{
   unit?: string;
   /** Measured inline room when the summary is in a subcolumn of the frame body. */
   widthPx?: number | undefined;
+  /**
+   * The unit takes a line of its own when it does not fit beside the figure, instead of ending in an ellipsis. Only for a
+   * body that measures its summary: the summary's reserved height does not know the words.
+   */
+  unitWraps?: boolean;
   /** One sentence: the state that needs the person, or the quiet fact behind the figure. */
   sentence?: string;
   /** The sentence speaks: a dot in the state's colour; its words stay quiet. */
@@ -190,6 +195,7 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
           flexDirection: 'row',
           alignItems: 'baseline',
           columnGap: HAPPIER_SPACE_STEPS.s8,
+          ...(props.unitWraps ? { flexWrap: 'wrap' as const } : {}),
         }}>
           <HappierText style={{ ...figureStyle, flexShrink: 1, minWidth: 0 }} tabularNumbers numberOfLines={1}>
             {props.figure}

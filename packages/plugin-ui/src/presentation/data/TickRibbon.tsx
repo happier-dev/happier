@@ -46,6 +46,8 @@ export type TickRibbonProps = Readonly<{
   width?: number;
   /** The plot's height (a card's small body); the standard height when absent. Ticks and dots stay inside it. */
   plotHeight?: number;
+  /** The whole picture's height, axis labels included; it sets the plot's in place of `plotHeight`. */
+  height?: number;
   testID?: string;
 }>;
 
@@ -54,6 +56,7 @@ const MIN_TICK = 8;
 const DOT_RADIUS = 2.6;
 const DOT_GAP = 6;
 const PLOT_HEIGHT = 92;
+const AXIS_GAP_PX = HAPPIER_DATA_METRICS.blockGapPx - HAPPIER_DATA_METRICS.axisGapPx;
 /** A shorter plot still leaves room for the shortest tick, its dot and the gap above it. */
 const MIN_PLOT_HEIGHT = MIN_TICK + DOT_GAP + DOT_RADIUS * 2 + 4;
 
@@ -123,7 +126,8 @@ export function TickRibbon(props: TickRibbonProps) {
   const text = useHappierDataTextStyles(props.theme);
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const width = props.width ?? measuredWidth ?? 0;
-  const plotHeight = Math.max(MIN_PLOT_HEIGHT, props.plotHeight ?? PLOT_HEIGHT);
+  const axisHeight = AXIS_GAP_PX + Number(text.caption.lineHeight ?? 16);
+  const plotHeight = Math.max(MIN_PLOT_HEIGHT, props.height === undefined ? props.plotHeight ?? PLOT_HEIGHT : props.height - axisHeight);
   const span = props.domain.end - props.domain.start;
   const edge =
     props.edge &&
@@ -303,7 +307,7 @@ const styles = StyleSheet.create({
   },
   axis: {
     flexDirection: 'row',
-    marginTop: HAPPIER_DATA_METRICS.blockGapPx - HAPPIER_DATA_METRICS.axisGapPx,
+    marginTop: AXIS_GAP_PX,
   },
   grow: { flex: 1 },
 });

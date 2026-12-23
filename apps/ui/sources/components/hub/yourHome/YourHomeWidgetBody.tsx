@@ -13,7 +13,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { HomeMachineAvailability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
-import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { WidgetSummaryPicture } from '@/components/widgets/frame/WidgetSummaryPicture';
 import {
   useWidgetFrameBodyCaption,
   useWidgetFrameBodyMeta,
@@ -153,18 +153,12 @@ const YourHomeComposition = React.memo(function YourHomeComposition(
   const { size, width: sw, height: bodyH, model } = props;
   const machines = model.machines;
   if (size === 'small') {
-    // Lab Small: the summary on the left, the orbit on the right, no hairline (nothing is listed under it).
-    const w = Math.round(sw * SMALL_SCENE_SHARE);
-    // The scene takes the wide card's half-scene proportions (lab Small draws the orbit at that size beside the summary).
-    const pr = 26 * fit(w, bodyH, 282, 118);
-    const scene = layoutHomeOrbitScene(w, bodyH, orbitBodies(machines.slice(0, SMALL_ORBITS)), { small: true, pr, radii: radii([1.55, 1.95, 2.3], pr), angles: [-14, 196, 166] });
     return (
-      <View style={[styles.fill, styles.row]}>
-        <View style={styles.summary}>
-          <YourHomeSummaryLine model={model} testID={`${props.testID}.summary`} />
-        </View>
-        <HomeOrbitMap scene={scene} small accessibilityLabel={t('homeWidgets.yourHomeOnline', { online: model.online, total: machines.length })} />
-      </View>
+      <WidgetSummaryPicture
+        testID={props.testID}
+        summary={yourHomeSummaryWords(model)}
+        picture={(room) => <SmallOrbit machines={machines} online={model.online} width={room.width ?? sw} height={room.height} short={room.beside} />}
+      />
     );
   }
   if (size === 'wide') {
@@ -200,27 +194,41 @@ const YourHomeComposition = React.memo(function YourHomeComposition(
   );
 });
 
-/** A small card names no machine, so its orbit draws the lab's three bodies, one per orbit. */
-const SMALL_ORBITS = 3;
-/** The lab Small gives its orbit the right part of the card; the summary takes the rest. */
-const SMALL_SCENE_SHARE = 0.46;
-
-function YourHomeSummaryLine(props: Readonly<{ model: YourHomeModel; testID: string }>) {
-  const summary = resolveYourHomeSummary(props.model);
-  if (!summary) return null;
+/**
+ * The Small card's orbit. Beside the words it takes the wide card's half-scene; under them it has the card's width and
+ * names its machines. Memoized: only a changed machine or room draws it again.
+ */
+const SmallOrbit = React.memo(function SmallOrbit(
+  props: Readonly<{ machines: readonly YourHomeMachine[]; online: number; width: number; height: number; short: boolean }>,
+) {
+  const { machines, width, height, short } = props;
+  const orbiting = machines.slice(0, SMALL_ORBITS);
+  const pr = short ? 26 * fit(width, height, 282, 118) : 40 * fit(width, height, 262, 162);
+  const scene = layoutHomeOrbitScene(width, height, orbitBodies(orbiting), {
+    small: short, pr, radii: radii(short ? [1.55, 1.95, 2.3] : [1.55, 1.97, 2.4], pr), angles: short ? [-14, 196, 166] : [-38, 214, 128],
+  });
   return (
-    <WidgetSummary
-      testID={props.testID}
-      hairline={false}
-      figure={String(summary.count)}
-      unit={summary.kind === 'working'
-        ? t('homeWidgets.yourHomeWorkingOn', { machines: summary.machines })
-        : t('homeWidgets.yourHomeOnlineOf', { total: summary.total })}
-      {...(summary.needsYou > 0
-        ? { sentence: t('homeIndex.sessionsNeedYou', { count: summary.needsYou }), tone: 'warning' as const }
-        : {})}
-    />
+    <HomeOrbitMap scene={scene} small={short}
+      {...(short ? {} : { labels: Object.fromEntries(orbiting.map(machine => [machine.id, machine.name])) })}
+      accessibilityLabel={t('homeWidgets.yourHomeOnline', { online: props.online, total: machines.length })} />
   );
+});
+
+/** A small card's orbit draws the lab's three bodies, one per orbit. */
+const SMALL_ORBITS = 3;
+
+function yourHomeSummaryWords(model: YourHomeModel): React.ComponentProps<typeof WidgetSummaryPicture>['summary'] {
+  const summary = resolveYourHomeSummary(model);
+  if (!summary) return { figure: '0' };
+  return {
+    figure: String(summary.count),
+    unit: summary.kind === 'working'
+      ? t('homeWidgets.yourHomeWorkingOn', { machines: summary.machines })
+      : t('homeWidgets.yourHomeOnlineOf', { total: summary.total }),
+    ...(summary.needsYou > 0
+      ? { sentence: t('homeIndex.sessionsNeedYou', { count: summary.needsYou }), tone: 'warning' as const }
+      : {}),
+  };
 }
 
 /** Under the medium scene the lab keeps three compact rows. */
@@ -405,7 +413,6 @@ function EmptyHome(props: Readonly<{ testID: string }>) {
 
 const styles = StyleSheet.create((theme) => ({
   fill: { flex: 1, position: 'relative' },
-  summary: { flex: 1, minWidth: 0, justifyContent: 'center', paddingRight: theme.space.s8 },
   row: { flexDirection: 'row', alignItems: 'stretch' },
   scene: { position: 'relative', flexShrink: 0, overflow: 'hidden' },
   footText: {

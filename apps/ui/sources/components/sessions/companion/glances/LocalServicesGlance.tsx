@@ -24,7 +24,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame, type WidgetFrameBody, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
-import { useWidgetSummaryHeightPx, WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { WidgetSummaryPicture } from '@/components/widgets/frame/WidgetSummaryPicture';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Typography } from '@/constants/Typography';
@@ -117,8 +117,8 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
     } else if (state.rows.length === 0) {
         body = { kind: 'content', children: <Text style={styles.quiet}>{t('widgetGlances.nothingRunning')}</Text> };
     } else if (masted && 'scope' in state && widget?.bodyAllowance !== undefined) {
-        body = { kind: 'content', children: <LocalServicesHomeSummary state={state} allowance={widget.bodyAllowance}
-            side={compact} onOpen={props.onOpen} onOpenList={props.onOpenList} testID={props.testID} /> };
+        body = { kind: 'content', children: <LocalServicesHomeSummary state={state}
+            onOpen={props.onOpen} onOpenList={props.onOpenList} testID={props.testID} /> };
     } else {
         const app = 'scope' in state ? state : null;
         const degradedLine = app ? readAppDegradedLine(app) : null;
@@ -196,18 +196,13 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
     );
 });
 
-const MAST_SUMMARY_SHARE = 0.44;
-const MAST_SUMMARY_MAX_PX = 340;
-
 /**
  * The Home card's running services (lab Local services): the count and the machine it runs on (or how many), the
  * one sentence (a machine it could not list, else how to open one), and one mast per running service, pressable
- * to open it. Compact cards set the summary beside the masts; taller ones stand the masts under it.
+ * to open it.
  */
 function LocalServicesHomeSummary(props: Readonly<{
     state: AppLocalServicesGlanceState;
-    allowance: number;
-    side: boolean;
     onOpen?: (target: LocalServiceLaunchTarget) => void;
     onOpenList?: (machineId: string) => void;
     testID: string;
@@ -231,31 +226,22 @@ function LocalServicesHomeSummary(props: Readonly<{
         };
     }), [machineCount, onOpen, running, testID]);
     const byKey = React.useMemo(() => new Map(running.map(row => [row.id, row.machineId])), [running]);
-    const bodyWidthPx = useWidgetPresentation()?.geometry?.width;
-    const summaryWidthPx = props.side && bodyWidthPx !== undefined
-        ? Math.min(bodyWidthPx * MAST_SUMMARY_SHARE, MAST_SUMMARY_MAX_PX) : bodyWidthPx;
-    const summary = (
-        <WidgetSummary widthPx={summaryWidthPx} testID={`${testID}.summary`} hairline={false} figure={String(state.runningCount)}
-            unit={machineCount === 1 && running[0] ? t('widgetGlances.runningOn', { machine: running[0].machineName })
-                : t('widgetGlances.runningOnMachines', { count: machineCount })}
-            {...(sentence ? { sentence, ...(degradedLine ? { tone: 'warning' as const } : {}) } : {})} />
+    return (
+        <WidgetSummaryPicture testID={testID}
+            summary={{
+                figure: String(state.runningCount),
+                unit: machineCount === 1 && running[0] ? t('widgetGlances.runningOn', { machine: running[0].machineName })
+                    : t('widgetGlances.runningOnMachines', { count: machineCount }),
+                ...(sentence ? { sentence, ...(degradedLine ? { tone: 'warning' as const } : {}) } : {}),
+            }}
+            picture={room => (
+                <CorePluginUiPresentationScope>
+                    <ListeningMasts theme={pluginTheme} masts={masts} height={room.height} testID={`${testID}.masts`}
+                        moreLabel={count => t('homeWidgets.yourHomeMore', { count })}
+                        {...(onOpenList ? { onMore: (first: ListeningMast) => { const machineId = byKey.get(first.key); if (machineId) onOpenList(machineId); } } : {})} />
+                </CorePluginUiPresentationScope>
+            )} />
     );
-    const gap = theme.space.s16;
-    const summaryHeight = useWidgetSummaryHeightPx(props.side ? null : { unit: true, sentence: sentence !== null, hairline: false });
-    const mastHeight = props.side ? props.allowance : props.allowance - summaryHeight - gap;
-    const picture = (
-        <CorePluginUiPresentationScope>
-            <ListeningMasts theme={pluginTheme} masts={masts} height={Math.max(0, mastHeight)} testID={`${testID}.masts`}
-                moreLabel={count => t('homeWidgets.yourHomeMore', { count })}
-                {...(onOpenList ? { onMore: (first: ListeningMast) => { const machineId = byKey.get(first.key); if (machineId) onOpenList(machineId); } } : {})} />
-        </CorePluginUiPresentationScope>
-    );
-    return props.side ? (
-        <View style={{ flexDirection: 'row', gap, alignItems: 'flex-start' }}>
-            <View style={{ width: `${MAST_SUMMARY_SHARE * 100}%`, maxWidth: MAST_SUMMARY_MAX_PX }}>{summary}</View>
-            <View style={{ flex: 1, minWidth: 0 }}>{picture}</View>
-        </View>
-    ) : <View style={{ gap }}>{summary}{picture}</View>;
 }
 
 function readAppDegradedLine(state: AppLocalServicesGlanceState): string | null {
