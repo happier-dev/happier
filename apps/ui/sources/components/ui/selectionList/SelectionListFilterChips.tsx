@@ -145,7 +145,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     accessibilityLabel={clearable
                         ? [valueLabel, filter.count, filter.clearAccessibilityLabel].filter(Boolean).join(', ')
                         : navigates ? [filter.label, filter.count].filter(Boolean).join(', ')
-                        : [announcedValue && announcedValue !== filter.label ? `${filter.label}: ${announcedValue}` : filter.label, filter.note].filter(Boolean).join(', ')}
+                        : [announcedValue && announcedValue !== filter.label ? `${filter.label}: ${announcedValue}` : filter.label, filter.note, filter.presenceLabel].filter(Boolean).join(', ')}
                     {...(filter.accessibilityHint === undefined ? {} : { accessibilityHint: filter.accessibilityHint })}
                     expanded={canOpen ? open : undefined}
                     hasPopup={canOpen ? filter.renderPopoverContent ? 'dialog' : 'listbox' : undefined}

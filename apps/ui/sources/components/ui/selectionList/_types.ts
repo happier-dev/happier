@@ -223,6 +223,8 @@ export type SelectionListFilter = Readonly<{
      * what the filter covers is incomplete (a source still being read). Omitted: no dot.
      */
     presence?: 'online' | 'offline' | 'attention';
+    /** What the dot means, in the chip's accessible name: the dot itself is drawn, never read. */
+    presenceLabel?: string;
     /**
      * One quiet word after the value that says how it came to be the value ("Studio Mac  Auto": picked for
      * the viewer, not chosen by them). Never a count or a state; omit it for a value the viewer chose.

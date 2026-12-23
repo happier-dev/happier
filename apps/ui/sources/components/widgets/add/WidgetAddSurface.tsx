@@ -527,12 +527,12 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
                             <Text style={styles.sectionTitle} accessibilityRole="header" numberOfLines={1}>{section.title}</Text>
                             {section.retry || section.reason ? null : <Text style={styles.sectionHint} numberOfLines={1}>{t('common.loading')}</Text>}
                         </View>
-                        {section.retry ? (
+                        {section.retry || section.reason ? <View style={styles.pendingLine}>{section.retry ? (
                             <SurfaceStateCard kind="error" size="line" title={t('widgetAdd.yoursFailed')} testID={`${props.testID}.pending.${section.id}.failed`}
                                 action={{ testID: `${props.testID}.pending.${section.id}.retry`, label: t('common.retry'), onPress: section.retry }} />
-                        ) : section.reason ? (
-                            <SurfaceStateCard kind="unavailable" size="line" title={section.reason} testID={`${props.testID}.pending.${section.id}.reason`} />
-                        ) : null}
+                        ) : (
+                            <SurfaceStateCard kind="unavailable" size="line" title={section.reason!} testID={`${props.testID}.pending.${section.id}.reason`} />
+                        )}</View> : null}
                     </View>
                 ))}
                 {props.askEntry ? <View style={styles.section}>{row(props.askEntry)}</View> : null}
@@ -828,6 +828,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingBottom,
     },
     sectionTitle: { ...listText('groupTitle'), color: theme.colors.text.secondary, flexShrink: 0 },
+    /** A state line brings the page's full text inset; the rows here stand one row inset further left. */
+    pendingLine: { marginLeft: -HAPPIER_COLLECTION_LIST_METRICS.rowInset },
     sectionHint: { ...listText('groupCount'), color: theme.colors.text.tertiary, flexShrink: 1 },
     row: {
         flexDirection: 'row',

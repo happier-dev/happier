@@ -146,7 +146,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
           active: isUsageScopeFilterNarrowed(filter),
           // The gap dot comes and goes with coverage; its slot stays so the chips beside Sources never move.
           ...(field === 'sources' ? { reservePresence: true } : {}),
-          ...(field === 'sources' && coverageIncomplete ? { presence: 'attention' as const } : {}),
+          ...(field === 'sources' && coverageIncomplete ? { presence: 'attention' as const, presenceLabel: t('usage.board.page.factIncomplete') } : {}),
           ...(field === 'agents' && selected.length === 1
             ? {
                 icon: (
@@ -222,7 +222,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
               ? { count: String(filters.filter(filter => filter.active).length) }
               : {}),
             reservePresence: true,
-            ...(coverageIncomplete ? { presence: 'attention' as const } : {}),
+            ...(coverageIncomplete ? { presence: 'attention' as const, presenceLabel: t('usage.board.page.factIncomplete') } : {}),
             // One row per scope with its current value, each pushing its own list (phones recompose: destinations are a
             // value and a chevron). Projects never sits below every machine, and the sheet keeps its four rows' height
             // when the lists settle (USAGE-ACCEPT 1121 #19).
