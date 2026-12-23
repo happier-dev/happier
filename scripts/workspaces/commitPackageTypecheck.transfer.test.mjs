@@ -236,11 +236,13 @@ test('quick runs send their source side by side instead of behind one lock per h
     'commit', '--quiet', '--allow-empty', '-m', 'fixture');
   const tree = git('rev-parse', 'HEAD^{tree}');
   const bothSending = Promise.withResolvers();
+  const runnerRefs = new Set();
   let sending = 0;
   const transport = {
     ssh: alias => ({ alias }),
     listRefs: async () => '',
-    push: async () => {
+    push: async (_ssh, _commit, _target, _signal, runnerRefspec) => {
+      runnerRefs.add(runnerRefspec.split(':')[1]);
       if ((sending += 1) === 2) bothSending.resolve();
       await bothSending.promise;
       return { status: 0 };
@@ -255,4 +257,6 @@ test('quick runs send their source side by side instead of behind one lock per h
     request: { green: tree, resourceClass: 'focused-validation-ui' } });
   const results = await Promise.all([send('00-first'), send('01-second')]);
   for (const result of results) assert.equal(result.status, 0, JSON.stringify(result));
+  // Git refuses the second of two simultaneous updates to one ref.
+  assert.equal(runnerRefs.size, 2, 'runs that send at the same time publish the runner under different refs');
 });

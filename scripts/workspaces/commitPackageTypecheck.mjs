@@ -2604,7 +2604,11 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         ], { cwd: repo, env: gitEnv() }).status === 0);
         // Use a sibling namespace because deployed workers already have refs/heads/rolling-<lane>.
         const turnRef = isolated ? `${ref}-turn/${randomUUID()}` : ref;
-        const toolingRef = exactTests && isolated && controllerTree ? 'refs/heads/rolling-exact-tooling' : undefined;
+        // Quick runs share four sending lanes of their own: behind one lock they waited 273 s for a 7 s transfer
+        // (2026-12-23). Each lane has its own runner ref, because Git refuses simultaneous updates to one ref.
+        const transferLane = directFocused ? `-quick-${Number.parseInt(directFocused.requestId.slice(0, 2), 16) % 4}` : '';
+        const sharedToolingRef = 'refs/heads/rolling-exact-tooling';
+        const toolingRef = exactTests && isolated && controllerTree ? `${sharedToolingRef}${transferLane}` : undefined;
         // Each tree is pushed as a child of the last commit this worker accepted on the ref. A parentless commit made
         // the push enumerate and send the whole tree (71,501 objects, 155-300 s per tree on 2026-11-18); a child of a
         // commit the worker has sends only the changed objects (14 objects, 3.5 KB, under a second, for 5f6edbb072d).
@@ -2621,7 +2625,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           // The worker may advertise a tip whose tree the local repository does not hold.
           // A private turn must never become an ancestor of the durable tooling ref.
           const refs = toolingRef
-            ? [toolingRef, 'refs/heads/rolling', ...ROLLING_APP_SCOPES.map(scope => `refs/heads/rolling-${scope.slice('apps/'.length)}`)]
+            ? [...new Set([toolingRef, sharedToolingRef]), 'refs/heads/rolling', ...ROLLING_APP_SCOPES.map(scope => `refs/heads/rolling-${scope.slice('apps/'.length)}`)]
             : [`refs/heads/${ref}`, exactTests ? 'refs/heads/rolling*' : 'refs/heads/rolling'];
           const advertised = new Map((await io.listRefs(ssh, refs, signal)).trim().split('\n').map(line => {
             const [rev, name] = line.split('\t');
@@ -2652,8 +2656,6 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         const retire = () => isolated && (exactTests || lane === 'replay') ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
         // Serialize controller-side Git packing by worker across lanes and repositories.
         // Release the transfer lock before the remote command can wait for admission.
-        // Quick runs share four lanes of their own: behind one lock they waited 273 s for a 7 s transfer (2026-12-23).
-        const transferLane = directFocused ? `-quick-${Number.parseInt(directFocused.requestId.slice(0, 2), 16) % 4}` : '';
         const transferLock = join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', 'source-transfers', `${worker}${transferLane}.lock`);
         const transferRequested = performance.now();
         let transferStarted;
