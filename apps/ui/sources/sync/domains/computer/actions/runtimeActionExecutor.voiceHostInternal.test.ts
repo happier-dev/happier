@@ -1,3 +1,7 @@
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { describe, expect, it, vi } from 'vitest';
 import { createComputerRuntimeActionExecutor } from './runtimeActionExecutor';
 
@@ -35,6 +39,11 @@ describe('createComputerRuntimeActionExecutor hostInternal voice selection read'
             context: { surface: 'agent', authority: 'account_automation', serverId: 'home-1' } });
         expect(executeAgentAction).toHaveBeenCalledWith(expect.objectContaining({
             context: expect.objectContaining({ surface: 'agent', authority: 'account_automation' }) }));
+        // A person who set this lookup to Ask for Agents is still asked.
+        const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'computer.target.get': { approvalRequiredSurfaces: ['agent'] } } });
+        const forwarded = (executeAgentAction.mock.calls as unknown as [{ context: ActionExecutorContext }][])[0]![0].context;
+        expect(resolveActionApprovalRouting({ actionId: 'computer.target.get', spec: getActionSpec('computer.target.get'),
+            input: { machineId: 'machine-1' }, context: forwarded, settings }).required).toBe(true);
     });
 
     it('preserves the voice surface for non-hostInternal computer.capture calls', async () => {
