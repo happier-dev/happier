@@ -33,6 +33,8 @@ export const TaskProfile: ExecutionRunIntentProfile = {
   intent: 'task',
   transcriptMaterialization: 'none',
   supportsDetached: true,
+  permitsBoundedFollowUp: ({ resultContract, intentInput }) =>
+    resultContract === undefined && readTaskIntentInput(intentInput).taskId === undefined,
   prepareStartParams: ({ request, accountSettings }) => {
     const input = readTaskIntentInput(request.intentInput);
     if (input.taskId === 'voice_cleanup') {

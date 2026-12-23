@@ -40,6 +40,7 @@ function completeAgentTurn({ start, rawText }: ExecutionRunProfileBoundedComplet
 export const AgentProfile: ExecutionRunIntentProfile = {
   intent: 'agent',
   supportsDetached: true,
+  permitsBoundedFollowUp: ({ intentInput, resultContract }) => readResultContract(intentInput, resultContract) === undefined,
   transcriptMaterialization: 'completion',
   prepareStartParams: ({ request }) => {
     const input = readAgentIntentInput(request.intentInput);

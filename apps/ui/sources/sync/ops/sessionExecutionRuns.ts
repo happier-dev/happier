@@ -549,7 +549,7 @@ export async function sessionExecutionRunSend(
         const refusal = ensureExecutionRunUserMessageAllowed(sessionId);
         if (refusal) return refusal;
         const response = await executionRunSessionRpc<unknown, ExecutionRunSendRequest & { sessionId: string }>({
-            sessionId, serverId, scope: opts?.scope, signal: opts?.signal,
+            sessionId, serverId, scope: opts?.scope, signal: opts?.signal, timeoutMs: null,
             method: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, payload: { ...request, sessionId },
         });
         const error = readErrorResponseShape(response);

@@ -216,6 +216,15 @@ function wireResult() {
 }
 function calls(method: string) { return boundary.call.mock.calls.filter(([candidate]) => candidate === method); }
 function composer() { return screen.findAllByType(SessionParticipantComposer); }
+
+async function selectRunDelivery(choice: string) {
+    const chip = screen.findByType(AgentInput).props.extraActionChips
+        ?.find(candidate => candidate.key === 'execution-run-requested-action');
+    const section = chip?.collapsedOptionsPopover?.rootStep?.sections[0];
+    const option = section?.kind === 'static' && section.options.find(candidate => candidate.id === choice);
+    if (!option || !option.onSelect) throw new Error('Missing Run delivery choice');
+    await act(async () => { option.onSelect?.(); });
+}
 function info() { return screen.findByType(SessionExecutionRunInfoCard).props; }
 async function mount(props: Partial<React.ComponentProps<typeof SessionExecutionRunDetailsView>> = {}, browser = false) {
     function BrowserOwner({ children }: React.PropsWithChildren) {
@@ -672,23 +681,49 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
         expect(home.requests.filter(request => request.method === 'POST' && request.path.includes('/pending'))).toEqual([]);
     });
-    it.each([false, true])('reads and replies to a detached Run through its exact Machine (busy=%s)', async busy => {
+    it.each([
+        { busy: false, pickerChoice: null, delivery: 'prompt' },
+        { busy: true, pickerChoice: null, delivery: 'prompt' },
+        { busy: true, pickerChoice: null, delivery: 'steer_if_supported' },
+        { busy: true, pickerChoice: 'send_now', delivery: 'interrupt' },
+        { busy: true, pickerChoice: 'steer_now', delivery: 'steer' },
+    ])('reads and replies to a detached Run through its exact Machine ($busy, $pickerChoice)', async ({ busy, pickerChoice, delivery }) => {
         runState = liveRun({ turnInFlight: busy, ...(busy ? { runClass: 'bounded', retentionPolicy: 'ephemeral' } : {}) });
-        sendReply = async input => runState.turnInFlight && (input.localInputId || input.delivery !== 'steer')
-            ? { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' }
-            : { ok: true };
+        const strictSteeringRefusal = pickerChoice === 'steer_now';
+        const refusalMessage = 'This agent cannot steer the active turn';
+        sendReply = async input => {
+            if (runState.turnInFlight && (input.localInputId || input.delivery !== delivery)) {
+                return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
+            }
+            return strictSteeringRefusal
+                ? { ok: false, errorCode: 'execution_run_steer_unsupported', error: refusalMessage }
+                : { ok: true };
+        };
         latestToolResult = { text: 'The selected line is safe.' };
         await mount({ sessionId: null, workspace: { machineId: 'm1' } });
         await loaded();
+        await act(async () => {
+            getStorage().setState(state => ({
+                settings: { ...state.settings, sessionMessageSendMode: 'server_pending',
+                    sessionBusySteerSendPolicy: delivery === 'steer_if_supported' ? settingsDefaults.sessionBusySteerSendPolicy : 'server_pending' },
+            }));
+        });
         expect(info().run.runId).toBe('run_1');
         expect(boundary.requests.some(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET && request.targetId === 'm1')).toBe(true);
+        if (pickerChoice) await selectRunDelivery(pickerChoice);
         const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
         await act(async () => { input.props.onChangeText('Explain the next line'); });
         await screen.pressByTestIdAsync('new-session-composer-send');
         await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1));
         const reply = ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]);
         expect(reply.message).toBe('Explain the next line');
-        expect(reply.delivery).toBe(busy ? 'steer' : 'prompt');
+        expect(reply.delivery).toBe(delivery);
+        if (strictSteeringRefusal) {
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', refusalMessage));
+            expect(readComposerText(screen.findByType(AgentInput))).toBe('Explain the next line');
+            expect(info().run.turnInFlight).toBe(true);
+            return;
+        }
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
         await act(async () => { input.props.onChangeText('And the following line?'); });
         await screen.pressByTestIdAsync('new-session-composer-send');
@@ -703,6 +738,64 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(boundary.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
             .every(request => request.targetId === 'm1')).toBe(true);
         expect(httpReads.filter(request => request.path.includes('/sessions/'))).toEqual([]);
+    });
+    it('steers a busy Run from the App through Action and the runtime', async () => {
+        const { ExecutionRunHostBridge } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
+        const { startExecutionRun } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');
+        const { createTestExecutionRunHostRuntime } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/testkit/runtime');
+        const firstInput = createDeferred<void>();
+        const turn = createDeferred<void>();
+        const steered: string[] = [];
+        const { runtime } = createTestExecutionRunHostRuntime({
+            sendPrompt: () => { firstInput.resolve(); },
+            waitForTurnCompletion: () => turn.promise,
+            sendSteerPrompt: (_runtimeId, message) => { steered.push(message); },
+            cancel: () => { turn.resolve(); },
+        });
+        const sendAcp = async () => {};
+        const bridge = new ExecutionRunHostBridge({
+            parentProvider: 'codex', cwd: process.cwd(), sendAcp,
+        });
+        const host = bridge as unknown as Pick<Parameters<typeof startExecutionRun>[0],
+            'runs' | 'controllers' | 'enqueueMarkerWrite' | 'writeActivityMarker' | 'finishRun' | 'executeBoundedRun' | 'voiceAgentManager'>;
+        onTestFinished(async () => {
+            turn.resolve();
+            await bridge.dispose();
+        });
+        const { runId } = await startExecutionRun({
+            params: { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                instructions: 'Start working', permissionMode: 'read_only', retentionPolicy: 'resumable',
+                runClass: 'long_lived', ioMode: 'streaming' },
+            parentProvider: 'codex', sendAcp, streamedTranscriptSession: null,
+            createRuntime: () => ({
+                ...runtime,
+                interaction: {
+                    kind: 'retained_agent_session.v1',
+                    capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: true },
+                },
+            }),
+            getNowMs: Date.now, budgetRegistry: null,
+            runs: host.runs, controllers: host.controllers,
+            enqueueMarkerWrite: host.enqueueMarkerWrite.bind(host), writeActivityMarker: host.writeActivityMarker.bind(host),
+            finishRun: host.finishRun.bind(host), executeBoundedRun: host.executeBoundedRun.bind(host),
+            send: bridge.send.bind(bridge), voiceAgentManager: host.voiceAgentManager,
+        });
+        await firstInput.promise;
+        runState = ExecutionRunPublicStateSchema.parse(bridge.getPublic(runId));
+        expect(runState.turnInFlight).toBe(true);
+        sendReply = ({ runId, ...input }) => bridge.send(runId, input);
+
+        await mount({ runId, sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        await selectRunDelivery('steer_now');
+        const prompt = 'Check the following line as well';
+        const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => input.props.onChangeText(prompt));
+        await screen.pressByTestIdAsync('new-session-composer-send');
+        await vi.waitFor(() => expect(steered).toEqual([prompt]));
+        expect(ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]).delivery).toBe('steer');
+        expect(bridge.getPublic(runId)?.turnInFlight).toBe(true);
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
     });
     it('keeps the detached Run composer Unicode-only while sending ordinary text to the exact Run', async () => {
         runState = liveRun();
@@ -816,7 +909,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .map(request => request.targetId)).toEqual(['m1', 'm1', 'm1']);
     });
 
-    it('sends one reply to a busy detached bounded Run while the first Send is pending', async () => {
+    it('keeps one waiting reply to a busy detached bounded Run pending past 30 seconds', async () => {
         runState = liveRun({ runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
         latestToolResult = { text: 'The selected line is safe.' };
         const reply = createDeferred<unknown>();
@@ -824,6 +917,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         try {
             await mount({ sessionId: null, workspace: { machineId: 'm1' } });
             await loaded();
+            await selectRunDelivery('enqueue');
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
             const prompt = 'Use the other example instead';
             const input = screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
             await act(async () => input.props.onChangeText(prompt));
@@ -831,7 +926,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             await act(async () => {
                 onSend({ inputTextOverride: prompt });
             });
-            await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).not.toHaveLength(0), { timeout: 5_000 });
+            await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1), { timeout: 5_000 });
+            const sent = ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]);
+            expect(sent).toMatchObject({ message: prompt, delivery: 'prompt' });
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_001); });
+            expect(Modal.alert).not.toHaveBeenCalled();
             const revisedDraft = 'Keep this edit for the next turn';
             await act(async () => input.props.onChangeText(revisedDraft));
             await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: revisedDraft }));
@@ -841,7 +940,9 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             await vi.waitFor(() => expect(screen.findByType(AgentInput).props.isSending).toBe(false));
             expect(readComposerText(screen.findByType(AgentInput))).toBe(revisedDraft);
             expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1);
+            expect(Modal.alert).not.toHaveBeenCalled();
         } finally {
+            vi.useRealTimers();
             reply.resolve({ ok: true });
         }
     });
@@ -852,8 +953,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             latestToolResult = { text: 'The selected line is safe.' };
             loseRunSendReply = outcome === 'lost reply';
             const lostReplyReload = createDeferred<unknown>();
-            sendReply = async input => {
-                if (longLived && !input.localInputId) return { ok: true };
+            sendReply = async () => {
                 if (loseRunSendReply) {
                     getReply = () => lostReplyReload.promise;
                     return { ok: true };
@@ -886,7 +986,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             expect(readComposerText(screen.findByType(AgentInput))).toBe(prompt);
             expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(1);
             const sent = ExecutionRunSendRequestSchema.parse(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[0]?.[1]);
-            expect(sent.localInputId).toEqual(longLived ? expect.any(String) : undefined);
+            expect(sent.localInputId).toBeUndefined();
         },
     );
     it.each([false, true])('reads and replies to a detached Run without inheriting unavailable Session browser authority (detached=%s)', async detached => {
@@ -1192,7 +1292,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(composer()).toHaveLength(1));
         expect(composer()[0]!.props).toMatchObject({ sessionId: 's1', serverId, canSendMessages: true,
             recipient: { kind: 'execution_run', runId: 'run_1' }, initialLocalId: 'first-input-1',
-            executionRunRequestedAction: { v: 1, kind: 'enqueue' },
+            executionRunRequestedAction: { v: 1, kind: 'steer_if_active' },
             extraActionChips: expect.arrayContaining([expect.objectContaining({ key: 'execution-run-requested-action', controlId: 'delivery' })]),
         });
         // "To:" names the Run by what it is for, never by its id.

@@ -102,7 +102,7 @@ export const RC_SECTION = {
             // what is being mixed. The noun is the point of the card, and it is
             // the noun the page is about: agents.
             title: 'Mix and match agents inside one workspace.',
-            body: 'A Codex session can hand the UI work to a delegate run on Claude while a Pi session digs through a stack trace, and you can steer any of them mid-run. Happier’s review, plan and delegate runs take a list of provider targets — not whichever provider you happen to be sitting in. A remote built by one vendor drives that vendor’s agent; Remote Control is a Claude Code feature, by its own documentation.',
+            body: 'A Codex session can hand the UI work to a delegate run on Claude while a Pi session digs through a stack trace. Send a follow-up while a run is busy and it joins the active turn when the agent supports steering. Otherwise it waits for the turn to finish if the run can take another turn. Happier’s review, plan and delegate runs take a list of provider targets — not whichever provider you happen to be sitting in. A remote built by one vendor drives that vendor’s agent; Remote Control is a Claude Code feature, by its own documentation.',
         },
         {
             id: 'accounts',

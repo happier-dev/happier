@@ -8,7 +8,7 @@ import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/contr
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
-import { readExactInFlightRunInputRefusal } from './turnDelivery';
+import { normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal } from './turnDelivery';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
@@ -3779,11 +3779,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
       }
 
-      const delivery = params.delivery;
-      const normalized = delivery === undefined ? 'prompt' : delivery;
-      if (normalized === 'prompt') {
-        return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
-      }
+      const delivery = normalizeExecutionRunSendDelivery(params.delivery);
       if (params.signal?.aborted) {
         return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
       }
@@ -3800,9 +3796,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const queuedMessage = {
           message: params.message,
           ...(params.structuredInput ? { structuredInput: params.structuredInput } : {}),
-          delivery: (normalized === 'prompt' || normalized === 'steer_if_supported' || normalized === 'interrupt')
-            ? normalized
-            : 'prompt',
+          delivery,
           ...(params.causalPermissionAuthority
             ? { causalPermissionAuthority: params.causalPermissionAuthority }
             : {}),

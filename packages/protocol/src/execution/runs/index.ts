@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
-import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
+import { ExecutionRunPreparedInstructionsForSchema, ExecutionRunSendDeliverySchema } from './runPrimitives.js';
 export { formatExecutionRunTranscriptCallId, isSideQuestionTranscriptCallId } from './runPrimitives.js';
 
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -234,7 +234,7 @@ export const ExecutionRunSendRequestSchema = lazyZodSchema(() => z.looseObject({
   /** Canonical host-owned structured input for this native turn. */
   structuredInput: z.optional(HappierStructuredInputV1Schema),
   resume: z.optional(z.boolean()),
-  delivery: z.optional(z.enum(['prompt', 'steer_if_supported', 'interrupt'])),
+  delivery: z.optional(ExecutionRunSendDeliverySchema),
 }).check(z.superRefine((value, ctx) => {
   if (value.resultContract && !value.localInputId) {
     ctx.addIssue({

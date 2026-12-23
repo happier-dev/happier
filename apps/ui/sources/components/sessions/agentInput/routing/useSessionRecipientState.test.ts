@@ -269,7 +269,7 @@ describe('useSessionRecipientState', () => {
         expect(sent).toHaveLength(4);
     });
 
-    it('defaults execution-run delivery to steer_if_supported and allows overriding', async () => {
+    it('defaults to the Session’s steering preference and allows overriding', async () => {
         const auto: ParticipantRecipientV1 = { kind: 'execution_run', runId: 'run_1' };
         const targets = [target(auto)];
 
@@ -281,14 +281,14 @@ describe('useSessionRecipientState', () => {
                 flushOptions: { cycles: 2, turns: 2 },
             },
         );
-        expect((hook.getCurrent() as any).executionRunRequestedAction).toEqual({ v: 1, kind: 'enqueue' });
+        expect(hook.getCurrent().executionRunRequestedAction).toEqual({ v: 1, kind: 'steer_if_active' });
 
         await act(async () => {
-            (hook.getCurrent() as any).setExecutionRunRequestedAction({ v: 1, kind: 'send_now' });
+            hook.getCurrent().setExecutionRunRequestedAction({ v: 1, kind: 'send_now' });
             await flushHookEffects({ cycles: 2, turns: 2 });
         });
 
-        expect((hook.getCurrent() as any).executionRunRequestedAction).toEqual({ v: 1, kind: 'send_now' });
+        expect(hook.getCurrent().executionRunRequestedAction).toEqual({ v: 1, kind: 'send_now' });
         await hook.unmount();
     });
 

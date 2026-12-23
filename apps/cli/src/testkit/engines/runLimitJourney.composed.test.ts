@@ -167,22 +167,24 @@ it('changes to the other login at a limit, gives its one result to the person wh
     await finishWith(ask, engine, runId, 'I repaired the build');
   })), 60_000);
 
-// A Run a person starts always carries an input id (ExecutionRunHostBridge.start), and `bounded/loop.ts` lets no message wait
-// behind an input with an id, so it is refused as if another one were waiting. Track RUNS, A11.
-it.fails('takes a message while it works after the login changed, once and in the right turn', () =>
+it('takes a message while it works after the login changed, once and in the right turn', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
     const { ask, runId } = await startAndHitLimit(computer, engine, OWNER);
     const sent = sendWhileBusy(ask, runId, 'Also run the tests');
     // Claude takes it into the running turn or gets it as the very next one, in the same conversation.
     expect(await Promise.race([sent, new Promise(resolve => setTimeout(resolve, 200, { ok: true }))])).toMatchObject({ ok: true });
-    if (!vendor.steers.length) {
+    const waitsForSuccessor = vendor.steers.length === 0;
+    if (waitsForSuccessor) {
       await vendor.say('The build is repaired');
       await vendor.finishTurn();
+    }
+    const reply = await sent;
+    expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true });
+    if (waitsForSuccessor) {
       await prompted(ask, engine, runId, 3);
       expect(vendor.prompts[2]!.conversation).toBe(vendor.prompts[0]!.conversation);
     }
-    expect(await sent).toMatchObject({ ok: true });
     await finishWith(ask, engine, runId, 'The build is repaired and the tests pass');
     expect([...vendor.steers, ...vendor.prompts.map(prompt => prompt.text)].filter(text => text.includes('Also run the tests'))).toEqual(['Also run the tests']);
     expect(computer.logins).toHaveLength(2);

@@ -560,6 +560,53 @@ describe('executeBoundedBackendRun', () => {
       await execution;
     });
 
+    it.each([false, true])('admits a waiting follow-up only for a bounded Run without a fixed result (fixed=%s)', async fixed => {
+      let finishFirst!: () => void;
+      const firstTurn = new Promise<void>(resolve => { finishFirst = resolve; });
+      let observeCancel!: () => void;
+      const cancellation = new Promise<'cancelled'>(resolve => { observeCancel = () => resolve('cancelled'); });
+      const cancel = vi.fn(async () => { observeCancel(); });
+      const deliverInput = vi.fn<ExecutionRunHostRuntime['deliverInput']>(async () => ({ status: 'admitted' }));
+      const waitForTurnCompletion = vi.fn(async () => {}).mockReturnValueOnce(firstTurn);
+      const ctrl = createController(createRuntime({ deliverInput, waitForTurnCompletion, cancel }), 'bounded-wait');
+      const firstReply = new Promise<Error | null>((resolve) => {
+        ctrl.admittedLiveInterventions.push({
+          message: 'follow-up', delivery: 'steer_if_supported', resolve: () => resolve(null), reject: resolve,
+        });
+      });
+      const extraReply = new Promise<Error | null>((resolve) => {
+        ctrl.admittedLiveInterventions.push({
+          message: 'one too many', delivery: 'prompt', resolve: () => resolve(null), reject: resolve,
+        });
+      });
+      const run = executeBoundedBackendRun({
+        runId: 'bounded-wait', callId: 'call', sidechainId: 'side', startedAtMs: 0,
+        params: {
+          sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          instructions: 'initial task', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response',
+          ...(fixed ? { intentInput: { resultContract: { kind: 'text' } } } : {}),
+        },
+        controllers: new Map([['bounded-wait', ctrl]]), sendAcp: async () => {},
+        parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun: async () => {},
+      });
+      try {
+        expect(await Promise.race([extraReply, cancellation])).toMatchObject({ executionRunErrorCode: 'execution_run_busy' });
+        if (fixed) {
+          expect(await firstReply).toMatchObject({ executionRunErrorCode: 'execution_run_busy' });
+        }
+        expect(deliverInput).toHaveBeenCalledOnce();
+        expect(cancel).not.toHaveBeenCalled();
+      } finally {
+        finishFirst();
+        await run;
+      }
+      if (!fixed) await expect(firstReply).resolves.toBeNull();
+      expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(fixed
+        ? [expect.stringContaining('initial task')]
+        : [expect.stringContaining('initial task'), 'follow-up']);
+    });
+
     it('allows retry after a typed pre-effect steer rejection', async () => {
       let completeTurn!: () => void;
       const turnCompletion = new Promise<void>((resolve) => {

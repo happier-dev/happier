@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { resolveSessionBusySendBehavior, type SessionBusySendBehavior } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { SessionDraftRecipientValueV1Schema, SessionDraftSessionMessagingValueV1Schema, type SessionDraftRecipientValueV1, type SessionDraftSessionMessagingValueV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -22,6 +23,13 @@ import {
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 import { readExecutionRunRequestedAction } from '@/sync/domains/input/participants/executionRunRequestedAction';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { useSetting } from '@/sync/domains/state/storage';
+
+const RUN_SEND_DEFAULT = {
+    add_to_turn: { v: 1, kind: 'steer_if_active' },
+    wait_for_turn: { v: 1, kind: 'enqueue' },
+    interrupt: { v: 1, kind: 'send_now' },
+} as const satisfies Record<SessionBusySendBehavior, PendingRequestedActionV1>;
 
 type PersistedRoutingSnapshot = Readonly<{
     enabled: boolean;
@@ -167,9 +175,10 @@ export function useSessionRecipientState(params: Readonly<{
     const scmDiffSummaryDiscussion = persistedRouting?.mode === 'scm_diff_summary' ? persistedRouting.target : null;
     const [manualRecipient, setManualRecipientState] = React.useState<ParticipantRecipientV1 | null>(null);
     const [didManualOverride, setDidManualOverride] = React.useState(false);
-    const [executionRunRequestedAction, setExecutionRunRequestedAction] = React.useState<PendingRequestedActionV1>(
-        DEFAULT_PENDING_REQUESTED_ACTION_V1,
-    );
+    const messageSendMode = useSetting('sessionMessageSendMode');
+    const busySteerSendPolicy = useSetting('sessionBusySteerSendPolicy');
+    const busySendBehavior = resolveSessionBusySendBehavior({ messageSendMode, busySteerSendPolicy });
+    const [executionRunRequestedAction, setExecutionRunRequestedAction] = React.useState<PendingRequestedActionV1 | null>(null);
     const applyHydratedRecipient = React.useCallback((
         next: ParticipantRecipientV1 | null,
         nextDidManualOverride: boolean,
@@ -187,9 +196,9 @@ export function useSessionRecipientState(params: Readonly<{
         if (!routingSnapshot.enabled) return;
 
         const persistedRecipient = routingSnapshot.parsedRouting;
-        const nextRequestedAction = routingSnapshot.requestedAction;
+        const nextRequestedAction = routingSnapshot.rawDelivery === null ? null : routingSnapshot.requestedAction;
         setExecutionRunRequestedAction((current) => (
-            current.kind === nextRequestedAction.kind ? current : nextRequestedAction
+            current?.kind === nextRequestedAction?.kind ? current : nextRequestedAction
         ));
 
         if (persistedRecipient === null) {
@@ -301,7 +310,7 @@ export function useSessionRecipientState(params: Readonly<{
         clearScmDiffSummaryStops,
         setManualRecipient,
         clearPersistedManualRecipient,
-        executionRunRequestedAction,
+        executionRunRequestedAction: executionRunRequestedAction ?? RUN_SEND_DEFAULT[busySendBehavior],
         setExecutionRunRequestedAction: setPersistedExecutionRunRequestedAction,
         sessionMessage,
         setSessionMessage,

@@ -1,4 +1,5 @@
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
+import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerModelsV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -329,9 +330,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           const res = await deps.detachedExecutionRunSend(sessionId, {
             runId: detachedInput.runId,
             message: detachedInput.message,
-            delivery: detachedInput.delivery === 'prompt' || detachedInput.delivery === 'interrupt'
-              ? detachedInput.delivery
-              : 'steer_if_supported',
+            delivery: detachedInput.delivery ?? DEFAULT_EXECUTION_RUN_SEND_DELIVERY,
             ...(detachedInput.resume === true ? { resume: true } : {}),
             ...(detachedInput.localInputId ? { localInputId: detachedInput.localInputId } : {}),
             ...(detachedInput.resultContract ? { resultContract: detachedInput.resultContract } : {}),

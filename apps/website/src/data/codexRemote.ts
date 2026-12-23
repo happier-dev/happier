@@ -202,7 +202,7 @@ export const CODEX_SECTION = {
             // Same edit as the matching card in comparison.ts, and for the same
             // reason: name what is being mixed.
             title: 'Mix and match agents inside one workspace.',
-            body: 'A Codex session can hand the review to a delegate run on Claude Code while a third agent reads a stack trace, and you can steer any of them mid-run. Happier’s plan, review and delegate runs take an explicit list of provider targets rather than whichever provider you happen to be sitting in. A remote built by one vendor drives that vendor’s agent; that is what it is for.',
+            body: 'A Codex session can hand the review to a delegate run on Claude Code while a third agent reads a stack trace. A follow-up joins the active turn when the agent supports steering. Otherwise it waits for the turn to finish if the run can take another turn. Happier’s plan, review and delegate runs take an explicit list of provider targets rather than whichever provider you happen to be sitting in. A remote built by one vendor drives that vendor’s agent; that is what it is for.',
         },
         {
             id: 'accounts',

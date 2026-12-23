@@ -16,7 +16,7 @@ import {
   throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
-import { normalizeExecutionRunSendDelivery, resolveInFlightDeliveryAction } from '../turnDelivery';
+import { createRunSteerUnavailable, resolveInFlightDeliveryAction } from '../turnDelivery';
 import { resolveExecutionRunRuntimeBackendId } from '../backendTargets';
 import {
   createExecutionRunCodedError,
@@ -113,8 +113,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const prompt = profile.buildPrompt(start);
     const outputSchema = profile.buildNativeOutputSchema?.(start);
 
-    function waitForLiveIntervention(): Promise<void> {
-      if (backendCtrl.admittedLiveInterventions.length > 0) return Promise.resolve();
+    function waitForLiveIntervention(waiting: ExecutionRunLiveIntervention | undefined): Promise<void> {
+      if (backendCtrl.admittedLiveInterventions.some(candidate => candidate !== waiting)) return Promise.resolve();
       if (!backendCtrl.admittedLiveInterventionsSignal) {
         let resolve!: () => void;
         const promise = new Promise<void>((r) => {
@@ -203,6 +203,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
+    let allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
+
     let continuing = false;
 
     async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
@@ -224,21 +226,28 @@ export async function executeBoundedBackendRun(args: Readonly<{
         (continuing ? args.runs?.get(runId)?.launch?.actionRequestAttributionV1 : undefined) ?? params.actionRequestAttributionV1,
       );
       continuing = true;
-      let completionPromise: Promise<void> = waitForTurnComplete(sendPromptPromise);
+      let completionPromise = waitForTurnComplete(sendPromptPromise);
+      let waitingFollowUp: ExecutionRunLiveIntervention | undefined;
+      const interventions = backendCtrl.admittedLiveInterventions;
 
       while (true) {
         if (backendCtrl.cancelled) return;
         const raced = await Promise.race([
           completionPromise.then(() => ({ t: 'complete' as const })).catch((e) => ({ t: 'error' as const, e })),
-          waitForLiveIntervention().then(() => ({ t: 'external' as const })),
+          waitForLiveIntervention(waitingFollowUp).then(() => ({ t: 'external' as const })),
         ]);
 
-        if (raced.t === 'complete') break;
         if (raced.t === 'error') throw raced.e;
-
-        // external message
-        const next = backendCtrl.admittedLiveInterventions.shift() ?? null;
-        if (!next) continue;
+        const completed = raced.t === 'complete';
+        const index = interventions.findIndex(candidate => completed
+          ? candidate === waitingFollowUp
+          : candidate !== waitingFollowUp);
+        if (index < 0) {
+          if (completed) break;
+          continue;
+        }
+        const [next] = interventions.splice(index, 1);
+        if (completed) waitingFollowUp = undefined;
         backendCtrl.activeLiveIntervention = next;
         const retireLiveIntervention = (): void => {
           if (backendCtrl.activeLiveIntervention === next) {
@@ -247,11 +256,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
         };
 
         const hasSteer = typeof backendCtrl.backend.steerInput === 'function';
-        const delivery = normalizeExecutionRunSendDelivery(next.delivery);
+        const delivery = next.delivery;
         const action = resolveInFlightDeliveryAction({ delivery, hasSteer });
+        const waitForNextTurn = () => {
+          if (!allowsFollowUp || (waitingFollowUp && interventions.includes(waitingFollowUp))) {
+            next.reject(createExecutionRunCodedError('execution_run_busy', 'This Run cannot take another waiting message'));
+            return;
+          }
+          waitingFollowUp = next;
+          interventions.unshift(next);
+        };
 
-        if (action === 'busy') {
-          next.reject(new Error('Run is busy'));
+        if (!completed && (action === 'wait' || action === 'steer_unavailable')) {
+          if (action === 'wait') waitForNextTurn();
+          else next.reject(createRunSteerUnavailable());
           retireLiveIntervention();
           continue;
         }
@@ -264,7 +282,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           continue;
         }
 
-        if (action === 'steer') {
+        if (!completed && action === 'steer') {
           try {
             const result = await takeExecutionRunInput(args.runs, runId, next.actionRequestAttributionV1, () => backendCtrl.backend.steerInput!(
               backendCtrl.runtimeId!,
@@ -278,15 +296,16 @@ export async function executeBoundedBackendRun(args: Readonly<{
                     ...(next.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: next.effectiveCallerPermissionMode } : {}) }
                 : undefined,
             ));
-            if (result.status !== 'admitted') {
-              const refusal = projectExecutionRunError(createExecutionRunDiagnosticError(
+            if (result.status === 'unsupported' && delivery !== 'steer') {
+              waitForNextTurn();
+            } else if (result.status !== 'admitted') {
+              const error = projectExecutionRunError(createExecutionRunDiagnosticError(
                 result.diagnostic, args.getNowMs(), args.runs?.get(runId)?.backendId,
               ), { runId });
-              next.reject(Object.assign(createExecutionRunCodedError(refusal.code, refusal.message), refusal));
-              retireLiveIntervention();
-              continue;
+              next.reject(Object.assign(createExecutionRunCodedError(error.code, error.message), error));
+            } else {
+              next.resolve();
             }
-            next.resolve();
           } catch {
             // Invocation began, so an untyped throw cannot prove the provider
             // rejected the steer before effect. Keep this turn exclusive until
@@ -304,36 +323,46 @@ export async function executeBoundedBackendRun(args: Readonly<{
         }
 
         try {
-          try {
-            await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
-          } catch (error) {
-            next.reject(error instanceof Error ? error : new Error('Execution run cancel failed'));
-            continue;
-          }
+          if (completed) {
+            await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
+          } else {
+            try {
+              await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
+            } catch (error) {
+              next.reject(error instanceof Error ? error : new Error('Execution run cancel failed'));
+              continue;
+            }
 
-          // A cancel acknowledgement leaves this exact turn in custody until its terminal event.
-          await completionPromise.catch((error: unknown) => {
-            if (!(error instanceof ExecutionRunTurnCancelledError)) throw error;
-            throwIfExecutionRunControllerFailed(backendCtrl);
-          });
-          await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+            // A cancel acknowledgement leaves this exact turn in custody until its terminal event.
+            await completionPromise.catch((error: unknown) => {
+              if (!(error instanceof ExecutionRunTurnCancelledError)) throw error;
+              throwIfExecutionRunControllerFailed(backendCtrl);
+            });
+            await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+          }
           if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
             next.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running'));
             return;
           }
 
-          const updateText = next.message.trim();
-          let { instructions } = effectiveInput;
-          if (updateText) {
-            instructions = instructions
-              ? `${instructions}\n\nUser update:\n${updateText}`
-              : `User update:\n${updateText}`;
+          let text = next.message;
+          let structuredInput = next.structuredInput;
+          if (completed) {
+            allowsFollowUp = false;
+          } else {
+            const updateText = next.message.trim();
+            let { instructions } = effectiveInput;
+            if (updateText) {
+              instructions = instructions
+                ? `${instructions}\n\nUser update:\n${updateText}`
+                : `User update:\n${updateText}`;
+            }
+            structuredInput ??= effectiveInput.structuredInput;
+            effectiveInput = { instructions, structuredInput };
+            text = profile.buildPrompt({ ...start, instructions });
           }
-          const structuredInput = next.structuredInput ?? effectiveInput.structuredInput;
-          effectiveInput = { instructions, structuredInput };
-          const updatedPrompt = profile.buildPrompt({ ...start, instructions });
           const updatedSendPromise = sendTurnPrompt({
-            text: updatedPrompt,
+            text,
             ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
           }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1);
           completionPromise = waitForTurnComplete(updatedSendPromise, next);

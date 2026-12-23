@@ -180,6 +180,8 @@ export type ExecutionRunIntentProfile = Readonly<{
    * profiles retain their established Session semantics unless they opt in.
    */
   supportsDetached?: boolean;
+  /** Permits a queued follow-up before a bounded conversation completes. */
+  permitsBoundedFollowUp?: (start: ExecutionRunProfileStartParams) => boolean;
   buildPrompt: (params: ExecutionRunProfileStartParams) => string;
   /** Optional native response shaping; the ordinary prompt/repair contract still applies. */
   buildNativeOutputSchema?: (params: Pick<ExecutionRunProfileStartParams, 'intentInput'>) =>

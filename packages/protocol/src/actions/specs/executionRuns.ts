@@ -5,6 +5,7 @@ import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './defin
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
 import { ExecutionRunListRequestSchema } from '../../execution/runs/listRequest.js';
+import { ExecutionRunSendDeliverySchema } from '../../execution/runs/runPrimitives.js';
 import { ExecutionRunCancelTurnRequestSchema, ExecutionRunCancelTurnResponseSchema } from '../../execution/runs/cancelTurn.js';
 import { ExecutionRunListResponseSchema, ExecutionRunSendResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema } from '../../execution/runs/responseSchemas.js';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '../../execution/runs/streaming.js';
@@ -262,7 +263,7 @@ export const DetachedExecutionRunSendInputSchema = lazyZodSchema(() => z.strictO
   resultContract: z.optional(ExecutionRunResultContractV1Schema),
   structuredInput: z.optional(HappierStructuredInputV1Schema),
   resume: z.optional(z.boolean()),
-  delivery: z.optional(z.enum(['prompt', 'steer_if_supported', 'interrupt'])),
+  delivery: z.optional(ExecutionRunSendDeliverySchema),
 }).check(z.superRefine((value, ctx) => {
   if (value.resultContract && !value.localInputId) {
     ctx.addIssue({

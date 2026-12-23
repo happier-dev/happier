@@ -14,6 +14,7 @@ import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedService
 import { configuration } from '@/configuration';
 import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
 import { createExecutionRunConnectedServicesBridge } from '@/daemon/connectedServices/runs/executionRunMaterialization';
+import { isExecutionRunConnectedServiceGenerationCurrent } from '@/daemon/connectedServices/runs/executionRunGenerationAdmission';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '@/daemon/connectedServices/runs/runnerIdentity';
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -135,17 +136,18 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         return pool;
     };
     const registry = new ConnectedServiceRuntimeRegistry();
+    const captureRunnerIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
+        machineId: input.machineId, serverId: input.serverId, externalActionAccountId: ownerAccountId, trackedSessionsByKey: new Map(),
+        // The Machine connection only hands these questions on to the Run host.
+        getApiMachineForSessions: () => ({
+            captureExecutionRunResumeMaterialization: (runId: string, occurrenceId: string) =>
+                input.readRunHost()?.captureResumeMaterialization(runId, occurrenceId) ?? null,
+            captureExecutionRunWorkflowRequester: () => null,
+        }) as never,
+        isCurrent: () => true,
+    });
     const bridge = createExecutionRunConnectedServicesBridge({
-        captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
-            machineId: input.machineId, serverId: input.serverId, externalActionAccountId: ownerAccountId, trackedSessionsByKey: new Map(),
-            // The Machine connection only hands these questions on to the Run host.
-            getApiMachineForSessions: () => ({
-                captureExecutionRunResumeMaterialization: (runId: string, occurrenceId: string) =>
-                    input.readRunHost()?.captureResumeMaterialization(runId, occurrenceId) ?? null,
-                captureExecutionRunWorkflowRequester: () => null,
-            }) as never,
-            isCurrent: () => true,
-        }),
+        captureRunnerIdentity,
         acquireAgentPurposeContributions: async () => ({
             contributions: getResolvedContributionRegistry(), isCurrent: () => true, release: async () => {},
         }),
@@ -194,6 +196,20 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         materializeConnectedServicesForExecutionRun: bridge.materialize,
         recoverConnectedServiceRuntimeFailureForExecutionRun: bridge.recoverRuntimeFailure,
         completeConnectedServiceRuntimeTurnForExecutionRun: bridge.completeRuntimeTurn,
+        checkConnectedServicesGenerationForExecutionRun: async ({ runId, runnerPid }) => {
+            const target = registry.getRunTargetByRunKey(runId);
+            if (!target || target.pid !== runnerPid) return { ok: true, current: false };
+            const runner = await captureRunnerIdentity({ runId, runnerPid });
+            if ('failureCause' in runner) return { ok: false, failureCause: runner.failureCause };
+            if (!runner.isCurrent()) return { ok: true, current: false };
+            const selection = readPool(runner.requesterSessionBootstrap).readSelection();
+            return { ok: true, current: isExecutionRunConnectedServiceGenerationCurrent({
+                runId, target, projection: {
+                    groups: [selection],
+                    resolveCredentialRevision: id => id === serviceId ? selection.credentialRevision : null,
+                },
+            }) };
+        },
         releaseConnectedServicesForExecutionRun: bridge.release,
     });
     await app.listen({ host: '127.0.0.1', port: 0 });

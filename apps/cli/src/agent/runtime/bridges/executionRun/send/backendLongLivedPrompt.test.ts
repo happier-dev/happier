@@ -762,6 +762,46 @@ describe('sendBackendLongLivedRun (resume)', () => {
     expect(providerEffects).toEqual(['first', 'after completion']);
   });
 
+  it('waits after implicit steer when unsupported, but immediately refuses an explicit steer', async () => {
+    let completeFirstTurn!: () => void;
+    const firstTurn = new Promise<void>(resolve => { completeFirstTurn = resolve; });
+    const cancel = vi.fn(async () => {});
+    const deliverInput = vi.fn<ExecutionRunHostRuntime['deliverInput']>(async () => ({ status: 'admitted' }));
+    const waitForTurnCompletion = vi.fn(async () => {}).mockReturnValueOnce(firstTurn);
+    const { runtime } = createTestExecutionRunHostRuntime({ deliverInput, waitForTurnCompletion, cancel });
+    const run = createLongLivedResumableRun({ status: 'running' });
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'wait-for-turn', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'run-runtime', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+      streamWriter: null, cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
+      turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null,
+      lastMarkerWriteAtMs: 0, failureSignal: failureSignal(), pendingHostBarrier: Promise.resolve(),
+      terminalPromise: new Promise(() => {}), resolveTerminal: () => {},
+    };
+    const send = (params: Parameters<typeof sendBackendLongLivedRun>[0]['params']) => sendBackendLongLivedRun({
+      runId: run.runId, params, runs: new Map([[run.runId, run]]), controllers: new Map([[run.runId, controller]]),
+      budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 1,
+      finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'codex',
+      streamedTranscriptSession: null, writeActivityMarker: async () => {},
+    });
+    const stopWaiting = new AbortController();
+    try {
+      await expect(send({ message: 'first' })).resolves.toEqual({ ok: true });
+      const waiting = send({ message: 'after first' });
+      const explicit = send({ message: 'steer only', delivery: 'steer', signal: stopWaiting.signal });
+      // Leaving this decision until the first turn finishes would block the sender.
+      queueMicrotask(() => stopWaiting.abort());
+      await expect(explicit).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_steer_unsupported' });
+      expect(deliverInput).toHaveBeenCalledOnce();
+      expect(cancel).not.toHaveBeenCalled();
+      completeFirstTurn();
+      await expect(waiting).resolves.toEqual({ ok: true });
+      expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(['first', 'after first']);
+    } finally {
+      completeFirstTurn();
+    }
+  });
+
   it('does not release ambiguous send custody when the completion observer also aborts', async () => {
     const sendPrompt = vi.fn(async () => {
       throw Object.assign(new Error('send outcome is ambiguous'), { name: 'AbortError' });

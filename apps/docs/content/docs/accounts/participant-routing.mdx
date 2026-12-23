@@ -86,30 +86,16 @@ This is useful when a review, delegate, or other execution run is already workin
 
 ## Execution-run delivery modes
 
-When the selected recipient is an execution run, Happier shows a **Delivery** chip.
+The app uses your Session composer preference when the run is busy. Use the **Delivery** chip to choose how to send a message.
 
-The app currently exposes two user-facing modes:
+- **Add to turn** adds your message to the active turn when the Run supports steering. Otherwise, your message waits for the turn to finish. A background Run can have different steering capabilities from an interactive Session with the same agent.
+- **Wait for turn** waits for the active turn to finish before sending.
+- **Steer now** asks the agent to accept your message into the active turn immediately. If the agent cannot steer, the Run reports that and leaves your message unsent.
+- **Stop and send** stops the active turn and sends your message as a new turn.
 
-### Steer
+A bounded run can take one waiting message if its task allows a follow-up. If the run is finishing or the task requires a fixed result, Happier tells you it cannot take a waiting message.
 
-This is the default.
-
-Behavior:
-
-- if the backend supports in-flight steering, Happier steers the current turn immediately,
-- otherwise Happier aborts the current turn and sends your message as the next turn,
-- the run itself keeps going; Happier does **not** kill the whole run just because steering is unavailable.
-
-Use this when you want the least disruptive follow-up.
-
-### Interrupt
-
-Behavior:
-
-- Happier always aborts the current turn,
-- then immediately sends your new instruction as a new turn.
-
-Use this when the current turn is clearly headed in the wrong direction and you want to replace it now.
+Messages sent by agents, workflows, the CLI, or MCP default to **Add to turn**. Only an explicit **Stop and send** stops the current turn.
 
 ## When a run can receive messages
 

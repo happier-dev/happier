@@ -9,6 +9,7 @@ import type {
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
@@ -22,7 +23,7 @@ import {
 import type { FinishExecutionRun } from '../executionRunFinishRun';
 import { takeExecutionRunInput } from '../takeExecutionRunInput';
 import { resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from '../resumeBackendController';
-import { isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
+import { createRunSteerUnavailable, isAbortLikeError, normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal, resolveInFlightDeliveryAction } from '../turnDelivery';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
 import {
   createStandaloneExecutionRunPermissionStore,
@@ -65,6 +66,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   reviewComments?: ReviewRunCommentService;
   params: Readonly<{
     message: string;
+    signal?: AbortSignal;
     resume?: boolean;
     delivery?: unknown;
     localInputId?: string;
@@ -229,7 +231,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
 
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
 
-  if (ctrl2.turnInFlight) {
+  while (ctrl2.turnInFlight) {
     const exactRefusal = readExactInFlightRunInputRefusal(args.params);
     if (exactRefusal) return exactRefusal;
     // A provider-side failure after invocation cannot prove whether the input was
@@ -239,10 +241,15 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (ctrl2.turnCancelReason === 'outcome_unknown') {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
-    const hasSteer = typeof ctrl2.backend.steerInput === 'function';
-    const action = resolveInFlightDeliveryAction({ delivery, hasSteer });
-    if (action === 'busy') {
-      return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
+    const activeEpoch = ctrl2.turnEpoch;
+    const completion = ctrl2.directTurnCompletion;
+    const action = resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' });
+    if (args.params.signal?.aborted) {
+      return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+    }
+    if (action === 'steer_unavailable') {
+      const { code, message } = projectExecutionRunError(createRunSteerUnavailable(), failureContext);
+      return { ok: false, errorCode: code, error: message };
     }
     if (action === 'steer') {
       try {
@@ -260,7 +267,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
                 ...(args.params.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: args.params.effectiveCallerPermissionMode } : {}) }
             : undefined,
         ));
-        if (result.status !== 'admitted') {
+        if (result.status === 'admitted') {
+          await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
+          return { ok: true };
+        }
+        if (result.status !== 'unsupported' || delivery === 'steer' || completion?.epoch !== activeEpoch) {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
           ), failureContext);
@@ -282,26 +293,31 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           error: 'The steer may have been accepted before the provider response failed',
         };
       }
-      await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
-      return { ok: true };
     }
 
-    const activeEpoch = ctrl2.turnEpoch;
-    const completion = ctrl2.directTurnCompletion;
-    if (completion?.epoch !== activeEpoch || ctrl2.turnCancelEpoch === activeEpoch) {
+    if (completion?.epoch !== activeEpoch) {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
-    ctrl2.turnCancelReason = 'steer';
-    ctrl2.turnCancelEpoch = activeEpoch;
+    const interrupt = action === 'cancel_and_send';
+    if (interrupt && ctrl2.turnCancelEpoch === activeEpoch) {
+      return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
+    }
     try {
-      await ctrl2.backend.cancel(ctrl2.runtimeId);
-      await completion.settled;
+      if (interrupt) {
+        ctrl2.turnCancelReason = 'steer';
+        ctrl2.turnCancelEpoch = activeEpoch;
+        await ctrl2.backend.cancel(ctrl2.runtimeId);
+      }
+      await raceWithAbort(Promise.race([completion.settled, ctrl2.terminalPromise]), args.params.signal);
     } catch (cause) {
+      if (args.params.signal?.aborted) {
+        return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+      }
       const error = projectExecutionRunError(cause, failureContext);
       return { ok: false, errorCode: error.code, error: error.message,
         ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
     } finally {
-      if (ctrl2.turnCancelEpoch === activeEpoch && ctrl2.turnCancelReason === 'steer') {
+      if (interrupt && ctrl2.turnCancelEpoch === activeEpoch && ctrl2.turnCancelReason === 'steer') {
         ctrl2.turnCancelEpoch = null;
         ctrl2.turnCancelReason = null;
       }
@@ -313,11 +329,17 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
         : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
     }
-    if (ctrl2.turnEpoch !== activeEpoch || ctrl2.turnInFlight) {
+    if (interrupt && (ctrl2.turnEpoch !== activeEpoch || ctrl2.turnInFlight)) {
+      return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
+    }
+    if (ctrl2.turnInFlight && ctrl2.turnEpoch === activeEpoch) {
       return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
     }
   }
 
+  if (args.params.signal?.aborted) {
+    return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
+  }
   if (typeof args.maxTurns === 'number' && ctrl2.turnCount >= args.maxTurns) {
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Turn limit exceeded' };
   }

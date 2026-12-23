@@ -6,20 +6,22 @@ import type { AgentInputChipPickerOption } from '@/components/sessions/agentInpu
 const EXECUTION_RUN_REQUESTED_ACTION_ORDER = [
     'enqueue',
     'steer_if_active',
+    'steer_now',
     'send_now',
 ] as const satisfies readonly PendingRequestedActionV1['kind'][];
 
 export type ExecutionRunRequestedActionKind = (typeof EXECUTION_RUN_REQUESTED_ACTION_ORDER)[number];
 
 export function resolveExecutionRunRequestedActionLabel(kind: PendingRequestedActionV1['kind']): string {
-    if (kind === 'send_now' || kind === 'steer_now') return t('runs.delivery.interruptLabel');
-    if (kind === 'enqueue') return t('runs.delivery.promptLabel');
-    return t('runs.delivery.steerLabel');
+    if (kind === 'send_now') return t('settingsSessionPages.composer.stopAndSend');
+    if (kind === 'enqueue') return t('settingsSessionPages.composer.waitForTurn');
+    if (kind === 'steer_now') return t('session.pendingMessages.actions.steerNow');
+    return t('settingsSessionPages.composer.addToTurn');
 }
 
 function resolveExecutionRunRequestedActionSubtitle(kind: PendingRequestedActionV1['kind']): string | undefined {
-    if (kind === 'send_now' || kind === 'steer_now') return t('runs.delivery.interruptHelp');
-    if (kind === 'enqueue') return undefined;
+    if (kind === 'send_now') return t('runs.delivery.interruptHelp');
+    if (kind === 'enqueue' || kind === 'steer_now') return undefined;
     return t('runs.delivery.steerHelp');
 }
 

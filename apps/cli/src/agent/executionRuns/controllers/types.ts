@@ -32,7 +32,7 @@ export type CachedTerminalVoiceAgentTurnRead = Readonly<{
   result: VoiceAgentTurnStreamReadResult;
 }>;
 
-export type ExecutionRunSendDelivery = 'prompt' | 'steer_if_supported' | 'interrupt';
+export type ExecutionRunSendDelivery = NonNullable<import('@happier-dev/protocol').ExecutionRunSendRequest['delivery']>;
 
 export type ExecutionRunLiveIntervention = Readonly<{
   message: string;

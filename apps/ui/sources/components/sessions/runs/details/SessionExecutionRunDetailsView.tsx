@@ -67,6 +67,7 @@ import { subscribeExecutionRunActivity, type ExecutionRunActivityNotification } 
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { SessionParticipantComposer, type ParticipantComposerPreparedSubmission } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
+import { resolveExecutionRunRequestedActionLabel } from '@/components/sessions/agentInput/routing/executionRunRequestedActionOptions';
 import { useSessionAgentInputRoutingControls } from '@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 import { useSessionBrowserContextRuntimeContext } from '@/components/sessions/browser/sessionBrowserContextRuntime';
@@ -518,11 +519,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         autoRecipient: executionRunParticipantTargets[0]!.recipient,
     });
     const walkthroughConversation = state.status === 'loaded' && state.run.intent === 'scm_diff_summary';
+    const canSendRunMessages = props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages;
     const executionRunRoutingControls = useSessionAgentInputRoutingControls({
-        isReadOnly: !interaction.canSendMessages,
+        isReadOnly: !canSendRunMessages,
         participantTargets: executionRunParticipantTargets,
         recipientState: executionRunRecipientState,
-        showExecutionRunRequestedAction: props.sessionId !== null && !promotedSideQuestion && !walkthroughConversation,
+        showExecutionRunRequestedAction: !walkthroughConversation
+            && (props.sessionId !== null && !promotedSideQuestion || targetRunTurnInFlight === true),
     });
     const browserContextRuntime = useSessionBrowserContextRuntimeContext();
     const transcriptSidechainIds = React.useMemo(
@@ -900,16 +903,22 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
     }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction, props.runId, props.sessionId]);
     const detachedBoundedRun = props.sessionId === null && state.status === 'loaded' && state.run.runClass === 'bounded';
-    const steerDetachedRun = detachedBoundedRun && targetRunTurnInFlight === true;
+    const busyRun = targetRunTurnInFlight === true;
+    const requestedRunAction = executionRunRecipientState.executionRunRequestedAction.kind;
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (props.sessionId === null ? !props.workspace : !promotedSideQuestion) throw new Error(t('common.unavailable'));
         if (props.sessionId === null) retainedDraftAddressRef.current = runAddressKey;
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
+        const requested = submission.requestedAction?.kind ?? requestedRunAction;
+        const delivery = !busyRun || requested === 'enqueue'
+            ? 'prompt'
+            : requested === 'send_now' ? 'interrupt'
+                : requested === 'steer_now' ? 'steer' : 'steer_if_supported';
         const result = await executeAction('execution.run.send', { sessionId: props.sessionId, runId: props.runId,
             message: submission.text,
-            ...(steerDetachedRun ? {} : { localInputId: submission.localId }),
+            ...(busyRun ? {} : { localInputId: submission.localId }),
             ...(structuredInput ? { structuredInput } : {}),
-            delivery: steerDetachedRun ? 'steer' : 'prompt',
+            delivery,
             ...(promotedSideQuestion ? { resume: true } : {}) }, runOperation);
         if (!actionScopeIsCurrent() || (props.sessionId === null && loadedRunAddressRef.current !== runAddressKey)) {
             throw new Error(t('common.unavailable'));
@@ -923,7 +932,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         if (props.sessionId === null) retainedDraftAddressRef.current = null;
         submission.onOutboundHandoff();
         if (props.sessionId !== null) void load();
-    }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace, runAddressKey, steerDetachedRun]);
+    }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);
@@ -1315,11 +1324,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             sessionId={props.sessionId}
                             workspace={props.workspace}
                             serverId={props.serverId ?? session?.serverId}
-                            canSendMessages={props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages}
+                            canSendMessages={canSendRunMessages}
                             isSendDisabled={!interactionAffordances.canSend || keptDraftRunFinished}
                             lockSendWhilePending={detachedBoundedRun}
                             submitAccessibilityLabel={props.sessionId === null
-                                ? steerDetachedRun ? t('runs.delivery.steerLabel') : t('common.send')
+                                ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
                                 : undefined}
                             recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
                             submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
@@ -1327,7 +1336,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             expressionAttachmentDelivery={expressionAttachmentDelivery}
                             initialText={props.initialText}
                             executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
-                            extraActionChips={props.sessionId === null ? [] : executionRunRoutingControls.extraActionChips}
+                            extraActionChips={executionRunRoutingControls.extraActionChips}
                             initialLocalId={props.retryInputLocalId}
                             browserContextState={browserContextRuntime?.composerContext.state ?? null}
                             {...(replyPlaceholder ? { placeholder: replyPlaceholder } : {})}

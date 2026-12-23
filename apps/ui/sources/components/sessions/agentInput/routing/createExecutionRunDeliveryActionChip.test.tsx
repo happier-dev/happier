@@ -40,6 +40,7 @@ describe('createExecutionRunRequestedActionChip', () => {
         expect(section.options.map((option) => option.id)).toEqual([
             'enqueue',
             'steer_if_active',
+            'steer_now',
             'send_now',
         ]);
         expect(popover!.selectedOptionId).toBe('send_now');

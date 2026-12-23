@@ -58,6 +58,10 @@ export type ExecutionRunClass = z.infer<typeof ExecutionRunClassSchema>;
 export const ExecutionRunIoModeSchema = lazyZodSchema(() => z.enum(['request_response', 'streaming']));
 export type ExecutionRunIoMode = z.infer<typeof ExecutionRunIoModeSchema>;
 
+/** The 0.2 wire value remains the default for callers that omit delivery. */
+export const DEFAULT_EXECUTION_RUN_SEND_DELIVERY = 'steer_if_supported';
+export const ExecutionRunSendDeliverySchema = lazyZodSchema(() => z.enum(['prompt', 'steer', DEFAULT_EXECUTION_RUN_SEND_DELIVERY, 'interrupt']));
+
 // Canonical, stable error code vocabulary for RPC `errorCode` and MCP `error.code`.
 // Keep this pinned and deterministic; clients should branch on these strings.
 export const ExecutionRunTransportErrorCodeSchema = lazyZodSchema(() => z.enum([
