@@ -76,6 +76,31 @@ it('resumes after retention recovery while one due read is pending and preserves
     await waitForHomeGovernance(() => expect(observed).toEqual(['due', 'expired', 'due', 'due']));
 });
 
+it('reads the due list once on a start with nothing to catch up on, and again after that read fails', async () => {
+    let failing = true;
+    let reads = 0;
+    await restoreTestAccount({
+        accountMode: 'e2ee',
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(72), 'base64url') },
+        connectedSocket: true,
+        physicalRequest: url => {
+            if (new URL(url).pathname !== SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) return undefined;
+            reads += 1;
+            return Promise.resolve(failing ? Response.json({ error: 'internal' }, { status: 500 }) : jsonResponse({ items: [], nextCursor: null }));
+        },
+    });
+    // Nothing in this test asks for a catch-up before the first read.
+    await waitForHomeGovernance(() => expect(reads).toBe(1));
+    if (!syncRuntime) throw new Error('Expected restored Sync');
+    failing = false;
+    await waitForHomeGovernance(async () => {
+        await syncRuntime!.resumeSync('changes-catch-up');
+        expect(reads).toBe(2);
+    });
+    await syncRuntime.resumeSync('changes-catch-up');
+    expect(reads).toBe(2);
+});
+
 it('seals an Embed recipient from the signed App recovery pass after its cursor expires', async () => {
     const { Encryption } = await import('./encryption/encryption');
     const serverIdentityId = 'srv_embed_due_fixture';

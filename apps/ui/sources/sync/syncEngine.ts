@@ -9849,7 +9849,12 @@ class Sync {
               if (candidates.teamLabels) this.teamLabelEnvelopeSync.invalidateCoalesced();
           };
           // No surface waits for a repair: it never starts beside the destination's first paint.
-          void Promise.allSettled([repairsReady, whenLaunchUsable()]).then(wakeEnvelopeRepairs);
+          void Promise.allSettled([repairsReady, whenLaunchUsable()]).then(() => {
+              wakeEnvelopeRepairs();
+              // A start with nothing new runs no changes catch-up, so it takes the pending due read itself.
+              const context = isCurrent() ? this.captureTeamEnvelopeRepairContext() : null;
+              if (context) this.takePendingSessionEnvelopeDueRead(context.scope, generation, context.isCurrent);
+          });
 
           // Draft writes retry through their local outbox. Pending messages have their
           // own durable address index. Neither needs an Account draft collection read.
@@ -15855,10 +15860,8 @@ class Sync {
               this.safeCursorLagState = null;
           }
 
-          if (!embedScope && sessionRecordChangeScope && shouldContinue() && isAppliedTransportCurrent()
-              && this.sessionEnvelopeDueReadPending) {
-              this.sessionEnvelopeDueReadPending = false;
-              this.scheduleSessionEnvelopeDueDelivery(sessionRecordChangeScope, scopeGeneration,
+          if (!embedScope && sessionRecordChangeScope && shouldContinue() && isAppliedTransportCurrent()) {
+              this.takePendingSessionEnvelopeDueRead(sessionRecordChangeScope, scopeGeneration,
                   () => shouldContinue() && isAppliedTransportCurrent(), opts.signal);
           }
 
@@ -15868,6 +15871,15 @@ class Sync {
     onEmbedScopeCommitted(lifetime: ServerAccountScopeLifetime): void {
         if (this.embedSessionScope || !areServerAccountScopesEqual(getActiveServerAccountScope(), lifetime.scope)) return;
         this.scheduleSessionEnvelopeDueDelivery(lifetime.scope, this.serverScopeGeneration, () => lifetime.isCurrent());
+    }
+
+    /** Bootstrap and the changes catch-up share one due read per connection; whichever finishes first takes it. */
+    private takePendingSessionEnvelopeDueRead(
+        scope: ServerAccountScope, scopeGeneration: number, isCurrent: () => boolean, signal?: AbortSignal,
+    ): void {
+        if (!this.sessionEnvelopeDueReadPending) return;
+        this.sessionEnvelopeDueReadPending = false;
+        this.scheduleSessionEnvelopeDueDelivery(scope, scopeGeneration, isCurrent, signal);
     }
 
     private scheduleSessionEnvelopeDueDelivery(
@@ -15882,6 +15894,8 @@ class Sync {
                     scope, scopeGeneration, isCurrent, signal, requestConcurrencyLimit: this.syncTuning.resumeConcurrencyLimit,
                 });
             } catch (error) {
+                // The next catch-up repeats an unfinished read, for example after an offline start.
+                if (this.serverScopeGeneration === scopeGeneration) this.sessionEnvelopeDueReadPending = true;
                 if (isCurrent()) throw error;
             }
         };
