@@ -309,7 +309,11 @@ import { useSessionResumeRequestListener } from "@/components/sessions/model/ses
 import { useExternalSessionTakeover } from "@/components/sessions/model/useExternalSessionTakeover";
 import { useExternalSessionRuntime } from "@/components/sessions/model/useExternalSessionRuntime";
 import { useEnabledAgentIds } from "@/agents/hooks/useEnabledAgentIds";
-import { resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
+import { resolveAgentUiBehavior, resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals } from "@/agents/registry/registryUiBehavior";
+import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
+import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
+import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
 import type { PendingMessage } from "@/sync/domains/state/storageTypes";
 import { useManagedWakeRecovery } from "@/components/sessions/pending/useManagedWakeRecovery";
@@ -4158,6 +4162,44 @@ export function useSessionComposerController({
 
     // Only the owner can save the Session's mode; anybody else's choice goes with their next message.
     const ownsSession = isSessionAccessOwner(session.access, session.accessLevel);
+    const homeCloudAccount = React.useMemo(() => {
+        if (!ownsSession || !cloudSession || session.runtimePlacement?.kind !== 'home' || !agentId) return null;
+        const purpose = readCloudCredential(resolveAgentUiBehavior(agentId).cloud)?.purpose.purpose;
+        const service = currentSessionAgentCatalogEntry?.connectedAccounts?.find(account => account.purpose === purpose)?.service;
+        const binding = service && boundConnectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(service)];
+        return service && binding?.source === 'connected' && binding.selection === 'profile'
+            ? { service, accountId: binding.profileId } : null;
+    }, [agentId, boundConnectedServices, cloudSession, currentSessionAgentCatalogEntry, ownsSession, session.runtimePlacement?.kind]);
+    const cloudConsentSessionKey = `${sessionAccountScopeKey}\u0000${sessionId}`;
+    const [cloudConsentPrompt, setCloudConsentPrompt] = React.useState<{
+        sessionKey: string; reason?: string; dismissedThrough?: number;
+    } | null>(null);
+    const currentCloudConsentPrompt = cloudConsentPrompt?.sessionKey === cloudConsentSessionKey ? cloudConsentPrompt : null;
+    const latestCloudRefusal = homeCloudAccount ? pendingMessages.reduce<number | undefined>((latest, row) => {
+        const issue = row.pendingDeliveryRuntimeIssue;
+        return issue?.code === 'cloud_credential_missing' && (latest === undefined || issue.occurredAt > latest)
+            ? issue.occurredAt : latest;
+    }, undefined) : undefined;
+    const showCloudConsent = React.useCallback((code: string | null | undefined, reason?: string | null) => {
+        if (code !== 'cloud_credential_missing' || !homeCloudAccount || !sessionAccountLifetime?.isCurrent()) return false;
+        setCloudConsentPrompt(previous => ({
+            ...(previous?.sessionKey === cloudConsentSessionKey ? previous : null),
+            sessionKey: cloudConsentSessionKey, reason: reason ?? t('common.requestFailed'),
+        }));
+        return true;
+    }, [cloudConsentSessionKey, homeCloudAccount, sessionAccountLifetime, t]);
+    const requestedCloudConsent = currentCloudConsentPrompt?.reason !== undefined
+        || (latestCloudRefusal !== undefined
+            && (currentCloudConsentPrompt?.dismissedThrough === undefined || latestCloudRefusal > currentCloudConsentPrompt.dismissedThrough));
+    const homeCloudConsent = useHomeCloudConsent(sessionAccountScope, requestedCloudConsent ? homeCloudAccount : null, 'start');
+    const homeCloudConsentTargets = React.useMemo(() => requestedCloudConsent && homeCloudAccount
+        ? [{ key: 'cloud', target: { kind: 'account' as const, account: homeCloudAccount }, serviceTitle: currentAgentLabel }]
+        : [], [currentAgentLabel, homeCloudAccount, requestedCloudConsent]);
+    const { presentationsByKey: homeCloudConsentLabels } = useQualifiedConnectedAccountTargetPresentations({
+        binding: homeCloudConsent.execution.binding, targets: homeCloudConsentTargets,
+    });
+    const dismissCloudConsent = () => setCloudConsentPrompt({ sessionKey: cloudConsentSessionKey,
+        dismissedThrough: latestCloudRefusal });
     const mayChooseEveryPermissionMode = ownsSession || session.access?.capabilities.approveRuntimePermissions === true;
     // Function to update permission mode
     const updatePermissionMode = React.useCallback((mode: PermissionMode) => {
@@ -4801,11 +4843,12 @@ export function useSessionComposerController({
     const presentSubmitWakeFailure = React.useCallback((result: Readonly<{
         errorCode?: string; errorMessage?: string; errorDetail?: unknown; stopHoldResumeFailed?: true;
     }>) => {
+        if (showCloudConsent(result.errorCode, result.errorMessage)) return;
         const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
         if (presentResumeFailureRecovery(presentation) || !result.stopHoldResumeFailed
             || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
         alertActionFailure({ reason: presentation.message, code: null });
-    }, [presentResumeFailureRecovery]);
+    }, [presentResumeFailureRecovery, showCloudConsent]);
 
     // Handle resuming an inactive session
     const handleResumeSession = React.useCallback(async (opts?: { silent?: boolean; approvedNewDirectoryCreation?: boolean;
@@ -4898,6 +4941,7 @@ export function useSessionComposerController({
                     opts?.heldOriginalLocalId ? { actionRequestId: opts.heldOriginalLocalId } : undefined));
 
             if (!result.ok) {
+                if (showCloudConsent(result.errorCode, result.error)) return false;
                 const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details },
                     t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend));
                 const diagnostic = { failureCause: result.failureCause, requestId: result.requestId };
@@ -4931,7 +4975,7 @@ export function useSessionComposerController({
             maybeAlert(t('session.resumeFailed'), readRpcErrorCode(error));
             return false;
         }
-    }, [resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, agentId, continueFromTranscript, handlePendingActivationRequest, pendingActivationPresentation, presentResumeFailureRecovery, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, resumeEligibility, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved, sessionStartApprovalId, openSessionStartApproval]);
+    }, [resumeActions.execute, resumeActions.executeForCaller, resumeActions.binding, agentId, continueFromTranscript, handlePendingActivationRequest, pendingActivationPresentation, presentResumeFailureRecovery, sessionAccountLifetime, sessionAccountScopeKey, sessionRouteServerId, executionRunsEnabled, isMachineReachable, machineReachability, isResumable, resumeEligibility, reachableMachineTarget, router, session, sessionActionDefaultBackend, sessionId, sessionMachineAccessRemoved, sessionStartApprovalId, openSessionStartApproval, showCloudConsent]);
     handleUsageLimitRecoveryResumeNowRef.current = handleResumeSession;
 
     const withdrawManagedWakeInput = React.useCallback(async (row: PendingMessage) => {
@@ -6929,6 +6973,19 @@ export function useSessionComposerController({
             {/* The cards above the input and the input share the column's room through one owner (SessionComposerColumn). */}
             <SessionComposerColumn expansion={inputExpansionState}>
             <SessionComposerCardStack testID="session-composer-cards">
+            {requestedCloudConsent && homeCloudAccount && !isReadOnly ? (
+                <HomeCloudConsentNotice
+                    consent={homeCloudConsent}
+                    account={homeCloudConsentLabels.cloud?.accessibilityLabel ?? homeCloudAccount.accountId}
+                    vendor={currentAgentLabel}
+                    refusalReason={currentCloudConsentPrompt?.reason ?? t('common.requestFailed')}
+                    promptStore={composerTextStore}
+                    isHeldDraft={() => false}
+                    onAllowed={dismissCloudConsent}
+                    onUseComputer={continueWithHistory}
+                    onDismiss={dismissCloudConsent}
+                />
+            ) : null}
             {currentPermissionRedirectFailure ? (
                 <ComposerAuxiliaryFrame>
                     <WarningActionBanner
@@ -7341,6 +7398,7 @@ export function useSessionComposerController({
                     let redirectDelivered = false;
                     const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
                         if (!redirectTargets) {
+                            if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
                             alertComposerActionResultFailure(result);
                             return;
                         }

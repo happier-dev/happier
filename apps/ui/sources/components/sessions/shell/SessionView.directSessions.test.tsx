@@ -8722,6 +8722,42 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
+  it('asks for consent to the existing Home Session’s account after its input is refused', async () => {
+    const { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema } =
+      await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+    const listConsent = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'];
+    const service = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
+    homes.answer(canonicalDraftScope.serverId, listConsent, { body: { resources: [] } });
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      runtimePlacement: { kind: 'home' }, encryptionMode: 'plain', active: true,
+      access: createSessionAccessFixture('owner'), accessLevel: 'owner',
+      metadata: {
+        path: '', host: '', flavor: 'cursor',
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: 'retained-cursor' },
+          'happier.agent.devin/devin-cloud-account': { source: 'connected', selection: 'profile', profileId: 'another-service' },
+        } },
+      },
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId,
+      pendingRowsBySessionId: { s1: [{
+        localId: 'refused-input', messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'My existing queued input' } } },
+        status: 'queued', deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance',
+          runtimeIssueV1: { v: 1, occurredAt: 2, code: 'cloud_credential_missing', status: 'failed',
+            scope: 'primary_session', source: 'agent_session_error' } },
+        position: 0, createdAt: 1, updatedAt: 2,
+      }] } });
+    await act(async () => { await sync.fetchPendingMessages('s1'); });
+    await waitForHomeGovernance(() => expect(homes.requestsFor(listConsent)).toHaveLength(1));
+    expect(SharedHostedCredentialListInputV1Schema.parse(homes.requestsFor(listConsent)[0]?.input))
+      .toEqual({ purpose: 'cloud_session', ref: { service, accountId: 'retained-cursor' } });
+    expect(screen.findByTestId('home-cloud-consent')).toBeTruthy();
+    expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+  });
+
   it('prefers the shared live authoring snapshot overrides for permission and model composer props', async () => {
     const session = (await import('@/sync/domains/state/storage')).storage.getState().sessions.s1 as any;
     session.permissionMode = 'acceptEdits';
