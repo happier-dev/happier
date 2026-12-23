@@ -335,6 +335,8 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                 && 'localId' in ref && typeof ref.localId === 'string'
                 && (ref.localId === 'gsc/local-report' || ref.localId === SEO_ACTION_IDS.searchReportLocal
                     || ref.localId === SEO_ACTION_IDS.auditLocal || ref.localId === SEO_ACTION_IDS.cwvReadLocal
+                    || ref.localId === SEO_ACTION_IDS.crawlsListLocal || ref.localId === SEO_ACTION_IDS.crawlDiffLocal
+                    || ref.localId === SEO_ACTION_IDS.pagesListLocal
                     || ref.localId === SEO_ACTION_IDS.cwvSyncLocal || ref.localId === SEO_ACTION_IDS.cwvLabRunLocal
                     || ref.localId === 'sites/save' || ref.localId === SEO_ACTION_IDS.siteRemoveLocal
                     || ref.localId.startsWith('sites/history-'))) {
@@ -2045,6 +2047,12 @@ describe('SEO backend with SQLite and HTTP', () => {
         const { site, host } = await hostFixture(baseUrl, { cloudPlacement: true, cloudRows, cloudHistoryReads: reads });
         const invoke = (id: string, input: JsonValue) => host.invokeAction(id, input,
             { surface: 'ui', requesterAccount: { accountId: 'requester' } });
+        // Home keeps these rows, so no Machine has to be online to read them.
+        for (const id of [SEO_ACTION_IDS.crawlsList, SEO_ACTION_IDS.pagesList, SEO_ACTION_IDS.crawlDiff]) {
+            expect(plugin.manifest.contributes.actions.find(action => action.id === id)?.execution.target, id).toBe('account');
+        }
+        await expect(invoke(SEO_ACTION_IDS.crawlsList, { siteId: site.id })).resolves.toMatchObject({
+            items: [{ crawlId: currentId }, { crawlId: previousId }] });
         const first = await invoke(SEO_ACTION_IDS.pagesList, { siteId: site.id, crawlId: currentId, limit: 2 });
         expect(first).toMatchObject({ items: [{ url: urls[0] }, { url: urls[1] }], nextCursor: urls[1] });
         reads.length = 0;

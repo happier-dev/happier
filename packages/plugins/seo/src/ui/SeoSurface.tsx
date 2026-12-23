@@ -204,9 +204,14 @@ export function SeoSiteSurface(
   );
 
   // Crawls are pushed: the history Resource re-reads crawls.list whenever a crawl or sync commits on the home Machine.
-  const { resource: historyResource, refresh: refreshHistory } = useSeoHistory(siteId);
+  const { resource: historyResource, refresh: refreshHistory, machineUnavailable } = useSeoHistory(siteId);
+  const [homeCrawls] = useSeoRead(
+    site && machineUnavailable ? signal => exec<SeoCrawlList>(SEO_ACTION_IDS.crawlsList, { siteId }, signal) : null,
+    [exec, site?.id], true,
+  );
+  const crawlsFromHome = machineUnavailable && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
   const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
-    const crawls = parseHistory(historyResource.value);
+    const crawls = crawlsFromHome ?? parseHistory(historyResource.value);
     return {
       crawls,
       latest: crawls?.items.find((item) => item.state === 'succeeded') ?? null,
@@ -214,7 +219,7 @@ export function SeoSiteSurface(
       deploymentCrawlIds: JSON.stringify(crawls?.items.filter((item) => item.deploymentId !== null)
         .map((item) => item.crawlId) ?? []),
     };
-  }, [historyResource.value]);
+  }, [crawlsFromHome, historyResource.value]);
   const latestCrawlId = latest?.crawlId ?? null;
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
@@ -377,7 +382,7 @@ export function SeoSiteSurface(
     [reportRead, auditRead].some(
       (read) => read.kind === 'failed' && read.code === OFFLINE_CODE,
     ) ||
-    (historyResource.error !== undefined &&
+    (!crawlsFromHome && historyResource.error !== undefined &&
       errorCode(historyResource.error) === OFFLINE_CODE);
   const header = siteHeader(site, {
     machineName,

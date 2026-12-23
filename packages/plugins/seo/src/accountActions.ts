@@ -4,10 +4,11 @@ import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
 import { seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
-import { readCloudAuditSnapshot } from './crawlRepository.js';
+import { listCloudCrawls, readCloudAuditSnapshot, type CloudHistoryReader } from './crawlRepository.js';
 import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
+import { crawlSelection, diffCloudCrawl, listCloudPages, pagesInput } from './history.js';
 import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, readAttachedKeywordLists, saveKeywords, saveKeywordsInput } from './keywords.js';
 import { readPlacedSiteKeywordTracking, reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
 import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
@@ -42,6 +43,17 @@ async function readSpeedPlacement(siteId: string, context: PluginAccountActionCo
     if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     if (location?.kind === 'cloud') return { kind: 'cloud' as const, service, site };
     return { kind: 'machine' as const, machineId: location?.machineId ?? site.homeMachineId };
+}
+
+/** Home keeps a Cloud Site's crawls, so reading them needs no Machine. Other crawls stay on the Site's Machine. */
+async function readPlacedCrawls<T>(input: { siteId: string }, localId: string, context: PluginAccountActionContext,
+    readHome: (service: CloudHistoryReader) => Promise<T>) {
+    const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
+    if (growthPlacementHasCloudHistory(placement)) return readHome(service);
+    const location = placement?.placement;
+    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId }, input, {
+        signal: context.signal, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId });
 }
 
 type AuditExtension = Finding & { source: string };
@@ -81,6 +93,16 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
 }
 
 const actions = {
+    [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput, execution,
+        run: (input: ReturnType<typeof siteInput.parse>, context: PluginAccountActionContext) =>
+            readPlacedCrawls(input, ids.crawlsListLocal, context, service => listCloudCrawls(service, input.siteId, context.signal)) },
+    [ids.crawlDiff]: { ...safe, title: 'Compare SEO crawls', inputSchema: crawlSelection, execution,
+        run: (input: ReturnType<typeof crawlSelection.parse>, context: PluginAccountActionContext) =>
+            readPlacedCrawls(input, ids.crawlDiffLocal, context,
+                service => diffCloudCrawl(input.siteId, input.crawlId, service, context.signal, input.after)) },
+    [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput, execution,
+        run: (input: ReturnType<typeof pagesInput.parse>, context: PluginAccountActionContext) =>
+            readPlacedCrawls(input, ids.pagesListLocal, context, service => listCloudPages(input, service, context.signal)) },
     [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
         execution,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginAccountActionContext): Promise<AuditResult> {

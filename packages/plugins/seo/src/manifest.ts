@@ -2,13 +2,13 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readHistoryPlacement, readSite, readSiteAndPlacement, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
+import { readSite, readSiteAndPlacement, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
 import { listCloudCrawls, readAuditSnapshot } from './crawlRepository.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
 import { redirectSuggestionResult, type KeywordMetric } from '@happier-dev/seo-protocol/v1';
-import { crawlSelection, diffCloudCrawl, diffCrawl, listCloudPages, listCrawls, listPages, pagesInput, redirectSuggestionInput, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
+import { crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, redirectSuggestionInput, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
 import { crawlInput, runCrawl } from './runCrawl.js';
 import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
 import { GSC_PURPOSE, GSC_SERVICE } from './gscContract.js';
@@ -122,7 +122,9 @@ const actions = {
         confirmation: { title: 'Crawl site', body: 'Read the site and record a new crawl on the home machine.' },
         operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const, presentation: { onStart: 'current' as const } },
         run: trackHistoryAction((value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish)) },
-    [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
+    [ids.crawlsList]: accountDefinition.actions[ids.crawlsList],
+    // The history Resource below also reads Home's crawls here while this Machine is online.
+    [ids.crawlsListLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read SEO crawls on the Site Machine', inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { site, service, placement } = await readSiteAndPlacement(siteId, context);
             if (growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
@@ -130,11 +132,9 @@ const actions = {
             const { db } = await history(siteId, context);
             return listCrawls(site, db, context.signal);
         } },
-    [ids.crawlDiff]: { ...safe, title: 'Compare SEO crawls', inputSchema: crawlSelection,
+    [ids.crawlDiff]: accountDefinition.actions[ids.crawlDiff],
+    [ids.crawlDiffLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Compare local SEO crawls', inputSchema: crawlSelection,
         async run({ siteId, crawlId, after }: ReturnType<typeof crawlSelection.parse>, context: PluginInvocationContext) {
-            const { service, placement } = await readHistoryPlacement(siteId, context);
-            if (growthPlacementHasCloudHistory(placement)) return diffCloudCrawl(siteId, crawlId, service, context.signal, after);
-            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
             return diffCrawl(siteId, crawlId, db, context.signal, after);
         } },
@@ -162,11 +162,9 @@ const actions = {
                 sourceErrors: [...searchErrors, ...sourceErrors] };
             });
         } },
-    [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
+    [ids.pagesList]: accountDefinition.actions[ids.pagesList],
+    [ids.pagesListLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'List locally crawled pages', inputSchema: pagesInput,
         async run(value: ReturnType<typeof pagesInput.parse>, context: PluginInvocationContext) {
-            const { service, placement } = await readHistoryPlacement(value.siteId, context);
-            if (growthPlacementHasCloudHistory(placement)) return listCloudPages(value, service, context.signal);
-            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(value.siteId, context);
             return listPages(value, db, context.signal);
         } },
@@ -258,7 +256,7 @@ export const plugin = definePlugin({
                 const demand = siteInput.parse(context.context.launchInput);
                 return {
                     async read(invocation) {
-                        const outcome = await context.readAction({ pluginId: SEO_PLUGIN_ID, localId: ids.crawlsList }, demand, { signal: invocation.signal });
+                        const outcome = await context.readAction({ pluginId: SEO_PLUGIN_ID, localId: ids.crawlsListLocal }, demand, { signal: invocation.signal });
                         if (!outcome.ok) throw new PluginError({ code: outcome.errorCode, message: outcome.error, failureCause: outcome.failureCause });
                         return JSON.stringify(outcome.result);
                     },

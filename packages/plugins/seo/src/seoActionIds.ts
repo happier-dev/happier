@@ -14,6 +14,7 @@ export const SEO_ACTION_IDS = {
     historyImport: 'sites/history-import', historyImportFinish: 'sites/history-import-finish',
     siteRemoveLocal: 'sites/remove-local',
     crawlRun: 'crawls/run', crawlsList: 'crawls/list', crawlDiff: 'crawls/diff',
+    crawlsListLocal: 'crawls/local-list', crawlDiffLocal: 'crawls/local-diff', pagesListLocal: 'pages/local-list',
     audit: 'audit/run', auditLocal: 'audit/local-run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report', gscReportLocal: 'gsc/local-report',
     cwvSync: 'cwv/sync', cwvCruxSync: 'cwv/crux-sync', cwvRead: 'cwv/read', cwvReadLocal: 'cwv/read-local', cwvLabRun: 'cwv/lab-run',
     cwvSyncLocal: 'cwv/local-sync',

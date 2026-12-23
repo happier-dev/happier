@@ -36,7 +36,9 @@ export function useSeoHistory(siteId: string) {
   const subscribe = useCallback((listener: () => void) => active && !pending && ready !== false
     ? entry.subscribe(listener, true) : () => {}, [active, pending, ready, revision, entry]);
   const resource = useSyncExternalStore(subscribe, entry.getSnapshot, entry.getSnapshot);
-  return { resource, refresh: entry.refresh };
+  // Without its Machine the Resource never starts, so a Cloud Site's crawls have to be read from Home instead.
+  const machineUnavailable = !pending && (ready === false || resource.error !== undefined);
+  return { resource, refresh: entry.refresh, machineUnavailable };
 }
 
 export function mergeCrawlDiff(previous: SeoDiff, next: SeoDiff): SeoDiff {

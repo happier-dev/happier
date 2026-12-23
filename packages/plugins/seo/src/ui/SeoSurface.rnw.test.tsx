@@ -1200,6 +1200,24 @@ describe('the site surface', () => {
     expect(await mounted.queryByRole('button', { name: 'Re-crawl' })).toBeUndefined();
   });
 
+  it('shows a Cloud Site\u2019s crawls while its Machine is offline', async () => {
+    const boundary = handlers(true, []);
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      { ...boundary, executeAction: async (call: { action: unknown }) => {
+        const localId = typeof call.action === 'object' && call.action !== null && 'localId' in call.action
+          ? String(call.action.localId) : '';
+        if (localId === SEO_ACTION_IDS.gscReport) return json(REPORT);
+        if (localId === SEO_ACTION_IDS.audit) return json(AUDIT);
+        if (localId === SEO_ACTION_IDS.crawlsList) return json({ items: CRAWLS, searchSyncedAt: null });
+        return boundary.executeAction(call);
+      } } as never,
+    );
+    await settle(mounted, 'From the crawl of');
+    expect(mounted.byTestId('seo-site-health')?.textContent).toContain('From the crawl of');
+    expect(mounted.text()).not.toContain('currently offline');
+  });
+
   it('opens direct site setup when Growth opens from the rail with no sites yet', async () => {
     mounted = await mountSeoSurface(
       renderSeoSurface,
