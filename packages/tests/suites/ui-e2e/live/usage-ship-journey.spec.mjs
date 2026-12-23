@@ -774,6 +774,24 @@ function journey(live, fixture) {
             emit('coach_choices_kept', { detector: found.detectorId, insufficient: insufficient.length });
         },
 
+        async recap() {
+            // The recap and the file a person saves carry the same signed total, and only the fields that were picked.
+            const month = await readUsage(30);
+            const query = { period: { relative: '30days' } };
+            const made = await act('usage.recap.private.compose', { query, selectedFields: ['tokens', 'modelMix'] });
+            assert.deepEqual([made.kind, made.selectedFields, made.unavailableFields], ['composed', ['tokens', 'modelMix'], []]);
+            const exported = await act('usage.export', { query, format: 'json', fields: ['totals'] });
+            const file = JSON.parse(Buffer.from(exported.base64, 'base64').toString('utf8'));
+            assert.deepEqual([exported.mediaType, exported.fields], ['application/json', ['totals']]);
+            assert.equal(resolveUsageMeasuredTokens(made.facts.tokens).total, month.total);
+            assert.equal(made.facts.modelMix.reduce((sum, row) => sum + row.tokens, 0), month.total);
+            assert.deepEqual([Object.keys(file.accounting), tokensOf(file.accounting.totals)], [['totals'], month.total]);
+            const { accounting } = await usageQuery(query);
+            const amounts = ({ cost }) => [cost.reportedUsd, cost.estimatedUsd, cost.costSource];
+            assert.deepEqual(amounts(file.accounting.totals), amounts(accounting.totals));
+            emit('recap_and_export_agree', { total: month.total });
+        },
+
         async views() {
             // A person's own view: rename, reorder, select, reread and delete through the same Actions the App uses.
             const surface = { serverId, accountId, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } };
