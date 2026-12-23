@@ -52,7 +52,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     composer: {
       target: authoredTarget,
       modelSelection: input.modelSelection ?? (input.modelSelectionInput !== undefined
-        || input.configuration?.model.value === null && input.configuration.model.selectionSource === 'explicit'
+        || input.configuration && (input.configuration.model.value !== null || input.configuration.model.selectionSource === 'explicit')
         || input.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model') ? null : undefined),
       configuration: input.configuration,
       permissionMode: input.permissionMode,

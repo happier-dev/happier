@@ -3456,7 +3456,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     // Replay and host children spend the Session selection that their parent admitted.
     let nestedStart: ApprovedLaunchProfileV1['nested'];
-    if (includesSessionStart && !carriesWorkflowSessionStart && !carriesReviewedPresetStart && !carriesReviewedCrewStart && !scopedStart) {
+    // An accepted step keeps its exact input, but its unset choices still take the person's
+    // current defaults. Otherwise an unset permission runs at the Run's ceiling.
+    if (includesSessionStart && (directSessionStart || !carriesWorkflowSessionStart)
+      && !carriesReviewedPresetStart && !carriesReviewedCrewStart && !scopedStart) {
       const applyStartInput = (input: SessionSpawnNewActionAuthoringInputV2) => {
         if (discussionStart) {
           if (authoredDiscussionChoice && !input.agentTarget) {
@@ -3508,7 +3511,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ctx = named.context;
         } else if (prepare) {
           const prepared = await prepareSessionStartActionInvocationV1(prepare, input, ctx, deps, startDocuments);
-          applyStartInput(prepared.input);
+          if (!carriesWorkflowSessionStart) applyStartInput(prepared.input);
           ctx = prepared.context;
         }
       } catch (error) {

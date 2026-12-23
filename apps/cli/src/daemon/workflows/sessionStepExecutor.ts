@@ -624,6 +624,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       };
     }
     const actionAdmission = { context: { ...startupContext,
+      ...(deps.serverIdentityId ? { serverIdentityId: deps.serverIdentityId } : {}),
       ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
     },
       ...(selection.connectedServices === null ? { connectedServices: null } : {}),
