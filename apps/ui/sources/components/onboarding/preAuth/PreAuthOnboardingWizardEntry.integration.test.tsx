@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
@@ -18,6 +18,9 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 const reactNativeState = vi.hoisted(() => ({
     width: 390,
     height: 844,
+    platform: 'web' as 'web' | 'android',
+    backListeners: new Set<() => boolean>(),
+    setAccessibilityFocus: vi.fn(),
 }));
 
 const routerMocks = vi.hoisted(() => ({
@@ -80,10 +83,94 @@ function findEmailPasswordStep(screen: Awaited<ReturnType<typeof renderScreen>>)
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
+        Platform: {
+            get OS() { return reactNativeState.platform; },
+            select: (choices: { web?: unknown; android?: unknown; native?: unknown; default?: unknown }) =>
+                (reactNativeState.platform === 'android' ? choices.android ?? choices.native : choices.web) ?? choices.default,
+        },
+        BackHandler: {
+            addEventListener(_name: 'hardwareBackPress', listener: () => boolean) {
+                reactNativeState.backListeners.add(listener);
+                return { remove: () => reactNativeState.backListeners.delete(listener) };
+            },
+        },
+        AccessibilityInfo: { setAccessibilityFocus: reactNativeState.setAccessibilityFocus },
+        findNodeHandle: (host: { reactTag?: number } | null) => host?.reactTag ?? null,
         Dimensions: { get: () => ({ ...reactNativeState, scale: 2, fontScale: 1 }) },
         useWindowDimensions: () => ({ ...reactNativeState, scale: 2, fontScale: 1 }),
     });
 });
+
+// Resolve the real native press capture as Metro does on Android; the stage uses it off the web only.
+vi.mock('@/components/ui/motion/stepMotion/capturePressedElementHost', () => (
+    vi.importActual('@/components/ui/motion/stepMotion/capturePressedElement.native')
+));
+
+// Model only Fabric's public host API, deriving the tree and native IDs from the mounted hosts.
+function createFabricHostFixture() {
+    let screen: RenderScreenResult | undefined;
+    let tag = 0;
+    const publicHosts = new WeakMap<object, FabricHost>();
+    type FabricHost = Readonly<{
+        id: unknown;
+        reactTag: number;
+        children: readonly FabricHost[];
+        getBoundingClientRect: () => { x: number; y: number; width: number; height: number };
+    }>;
+    function hostKey(props: Record<string, unknown>): object {
+        const { ref } = props;
+        return typeof ref === 'function' || (typeof ref === 'object' && ref !== null) ? ref : props;
+    }
+    function childHosts(node: ReactTestInstance): FabricHost[] {
+        return node.children.flatMap(child => typeof child === 'string' ? []
+            : typeof child.type === 'string' ? [child.instance as FabricHost]
+            : childHosts(child));
+    }
+    return {
+        connect: (mounted: RenderScreenResult) => { screen = mounted; },
+        createNodeMock({ props }: { props: Record<string, unknown> }) {
+            const key = hostKey(props);
+            const existing = publicHosts.get(key);
+            if (existing) return existing;
+            const host = {
+                id: props.nativeID,
+                reactTag: ++tag,
+                get children() {
+                    const node = screen?.findAll(candidate => typeof candidate.type === 'string' && hostKey(candidate.props) === key)[0];
+                    return node ? childHosts(node) : [];
+                },
+                getBoundingClientRect: () => ({ x: 16, y: 120, width: 180, height: 44 }),
+            };
+            publicHosts.set(key, host);
+            return host;
+        },
+    };
+}
+
+async function activateNativeControl(control: ReactTestInstance) {
+    const capturePath: ReactTestInstance[] = [];
+    for (let ancestor = control.parent; ancestor; ancestor = ancestor.parent) {
+        if (typeof ancestor.type === 'string' && ancestor.props.onClickCapture) capturePath.unshift(ancestor);
+    }
+    const target = control.instance as { reactTag: number };
+    await act(async () => {
+        // Android's ViewGroupClickEvent has an empty payload. React Native dispatches capture
+        // listeners before Pressability delivers the click to the target's onPress.
+        for (const host of capturePath) {
+            host.props.onClickCapture({ target, currentTarget: host.instance, nativeEvent: {} });
+        }
+        await control.props.onPress({ target, currentTarget: target, nativeEvent: {} });
+    });
+    return target.reactTag;
+}
+
+async function emitAndroidBack() {
+    let handled = false;
+    await act(async () => {
+        handled = [...reactNativeState.backListeners].reverse().some(handler => handler());
+    });
+    expect(handled).toBe(true);
+}
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -710,6 +797,45 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
             expect(browser.window.location.pathname).toBe('/previous');
         } finally {
             browser.restore();
+        }
+    });
+
+    it('requests focus on the remounted Welcome opener after Android activation and hardware Back', async () => {
+        reactNativeState.platform = 'android';
+        reactNativeState.setAccessibilityFocus.mockClear();
+        const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
+        setReducedMotionPreferenceOverride(true);
+        try {
+            const { StepMotionStage } = await import('@/components/ui/motion/stepMotion/StepMotionStage');
+            const { readHostActivelyFocused } = await import('@/utils/runtime/useHostActivelyViewed');
+            const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+            const fabric = createFabricHostFixture();
+            const screen = await renderScreen(<StepMotionStage><PreAuthOnboardingWizardEntry /></StepMotionStage>, {
+                createNodeMock: fabric.createNodeMock,
+            });
+            fabric.connect(screen);
+            const openerID = 'welcome-scan-existing-home';
+            const opener = screen.findHostByTestId(openerID);
+            expect(opener).toBeTruthy();
+            expect(readHostActivelyFocused()).toBe(true);
+            expect(opener?.props.nativeID).toBe(openerID);
+            const originalTag = await activateNativeControl(opener!);
+            expect(screen.findHostByTestId(openerID)).toBeNull();
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy();
+
+            reactNativeState.setAccessibilityFocus.mockClear();
+            await emitAndroidBack();
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+            const remounted = screen.findHostByTestId(openerID);
+            expect(remounted).toBeTruthy();
+            const destination = remounted!.instance as { reactTag: number };
+            expect(destination.reactTag).not.toBe(originalTag);
+            expect(reactNativeState.setAccessibilityFocus, 'hardware Back should focus the remounted Welcome opener')
+                .toHaveBeenLastCalledWith(destination.reactTag);
+        } finally {
+            standardCleanup();
+            setReducedMotionPreferenceOverride(null);
+            reactNativeState.platform = 'web';
         }
     });
 

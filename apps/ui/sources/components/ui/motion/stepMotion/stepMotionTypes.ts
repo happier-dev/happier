@@ -5,6 +5,12 @@ import type { View } from 'react-native';
 import type { WindowFlightRect } from '../rectFlipGeometry';
 
 export type StepAnchor = Readonly<{ testID?: string; rect: WindowFlightRect }>;
+/** A press as the native host reports it: a touch, or an activation without one. */
+export type NativePressEvent = Readonly<{
+    target: unknown;
+    currentTarget: object;
+    nativeEvent: Readonly<{ pageX: number; pageY: number }>;
+}>;
 export type StepMoveKind = 'step' | 'back' | 'notice' | 'home';
 export type StepMove<T = void> = Readonly<{
     layer: string;

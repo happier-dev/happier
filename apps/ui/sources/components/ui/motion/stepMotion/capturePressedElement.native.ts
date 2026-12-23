@@ -1,6 +1,5 @@
-import type { GestureResponderEvent } from 'react-native';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
-import type { StepAnchor } from './stepMotionTypes';
+import type { NativePressEvent, StepAnchor } from './stepMotionTypes';
 
 type NativePressTarget = Readonly<{
     id?: string;
@@ -10,7 +9,7 @@ type NativePressTarget = Readonly<{
     children?: Iterable<NativePressTarget>;
 }>;
 
-export function readNativeStepAnchor(event: GestureResponderEvent, layer: object): StepAnchor {
+export function readNativeStepAnchor(event: NativePressEvent, layer: object): StepAnchor {
     const target: unknown = event.target;
     let node: NativePressTarget | null | undefined = typeof target === 'object' && target !== null
         ? target as NativePressTarget

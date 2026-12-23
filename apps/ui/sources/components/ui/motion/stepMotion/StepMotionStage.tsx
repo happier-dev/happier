@@ -16,7 +16,7 @@ import type { StepGrammar } from './stepMotionChoreography';
 import type { StepAnimation, StepFocalInk } from './stepMotionScene';
 import { stepMotionTiming } from './stepMotionTiming';
 import { copyStepLayer } from './stepPaintCopy';
-import type { StepAnchor, StepBuild, StepBuildResult, StepFreeze, StepGrid, StepMotionLayerHandle, StepMove, StepWebLeaf } from './stepMotionTypes';
+import type { NativePressEvent, StepAnchor, StepBuild, StepBuildResult, StepFreeze, StepGrid, StepMotionLayerHandle, StepMove, StepWebLeaf } from './stepMotionTypes';
 
 type AnimatedGrammar = Exclude<StepGrammar, 'fade'>;
 type StepMotionPresentation = typeof import('./stepMotionPresentation');
@@ -101,7 +101,7 @@ function createStepMotionStage(
     const layers = new Set<StepMotionLayerHandle>();
     const anchors = new Map<string, Array<StepAnchor | undefined>>();
     const pointerCommits = new Map<number, number | null>();
-    const handledNativeTouches = new WeakSet<GestureResponderEvent['nativeEvent']>();
+    const handledNativeTouches = new WeakSet<NativePressEvent['nativeEvent']>();
     const committedSteps = new WeakSet<StepMotionLayerHandle>();
     const laidOutLayers = new WeakSet<StepMotionLayerHandle>();
     let pressed: StepAnchor | null = null;
@@ -589,7 +589,13 @@ function createStepMotionStage(
         document.addEventListener('click', click, true);
         document.addEventListener('keydown', key, true);
         document.addEventListener('beforeinput', settle, true);
-        window.addEventListener('resize', settle, { passive: true });
+        // A window opened hidden can have no size until it is shown. Getting its first size moves nothing on screen.
+        let sized = window.innerWidth > 0 && window.innerHeight > 0;
+        const resize = () => {
+            if (sized) settle();
+            sized = window.innerWidth > 0 && window.innerHeight > 0;
+        };
+        window.addEventListener('resize', resize, { passive: true });
         return () => {
             document.removeEventListener('pointerdown', pointer, true);
             document.removeEventListener('pointercancel', cancelPointer, true);
@@ -598,7 +604,7 @@ function createStepMotionStage(
             document.removeEventListener('keydown', key, true);
             document.removeEventListener('beforeinput', settle, true);
             unwatchHost();
-            window.removeEventListener('resize', settle);
+            window.removeEventListener('resize', resize);
         };
     }
 
@@ -680,7 +686,7 @@ function createStepMotionStage(
             skip(build.layer);
             return true;
         },
-        nativeTouch(event: GestureResponderEvent, layer?: View) {
+        nativeTouch(event: NativePressEvent, layer?: View) {
             if (!layer && !pending && !active) return;
             // The closest layer handles the press first, before it bubbles to app chrome.
             if (handledNativeTouches.has(event.nativeEvent)) return;

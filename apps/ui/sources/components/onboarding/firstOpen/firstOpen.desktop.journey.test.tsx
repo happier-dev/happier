@@ -75,6 +75,13 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
         new DOMRect(250, 80, 940, 740),
     );
+    // A window that has never been shown has no size on GTK; showing it is its first size, not a person resizing it.
+    const giveWindowSize = (width: number, height: number) => {
+        vi.stubGlobal('innerWidth', width);
+        vi.stubGlobal('innerHeight', height);
+        window.dispatchEvent(new Event('resize'));
+    };
+    giveWindowSize(0, 0);
     try {
         await act(async () => root.render(
             <SafeAreaProvider initialMetrics={{ frame, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
@@ -98,6 +105,8 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
         await act(async () => emit('first_open:start', {
             ...placement, epoch: performance.timeOrigin + performance.now(), welcome,
         }));
+        await act(async () => giveWindowSize(frame.width, frame.height));
+        expect(openingCalls()).not.toContain('desktop_first_open_overlay_unavailable');
         expect(box.textContent).toContain('Set up Happier');
         expect(box.textContent).toContain('Compact Welcome');
         expect(box.querySelector('[data-testid="unauth-shell-welcome-footer"] [data-testid="welcome-retention"]')).not.toBeNull();

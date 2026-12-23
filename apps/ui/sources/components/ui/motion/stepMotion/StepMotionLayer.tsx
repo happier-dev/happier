@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, Easing, Platform, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Easing, Platform, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 
 import { restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 
@@ -9,7 +9,7 @@ import { findWebStepAnchor } from './capturePressedElement.web';
 import { StepEntranceBodyContext } from './StepEntranceBody';
 import { runStepMove, useStepMotionStage } from './StepMotionStage';
 import { stepEntranceFrames } from './stepMotionChoreography';
-import type { StepMotionLayerHandle } from './stepMotionTypes';
+import type { NativePressEvent, StepMotionLayerHandle } from './stepMotionTypes';
 import { StepFocalContext } from './useStepFocal';
 
 export type StepMotionLayerProps = React.PropsWithChildren<Readonly<{
@@ -167,7 +167,7 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
         if (active) stage?.commit(layer, !wasActive.current);
         wasActive.current = active;
     }, [active, stage, layer, props.stepKey]);
-    const onTouchStart = React.useCallback((event: GestureResponderEvent) => {
+    const onNativePress = React.useCallback((event: NativePressEvent) => {
         if (root.current) stage?.nativeTouch(event, root.current);
     }, [stage]);
     const onEntranceLayout = React.useCallback(() => {
@@ -186,7 +186,9 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
             style={surfaceStyle}
             testID={props.testID}
             onLayout={props.onLayout}
-            onTouchStart={Platform.OS !== 'web' ? onTouchStart : undefined}
+            onTouchStart={Platform.OS !== 'web' ? onNativePress : undefined}
+            // TalkBack and a hardware keyboard activate a control on Android without a touch.
+            onClickCapture={Platform.OS === 'android' ? onNativePress : undefined}
         >
             <MotionLayerContext.Provider value={scope}>
                 <StepFocalContext.Provider value={focals}>
