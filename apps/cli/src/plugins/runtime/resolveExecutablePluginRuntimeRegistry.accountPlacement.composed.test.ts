@@ -33,7 +33,7 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { accountScopeConsumerPluginId, accountScopeProtocol, manifest } from '@/session/actions/accountSessionMachineSource.testkit';
+import { accountScopeConsumerPluginId, accountScopeProtocol, manifest, ordinaryMachineSourcePluginId } from '@/session/actions/accountSessionMachineSource.testkit';
 import * as persistence from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -46,7 +46,10 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 
-it('reads Growth placement through a mounted Account Action on its history Machine', async () => {
+it.each([
+    { source: 'same plugin', action: 'exact-entry', pluginId: manifest.id },
+    { source: 'another plugin without a targeted contribution', action: 'ordinary-machine-entry', pluginId: ordinaryMachineSourcePluginId },
+])('reads Growth placement through a mounted Account Action on its history Machine ($source)', async ({ action, pluginId }) => {
     const accountId = 'history-owner';
     const serverIdentityId = 'growth-history-home';
     const machineId = 'history-machine';
@@ -76,7 +79,7 @@ it('reads Growth placement through a mounted Account Action on its history Machi
     let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
     try {
         await runWithServerHttpBaseUrl(origin, () => authored.publishArtifacts(credentials));
-        const machinePlugin = definePlugin({ id: authored.pluginId, version: authored.manifest.version, entrypoints: { daemon: './daemon.mjs' }, actions: {
+        const machinePlugin = definePlugin({ id: pluginId, version: authored.manifest.version, entrypoints: { daemon: './daemon.mjs' }, actions: {
             'read-entry': { title: 'Read Machine history', surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
                 inputSchema: defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' }),
                 async run(_input, context) {
@@ -84,6 +87,9 @@ it('reads Growth placement through a mounted Account Action on its history Machi
                     const record = await context.services.growthPlacement.read('site-one');
                     return { value: record?.placement.kind === 'machine' ? record.placement.machineId : 'missing' };
                 } },
+            'cli-only': { title: 'Read from the command line only', surfaces: ['cli'], dangerLevel: 'safe', readOnly: true,
+                inputSchema: defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' }),
+                run: async () => ({ value: 'reached' }) },
         } });
         runtime = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({
             runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
@@ -119,9 +125,12 @@ it('reads Growth placement through a mounted Account Action on its history Machi
                 happyHomeDir: fixture.happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null,
                 serverId: serverIdentityId, serverHttpBaseUrl: origin });
             const invoke = () => executor.execute('action.invoke', {
-                action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId },
+                action: { pluginId: authored.pluginId, localId: action }, input: { key: 'issue56', machineId },
             }, { surface: 'cli' });
             expect(await invoke()).toEqual({ ok: true, result: { value: machineId } });
+            if (pluginId === ordinaryMachineSourcePluginId) expect(await executor.execute('action.invoke', {
+                action: { pluginId: authored.pluginId, localId: 'ordinary-machine-cli-only' }, input: { key: 'issue56', machineId },
+            }, { surface: 'cli' })).toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
 
             // A Workflow's Account Action enters the installed Machine as its admitted Run, whose
             // Automation cause decides whether the child returns an accepted bill after Stop.
@@ -141,7 +150,7 @@ it('reads Growth placement through a mounted Account Action on its history Machi
                 }));
             } } };
             const workflowRead = await executor.execute('action.invoke', {
-                action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId },
+                action: { pluginId: authored.pluginId, localId: action }, input: { key: 'issue56', machineId },
             }, workflow);
             expect(workflowRead, JSON.stringify(workflowRead)).toEqual({ ok: true, result: { value: machineId } });
             expect(childContexts).toEqual([expect.objectContaining({ actionCaller: expect.objectContaining({

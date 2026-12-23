@@ -3779,8 +3779,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     });
                     return projectContributedActionExecuteResult(result);
                 }
+                // An ordinary call names another plugin's own Action. Only a targeted contribution is
+                // looked up among what other plugins contribute to the caller.
+                const targetPluginId = request.admittedTargetedOperation ? request.caller.pluginId : request.action.pluginId;
                 const { declarations: sources } = await readAccountMachineSourceDeclarations!({ machineId,
-                    targetPluginId: request.caller.pluginId, sourcePluginId: request.action.pluginId, signal: request.signal,
+                    targetPluginId, sourcePluginId: request.action.pluginId, signal: request.signal,
                     ...(explicitTarget?.availability === 'current' ? { requireOnlineIfKnown: true } : {}) });
                 const source = sources.find(row => row.manifest.id === request.action.pluginId
                     && (request.expectedContributorOccurrenceId === undefined || row.occurrenceId === request.expectedContributorOccurrenceId)

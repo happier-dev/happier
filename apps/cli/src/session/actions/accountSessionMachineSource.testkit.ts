@@ -4,6 +4,9 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 
 const inputSchema = defineProtocolObject({ sessionId: defineProtocolString() }, { policy: 'closed' });
 const entryInputSchema = defineProtocolObject({ key: defineProtocolString() }, { policy: 'closed' });
+const selectedEntryInputSchema = defineProtocolObject({
+    key: defineProtocolString(), machineId: defineProtocolString(),
+}, { policy: 'closed' });
 const resultSchema = defineProtocolObject({ value: defineProtocolString() }, { policy: 'closed' });
 const protocol = defineContributionProtocol({ id: 'session-source', version: 1, operations: {
     read: { required: true, input: { kind: 'protocolDefined', schema: inputSchema },
@@ -17,6 +20,7 @@ export const accountScopeProtocol = defineContributionProtocol({ id: 'account-sc
         resultSchema: scopeResultSchema, action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
 } });
 export const accountScopeConsumerPluginId = 'acme.machine-placement-parent';
+export const ordinaryMachineSourcePluginId = 'acme.ordinary-machine-source';
 const plugin = definePlugin({
     id: 'acme.account-session-source', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
     contributionPoints: { sources: protocol.point() },
@@ -48,10 +52,24 @@ const plugin = definePlugin({
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
             run: async (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'read-entry' }, input) },
         'exact-entry': { title: 'Read entry on the selected Machine', surfaces: ['plugin', 'cli', 'agent'], dangerLevel: 'safe',
-            inputSchema: defineProtocolObject({ key: defineProtocolString(), machineId: defineProtocolString() }, { policy: 'closed' }),
+            inputSchema: selectedEntryInputSchema,
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
             run: async ({ key, machineId }, context) => context.services.actions.execute(
                 { pluginId: 'acme.account-session-source', localId: 'read-entry' }, { key },
+                { machineId, machineAvailability: 'current' },
+            ) },
+        'ordinary-machine-entry': { title: 'Read another plugin on the selected Machine', surfaces: ['plugin', 'cli', 'agent'], dangerLevel: 'safe',
+            inputSchema: selectedEntryInputSchema,
+            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            run: async ({ key, machineId }, context) => context.services.actions.execute(
+                { pluginId: ordinaryMachineSourcePluginId, localId: 'read-entry' }, { key },
+                { machineId, machineAvailability: 'current' },
+            ) },
+        'ordinary-machine-cli-only': { title: 'Call an Action another plugin offers only to people', surfaces: ['plugin', 'cli'], dangerLevel: 'safe',
+            inputSchema: selectedEntryInputSchema,
+            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            run: async ({ key, machineId }, context) => context.services.actions.execute(
+                { pluginId: ordinaryMachineSourcePluginId, localId: 'cli-only' }, { key },
                 { machineId, machineAvailability: 'current' },
             ) },
         'read-entry': { title: 'Read entry on attached Session Machine', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema: entryInputSchema,
