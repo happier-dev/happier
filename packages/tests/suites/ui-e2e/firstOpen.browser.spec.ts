@@ -2833,10 +2833,12 @@ async function sampleWelcomeMove(page: Page, incomingTestId?: string) {
             return state.frames;
         });
         await probe.dispose();
-        expect(frames.some(frame => frame.outgoing > 0)).toBe(true);
+        // Welcome fades in over the launch shell first; the move starts once its heading shows.
+        const shown = frames.findIndex(frame => frame.outgoing > 0);
+        expect(shown).toBeGreaterThanOrEqual(0);
         expect(frames.some(frame => frame.incoming > 0)).toBe(true);
         // One continuous move: no painted frame shows neither step.
-        expect(frames.filter(frame => frame.outgoing === 0 && frame.incoming === 0)).toEqual([]);
+        expect(frames.slice(shown).filter(frame => frame.outgoing === 0 && frame.incoming === 0)).toEqual([]);
     };
 }
 
