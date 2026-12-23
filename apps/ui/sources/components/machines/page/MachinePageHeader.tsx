@@ -84,6 +84,9 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 const styles = StyleSheet.create(() => ({
     actions: {
         flexDirection: 'row',
+        // A phone fits a preset's name and Start session on two lines, not one.
+        flexWrap: 'wrap',
+        flexShrink: 1,
         alignItems: 'center',
         gap: 8,
     },
