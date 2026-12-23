@@ -15870,6 +15870,8 @@ const rolesTranslations = { ca: {
             refusal: {
                 runtimeUnavailableTitle: "Inicia la sessió per canviar-ne el rol",
                 runtimeUnavailableBody: "Aquesta sessió no està acceptant canvis de rol. Inicia-la o reprèn-la i torna a triar el rol.",
+                stoppedTitle: "Aquesta sessió està aturada",
+                stoppedBody: "Continua la sessió i torna a desar.",
                 unenforceableTitle: 'Aquest agent no pot treballar sense editar',
                 unenforceableBody: 'El rol és «Sense editar» i l’agent d’aquesta sessió no pot impedir les seves pròpies edicions de fitxers. Desactiva «Sense editar» al rol o inicia’l en una sessió nova amb un agent que ho admeti.',
                 restartRequiredTitle: '«Sense editar» no es pot aplicar ara',

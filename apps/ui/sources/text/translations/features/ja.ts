@@ -15818,6 +15818,8 @@ const rolesTranslations = { ja: {
             refusal: {
                 runtimeUnavailableTitle: "ロールを変更するにはセッションを開始してください",
                 runtimeUnavailableBody: "このセッションは現在ロールの変更を受け付けていません。開始または再開してから、もう一度ロールを選んでください。",
+                stoppedTitle: "このセッションは停止しています",
+                stoppedBody: "セッションを再開してから、もう一度保存してください。",
                 unenforceableTitle: 'このエージェントは「委任のみ」で動作できません',
                 unenforceableBody: 'このロールは「委任のみ」ですが、このセッションのエージェントには自身のファイル編集を止める手段がありません。ロールの「委任のみ」をオフにするか、対応するエージェントの新しいセッションで開始してください。',
                 restartRequiredTitle: 'いま「委任のみ」は適用できません',

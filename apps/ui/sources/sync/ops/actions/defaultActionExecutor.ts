@@ -406,6 +406,7 @@ import {
     resumeSession,
 } from '@/sync/ops/sessions';
 import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
 import { resolveConfiguredAcpBackendId } from '@/agents/runtime/resumeCapabilities';
@@ -1628,7 +1629,7 @@ function deferActionPort<T>(create: () => T): () => T {
     return catalog;
   };
   const resumeAccountSession = async ({
-    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt,
+    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt, waitForReady,
   }: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionOpen']>>[0],
     'actionRequestId' | 'approvedNewDirectoryCreation' | 'resumeRequest' | 'signal'> & Readonly<{
     account: LazyActionAccountContext;
@@ -1636,6 +1637,8 @@ function deferActionPort<T>(create: () => T): () => T {
     machineTarget: NonNullable<Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target']>;
     context?: ActionExecutorContext;
     heldOriginalQueuedAt?: number;
+    /** The caller talks to the runtime next, so an accepted start is not enough. */
+    waitForReady?: true;
   }>) => {
     const sessionId = session.id;
     const target = resolveSessionActionDefaultBackend({ session });
@@ -1674,7 +1677,7 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     // Admitted Resume outlives its caller; Account retirement still fences it.
     return await resumeSession({
-      ...base, ...(resumeRequest ? resumeRequest : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
+      ...base, ...(resumeRequest ? resumeRequest : {}), ...(waitForReady ? { waitForReady, spawnNonce: randomUUID() } : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
       actionContext: context,
       executionAuthority: heldOriginalQueuedAt !== undefined ? 'present_user' : context?.authority ?? 'account_automation',
       executionAuthorization: { provenance: 'user_request', requestId: actionRequestId ?? randomUUID(),
@@ -2357,9 +2360,25 @@ function deferActionPort<T>(create: () => T): () => T {
         // The Account socket authenticates a present user; autonomous callers
         // retain the Session host's authenticated provenance path.
         if (args.context.authority !== 'present_user') return { ok: false, errorCode: 'role_rpc_origin_unavailable', error: 'role_rpc_origin_unavailable' };
-        const result = await actionSessionRpc<unknown, typeof input>({
+        const invoke = () => actionSessionRpc<unknown, typeof input>({
           serverId: accountContext.serverId, sessionId: input.sessionId, method: args.actionId,
           payload: input, signal: args.context.signal,
+        });
+        const result = await invoke().catch(async (error: unknown) => {
+          const code = readRpcFailureCode(error);
+          if (code !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && code !== 'target_unavailable') throw error;
+          // The live Session serves these edits. One that stopped to free memory wakes for them, as a message does.
+          const stopped = await readAccountSessionControlTarget(accountContext, input.sessionId, args.context.signal).catch(() => null);
+          const target = stopped?.target;
+          if (!target || stopped.session.active !== false) throw error;
+          const { session } = stopped;
+          // A person's Stop holds: only they continue it.
+          if (isSessionHeldByPersonStop(session)) return { ok: false as const, errorCode: 'held_by_person', error: 'held_by_person' };
+          const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
+            signal: args.context.signal, context: args.context, waitForReady: true });
+          if (!resumed) throw error;
+          if (resumed.type === 'error') return { ok: false as const, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage };
+          return invoke();
         });
         accountContext.assertCurrent();
         if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;

@@ -15758,6 +15758,8 @@ const rolesTranslations = { 'zh-Hans': {
             refusal: {
                 runtimeUnavailableTitle: "启动会话以更改角色",
                 runtimeUnavailableBody: "此会话目前不接受角色更改。启动或恢复会话后，再次选择角色。",
+                stoppedTitle: "此会话已停止",
+                stoppedBody: "请先继续会话，然后再次保存。",
                 unenforceableTitle: '此智能体无法只委派',
                 unenforceableBody: '该角色为“只委派”，而此会话的智能体无法阻止自己编辑文件。请为该角色关闭“只委派”，或在支持它的智能体的新会话中启动该角色。',
                 restartRequiredTitle: '现在无法切换到“只委派”',

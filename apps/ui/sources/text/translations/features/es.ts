@@ -15769,6 +15769,8 @@ const rolesTranslations = { es: {
             refusal: {
                 runtimeUnavailableTitle: "Inicia la sesión para cambiar su rol",
                 runtimeUnavailableBody: "Esta sesión no está aceptando cambios de rol. Iníciala o reanúdala y vuelve a elegir el rol.",
+                stoppedTitle: "Esta sesión está detenida",
+                stoppedBody: "Reanuda la sesión y vuelve a guardar.",
                 unenforceableTitle: 'Este agente no puede trabajar sin editar',
                 unenforceableBody: 'El rol es «Sin editar» y el agente de esta sesión no puede impedir sus propias ediciones de archivos. Desactiva «Sin editar» en el rol o inícialo en una sesión nueva con un agente que lo admita.',
                 restartRequiredTitle: '«Sin editar» no se puede aplicar ahora',

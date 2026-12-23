@@ -15900,6 +15900,8 @@ const rolesTranslations = { pl: {
             refusal: {
                 runtimeUnavailableTitle: "Uruchom sesję, aby zmienić jej rolę",
                 runtimeUnavailableBody: "Ta sesja nie przyjmuje teraz zmian roli. Uruchom ją lub wznów, a następnie wybierz rolę ponownie.",
+                stoppedTitle: "Ta sesja jest zatrzymana",
+                stoppedBody: "Wznów sesję, a następnie zapisz ponownie.",
                 unenforceableTitle: 'Ten agent nie może pracować bez edycji',
                 unenforceableBody: 'Rola ma włączone „Bez edycji”, a agent tej sesji nie potrafi powstrzymać własnych zmian w plikach. Wyłącz „Bez edycji” dla roli albo uruchom ją w nowej sesji z agentem, który to obsługuje.',
                 restartRequiredTitle: 'Teraz nie można zastosować „Bez edycji”',

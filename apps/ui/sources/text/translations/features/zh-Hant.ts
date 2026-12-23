@@ -15778,6 +15778,8 @@ const rolesTranslations = { 'zh-Hant': {
             refusal: {
                 runtimeUnavailableTitle: "啟動工作階段以變更角色",
                 runtimeUnavailableBody: "此工作階段目前不接受角色變更。啟動或繼續工作階段後，再次選擇角色。",
+                stoppedTitle: "此工作階段已停止",
+                stoppedBody: "請先繼續工作階段，然後再次儲存。",
                 unenforceableTitle: '此代理無法只委派',
                 unenforceableBody: '此角色為「只委派」，而此工作階段的代理無法阻止自己編輯檔案。請為此角色關閉「只委派」，或在支援它的代理的新工作階段中啟動此角色。',
                 restartRequiredTitle: '現在無法切換到「只委派」',

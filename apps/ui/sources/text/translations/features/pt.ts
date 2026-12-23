@@ -15864,6 +15864,8 @@ const rolesTranslations = { pt: {
             refusal: {
                 runtimeUnavailableTitle: "Inicie a sessão para alterar a função",
                 runtimeUnavailableBody: "Esta sessão não está a aceitar alterações de função. Inicie-a ou retome-a e escolha a função novamente.",
+                stoppedTitle: "Esta sessão está parada",
+                stoppedBody: "Retome a sessão e guarde novamente.",
                 unenforceableTitle: 'Este agente não consegue trabalhar sem edição',
                 unenforceableBody: 'A função é «Sem edição» e o agente desta sessão não consegue travar as suas próprias edições de ficheiros. Desative «Sem edição» na função ou inicie-a numa nova sessão com um agente que o suporte.',
                 restartRequiredTitle: '«Sem edição» não pode ser aplicado agora',

@@ -15873,6 +15873,8 @@ const rolesTranslations = { de: {
             refusal: {
                 runtimeUnavailableTitle: "Starte die Sitzung, um ihre Rolle zu ändern",
                 runtimeUnavailableBody: "Diese Sitzung nimmt gerade keine Rollenänderungen an. Starte sie oder setze sie fort und wähle die Rolle erneut.",
+                stoppedTitle: "Diese Sitzung ist angehalten",
+                stoppedBody: "Setze die Sitzung fort und speichere erneut.",
                 unenforceableTitle: 'Dieser Agent kann nicht „Nur delegieren“',
                 unenforceableBody: 'Die Rolle ist „Nur delegieren“, und der Agent dieser Sitzung kann seine eigenen Dateiänderungen nicht zurückhalten. Schalte „Nur delegieren“ für die Rolle aus oder starte sie in einer neuen Sitzung mit einem Agent, der das unterstützt.',
                 restartRequiredTitle: '„Nur delegieren“ lässt sich gerade nicht anwenden',

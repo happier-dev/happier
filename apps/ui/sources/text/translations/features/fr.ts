@@ -15908,6 +15908,8 @@ const rolesTranslations = { fr: {
             refusal: {
                 runtimeUnavailableTitle: "Démarrez la session pour changer son rôle",
                 runtimeUnavailableBody: "Cette session n’accepte pas de changement de rôle pour le moment. Démarrez-la ou reprenez-la, puis choisissez à nouveau le rôle.",
+                stoppedTitle: "Cette session est arrêtée",
+                stoppedBody: "Reprenez la session, puis enregistrez à nouveau.",
                 unenforceableTitle: 'Cet agent ne peut pas travailler sans les mains',
                 unenforceableBody: 'Le rôle est « Sans les mains » et l’agent de cette session ne peut pas retenir ses propres modifications de fichiers. Désactive « Sans les mains » pour ce rôle, ou démarre-le dans une nouvelle session avec un agent qui le prend en charge.',
                 restartRequiredTitle: '« Sans les mains » ne peut pas s’appliquer maintenant',

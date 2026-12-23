@@ -26,6 +26,7 @@ import {
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { t } from '@/text';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -88,6 +89,8 @@ export function describeSessionRoleRefusal(result: SessionRoleWriteResult): Read
         case 'session_role_runtime_unavailable':
         case 'target_unavailable':
             return { title: t('roles.session.refusal.runtimeUnavailableTitle'), message: t('roles.session.refusal.runtimeUnavailableBody') };
+        case 'held_by_person':
+            return { title: t('roles.session.refusal.stoppedTitle'), message: t('roles.session.refusal.stoppedBody') };
         case 'role_policy_unenforceable':
             return { title: t('roles.session.refusal.unenforceableTitle'), message: t('roles.session.refusal.unenforceableBody') };
         case 'role_policy_restart_required':
@@ -95,7 +98,7 @@ export function describeSessionRoleRefusal(result: SessionRoleWriteResult): Read
         case 'role_target_unavailable':
             return { title: t('roles.session.refusal.roleUnavailableTitle'), message: t('roles.session.refusal.roleUnavailableBody') };
         default:
-            return { title: t('roles.session.saveFailed'), message: result.error ?? '' };
+            return { title: t('roles.session.saveFailed'), message: resolveActionExecutionErrorMessage(result, result.error ?? '') };
     }
 }
 

@@ -136,6 +136,8 @@ export type RolesTranslations = Readonly<{
         refusal: Readonly<{
             runtimeUnavailableTitle: string;
             runtimeUnavailableBody: string;
+            stoppedTitle: string;
+            stoppedBody: string;
             unenforceableTitle: string;
             unenforceableBody: string;
             restartRequiredTitle: string;
@@ -271,6 +273,8 @@ export const rolesTranslationsEnglish = { en: {
             refusal: {
                 runtimeUnavailableTitle: 'Start the session to change its role',
                 runtimeUnavailableBody: 'This session is not serving role changes. Start or resume it, then choose the role again.',
+                stoppedTitle: 'This session is stopped',
+                stoppedBody: 'Continue the session, then save again.',
                 unenforceableTitle: 'This agent can’t run hands-off',
                 unenforceableBody: 'The role is hands-off, and this session’s agent has no way to hold back its own file edits. Turn Hands-off off for the role, or start it in a new session on an agent that supports it.',
                 restartRequiredTitle: 'Hands-off can’t apply right now',

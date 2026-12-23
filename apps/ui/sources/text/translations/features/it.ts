@@ -15877,6 +15877,8 @@ const rolesTranslations = { it: {
             refusal: {
                 runtimeUnavailableTitle: "Avvia la sessione per cambiarne il ruolo",
                 runtimeUnavailableBody: "Questa sessione non accetta modifiche al ruolo al momento. Avviala o riprendila, poi scegli di nuovo il ruolo.",
+                stoppedTitle: "Questa sessione è ferma",
+                stoppedBody: "Riprendi la sessione, poi salva di nuovo.",
                 unenforceableTitle: 'Questo agente non può lavorare senza modifiche',
                 unenforceableBody: 'Il ruolo è «Senza modifiche» e l’agente di questa sessione non può trattenere le proprie modifiche ai file. Disattiva «Senza modifiche» per il ruolo oppure avvialo in una nuova sessione con un agente che lo supporta.',
                 restartRequiredTitle: '«Senza modifiche» non si può applicare adesso',
