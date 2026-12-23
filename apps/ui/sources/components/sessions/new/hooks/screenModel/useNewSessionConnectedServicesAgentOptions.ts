@@ -62,6 +62,9 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
     teamCredentialDisplayNames?: ConnectedServicesParams['teamCredentialDisplayNames'];
     managedSessionDefaults?: ConnectedServicesParams['managedSessionDefaults'];
+    setupConnectedAccounts?: ConnectedServicesParams['setupConnectedAccounts'];
+    rowConnectedAccounts?: ConnectedServicesParams['rowConnectedAccounts'];
+    teamCredentialResourcesCurrent?: boolean;
     agentTarget?: ConnectedServicesParams['agentTarget'];
     emitWhenAllNative?: ConnectedServicesParams['emitWhenAllNative'];
     modelSelection?: ConnectedServicesParams['modelSelection'];
@@ -89,6 +92,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'];
     connectedAccountDefaultsBlockLine: NewSessionConnectedServicesResult['connectedAccountDefaultsBlockLine'];
     hasExplicitBindings: boolean;
+    authoredConnectedServices: NewSessionConnectedServicesResult['authoredConnectedServices'];
     requireConnectedAccountDefaultsReady: NewSessionConnectedServicesResult['requireConnectedAccountDefaultsReady'];
     presentConnectedAccountPoolFailure: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
     agentNewSessionOptions: Record<string, unknown> | null;
@@ -119,7 +123,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         [params.connectedAccounts],
     );
     const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
-        connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
+        connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
         selectedCredentialMachineAgent, connectedServicesRecoveryAction, routePresentation, nativeSourceLabel, requesterSignInPurposes } = useNewSessionConnectedServices({
         modelSelection: params.modelSelection,
         emitWhenAllNative: params.emitWhenAllNative,
@@ -127,6 +131,9 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         routeSources: params.routeSources,
         nativeAgentTargetKey: params.selectedBackendTargetKey,
         managedSessionDefaults: params.managedSessionDefaults,
+        setupConnectedAccounts: params.setupConnectedAccounts,
+        rowConnectedAccounts: params.rowConnectedAccounts,
+        teamCredentialResourcesCurrent: params.teamCredentialResourcesCurrent,
         agentTarget: params.agentTarget,
         providerSettings: params.providerSettings,
         providerProjection: params.providerProjection,
@@ -172,6 +179,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,
         hasExplicitBindings,
+        authoredConnectedServices,
         connectedServicesModelProbeCacheIdentity,
         connectedAccountDefaultsStatus,
         connectedAccountDefaultsBlockLine,

@@ -1467,7 +1467,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
 }
 
 type OrdinarySessionStartParams = SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>
-    & Readonly<{ selectedDirectoryPath?: string }>;
+    & Readonly<{ selectedDirectoryPath?: string; authoredConnectedServices?: ConnectedServiceBindingsV2 | null }>;
 
 type SessionStartAuthoredFields = Readonly<{
     directory: boolean;
@@ -1475,6 +1475,18 @@ type SessionStartAuthoredFields = Readonly<{
     transcriptStorage: boolean;
     modelSelection: SessionAuthoringDraft['modelSelection'];
 }>;
+
+/** The start owner settles every account the person didn't pick. */
+function selectAuthoredCredentialOperands(draft: SessionAuthoringDraft, connectedServices: ConnectedServiceBindingsV2 | null) {
+    const teamResourceIds = new Set(Object.values(connectedServices?.bindingsByServiceId ?? {}).flatMap(binding =>
+        binding.source === 'team_resource' ? [binding.resourceId] : []));
+    const teamCredentialBindings = draft.teamCredentialBindings?.filter(({ slot, resourceId }) =>
+        slot.kind !== 'connected_service_purpose' || teamResourceIds.has(resourceId));
+    return {
+        connectedServices: connectedServices ?? undefined,
+        teamCredentialBindings: teamCredentialBindings?.length ? teamCredentialBindings : undefined,
+    };
+}
 
 /** Ordinary creation binds the real enrolled execution target. */
 export function buildSessionSpawnNewInputV2FromAuthoringDraft(params: OrdinarySessionStartParams):
@@ -1508,6 +1520,7 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
                 ...(model === null ? { model: { ...configuration.model, value: null, selectionSource: 'explicit' as const } } : {}),
             } : undefined,
         } : {}),
+        ...(params.authoredConnectedServices !== undefined ? selectAuthoredCredentialOperands(params.draft, params.authoredConnectedServices) : {}),
         directory,
         executionTarget: executionTarget.target,
         ...(executionTarget.selectionOrigin ? { placementOrigin: executionTarget.selectionOrigin } : {}),

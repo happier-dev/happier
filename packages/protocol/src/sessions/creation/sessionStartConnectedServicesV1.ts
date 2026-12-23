@@ -206,7 +206,10 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
     }
     const bindings = chosen.length ? { v: 2 as const, bindingsByServiceId: { ...native, ...projected?.bindingsByServiceId,
       ...input.overrides?.connectedServices?.bindingsByServiceId } } : undefined;
-    return { ok: true as const, bindings, intents };
+    return { ok: true as const, bindings, intents, activeServiceIds: new Set([
+      ...purposes.map(purpose => buildQualifiedPluginContributionKey(purpose.service)),
+      ...Object.keys(input.overrides?.connectedServices?.bindingsByServiceId ?? {}),
+    ]) };
   } };
 }
 

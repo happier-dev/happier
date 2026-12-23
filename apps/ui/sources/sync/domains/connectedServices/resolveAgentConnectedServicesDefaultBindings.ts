@@ -8,20 +8,29 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-acc
 import { resolveManagedSessionDefaults, type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
 import type { ConnectedServicesServiceBinding } from './connectedServicesAgentOptionStateBindings';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { prepareSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+import { type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1,
+    type SessionStartConnectedServiceRefusalV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 
 /** Resolve deliberate Account choices ahead of managed defaults, including saved native. */
 export function resolveAgentConnectedServicesDefaultBindings(
     input: Parameters<typeof resolveAgentConnectedAccountPurposeDefaults>[0] & Readonly<{
         managedSessionDefaults?: ManagedSessionDefaultsContext;
+        setup?: Readonly<{ preset?: SessionSetupConnectedAccountsV1; row?: SessionSetupConnectedAccountsV1;
+            resources?: SessionStartConnectedServiceFactsV1['resources']; authoredConnectedServices: ConnectedServiceBindingsV2 | null }>;
         agentTargetKey?: string;
         /** Facets belong to the Agent already chosen by Session authoring. */
         agentTarget?: AgentExecutionTargetV1;
         /** Each present binding is authored intent, including native. */
         explicitBindings?: Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>;
     }>,
-): ConnectedServiceBindingsV2 {
+): ConnectedServiceBindingsV2 & Readonly<{
+    activeServiceIds?: ReadonlySet<string>;
+    setupRefusal?: SessionStartConnectedServiceRefusalV1;
+}> {
     const accountDefaults = resolveAgentConnectedAccountPurposeDefaults(input);
-    if (!input.managedSessionDefaults || !input.agentTargetKey) {
+    if ((!input.managedSessionDefaults && !input.setup) || !input.agentTargetKey) {
         return projectAgentConnectedAccountPurposeDefaultsToSessionBindings(accountDefaults)
             ?? { v: 2, bindingsByServiceId: {} };
     }
@@ -40,13 +49,37 @@ export function resolveAgentConnectedServicesDefaultBindings(
         // restores the original Session selection below, without inventing a Team.
         return [{ purpose: entry.purpose, service: entry.service, target, teamResource: null }];
     });
-    const decisions = resolveManagedSessionDefaults({
+    const savedDefaults = resolveAgentConnectedAccountPurposeDefaults({ ...input, onlySavedDefaults: true });
+    const routing = input.setup && input.agentTarget
+        ? { target: input.agentTarget, key: buildBackendTargetKeyV2(input.agentTarget) } : undefined;
+    const managed = {
         ...input.managedSessionDefaults,
-        agentTargetKey: input.agentTargetKey,
         memberDefaults: {
-            ...(input.managedSessionDefaults.memberDefaults ?? {}),
-            connectedServicesByAgentTargetKey: { [input.agentTargetKey]: resolveAgentConnectedAccountPurposeDefaults({ ...input, onlySavedDefaults: true }) },
+            ...input.managedSessionDefaults?.memberDefaults,
+            connectedServicesByAgentTargetKey: { [routing?.key ?? input.agentTargetKey]: savedDefaults },
         },
+    };
+    const selection = input.setup && routing ? prepareSessionStartV1({
+        composer: { target: routing, connectedServices: explicitChoices },
+        preset: input.setup.preset === undefined ? undefined : { id: 'preview', connectedAccounts: input.setup.preset },
+        row: input.setup.row === undefined ? undefined : { connectedAccounts: input.setup.row },
+        managed,
+        account: { target: routing },
+        routingFor: key => key === routing.key ? routing : undefined,
+        useSetupConnectedServices: true,
+        connectedServiceOverrides: { connectedServices: input.setup.authoredConnectedServices ?? undefined },
+    }) : undefined;
+    const prepared = selection?.ok ? selection.complete({ setupConnectedServiceFacts: {
+        purposes: accountDefaults, resources: input.setup?.resources,
+    } }) : selection;
+    if (prepared && !prepared.ok) {
+        if ('purpose' in prepared.refusal) return { v: 2, bindingsByServiceId: {}, setupRefusal: prepared.refusal };
+        return { v: 2, bindingsByServiceId: {} };
+    }
+    const activeServiceIds = prepared?.connected.activeServiceIds;
+    const decisions = prepared?.managed.connectedServices ?? resolveManagedSessionDefaults({
+        ...managed,
+        agentTargetKey: input.agentTargetKey,
         explicitChoices: {
             ...(input.agentTarget ? { defaultAgentTarget: input.agentTarget } : {}),
             connectedServicesByAgentTargetKey: { [input.agentTargetKey]: explicitChoices },
@@ -54,12 +87,14 @@ export function resolveAgentConnectedServicesDefaultBindings(
     }).connectedServices;
     const decisionsByPurpose = new Map(decisions.flatMap(decision => decision.value
         ? [[qualifiedPurposeKey(decision.value.purpose), decision] as const] : []));
-    const bindingsByServiceId: ConnectedServiceBindingsV2['bindingsByServiceId'] = {};
+    const bindingsByServiceId: ConnectedServiceBindingsV2['bindingsByServiceId'] = {
+        ...prepared?.connected.bindings?.bindingsByServiceId,
+    };
     // Keep the existing Session projection rule: the first declared purpose
     // with a choice decides each service. Explicit native is also a choice.
     for (const entry of accountDefaults) {
         const serviceId = buildQualifiedPluginContributionKey(entry.service);
-        if (serviceId in bindingsByServiceId) continue;
+        if (serviceId in bindingsByServiceId || activeServiceIds && !activeServiceIds.has(serviceId)) continue;
         const decision = decisionsByPurpose.get(qualifiedPurposeKey(entry.purpose));
         if (!decision?.value) continue;
         const explicit = decision.source === 'explicit' ? input.explicitBindings?.[serviceId] : undefined;
@@ -76,5 +111,5 @@ export function resolveAgentConnectedServicesDefaultBindings(
             if (parsed.success) bindingsByServiceId[serviceId] = parsed.data;
         }
     }
-    return { v: 2, bindingsByServiceId };
+    return { v: 2, bindingsByServiceId, activeServiceIds };
 }

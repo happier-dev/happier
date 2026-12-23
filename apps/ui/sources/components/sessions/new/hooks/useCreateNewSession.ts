@@ -119,7 +119,7 @@ import { resolveNewSessionAfterSend } from '@/components/sessions/new/modules/ne
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import type { NewSessionAfterSendMode } from '@/sync/domains/settings/registry/account/accountSessionCreationSettingDefinitions';
 import { createPresentedFirstTurnSettlement } from '@/components/sessions/new/modules/presentedFirstTurnSettlement';
-import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
     clearLaunchingNewSessionFirstTurn,
     confirmNewSessionFirstTurn,
@@ -510,6 +510,8 @@ export function useCreateNewSession(params: Readonly<{
     preflightModelsTargetKey?: string | null;
     unavailableConfiguredDefaultModel?: UnavailableConfiguredDefaultModel | null;
     presentConnectedAccountPoolFailure?: NewSessionConnectedServicesResult['presentConnectedAccountPoolFailure'];
+    /** Services whose account the person picked; `agentNewSessionOptions` also carries their defaults. */
+    authoredConnectedServices?: ConnectedServiceBindingsV2 | null;
     poolLaunchSelection?: Readonly<{
         hasExplicitBindings: boolean;
         suppliesLaunchRoute: boolean;
@@ -2269,6 +2271,7 @@ export function useCreateNewSession(params: Readonly<{
                             transcriptStorage: current.transcriptStorageExplicit === true,
                             modelSelection: current.modelSelectionForPersistence,
                         } } : {}),
+                        authoredConnectedServices: current.authoredConnectedServices,
                         selectedDirectoryPath: effectiveSelectedPath,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
                         ...(embeddedHost?.resolveRecordAssociationKey ? {

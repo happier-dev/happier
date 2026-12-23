@@ -625,6 +625,35 @@ describe('sessionAuthoringDraftAdapters', () => {
         });
     });
 
+    it.each([
+        { name: 'an ordinary retained request', picked: undefined, sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
+        { name: 'nothing picked', picked: null, sent: undefined, team: undefined },
+        { name: 'a personal account', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, sent: ['acme.mail/mailbox'], team: undefined },
+        { name: 'a Team account', picked: { 'acme.models/account': { source: 'team_resource', resourceId: 'studio-account', deliveryMode: 'brokered' } }, sent: ['acme.models/account'], team: ['studio-account'] },
+    ] as const)('builds a Session start request for $name', ({ picked, sent, team }) => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
+            spawn: { executionTarget: { serverId: 'server-1', machineId: 'machine-1' }, agentTarget, directory: { kind: 'managed' }, profileId: 'preset-1', permissionMode: 'default',
+                configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+                    permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} } },
+            prompt: '', agentTargetCatalog: [{ agentTarget, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' } }],
+        });
+        if (authored.kind !== 'available') throw new Error(authored.reason);
+        const input = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: { ...authored.draft, connectedServices: { v: 2, bindingsByServiceId: {
+                'acme.models/account': { source: 'team_resource', resourceId: 'studio-account', deliveryMode: 'brokered' },
+                'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'my-mailbox' },
+            } }, teamCredentialBindings: [{ v: 1, slot: { kind: 'connected_service_purpose',
+                purpose: { consumer: agentTarget.identity, purpose: 'auth' } }, teamId: 'team-1', resourceId: 'studio-account',
+                expectedResourceRevision: 1, deliveryMode: 'brokered' }] },
+            permissionMode: 'default', configurationUpdatedAtMs: 1, creationKey: 'preset-accounts', initialMessage: null,
+            authoredConnectedServices: picked && { v: 2, bindingsByServiceId: picked },
+        });
+        expect(input.connectedServices && Object.keys(input.connectedServices.bindingsByServiceId)).toEqual(sent);
+        expect(input.teamCredentialBindings?.map(({ resourceId }) => resourceId)).toEqual(team);
+        if (picked) expect(input.connectedServices?.bindingsByServiceId).toEqual(picked);
+    });
+
     it('hydrates every representable strict server-start field through an exact catalog Agent target', () => {
         const placementOrigin = { kind: 'machine_pool' as const, poolId: '3a948f0c-bc30-491c-b764-37f0e6744d1f' };
         const spawn = SessionServerStartSpawnDraftV1Schema.parse({

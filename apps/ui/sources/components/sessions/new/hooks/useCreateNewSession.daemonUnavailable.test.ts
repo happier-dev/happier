@@ -1863,6 +1863,89 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     } finally { await hook.unmount(); }
   });
 
+  it('offers the own account for one start after a Preset names a Team account that is gone', async () => {
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, additionalBoundary, storageState, scope } = await setupTaskHarness({ httpsHome: true });
+    const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
+      ProfileReferenceGuardReadResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+    const { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+    const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+    const { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
+    const { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } = await import('@happier-dev/protocol/teams');
+    const { qualifyPluginContributionReferenceV1, buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contributionIdentity');
+    const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
+    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const { StartAsPicker } = await import('@/components/sessions/new/startAs/StartAsPicker');
+    const agent = getBundledAgentDeclaration('codex')!;
+    const declared = agent.connectedAccounts![0]!;
+    const service = qualifyPluginContributionReferenceV1(declared.service, agent.identity.pluginId);
+    const purpose = { consumer: agent.identity, purpose: declared.purpose };
+    const profileId = 'studio-review';
+    const saved = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Studio review', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity }),
+        connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: 'studio-account' } }] } } });
+    const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: {
+      v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } });
+    const profileWrites: string[] = [];
+    additionalBoundary.http = async (url, init) => {
+      const path = url.pathname;
+      if (path.startsWith(PROFILE_ROWS_ROUTE_V1) && path !== PROFILE_RECORD_READ_ROUTE_V1 && init?.method && init.method !== 'GET') profileWrites.push(`${init.method} ${path}`);
+      if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transferControl);
+      if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json(ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 'absent' }));
+      if (path === PROFILE_RECORD_READ_ROUTE_V1) return Response.json({ row: { status: 'present', revision: 1, content: { t: 'plain', v: saved } }, transferControl });
+      if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({ status: 'listed',
+        rows: [{ id: profileId, revision: 1, content: { t: 'plain', v: saved } }], nextCursor: null, complete: true,
+        referenceGuardRevision: 'absent', transferControl, diagnostics: [] }));
+      // The Home no longer lists the Team's account for this person; their own default is still there.
+      if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return Response.json({ resources: [], nextCursor: null, failures: [] });
+      if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+        status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [
+          { purpose, target: { kind: 'account', account: { service, accountId: 'my-account' } } }] } } } }));
+      // A migrated Account always has its ACP catalog row.
+      if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+      return null;
+    };
+    sessionSpawnNewActionBoundarySpy.mockClear();
+    let intent = 'draft-1';
+    const params = createRetryParams(storageState.settings, { useProfiles: true, selectedProfileId: profileId, draftScope: scope,
+      targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
+      // The composer fills in the person's default account; they picked none for this start.
+      authoredConnectedServices: null,
+      agentNewSessionOptions: { connectedServices: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]:
+        { source: 'connected', selection: 'profile', profileId: 'my-account' } } } } });
+    let create!: ReturnType<typeof useCreateNewSession>;
+    function StartAs() {
+      create = useCreateNewSession({ ...params, launchIntentSignature: intent });
+      return React.createElement(StartAsPicker, { sections: [], recent: [], selected: { kind: 'preset', id: profileId }, composerFacts: [],
+        onChoose: vi.fn(), onEditAll: vi.fn(), onRequestClose: vi.fn(), maxHeight: 480, presentation: 'popover',
+        useOwnAccount: create.useOwnAccountForThisStart });
+    }
+    const screen = await renderScreen(React.createElement(StartAs));
+    const offered = () => screen.tree.findAll(node => node.props?.testID === 'start-as-use-own-account' && typeof node.props.onPress === 'function');
+    expect(offered()).toHaveLength(0);
+    await act(async () => { await create.handleCreateSession(); });
+    expect(offered(), JSON.stringify(modalAlertSpy.mock.calls)).not.toHaveLength(0);
+    expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
+
+    // Another draft is another start: the offer belongs to the refused one.
+    intent = 'draft-2';
+    await screen.update(React.createElement(StartAs));
+    expect(offered()).toHaveLength(0);
+    intent = 'draft-1';
+    await screen.update(React.createElement(StartAs));
+    if (offered().length === 0) await act(async () => { await create.handleCreateSession(); });
+
+    await act(async () => { offered()[0]!.props.onPress(); });
+    await vi.waitFor(() => expect(sessionSpawnNewActionBoundarySpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledTimes(1));
+    const started = sessionSpawnNewActionBoundarySpy.mock.calls[0]![0];
+    expect(started.connectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(service)])
+      .toMatchObject({ source: 'connected', selection: 'profile', profileId: 'my-account' });
+    expect(started.teamCredentialBindings ?? []).toEqual([]);
+    expect(started.profileId).toBe(profileId);
+    expect(profileWrites).toEqual([]);
+  });
+
   it('creates a no-folder session: managed directory, no checkout, no recent folder written', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, storageState } = await setupHarness();
     const { storage } = await import('@/sync/domains/state/storageStore');

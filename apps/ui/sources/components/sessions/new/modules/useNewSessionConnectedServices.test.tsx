@@ -2117,6 +2117,49 @@ describe('useNewSessionConnectedServices', () => {
         await hook.unmount();
     });
 
+    it('shows the account the start will use: the pick, then the Preset, then the default', async () => {
+        const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
+        const purpose = { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'primary' };
+        const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+        const own = { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' };
+        publishLegacyTestPurposeBindings({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'work' } } }] });
+        const selection = { source: 'team_resource' as const, resourceId: 'studio', deliveryMode: 'brokered' as const };
+        const studio = {
+            id: 'studio', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Studio key' }, recipientEnvelope: null, legacyPlaintext: true } satisfies PrivateLabelReadV1, sourceOwnerDisplayName: null, resourceRevision: 1,
+            readiness: { kind: 'available' as const }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
+            sessionUsePolicy: 'personal_allowed' as const, providerModels: [], connectedServiceSelections: [selection],
+            sourcePresentation: { kind: 'connected_service' as const, service },
+        };
+        const team = [{ purpose, choice: { account: 'team' as const, resourceId: 'studio' } }];
+        type Case = { setup?: typeof team; shared: boolean; picked: boolean };
+        const hook = await renderHook((props: Case) => useNewSessionConnectedServices({
+            agentCore: { id: 'claude', connectedServices: null }, defaultAuthAgentId: 'claude',
+            defaultAuthConsumer: purpose.consumer, connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS,
+            agentTarget: { kind: 'agent', identity: purpose.consumer }, nativeAgentTargetKey: 'claude',
+            agentOptionState: props.picked ? { [CONNECTED_SERVICES_BINDINGS_KEY]: { [CLAUDE_SERVICE_KEY]: own } } : null,
+            settings: { connectedServicesDefaultProfileByServiceId: {} }, targetServerId: activeHomeId,
+            ...(props.setup ? { setupConnectedAccounts: props.setup } : {}), teamCredentialResourcesCurrent: true,
+            teamCredentialResources: props.shared ? [studio] : [], teamCredentialDisplayNames: { studio: 'Studio key' }, teamNameById: { 'team-1': 'Harbor Studio' },
+            router: { push: vi.fn() }, setAgentOptionStateForCurrentAgent: vi.fn(),
+        }), { initialProps: { shared: true, picked: false } as Case });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().connectedAccountDefaultsStatus).toBe('ready'));
+        const shown = () => ({ label: requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label,
+            used: hook.getCurrent().connectedServicesBindingsPayload?.bindingsByServiceId[CLAUDE_SERVICE_KEY] });
+        expect(shown()).toEqual({ label: expect.stringContaining('Work'), used: own });
+
+        await hook.rerender({ setup: team, shared: true, picked: false });
+        expect(shown()).toEqual({ label: expect.stringContaining('Studio key'), used: selection });
+
+        await hook.rerender({ setup: team, shared: false, picked: false });
+        expect(shown()).toEqual({ label: expect.stringContaining('common.unavailable'), used: undefined });
+
+        await hook.rerender({ setup: team, shared: true, picked: true });
+        expect(shown()).toEqual({ label: expect.stringContaining('Work'), used: own });
+        expect(hook.getCurrent().authoredConnectedServices?.bindingsByServiceId).toEqual({ [CLAUDE_SERVICE_KEY]: own });
+        await hook.unmount();
+    });
+
     it('preserves the new-Session Connected Service draft when direct disclosure is cancelled', async () => {
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         const setAgentOptionStateForCurrentAgent = vi.fn();

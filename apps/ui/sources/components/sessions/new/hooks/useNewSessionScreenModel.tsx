@@ -2317,6 +2317,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,
         hasExplicitBindings,
+        authoredConnectedServices,
         connectedServicesModelProbeCacheIdentity,
         connectedAccountDefaultsStatus: discoveredConnectedAccountDefaultsStatus,
         connectedAccountDefaultsBlockLine: discoveredConnectedAccountDefaultsBlockLine,
@@ -2329,6 +2330,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterSignInPurposes,
     } = useNewSessionConnectedServicesAgentOptions({
         managedSessionDefaults: managedSessionDefaults.read.context,
+        setupConnectedAccounts: preset && 'connectedAccounts' in preset ? preset.connectedAccounts : undefined,
+        rowConnectedAccounts: crewLeadSetup && 'connectedAccounts' in crewLeadSetup ? crewLeadSetup.connectedAccounts : undefined,
+        teamCredentialResourcesCurrent: teamCredentialCatalog.current,
         emitWhenAllNative: poolChoiceMayApply || undefined,
         agentTarget: canonicalAgentTarget,
         routeSources: newSessionRouteSources,
@@ -2400,7 +2404,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setBackendNewSessionOptionStateByTargetKey(previous => {
             const options = previous[ref.agentTargetKey] ?? {};
             return { ...previous, [ref.agentTargetKey]: { ...options, [CONNECTED_SERVICES_BINDINGS_KEY]: {
-                ...(ref.agentTargetKey === selectedBackendTargetKey ? connectedServicesBindingsPayload?.bindingsByServiceId : {}),
                 ...parseConnectedServicesBindingsByServiceIdFromAgentOptionState({ agentOptionState: options }),
                 [serviceId]: target.kind === 'account'
                     ? { source: 'connected', selection: 'profile', profileId: target.account.accountId }
@@ -4854,6 +4857,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialModelReady: teamCredentialLaunchRequirement.ready,
         agentType: selectedUiAgentType,
         presentConnectedAccountPoolFailure,
+        authoredConnectedServices,
         poolLaunchSelection: poolChoiceMayApply ? {
             hasExplicitBindings,
             suppliesLaunchRoute: poolMaySupplyLaunchRoute,
