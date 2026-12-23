@@ -19,7 +19,7 @@ it.each(['approved', 'denied', 'policy-denied', 'ceiling-denied', 'native-observ
     const handler = createExecutionRunPermissionHandler({ backendId: 'muse', permissionMode: 'default',
         ...(outcome === 'policy-denied' ? { allowedTools: [], unlistedTools: 'deny' as const } : {}),
         getPermissionRequestStore: () => store,
-        publishPendingRequest: async request => { await store.publishRequestAndWait({ ...request, createdAt: 1 }); },
+        publishPendingRequest: async request => { await store.publishRequestAndWait(Object.assign({ createdAt: 1 }, request)); },
     });
     const scope = createRunScopedExecutionPermissionHandler({ runId: 'run', controllerOccurrenceId: 'occurrence',
         parentSessionId: null, handler, readInteractionMode: () => 'deterministic' });
