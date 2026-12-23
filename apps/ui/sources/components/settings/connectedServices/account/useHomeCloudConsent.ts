@@ -7,7 +7,7 @@ import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@h
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { readHomeName, readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { randomUUID } from '@/platform/randomUUID';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -176,9 +176,10 @@ export function useHomeCloudConsent(
         }
     }
 
+    const readHomeLabel = encrypted && surface === 'start' ? readHomeName : readHomeSentenceName;
     return {
         execution, mode, encrypted, snapshot, retry, change, canGrant, canWithdraw,
         pending: busy !== null && busy === signalRef.current,
-        home: binding ? readHomeSentenceName(binding.scope.serverId) : '',
+        home: binding ? readHomeLabel(binding.scope.serverId) : '',
     };
 }

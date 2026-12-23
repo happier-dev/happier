@@ -85,6 +85,7 @@ import {
     useNewSessionHostFocused,
 } from '@/components/sessions/new/navigation/newSessionHost';
 import { useUnistyles } from 'react-native-unistyles';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useHeaderHeight } from '@/utils/platform/responsive';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -5293,32 +5294,40 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isolationWorkKind, isolationOverride);
     const crewFolderNotice = crewHomeFolderNotice({ crew: previewCrew, path: directoryKind === 'path' ? selectedPath : '',
         homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
+    const homeCloudConsentNotice = (() => {
+        if (connectionStatus || !activeCloudConsentRefusal) return null;
+        const showDisclosure = homeCloudConsent.canGrant || (homeCloudConsent.encrypted && !homeCloudConsent.snapshot);
+        const account = connectedServicesNativeSourceLabel ?? activeCloudConsentRefusal.account.accountId;
+        const disclosure = homeCloudConsent.encrypted
+            ? t('connectedServicesSettings.homeCloudConsentEncryptedDisclosure', {
+                home: homeCloudConsent.home, account, vendor: agentLabel,
+            })
+            : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: homeCloudConsent.home });
+        const message = showDisclosure ? disclosure : activeCloudConsentRefusal.reason;
+        return (
+            <SurfaceStateCard
+                testID="home-cloud-consent"
+                kind="warning"
+                size="line"
+                lineLayout="cause"
+                title={t('settingsAccount.notEndToEndEncrypted')}
+                reason={message}
+                action={homeCloudConsent.canGrant ? {
+                    label: t('connectedServicesSettings.homeCloudConsentAllow'),
+                    disabled: homeCloudConsent.pending,
+                    onPress: () => { void homeCloudConsent.change('grant').then(granted => {
+                        if (granted) setCloudConsentRefusal(current => current === activeCloudConsentRefusal ? null : current);
+                    }); },
+                } : undefined}
+            />
+        );
+    })();
     const composerConnectionStatus = React.useMemo(() => {
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
             text: translateCloud(cloudUi.payer.labelKey), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
         };
-        if (!connectionStatus && activeCloudConsentRefusal) {
-            const showDisclosure = homeCloudConsent.canGrant || (homeCloudConsent.encrypted && !homeCloudConsent.snapshot);
-            const disclosure = homeCloudConsent.encrypted
-                ? t('connectedServicesSettings.homeCloudConsentEncryptedDisclosure', {
-                    home: homeCloudConsent.home, account: connectedServicesNativeSourceLabel ?? activeCloudConsentRefusal.account.accountId,
-                    vendor: agentLabel,
-                })
-                : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: homeCloudConsent.home });
-            return {
-                text: showDisclosure ? disclosure : activeCloudConsentRefusal.reason,
-                wrapText: true, isPulsing: false,
-                color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
-                action: homeCloudConsent.canGrant && !homeCloudConsent.pending ? {
-                    label: t('connectedServicesSettings.homeCloudConsentAllow'),
-                    onPress: () => { void homeCloudConsent.change('grant').then(granted => {
-                        if (granted) setCloudConsentRefusal(current => current === activeCloudConsentRefusal ? null : current);
-                    }); },
-                } : undefined,
-            };
-        }
         if (!connectionStatus && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.composerBanners.promptLink.chooseFolder'), onPress: () => requestComposerPicker('folder') } };
@@ -5330,15 +5339,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [activeCloudConsentRefusal, agentLabel, agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectedServicesNativeSourceLabel, connectionStatus, crewFolderNotice,
-        homeCloudConsent, launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
+    }, [agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
+        launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? startRole?.name;
+    const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),
             ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : [])];
-        if (cloudUsesHome) badges.push({
-            key: 'home-cloud-plaintext', placement: 'withStatus', tone: 'warning',
-            label: t('settingsAccount.notEndToEndEncrypted'), labelNumberOfLines: 0,
+        if (showHomeCloudPlainBadge) badges.push({
+            key: 'home-cloud-plaintext', tone: 'warning',
+            label: t('settingsAccount.notEndToEndEncrypted'),
             icon: tint => <Icon name="lock-open" size={ICON_SIZE.xs} color={tint} />,
         });
         if (selectedCrewId && previewCrew) {
@@ -5346,7 +5356,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             badges.push({ key: 'crew-start', placement: 'withStatus', emphasis: 'quiet', label: facts.filter(Boolean).join(' · ') });
         }
         return badges;
-    }, [cloudUsesHome, crewLeadName, input?.statusBadges, keepRunningAsBot, launchStatus.badges, previewCrew, promptLinkBanner.statusBadge, selectedCrewId]);
+    }, [crewLeadName, input?.statusBadges, keepRunningAsBot, launchStatus.badges, previewCrew, promptLinkBanner.statusBadge, selectedCrewId, showHomeCloudPlainBadge]);
 
     // Instructions before the first input (plans 60 §2, 61 I61-1) are one setup-rail chip (owner 2026-10-30):
     // a Bot draft invites them; any draft that already carries a document or retained authoring shows it,
@@ -5491,8 +5501,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isBackendEntrySelectable, linkedEngineTargetKey, modelMode, modelOptions, navigateToProjectOpen, pathPopover,
         promptLinkCheckoutHint, pullRequestReview, requestComposerPicker, resolvedBackendEntries, selectedBackendTargetKey,
         selectedPath, setDraftModelMode, targetServerId, temporaryComputerTargetBinding]);
-    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer) ? <>
+    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer || homeCloudConsentNotice) ? <>
         {suppliedComposerTopContent}
+        {homeCloudConsentNotice}
         {draftScope && promptLinkBanner.offer ? <PromptLinkComposerBanner
             key={promptLinkBanner.entryRevision}
             scope={draftScope}
@@ -5504,7 +5515,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onDismiss={promptLinkBanner.dismiss}
             targetRows={linkedTargetRows}
         /> : null}
-    </> : suppliedComposerTopContent, [draftScope, input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref,
+    </> : suppliedComposerTopContent, [draftScope, homeCloudConsentNotice, input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref,
         promptLinkBanner.collapsed, promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer,
         promptLinkBanner.toggle, suppliedComposerTopContent]);
     const { status, openCreated, runCreated, runPending, runRejoin, dismissStatus } = newSessionAutomation;
