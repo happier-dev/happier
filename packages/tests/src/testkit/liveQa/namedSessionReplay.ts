@@ -463,7 +463,7 @@ export async function runNamedSessionReplay(options: NamedSessionReplayOptions):
         const composer = visibleNewSessionComposer(sessionPage);
         const providerChip = visible(sessionPage, 'agent-input-agent-chip');
         const send = visible(sessionPage, 'new-session-composer-send');
-        const confirmation = sessionPage.getByRole('button', { name: 'Create session', exact: true }).filter({ visible: true }).first();
+        const confirmation = sessionPage.getByRole('button', { name: 'Create Session', exact: true }).filter({ visible: true }).first();
         const install = sessionPage.getByRole('button', { name: 'Add agent', exact: true }).filter({ visible: true }).first();
         const prompt = 'lsl 1 2 20';
 

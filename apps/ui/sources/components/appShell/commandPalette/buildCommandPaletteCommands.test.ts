@@ -1,3 +1,4 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { t } from '@/text';
 import { readFileSync } from 'node:fs';
@@ -1254,11 +1255,12 @@ describe('buildCommandPaletteCommands', () => {
     });
 
     const fork = cmds.find(command => command.id === 'action:session.fork');
-    expect(fork?.title).toBe('Fork session');
+    const forkTitle = getActionSpec('session.fork').title;
+    expect(fork?.title).toBe(forkTitle);
     expect(fork?.subtitle).toBeUndefined();
     const optionIds = (query: string) => filterSelectionListSections(buildCommandPaletteSelectionListSections(cmds), query)
       .flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []);
-    expect(optionIds('Fork session')).toContain('command:action:session.fork');
+    expect(optionIds(forkTitle)).toContain('command:action:session.fork');
     expect(optionIds('Native or Replay')).not.toContain('command:action:session.fork');
   });
 

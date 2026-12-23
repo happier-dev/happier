@@ -220,7 +220,7 @@ async function startP04ComposerSession(params: Readonly<{
     const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
     const sessionComposer = page.getByTestId('session-composer-input');
     const confirmCreate = page.getByTestId('actions.confirmation-review.decision-approve')
-        .or(page.getByRole('dialog').getByRole('button', { name: 'Create session', exact: true }))
+        .or(page.getByRole('dialog').getByRole('button', { name: 'Create Session', exact: true }))
         .filter({ visible: true })
         .first();
     let confirmedCreate = false;

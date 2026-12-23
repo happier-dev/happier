@@ -1,3 +1,4 @@
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -5218,7 +5219,7 @@ describe('ApprovalDetailScreen', () => {
     );
 
     const text = readRenderedText(screen);
-    expect(text).toContain('Set session title');
+    expect(text).toContain(getActionSpec('session.title.set').title);
     expect(text).toContain('New title from MCP');
     // The Session reference row is titled by what it names, never by its id.
     expect(text).not.toContain('Session id');
