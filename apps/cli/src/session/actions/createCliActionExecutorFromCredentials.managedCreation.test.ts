@@ -133,6 +133,7 @@ describe('managed creation preference at CLI Action origination', () => {
         if (variant === 'power') expect(approval).toMatchObject({ preview: { hostReviewedChildren: { children: [
             { action: { pluginId, localId: descriptor.actions.inspect }, role: 'inspect' },
             { action: { pluginId, localId: descriptor.actions.power }, role: 'power' },
+            { action: { pluginId, localId: descriptor.reconciliation?.action }, role: 'reconcile' },
         ] } } });
     });
 

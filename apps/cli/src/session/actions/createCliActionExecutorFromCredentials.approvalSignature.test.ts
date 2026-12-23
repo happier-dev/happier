@@ -196,10 +196,13 @@ it.each([
       await runWithServerHttpBaseUrl(home, async () => {
         const store = createCliApprovalsArtifactStore({ credentials: ownerCredentials, serverId, serverHttpBaseUrl: home,
           getAccountEncryptionMode: async () => 'plain' });
-        const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: [actionId] },
-          targets: { sessions: [], machines: ['source-machine'] }, approve: false, origins: [], models: null,
+        const grantFor = (targets: Readonly<{ sessions: string[]; machines: string[] }> | null) => ApiTokenGrantV1Schema.parse({ v: 1,
+          actions: { families: [], ids: [actionId] }, targets, approve: false, origins: [], models: null,
           permissionModes: null, create: null });
-        const makeRequest = async (requestId: string) => {
+        // Deleting an Account's Secret reaches past any one Machine, so only a token without a target limit may ask for it.
+        const accountWide = actionId === 'secrets.delete';
+        const grant = grantFor(accountWide ? null : { sessions: [], machines: ['source-machine'] });
+        const propose = async (requestId: string, grant: ReturnType<typeof grantFor>) => {
           const authorization = { v: 1 as const, token: `signed-pat-${requestId}`, binding: { serverIdentityId: homeId,
             accountId, principalId: accountId, accountEncryptionMode: 'plain' as const,
             credentialId: '00000000-0000-4000-8000-000000000002',
@@ -215,7 +218,7 @@ it.each([
             } }),
             approvalsCreate: store.approvalsCreate, readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
               actions: { [actionId]: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }) });
-          const created = await producer.execute(actionId, actionInput, {
+          return await producer.execute(actionId, actionInput, {
             surface: 'api', authority: 'account_automation', serverId, serverIdentityId: homeId,
             defaultSessionMachineId: 'source-machine', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
             actionRequestId: requestId,
@@ -224,11 +227,16 @@ it.each([
             signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
               authorizationToken: authorization.token, actionId, input, target, privateKey: keys.secretKey }),
           });
+        };
+        const makeRequest = async (requestId: string) => {
+          const created = await propose(requestId, grant);
           expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
           if (!created.ok || !created.result || typeof created.result !== 'object' || !('artifactId' in created.result)
             || typeof created.result.artifactId !== 'string') throw new Error('approval_artifact_required');
           return created.result.artifactId;
         };
+        if (accountWide) expect(await propose('machine-limited', grantFor({ sessions: [], machines: ['source-machine'] })))
+          .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
 
         // Standalone owner CLI executor has no daemon machine signing keys.
         const cliExecutor = createCliActionExecutorFromCredentials({ credentials: ownerCredentials, serverId, serverIdentityId: homeId,

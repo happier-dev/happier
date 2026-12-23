@@ -20,10 +20,12 @@ const input = { serverId: 'env_1569ad7d', homeId: 'srv_niq7wbpMyJviL4EtO5YlTEd0U
     prompt: { kind: 'ssh.trustHost', message: 'Trust this SSH host?', host: '192.168.64.62', keyType: 'ssh-ed25519',
         fingerprint: 'SHA256:QN9IsA0CGqjeg7WPFbYlHPY9BLUUnalCjrUoXrHdfGg', existingFingerprint: null } } as const;
 afterEach(() => vi.restoreAllMocks());
-it.each(['owner', 'foreign-account', 'foreign-home', 'stale-task', 'own-controller', 'own-stale-prompt', 'pairing-home-changed'] as const)(
+it.each(['owner', 'own-computer-sign-in', 'foreign-account', 'foreign-home', 'stale-task', 'own-controller', 'own-stale-prompt', 'pairing-home-changed'] as const)(
     'answers managed Trust as the credentialed CLI client without an App (%s)', async variant => withConfiguredDaemonTestHome({ prefix: 'managed-installation-answer-' }, async ({ homeDir }) => {
-        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester', provenance: {
-            v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        // A computer's own sign-in approves remote provisioning only, so it never answers for a guest elsewhere.
+        // A Home from before recorded sign-ins issues the plain Account sign-in, which still answers.
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester', ...(variant === 'owner' || variant === 'stale-task' ? {}
+            : { provenance: { v: 1, kind: 'account', authority: 'present_user' } }) })).toString('base64url')}.signature`;
         const requestInput = variant === 'pairing-home-changed'
             ? { ...input, prompt: { kind: 'auth.approveRemoteProvisioning' as const, message: 'Sign this guest in?' } } : input;
         const own = variant === 'own-controller' || variant === 'own-stale-prompt';
@@ -96,7 +98,7 @@ it.each(['owner', 'foreign-account', 'foreign-home', 'stale-task', 'own-controll
                 presentUserConfirmation: { actionId: 'machines.managed.bootstrap.respond' },
                 serverId: input.serverId, runtimeAccountId: 'requester' });
             expect(result, JSON.stringify(result)).toMatchObject(variant === 'owner' || variant === 'own-controller' ? { ok: true, result: { taskId: input.taskId } }
-                : { ok: false, errorCode: variant === 'foreign-account' ? 'action_account_scope_changed'
+                : { ok: false, errorCode: variant === 'foreign-account' || variant === 'own-computer-sign-in' ? 'action_account_scope_changed'
                     : variant === 'foreign-home' || variant === 'pairing-home-changed' ? 'server_target_mismatch' : 'no_prompt' });
             if (variant === 'own-controller') expect(answers).toEqual([{ id: 'tool.systemTasks', method: 'respond', params: {
                 taskId: input.taskId, expectedPromptKind: 'ssh.trustHost', answer: { trusted: true } } }]);
@@ -105,7 +107,7 @@ it.each(['owner', 'foreign-account', 'foreign-home', 'stale-task', 'own-controll
                 homeId: input.homeId, managedId: input.managedId, operationId: input.operationId, taskId: input.taskId,
                 controller: machine.controller, resource: machine.resource, expectedIntentRevision: 1,
                 expectedPromptKind: 'ssh.trustHost', answer: { trusted: true } } }]);
-            if (variant === 'foreign-account' || variant === 'foreign-home') expect(answers).toHaveLength(0);
+            if (variant === 'foreign-account' || variant === 'own-computer-sign-in' || variant === 'foreign-home') expect(answers).toHaveLength(0);
             if (variant === 'foreign-home') expect(post).not.toHaveBeenCalled();
             if (variant === 'pairing-home-changed') {
                 expect(answers).toHaveLength(1);
