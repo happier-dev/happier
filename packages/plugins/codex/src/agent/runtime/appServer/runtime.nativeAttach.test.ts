@@ -3728,6 +3728,33 @@ describe('native Codex attachment preparation', () => {
       });
     },
   );
+  it('unarchives the exact archived conversation once before resuming it', async () => {
+    await withFixture(async ({ runtime, requests, failResume }) => {
+      const threadId = 'archived-thread';
+      failResume(`session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`, -32600);
+      await startCodexAppServerRuntime(runtime, { resumeId: threadId, preserveRequestedThreadId: true });
+      expect(requests.filter(({ method }) => ['thread/resume', 'thread/unarchive', 'thread/start'].includes(method))
+        .map(({ method, params }) => [method, params.threadId])).toEqual([
+        ['thread/resume', threadId], ['thread/unarchive', threadId], ['thread/resume', threadId],
+      ]);
+    });
+  });
+  it.skipIf(process.platform === 'win32')('carries a conversation open elsewhere through Session startup without retrying', async () => {
+    await withFixture(async ({ openConfiguredSession, requests, failResume }) => {
+      failResume('thread existing-thread already has an active writer', -32600);
+      const error = await openConfiguredSession('existing-thread').catch((failure: unknown) => failure);
+      expect(error).toMatchObject({
+        code: 'agent_resume_session_in_use',
+        details: { failureCause: { code: 'agent_resume_session_in_use', phase: 'thread_open', retryable: false } },
+      });
+      expect(readSessionPreparationFailureDiagnostic(error)).toMatchObject({
+        originalCode: 'agent_resume_session_in_use',
+        failureCause: { retryable: false },
+      });
+      expect(requests.filter(({ method }) => ['thread/resume', 'thread/unarchive', 'thread/start'].includes(method))
+        .map(({ method, params }) => [method, params.threadId])).toEqual([['thread/resume', 'existing-thread']]);
+    });
+  });
   it.each([
     [
       'no rollout found for thread id missing-thread',

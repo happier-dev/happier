@@ -2992,15 +2992,40 @@ export function createCodexAppServerRuntime(
       const recoveryReadRequestOptions = options?.importHistory === true
         ? undefined
         : { timeoutMs: readCodexAppServerResumeRecoveryTimeoutMs(readRuntimeProcessEnv()) };
+      const requestResume = () => requestWithPermissionFallback('thread/resume', {
+        threadId: nextThreadId,
+        cwd: params.directory,
+        ...commonFields,
+        persistExtendedHistory: true,
+        excludeTurns: options?.importHistory !== true,
+      }, 'thread', resumeRequestOptions);
       try {
-        return await requestWithPermissionFallback('thread/resume', {
-          threadId: nextThreadId,
-          cwd: params.directory,
-          ...commonFields,
-          persistExtendedHistory: true,
-          excludeTurns: options?.importHistory !== true,
-        }, 'thread', resumeRequestOptions);
+        return await requestResume().catch(async (error: unknown) => {
+          const refusal = readJsonRpcApplicationRejection(error);
+          if (refusal?.method !== 'thread/resume' || refusal.providerErrorCode !== -32600
+            || !(error instanceof Error)
+            || error.message !== `session ${nextThreadId} is archived. Run \`codex unarchive ${nextThreadId}\` to unarchive it first.`) {
+            throw error;
+          }
+          await appServerClient.request('thread/unarchive', { threadId: nextThreadId }, resumeRequestOptions);
+          return await requestResume();
+        });
       } catch (error) {
+        const refusal = readJsonRpcApplicationRejection(error);
+        if (refusal?.method === 'thread/resume' && error instanceof Error
+          && (/^(?:thread \S+ )?already has an active writer[.!]?$/iu.test(error.message)
+            || /^this conversation is open in another app[.!]?$/iu.test(error.message))) {
+          const code = 'agent_resume_session_in_use';
+          throw new PluginError({
+            code,
+            message: 'This native Session is open in another process. Close it there, then resume here.',
+            retryable: false,
+            details: { failureCause: {
+              code, phase: 'thread_open', failureReason: 'unclassified_provider_error',
+              providerErrorCode: refusal.providerErrorCode, retryable: false,
+            } },
+          });
+        }
         if (isCodexAppServerApplicationRejectionForMethod(error, 'thread/resume')
           && error instanceof Error && /\bno rollout found\b/i.test(error.message)) {
           throw Object.assign(new Error('Provider session state is missing; the original thread cannot be resumed.', { cause: error }), {
