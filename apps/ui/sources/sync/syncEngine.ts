@@ -12339,7 +12339,7 @@ class Sync {
         const credentials = replacement ?? apiSocket.getPreparedAccountCredentials({
             endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
         }) ?? this.credentials;
-        if (!credentials || !('secret' in credentials) || credentials.custody === 'historical') return;
+        if (!credentials || !isLegacyAuthCredentials(credentials) || credentials.custody === 'historical') return;
         if (isLegacyHomeAccountToken(credentials.token)) {
             // The Home takes a key only from the sign-in this 0.2 one is exchanged for, and names the request only once.
             this.machineContentRootDeliveriesAwaitingSignIn.push(next => this.startMachineContentRootDelivery(target, request, next));
