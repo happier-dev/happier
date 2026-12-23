@@ -416,7 +416,7 @@ export function createOpenCodeServerRuntime(params: {
   let turnTerminalAssistantEvidence: TerminalAssistantEvidence | null = null;
   let turnRequiresPostToolAssistantCompletion = false;
   let idleWithoutTerminalAssistantTimer: ReturnType<typeof setTimeout> | null = null;
-  let idleSignal: Readonly<{ kind: 'idle' | 'failed-execution' }> | null = null;
+  let idleSignal: Readonly<{ kind: 'idle' } | { kind: 'failed-execution'; observedIdle: boolean }> | null = null;
   let statusPollBusySeen = false;
   let resolvingIdleForTurn: Deferred<void> | null = null;
   let turnControlAbort: AbortController | null = null;
@@ -2043,6 +2043,7 @@ export function createOpenCodeServerRuntime(params: {
       const executionFailed = settlementSignal.kind === 'failed-execution';
       // A missed read cannot disprove the failure wake. Let the existing control loop try again.
       if (executionFailed && inventory === null) return;
+      const requiresSuccessfulExecution = settlementSignal.kind === 'failed-execution' && !settlementSignal.observedIdle;
       const settlementGeneration = executionFailed ? 'v2' : await readSettlementApiGenerationBestEffort(c, ownedSessionId);
       const history = inventory ?? [];
       if (!isStillSettling()) return;
@@ -2060,18 +2061,18 @@ export function createOpenCodeServerRuntime(params: {
         || turnRequiresPostToolAssistantCompletion
         || turnStreamedAssistantMessageIds.size === 0
       );
-      const hasConfirmedExecution = settlementGeneration === 'v2' || needsTerminalEvidence
+      const inventoryOutcome = settlementGeneration === 'v2' || needsTerminalEvidence
         ? await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventory({
             history,
             providerSessionId: ownedSessionId,
             apiGeneration: settlementGeneration,
-            executionFailed,
+            requiresSuccessfulExecution,
             needsTerminalEvidence,
             isStillSettling,
           })
-        : false;
+        : 'unconfirmed';
       if (!isStillSettling()) return;
-      if (executionFailed && !hasConfirmedExecution) {
+      if (requiresSuccessfulExecution && inventoryOutcome !== 'terminal-assistant') {
         // A session-scoped failure is a hint until its durable execution is identified.
         idleSignal = null;
         return;
@@ -2103,7 +2104,7 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       if (!isStillSettling()) return;
-      if (!hasTerminalAssistantEvidence() || turnRequiresPostToolAssistantCompletion) {
+      if (inventoryOutcome === 'ambiguous' || !hasTerminalAssistantEvidence() || turnRequiresPostToolAssistantCompletion) {
         scheduleIdleWithoutTerminalAssistantFallback();
         return;
       }
@@ -2565,29 +2566,29 @@ export function createOpenCodeServerRuntime(params: {
     history: readonly unknown[];
     providerSessionId: string;
     apiGeneration: 'v1' | 'v2' | undefined;
-    executionFailed: boolean;
+    requiresSuccessfulExecution: boolean;
     needsTerminalEvidence: boolean;
     isStillSettling: () => boolean;
-  }): Promise<boolean> => {
-    const { history, providerSessionId, apiGeneration, executionFailed, needsTerminalEvidence, isStillSettling } = input;
+  }): Promise<'terminal-assistant' | 'unconfirmed' | 'ambiguous'> => {
+    const { history, providerSessionId, apiGeneration, requiresSuccessfulExecution, needsTerminalEvidence, isStillSettling } = input;
     const prePromptMessageIds = turnPrePromptMessageIds;
-    if (history.length === 0 || (!prePromptMessageIds && apiGeneration !== 'v2')) return false;
+    if (history.length === 0 || (!prePromptMessageIds && apiGeneration !== 'v2')) return 'unconfirmed';
 
     let currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
     if (!currentUserMessageId) {
-      if (!prePromptMessageIds) return false;
+      if (!prePromptMessageIds) return 'unconfirmed';
       currentUserMessageId = findUniqueUnseenProviderPromptId(history, prePromptMessageIds, [
         turnPromptTextForBackfill,
         turnPromptEffectiveTextForBackfill,
       ]);
-      if (!currentUserMessageId) return false;
+      if (!currentUserMessageId) return 'unconfirmed';
       turnUserMessageId = currentUserMessageId;
       turnUserMessageIds.add(currentUserMessageId);
       observedRemoteTextMessageIds.add(currentUserMessageId);
       const localId = readNonBlankOpaqueIdentifier(turnPromptLocalId);
       if (localId) {
         await rememberVendorAssignedUserMessageIdBestEffort(localId, currentUserMessageId);
-        if (!isStillSettling()) return false;
+        if (!isStillSettling()) return 'unconfirmed';
       }
     }
 
@@ -2625,7 +2626,7 @@ export function createOpenCodeServerRuntime(params: {
         }
         if (!inCurrentExecution) continue;
       }
-      if (!needsTerminalEvidence && !executionFailed) continue;
+      if (!needsTerminalEvidence && apiGeneration !== 'v2') continue;
       const projection = classifyOpenCodeMessageForProjection(info);
       const messageId = readNonBlankOpaqueIdentifier(projection.messageId);
       if (projection.kind !== 'assistant_transcript' || !messageId) continue;
@@ -2677,7 +2678,7 @@ export function createOpenCodeServerRuntime(params: {
       });
     }
 
-    const rejectTurnWithProviderError = async (providerError: unknown): Promise<false> => {
+    const rejectTurnWithProviderError = async (providerError: unknown): Promise<'unconfirmed'> => {
       const failureText = extractOpenCodeErrorText(providerError);
       const failureError = failureText
         ? new Error(failureText)
@@ -2690,7 +2691,7 @@ export function createOpenCodeServerRuntime(params: {
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
-      if (!isStillSettling()) return false;
+      if (!isStillSettling()) return 'unconfirmed';
       providerObservedBusy = false;
       if (isAbortLikeError(failureError)) {
         params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
@@ -2698,7 +2699,7 @@ export function createOpenCodeServerRuntime(params: {
         surfaceOpenCodeRuntimeFailure('session_error', providerError, terminalMarkerId);
       }
       rejectTurn(failureError);
-      return false;
+      return 'unconfirmed';
     };
 
     if (idleOutcome === 'failed') {
@@ -2706,8 +2707,8 @@ export function createOpenCodeServerRuntime(params: {
     }
     // A session-scoped failure event has no execution id. A success needs the idle record for
     // this execution, even if assistant evidence was already seen before the failure event.
-    if (executionFailed && idleOutcome !== 'succeeded') return false;
-    if (ambiguousCandidates) return false;
+    if (requiresSuccessfulExecution && idleOutcome !== 'succeeded') return 'unconfirmed';
+    if (ambiguousCandidates) return 'ambiguous';
 
     // A recovered provider attempt records a completed assistant message carrying `error` before the
     // retry produces the terminal completion. Order the candidates by provider creation time (the sort
@@ -2725,7 +2726,8 @@ export function createOpenCodeServerRuntime(params: {
       terminalCandidates.length > 1
       && nonLengthTerminalCandidates.length === 1
       && nonLengthTerminalCandidates[0] === terminalCandidates[terminalCandidates.length - 1];
-    if (terminalCandidates.length > 1 && !hasUniquePostLengthTerminal) return false;
+    if (terminalCandidates.length > 1 && !hasUniquePostLengthTerminal) return 'ambiguous';
+    if (!needsTerminalEvidence && !requiresSuccessfulExecution) return 'unconfirmed';
     let chosenCandidate: (typeof orderedCandidates)[number] | null = null;
     if (terminalCandidates.length === 0) {
       // Ambiguous provider-error history is not a completion; keep failing closed through the
@@ -2738,15 +2740,15 @@ export function createOpenCodeServerRuntime(params: {
       const latest = orderedCandidates[orderedCandidates.length - 1];
       if (latest) chosenCandidate = latest;
     }
-    if (!chosenCandidate) return false;
+    if (!chosenCandidate) return 'unconfirmed';
 
     const [messageId, candidate] = chosenCandidate;
-    if (!messageId || !candidate) return false;
+    if (!messageId || !candidate) return 'unconfirmed';
     if (candidate.providerError !== null) {
       return await rejectTurnWithProviderError(candidate.providerError);
     }
     const evidence = candidate.finish === 'length' ? 'length' : 'terminal';
-    if (!isTerminalAssistantEvidence(evidence, apiGeneration)) return false;
+    if (!isTerminalAssistantEvidence(evidence, apiGeneration)) return 'unconfirmed';
     if (candidate.text) {
       enableDurableCommitsForLiveMessageProjection(providerSessionId, messageId);
       applyInlinePartTextSnapshot({
@@ -2758,7 +2760,7 @@ export function createOpenCodeServerRuntime(params: {
       });
     }
     observedRemoteTextMessageIds.add(messageId);
-    return observeAssistantCompletionInfoForActiveTurn(candidate.info);
+    return observeAssistantCompletionInfoForActiveTurn(candidate.info) ? 'terminal-assistant' : 'unconfirmed';
   };
 
   const buildIdleWithoutTerminalAssistantIssue = (providerTurnId: string): SessionRuntimeIssueV1 => ({
@@ -4253,7 +4255,9 @@ export function createOpenCodeServerRuntime(params: {
           // OpenCode V2 emits `session.execution.failed` (normalized to `session.error` with
           // `executionOutcome: 'failed'`) as the terminal execution-settled frame without a
           // subsequent `session.idle`. Let the active turn read its authoritative idle record.
-          idleSignal = { kind: 'failed-execution' };
+          if (idleSignal?.kind !== 'failed-execution') {
+            idleSignal = { kind: 'failed-execution', observedIdle: idleSignal?.kind === 'idle' };
+          }
           void maybeResolveTurnOnIdleSignal();
           return;
         }

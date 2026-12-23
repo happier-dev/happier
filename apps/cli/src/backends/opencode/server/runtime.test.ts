@@ -7162,7 +7162,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('fails closed when two exact-parent terminal completions are ambiguous', async () => {
+  it.each([false, true])('fails closed when two exact-parent terminal completions are ambiguous (streamed: %s)', async (streamed) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
@@ -7200,6 +7200,18 @@ describe('createOpenCodeServerRuntime', () => {
       promptPromise = started.promptPromise;
       const outcome = observePromiseSettlement(promptPromise);
 
+      if (streamed) {
+        const messageId = 'msg_ambiguous_terminal_first';
+        await emitAssistantMessageUpdated(client, {
+          messageId, finish: 'stop', completed: 1_020, extraInfo: { parentID: promptUserMessageId },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: {
+            id: 'part_streamed_terminal', type: 'text', sessionID: 'ses_1', messageID: messageId, text: 'FIRST',
+          } } },
+        });
+      }
       await started.client.__emit({
         directory: '/tmp',
         payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
@@ -7419,7 +7431,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('does not arm idle failure for an uncorrelated V2 execution failure', async () => {
+  it.each([false, true])('preserves settlement across an uncorrelated V2 failure (prior idle: %s)', async (priorIdle) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let started: Awaited<ReturnType<typeof beginOpenCodePromptForTest>> | undefined;
@@ -7435,17 +7447,26 @@ describe('createOpenCodeServerRuntime', () => {
         },
       });
       const outcome = observePromiseSettlement(started.promptPromise);
+      const pendingIdleInventory = createDeferred<unknown[]>();
+      if (priorIdle) {
+        client.sessionMessagesList.mockReturnValueOnce(pendingIdleInventory.promise);
+        await emitTerminalAssistantAndIdle(client, { messageId: 'msg_own_terminal_after_old_failure' });
+      }
       const oldFailure = normalizeOpenCodeV2Event('session.execution.failed', {
         sessionID: 'ses_1',
         error: { type: 'output-limit', message: 'Previous execution failed' },
       });
       await client.__emit({ directory: '/tmp', payload: { type: oldFailure.type, properties: oldFailure.properties } });
-      await advanceTimersAndFlush(100);
-      expect(outcome.status).toBe('pending');
-      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
-
-      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_own_terminal_after_old_failure' });
+      if (priorIdle) {
+        pendingIdleInventory.resolve([]);
+      } else {
+        await advanceTimersAndFlush(100);
+        expect(outcome.status).toBe('pending');
+        await emitTerminalAssistantAndIdle(client, { messageId: 'msg_own_terminal_after_old_failure' });
+      }
       await advanceTimersAndFlush(5);
+      expect(outcome.status).toBe('resolved');
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
       await expect(started.promptPromise).resolves.toBeUndefined();
       expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(1);
     } finally {
