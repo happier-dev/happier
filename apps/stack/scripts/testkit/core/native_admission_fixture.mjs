@@ -1,8 +1,8 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after } from 'node:test';
 import { writeFakeBin } from './fake_bin_harness.mjs';
@@ -110,6 +110,22 @@ export function buildNativeAdmissionFixtureEnv(env = process.env) {
 /** Remap only the fixed OS-state filesystem boundary, never a production flag.
  * Real admission, kernel identity, locking and class policy remain unchanged.
  */
+// Write a module forward that stays inside the fixture's own checkout. A caller may
+// link a real source directory into it (0.3-main 2026-12-23: a linked
+// packages/cli-common turned the shared owners into self-imports). A link to the
+// owner itself already serves the owner; any other link is refused unwritten.
+async function writeOwnedForward(checkout, path, ownerPath) {
+  const target = join(checkout, path);
+  await mkdir(dirname(target), { recursive: true });
+  const directory = await realpath(dirname(target));
+  const inside = relative(await realpath(checkout), directory);
+  if (inside.startsWith('..') || resolve(inside) === inside) {
+    if (join(directory, basename(target)) === await realpath(ownerPath).catch(() => null)) return;
+    throw new Error(`native admission fixture forward ${path} resolves outside its checkout (${directory})`);
+  }
+  await writeFile(target, `export * from ${JSON.stringify(pathToFileURL(ownerPath).href)};\n`);
+}
+
 export async function installNativeAdmissionFixture({ root, admissionRoot = null, observedPidsPath = null, processMemoryKiBPath = null, prepareDependencies = false, totalCpuCores, hostLoad,
   launcherSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_LAUNCHER || join(sourceRoot, 'apps/stack/bin/hstack-exec'),
   admissionStateSourcePath = process.env.HAPPIER_TEST_NATIVE_ADMISSION_STATE || join(sourceRoot, 'apps/stack/scripts/utils/proc/native_host_admission_state.sh'),
@@ -363,10 +379,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     'packages/cli-common/workspaceLockLease.mjs',
     'scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
   ]) {
-    const target = join(checkout, path);
-    await mkdir(dirname(target), { recursive: true });
-    const owner = pathToFileURL(join(sourceRoot, path)).href;
-    await writeFile(target, `export * from ${JSON.stringify(owner)};\n`);
+    await writeOwnedForward(checkout, path, join(sourceRoot, path));
   }
   const workspaceAdmissionSource = await readFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/workspace_build_admission.mjs'), 'utf8');
   await writeFile(join(proc, 'workspace_build_admission.mjs'), `import { execFileSync } from 'node:child_process';
@@ -392,9 +405,7 @@ ${workspaceAdmissionSource}`);
       await writeFile(join(checkout, 'apps', component, 'package.json'), JSON.stringify({ name: `@fixture/${component}`, private: true }));
     }
     const workspaceOwner = pathToFileURL(join(sourceRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs')).href;
-    const artifactTarget = pathToFileURL(join(sourceRoot, 'packages/cli-common/componentArtifactTarget.mjs')).href;
-    await mkdir(join(checkout, 'packages/cli-common'), { recursive: true });
-    await writeFile(join(checkout, 'packages/cli-common/componentArtifactTarget.mjs'), `export * from ${JSON.stringify(artifactTarget)};\n`);
+    await writeOwnedForward(checkout, 'packages/cli-common/componentArtifactTarget.mjs', join(sourceRoot, 'packages/cli-common/componentArtifactTarget.mjs'));
     await writeFile(join(checkout, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'), `export * from ${JSON.stringify(workspaceOwner)};\n`);
     for (const [domain, owner] of [['workspaces', workspaceOwner], ['process', pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/proc.mjs')).href]]) {
       const output = join(checkout, 'packages/cli-common/dist', domain);
