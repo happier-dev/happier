@@ -6,6 +6,7 @@ import tweetnacl from 'tweetnacl';
 
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { createActionExecutor } from './actionExecutor.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
@@ -153,6 +154,53 @@ it.each(['waiting', 'approved'] as const)('settles an admitted invocation aborte
     expect(stored).toMatchObject(phase === 'waiting'
       ? { status: 'canceled' }
       : { status: 'failed', execution: { ok: false, errorCode: 'approval_origin_unavailable', details: { reason: 'live_invocation_unavailable' }, effectAttempted: false } });
+  } finally {
+    coordinator.dispose();
+  }
+});
+
+it('stops running approved work when the asker stops it, not when the deciding person leaves', async () => {
+  const coordinator = createBlockingApprovalCoordinator();
+  const asker = new AbortController();
+  const decidingPage = new AbortController();
+  const observed: Array<Readonly<{ after: 'decider left' | 'asker stopped'; stopped: boolean }>> = [];
+  let stored: ApprovalRequest | null = null;
+  const executor = createActionExecutor({
+    // Artifact storage and the Session transport are boundaries; the wait, decision and execution stay real.
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'running' }; },
+    approvalsGet: async () => stored,
+    approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+    isApprovalExecutionOriginCurrent: async () => true,
+    approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+    approvalsWaitForDecision: async args => {
+      const pending = coordinator.waitForDecision(args);
+      await executor.execute('approval.request.decide', { artifactId: 'running', decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+        signal: decidingPage.signal,
+      });
+      return await pending;
+    },
+    admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
+    mcpServerAction: async ({ context }) => {
+      decidingPage.abort(Object.assign(new Error('caller left'), { rpcErrorCode: 'SOCKET_RPC_ABORTED' }));
+      observed.push({ after: 'decider left', stopped: context?.signal?.aborted === true });
+      asker.abort();
+      observed.push({ after: 'asker stopped', stopped: context?.signal?.aborted === true });
+      context?.signal?.throwIfAborted();
+      return { ok: true, result: {} };
+    },
+  });
+  try {
+    const answered = await executor.execute('mcp.servers.signIn.start', { serverId: 'mcp-server' }, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'account', actionRequestId: 'running', actionCaller: { kind: 'host' }, defaultSessionMachineId: 'machine', signal: asker.signal,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'mcp.servers.signIn.start': { approvalRequiredSurfaces: ['cli'] } } }),
+    });
+    expect(observed, JSON.stringify([answered, stored])).toEqual([
+      { after: 'decider left', stopped: false },
+      { after: 'asker stopped', stopped: true },
+    ]);
+    expect(stored).toMatchObject({ status: 'failed' });
   } finally {
     coordinator.dispose();
   }

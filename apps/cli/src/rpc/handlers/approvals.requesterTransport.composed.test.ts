@@ -139,9 +139,12 @@ describe('authenticated requester approval transport from the app to its origina
     { decision: 'approve', surface: 'ui' }, { decision: 'reject', surface: 'ui' }, { decision: 'cancel', surface: 'ui' },
     { decision: 'approve', surface: 'voice' }, { decision: 'reject', surface: 'voice' },
     { decision: 'approve', surface: 'ui', approvalUnavailable: true },
+    { decision: 'approve', surface: 'ui', approverLeaves: true },
   ] as const)('returns the original Bot’s $surface $decision outcome without editing the viewer Artifact', async (scenario) => {
     const { decision, surface } = scenario;
     const approvalUnavailable = 'approvalUnavailable' in scenario;
+    const approverLeaves = 'approverLeaves' in scenario;
+    const reported: string[] = [];
     const actionId = 'session.message.send';
     const actionArgs = { sessionId: 'destination', message: 'exact preview' };
     const caller = { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 };
@@ -175,7 +178,8 @@ describe('authenticated requester approval transport from the app to its origina
     if (!executionOriginV1) throw new Error('Expected signed requester preview');
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent', summary: 'Send exact preview',
-      actionId, actionArgs, executionOriginV1, requesterConfirmation });
+      actionId, actionArgs, executionOriginV1, requesterConfirmation,
+      ...(approverLeaves ? { approval: { flow: 'deferred', result: 'required' } } : {}) });
     const response = await homes.artifacts(homeId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
       id: 'requester-preview', header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -203,17 +207,32 @@ describe('authenticated requester approval transport from the app to its origina
         return { ok: true };
       },
       isApprovalExecutionOriginCurrent: async () => true,
-      sessionSendMessage: async ({ context }) => {
+      sessionSendMessage: async ({ context, signal, localId, message }) => {
+        // The approved send and, for a deferred Ask, the result for the asking Session both cross here.
+        if (approverLeaves) {
+          ingress.cancelTransportRequest('approver-request');
+          await Promise.resolve();
+          context?.signal?.throwIfAborted();
+          signal?.throwIfAborted();
+          if (localId?.startsWith('approval-result:')) {
+            reported.push(message);
+            return { status: 'accepted', localId };
+          }
+        }
         expect(context?.runtimeAccountId).toBe('bot-owner');
         return { status: 'accepted', localId: 'same-bot-effect' };
       },
     }));
     const ingress = new RpcHandlerManager({ scopePrefix: 'original-machine', encryptionMode: 'plain', logger: () => {},
       resolveSessionDecisionContext: async () => ({ content: { mode: 'plain' }, isCurrent: async () => true }) });
-    registerApprovalRpcHandlers({ rpcHandlerManager: ingress, actionExecutor: remote });
+    // The Bot's computer runs its executor as the Bot's own Account.
+    registerApprovalRpcHandlers({ rpcHandlerManager: ingress, actionExecutor: approverLeaves ? { ...remote,
+      execute: (id, input, context) => remote.execute(id, input, { ...context, runtimeAccountId: 'bot-owner',
+        serverId: homeId, serverIdentityId: 'srv_approval_home' }) } : remote });
     // Only the authenticated relay is replaced; all receiving admission,
     // registration, Action orchestration and persistence readers remain real.
     decisionReceiver = params => ingress.handleRequest({ method: 's1:' + RPC_METHODS.APPROVAL_REQUEST_DECIDE,
+      ...(approverLeaves ? { requestId: 'approver-request' } : {}),
       params, callerAuthority: 'present_user', authorization: { kind: 'session.permission.respond', sessionId: 's1',
         authentication: { tokenEpoch: 1 }, actor: { kind: 'accountUser', accountId: 'account-a', relationship: 'sharedApprover' } } });
     const settled = await executor.execute('approval.request.decide', { artifactId: 'requester-preview', decision }, { surface, serverId: homeId });
@@ -227,6 +246,11 @@ describe('authenticated requester approval transport from the app to its origina
     expect(homes.requestsFor('/v1/artifacts/requester-preview')).toHaveLength(1);
     expect(remoteStored.executionOriginV1).toEqual(executionOriginV1);
     expect(remoteStored.requesterConfirmation).toEqual(requesterConfirmation);
+    if (approverLeaves) {
+      expect(remoteStored).toMatchObject({ status: 'executed', execution: { ok: true }, delivery: { status: 'accepted' } });
+      expect(reported.map(message => JSON.parse(message))).toEqual([expect.objectContaining({ artifactId: 'requester-preview',
+        actionId, status: 'executed' })]);
+    }
     if (approvalUnavailable) {
       expect(remoteStored).toEqual(request);
     } else if (decision === 'cancel') {

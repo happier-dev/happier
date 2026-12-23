@@ -27,6 +27,13 @@ it('says a Home server failure as one, keeping home_unknown as its code', () => 
     expect(outcome.code).toBe('home_unknown');
 });
 
+it('says cancelled approved work stopped before it finished, wherever its record is read', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
+    const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));
+    expect(outcome).toMatchObject({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
+});
+
 it('shows the registry cause on a failed deployment review without a Receipt', () => {
     const details = { kind: 'deploymentImageResolutionFailure', service: 'web',
         reference: 'registry.example.test/web:missing', reason: 'deployment_image_not_found' };

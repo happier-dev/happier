@@ -426,6 +426,60 @@ describe('approval result delivery is a receipt beside the run record', () => {
     });
   });
 
+  // What the receiving computer's RPC owner reports when the caller withdraws, and when the computer itself goes away.
+  const callerLeft = Object.assign(new Error('caller left'), { rpcErrorCode: 'SOCKET_RPC_ABORTED' });
+  const computerStops = Object.assign(new Error('computer stops'), { code: 'RPC_TARGET_TRANSPORT_DISCONNECTED' });
+  it.each([
+    { role: 'decides', end: callerLeft, stops: false }, { role: 'only starts the approved work', end: callerLeft, stops: false },
+    { role: 'decides', end: computerStops, stops: true }, { role: 'only starts the approved work', end: computerStops, stops: true },
+  ] as const)(
+    'approved work of the person who $role, after "$end.message": stopped is $stops', async ({ role, end, stops }) => {
+      let stored: ApprovalRequest | null = null;
+      const page = new AbortController();
+      const checks: Array<Readonly<{ stopped: boolean; admitted: boolean | undefined }>> = [];
+      const sender: Delivery = async ({ context, localId }) => {
+        if (localId?.startsWith('approval-result:')) return { status: 'accepted', localId };
+        page.abort(end);
+        checks.push({ stopped: context?.signal?.aborted !== false, admitted: await context?.verifyMachineAdmissionCurrent?.() });
+        return { status: 'accepted', localId: 'sent' };
+      };
+      const executor = createActionExecutor({
+        approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'send' }; },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        sessionSendMessage: sender,
+      });
+      const home = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
+      const asked = await executor.execute('session.message.send', { sessionId: 'destination', message: 'hello' }, {
+        ...home, surface: 'agent', authority: 'account_automation', actionRequestId: 'send-ask',
+        actionRequestAttributionV1: cause, defaultSessionId: 'origin-session', defaultSessionMachineId: 'machine',
+        callerPermissionMode: 'yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        sessionInputSource: { sourceSessionId: 'origin-session', sourceTurnId: 'turn', via: 'action' },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.message.send': { approvalRequiredSurfaces: ['agent'] } } }),
+        actionCaller: { kind: 'session', sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
+      });
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const ingress = {
+        signal: page.signal,
+        machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
+          installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const },
+        // The receiving Machine ties its admission to the caller's request.
+        verifyMachineAdmissionCurrent: async () => !page.signal.aborted,
+      };
+      if (role === 'decides') {
+        await executor.execute('approval.request.decide', { artifactId: 'send', decision: 'approve' },
+          { ...home, ...ingress, surface: 'ui', authority: 'present_user' });
+      } else {
+        stored = ApprovalRequestV2Schema.parse({ ...ApprovalRequestV2Schema.parse(stored), status: 'approved',
+          decision: { kind: 'approve', decidedAtMs: Date.now(), authority: 'present_user' } });
+        await executor.replayApprovedApprovalRequest({ artifactId: 'send', signal: page.signal, callerAuthority: 'present_user',
+          currentAccount: { accountId: 'account', serverId: 'home', serverIdentityId: 'home' } }, ingress);
+      }
+      expect(checks, JSON.stringify(stored)).toEqual([{ stopped: stops, admitted: !stops }]);
+      if (!stops) expect(stored).toMatchObject({ status: 'executed', execution: { ok: true }, delivery: { status: 'accepted' } });
+    });
+
   it('keeps an unknown Session-sender code as a refused receipt with its cause, and a lost acknowledgement as unknown', async () => {
     const unreachable = await askAndDecide({
       deliver: async () => ({

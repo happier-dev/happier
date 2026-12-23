@@ -419,6 +419,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The Home names neither person, so the sentence holds for whichever of the two has no username.
     if (code === 'username-required') return t('friends.bothNeedUsername');
     if (code === 'friends-disabled') return t('friends.disabled');
+    if (code === 'cancelled') return t('approvals.failureUnworded');
     if (code === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (code === 'compose_docker_tool_unavailable') return t('errors.machineComposeDockerToolUnavailable');
     if (code === 'systemd_tool_unavailable') return t('errors.machineSystemdToolUnavailable');

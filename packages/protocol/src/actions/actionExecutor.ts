@@ -156,7 +156,7 @@ import { buildAcceptedReviewFindingsForVerifyV1,
   REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewCommentGetResponseV1Schema } from '../reviews/comments/actions.js';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, isActionOutcomeUnknownErrorCodeV1, projectApprovalExecutionOutcomeUnknownV1, projectActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1 } from './actionExecutionResult.js';
-import { createApprovalReplay } from './executor/approvalReplay.js';
+import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
@@ -2218,6 +2218,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     skipInitialRead?: boolean;
     /** The open request whose revision the local decision and effect claim share. */
     claimFromOpen?: ApprovalRequest;
+    /** The deciding person's request. It withdraws only a claim that was never written; `ctx` carries the work's own signal. */
+    claimSignal?: AbortSignal;
     preExecutionFailure?: ActionExecuteFailure;
     replayOutcomeUnknown?: ActionExecuteFailure;
     /**
@@ -2375,7 +2377,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (args.claimFromOpen && request.status === 'approved' && !outcomeUnknown) {
         // If the local deciding app left before claiming the effect, the same
         // open Ask remains available. A closed app cannot spend its consent.
-        if (args.ctx.signal?.aborted) return { ...failure, effectAttempted: false };
+        if (args.claimSignal?.aborted) return { ...failure, effectAttempted: false };
         const approvalFailure = await writeApprovedDecision(args.artifactId, request, args.artifactServerId, args.ctx);
         if (approvalFailure) return approvalFailure;
       }
@@ -2545,7 +2547,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       };
       let claimed: unknown;
       let claimThrew = false;
-      const signal = args.ctx.signal;
+      const signal = args.claimSignal;
       if (args.claimFromOpen && signal?.aborted) {
         return { ok: false, ...normalizeActionExecutorThrownError(signal.reason, 'approval.claim', 'cancelled'), effectAttempted: false };
       }
@@ -10127,7 +10129,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const settledFailure = outcomeUnknown && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)
             ? projectApprovalExecutionOutcomeUnknownV1(failure) : failure;
           const settled = await executeApprovedActionForRequest({ artifactId, request: approvedRequest,
-            artifactServerId: effectiveServerId, ctx,
+            artifactServerId: effectiveServerId, ctx: detachApprovedWorkFromDecider(ctx), claimSignal: ctx.signal,
             ...(directAccountClaim ? { claimFromOpen: existing, skipInitialRead: true } : {}),
             ...(outcomeUnknown ? { replayOutcomeUnknown: settledFailure } : { preExecutionFailure: settledFailure }) });
           return settled.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(settled.request), settled.delivery) : settled;
@@ -10233,7 +10235,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(normalizeId(ctx.serverIdentityId) || normalizeId(data.serverIdentityId)
             ? { expectedServerIdentityId: normalizeId(ctx.serverIdentityId) || normalizeId(data.serverIdentityId) }
             : {}),
-          ctx,
+          ctx: detachApprovedWorkFromDecider(ctx),
+          claimSignal: ctx.signal,
           observeExecution: true,
           skipInitialRead: true,
           ...(directAccountClaim ? { claimFromOpen: existing } : {}),

@@ -14,7 +14,26 @@ import { isApprovalRequestV2TerminalStatus } from '../../approvals/approvalReque
 import type { SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
+import { readRpcErrorCode } from '../../rpc/errorIdentity.js';
 import { approvalReadFailure } from './approvalRead.js';
+
+/**
+ * The decision admitted this work, so a deciding person who leaves (a closed page, a lost connection) neither
+ * stops it nor withdraws its Machine admission. Every other end of the request, such as the daemon shutting
+ * down, still stops it.
+ */
+export function detachApprovedWorkFromDecider(context: ActionExecutorContext): ActionExecutorContext {
+  const { signal, verifyMachineAdmissionCurrent } = context;
+  if (!signal) return context;
+  const deciderLeft = () => signal.aborted && readRpcErrorCode(signal.reason) === 'SOCKET_RPC_ABORTED';
+  const work = new AbortController();
+  const stop = () => { if (!deciderLeft()) work.abort(signal.reason); };
+  if (signal.aborted) stop();
+  else signal.addEventListener('abort', stop, { once: true });
+  return { ...context, signal: work.signal,
+    ...(verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: async () =>
+      deciderLeft() || await verifyMachineAdmissionCurrent() } : {}) };
+}
 
 type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
 
@@ -134,7 +153,7 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
         decision: 'approve', decisionAuthority: args.callerAuthority ?? 'account_automation', serverId: artifactServerId,
       })) return buildApprovalDecisionResult(request);
       const executed = await deps.executeApprovedActionForRequest({ artifactId, request, artifactServerId,
-        ctx: { ...(args.signal ? { signal: args.signal } : {}),
+        ctx: detachApprovedWorkFromDecider({ ...(args.signal ? { signal: args.signal } : {}),
           ...(machineIngress?.machineAdmission ? { machineAdmission: machineIngress.machineAdmission } : {}),
           ...(machineIngress?.verifyMachineAdmissionCurrent
             ? { verifyMachineAdmissionCurrent: machineIngress.verifyMachineAdmissionCurrent } : {}),
@@ -142,7 +161,7 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
             serverId: args.currentAccount.serverId, serverIdentityId: args.currentAccount.serverIdentityId,
             ...(args.currentAccount.actionsSettings ? { actionsSettings: args.currentAccount.actionsSettings } : {}) } : {}),
           ...(args.callerAuthority === 'present_user' ? { authority: 'present_user' as const } : {}),
-        }, observeExecution: true, skipInitialRead: true });
+        }), observeExecution: true, skipInitialRead: true });
       return executed.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(executed.request, {
         exec: executed.exec, authority: args.callerAuthority,
       }), executed.delivery) : executed;
