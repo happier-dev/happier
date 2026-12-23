@@ -40,7 +40,8 @@ export function resolveMcpToolDecisionV1(input: Readonly<{ policy: McpServerTool
   return { exposed: true, approval, effectClass, source: approval === requested ? source : 'permission_mode' };
 }
 export function projectMcpToolLaunchPolicyV1(input: Readonly<{ policy: McpServerToolPolicyV1 | undefined; snapshot: McpServerToolsSnapshotV1 | undefined; permissionMode: AgentPermissionIntentV1 }>): McpToolLaunchPolicyV1 {
-  const tools: Record<string, 'off' | 'allow' | 'ask' | 'deny'> = {};
+  // Tool names come from the server, so `__proto__` must stay an ordinary entry.
+  const tools = new Map<string, 'off' | 'allow' | 'ask' | 'deny'>();
   const snapshotTools = input.snapshot?.tools;
   if (snapshotTools) {
     for (let i = 0; i < snapshotTools.length; i += 1) {
@@ -51,23 +52,23 @@ export function projectMcpToolLaunchPolicyV1(input: Readonly<{ policy: McpServer
         annotations: tool.annotations,
         permissionMode: input.permissionMode,
       });
-      tools[tool.name] = decision.exposed ? decision.approval : 'off';
+      tools.set(tool.name, decision.exposed ? decision.approval : 'off');
     }
   }
   const overrides = input.policy?.overrides;
   if (overrides) {
     for (const toolName in overrides) {
-      if (!Object.prototype.hasOwnProperty.call(overrides, toolName) || Object.prototype.hasOwnProperty.call(tools, toolName)) continue;
+      if (!Object.prototype.hasOwnProperty.call(overrides, toolName) || tools.has(toolName)) continue;
       const decision = resolveMcpToolDecisionV1({
         policy: input.policy,
         toolName,
         annotations: undefined,
         permissionMode: input.permissionMode,
       });
-      tools[toolName] = decision.exposed ? decision.approval : 'off';
+      tools.set(toolName, decision.exposed ? decision.approval : 'off');
     }
   }
   const unlisted = resolveMcpToolDecisionV1({ policy: input.policy ? { default: input.policy.default, overrides: {} } : undefined,
     toolName: '', permissionMode: input.permissionMode }).approval;
-  return { unlisted, tools };
+  return { unlisted, tools: Object.fromEntries(tools) };
 }
