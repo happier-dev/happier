@@ -81,7 +81,7 @@ import { readCurrentSessionEligibility } from './guard/sessionEligibility';
 import { browserClose } from './guard/actuators/browserClose';
 import { serviceStop } from './guard/actuators/serviceStop';
 import { sessionStop as stopGuardSession } from './guard/actuators/sessionStop';
-import { isTerminalHostPhysicallyRetiredStopResult } from './sessions/stopSessionContract';
+import { createGuardSessionRunnerStop } from './guard/actuators/sessionRunnerStop';
 import { applySessionMemoryCeilingOverrideToMetadata, readSessionMemoryCeilingOverride } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -3366,6 +3366,9 @@ export async function startDaemon(
           () => homeTransportCancellation.signal.aborted);
       },
     });
+    const stopGuardSessionRunner = createGuardSessionRunnerStop({
+      stopSession: (id, options) => stopSession(id, options), withAccess: withGuardAccess,
+    });
     const readGuardEligibility = async (tracked: TrackedSession, signal?: AbortSignal) =>
       withGuardAccess(tracked, access => readCurrentSessionEligibility({ access }), signal);
     const guardFacts = createReadGuardFacts({ ...guardSources,
@@ -3437,11 +3440,7 @@ export async function startDaemon(
         : stopGuardSession({ candidate, signal,
           readCurrentTracked: id => [...trackedSessionsByKey.values()].find(tracked => tracked.happySessionId === id),
           readCurrentEligibility: readGuardEligibility,
-          stopSession: async (id, tracked) => isTerminalHostPhysicallyRetiredStopResult(await stopSession(id, {
-            expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
-              processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
-            beforeSignalExactTrackedRunner: () => !signal.aborted,
-          })),
+          stopSession: (id, tracked) => stopGuardSessionRunner(id, tracked, signal),
         }),
       onSessionStopRecorded: async candidate => {
         if (candidate.target.kind === 'session') await recordGuardSessionReplacement(candidate.target.tracked);
@@ -3515,11 +3514,7 @@ export async function startDaemon(
             return targets;
           },
           readEligibility: readGuardEligibility,
-          stopSession: async (id, tracked) => isTerminalHostPhysicallyRetiredStopResult(await stopSession(id, {
-            expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
-              processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
-            beforeSignalExactTrackedRunner: () => !homeTransportCancellation.signal.aborted,
-          })),
+          stopSession: (id, tracked) => stopGuardSessionRunner(id, tracked, homeTransportCancellation.signal),
           notice: sendGuardSessionNotice,
           clearNotice: tracked => sendGuardSessionNotice(tracked, { kind: 'clear' }, homeTransportCancellation.signal),
           notify: async ({ kind, sessionId, memory }) => {

@@ -127,7 +127,9 @@ people's processes are not listed in a session's Resources or added to its total
 In 0.3 development builds, **Guard → Idle sessions** is on by default.
 Guard stops an eligible, resumable session 15 minutes after its last settled
 activity when no work is in progress. Idle stops happen without an advance
-warning. You can turn the rule off or change **Stop after** in Guard. Saved
+warning. If you send a message while Guard is stopping the session, the session
+starts again and answers it, unless **Automatic resume after sending** is
+**Never**. You can turn the rule off or change **Stop after** in Guard. Saved
 choices keep their existing values.
 
 Use **Stop session** or **Stop service** to end that work through its lifecycle.

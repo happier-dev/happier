@@ -76,15 +76,21 @@ type AdmittedTrackedSession = Readonly<{
   isRecordCurrent(): Promise<boolean>;
 }>;
 
+/** Without the requester's own context, the daemon's sign-in serves only its own Account's Sessions here. */
+export function isCustodianTrackedSession(input: Pick<TrackedSessionRpcInput,
+  'tracked' | 'custodianAccountId' | 'serverId' | 'machineId'>): boolean {
+  const stamp = input.tracked.requesterWorkAttributionV1;
+  return !!input.custodianAccountId && (!stamp || stamp.accountId === input.custodianAccountId
+    && stamp.serverId === input.serverId && stamp.machineId === input.machineId);
+}
+
 async function runAdmittedTrackedSession<T>(input: TrackedSessionRpcInput,
   run: (admitted: AdmittedTrackedSession) => Promise<T | null>): Promise<T | null> {
   const sessionId = input.tracked.happySessionId;
   if (!sessionId || isPidPlaceholderSessionId(sessionId)) return null;
   const requester = input.requesterBootstrap;
   const stamp = input.tracked.requesterWorkAttributionV1;
-  if (!requester && (!input.custodianAccountId || stamp
-    && (stamp.accountId !== input.custodianAccountId || stamp.serverId !== input.serverId
-      || stamp.machineId !== input.machineId))) return null;
+  if (!requester && !isCustodianTrackedSession(input)) return null;
   const authorityCurrent = async (signal: AbortSignal | undefined) => !signal?.aborted && input.isTrackedCurrent()
     && input.tracked.happySessionId === sessionId && (!requester
       || requester.getBoundSessionId() === sessionId && stamp !== undefined
