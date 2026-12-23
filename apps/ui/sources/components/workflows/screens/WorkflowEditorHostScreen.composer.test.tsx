@@ -1555,15 +1555,15 @@ describe('editor workflow composer', () => {
         const changeWhere = screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget;
         if (!changeWhere) throw new Error('Expected the editor target control');
         await act(async () => { changeWhere({ machineId: 'machine-1', directory: '/repo' }); });
-        const pageMenu = screen.root.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props.actions))[0];
-        const testRun = (pageMenu?.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }> | undefined)?.find((action) => action.id === 'test-run');
-        await act(async () => { testRun!.onSelect(); });
+        await screen.pressByTestIdAsync('workflow-editor-test-run');
+        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(startRequests()).toHaveLength(1);
         // An editable document's agent step gets the Test Run's output line (output, duration, Open details) too.
         await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStepDataEditor)
             .some((node) => node.props.editable === true && node.props.footerAccessory != null)).toBe(true));
+        await screen.unmount();
     });
 
     it('starts a Workflow from Automate in the exact managed Project checkout', async () => {
