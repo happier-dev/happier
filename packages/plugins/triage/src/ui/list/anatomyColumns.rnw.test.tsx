@@ -17,6 +17,9 @@ import { TRIAGE_ROW_REASON_TEST_ID_V1, useTriageListAnatomyV1 } from './rows.js'
 import { readTriageTaskDueV1 } from './taskColumns.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
+import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } from '@happier-dev/triage-protocol/v1';
+import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -69,7 +72,7 @@ describe('PRs & Issues table columns', () => {
       await expect(fixture.getByText(subject === undefined ? 'checkout-api' : 'Production · checkout-api')).resolves.toBeDefined();
     });
   });
-  it('replaces task marks and status controls with the shared selection checkbox while selecting', async () => {
+  it('gives a task row\'s press and its mark to selection while selecting, and its status control back after', async () => {
     const base = testkitObservation();
     const window = foldTriageListWindow({ observations: [{ ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: 'task' }) }],
       lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [base.sourceInstanceId],
@@ -77,11 +80,23 @@ describe('PRs & Issues table columns', () => {
     const [planned] = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
       tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
     const items: TriageListItemV1[] = [
-      { ...planned!, key: 'status-control', row: { ...planned!.row, key: 'status-control', title: 'Editable task' },
+      { ...planned!, key: 'status-control', locator: testkitPresentOutcome().locator,
+        row: { ...planned!.row, key: 'status-control', title: 'Editable task', sourceInstanceId: base.sourceInstanceId },
         task: { ...planned!.task!, category: 'unstarted', transitions: INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities!.transitions! } },
       { ...planned!, key: 'status-mark', row: { ...planned!.row, key: 'status-mark', title: 'Read-only task' },
         task: { ...planned!.task!, category: 'unstarted', transitions: [] } },
     ];
+    // The host's statement that this source can change a task's status, without which the row only shows the mark.
+    const source = planned!.row.entryRef.source;
+    const point = { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+      protocol: { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } };
+    const contributor = { pluginId: source.pluginId, contributionId: source.localId, occurrenceId: 'source-one',
+      sourceCustody: { kind: 'development' as const, registeredRootId: 'task-source' } };
+    const targetedContributions = { target: { pluginId: 'happier.triage', occurrenceId: 'triage-one',
+      sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-source' } },
+    points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor,
+      protocol: point.protocol, descriptor: INTERNAL_TASK_DESCRIPTOR_V1, surfaces: [],
+      operations: [{ point, contributor, role: 'transition', action: { pluginId: source.pluginId, localId: 'transition' } }] }] }] }] };
     let store!: ListMultiSelectionStore;
     await act(async () => {
       const fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-selection', mountNonce: 'task-selection' },
@@ -94,18 +109,24 @@ describe('PRs & Issues table columns', () => {
           return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation="list"
             detail="none" selection={{ multiple: { store } }} />;
         }),
-        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
+        surfaceContext: createSurfaceContextFixture({ targetedContributions }), handlers: {},
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
       });
       mounted.push(fixture);
     });
-    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    const row = (key: string) => document.querySelector<HTMLElement>(`[data-testid="triage-entry-row:${key}"]`)!;
+    const gridRow = (key: string) => row(key).closest<HTMLElement>('[role="row"]')!;
+    const statusControls = () => ['status-control', 'status-mark'].map(key =>
+      gridRow(key).querySelectorAll('[aria-label^="Change status"]').length);
+    expect(statusControls()).toEqual([1, 0]);
     await act(async () => { store.replaceWith('status-control'); });
-    const checkboxes = () => [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')];
-    expect(checkboxes().map(box => box.getAttribute('aria-checked'))).toEqual(['true', 'false']);
-    await act(async () => { checkboxes()[1]!.click(); });
+    // The shared Collection marks every row and takes the whole row's press; no status can change from here.
+    expect(statusControls()).toEqual([0, 0]);
+    expect(['status-control', 'status-mark'].map(key => gridRow(key).getAttribute('aria-selected'))).toEqual(['true', 'false']);
+    await act(async () => { row('status-mark').click(); });
     expect([...store.getSnapshot().selectedKeys]).toEqual(['status-control', 'status-mark']);
     await act(async () => { store.exit(); });
-    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    expect(statusControls()).toEqual([1, 0]);
   });
   it('renders the source’s Owner value and distinguishes unassigned from unknown', async () => {
     const base = testkitObservation();

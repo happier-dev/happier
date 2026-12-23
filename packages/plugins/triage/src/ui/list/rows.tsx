@@ -4,7 +4,6 @@ import { useLivePluginResourceProjection, type PluginUiResourceProjection } from
 import {
   BrandMark,
   Button,
-  Checkbox,
   DragSource,
   DropTarget,
   HAPPIER_WORK_STATUS_SEMANTIC_TONE,
@@ -16,7 +15,6 @@ import {
   TaskStatusGlyph,
   Text,
   usePluginHostApi,
-  useListMultiSelectionRow,
   usePluginTranslation,
   useSurfaceContext,
   type CollectionAnatomy,
@@ -514,14 +512,6 @@ function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
   return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} />;
 }
 
-/** Selection replaces the task's status mark/control, using the List's per-row facts and shared checkbox. */
-function TriageTaskRowSelectionMark(props: Readonly<{ item: TriageListItemV1; children: React.ReactNode }>): React.ReactElement {
-  const selection = useListMultiSelectionRow(props.item.key);
-  return selection.isSelectionMode
-    ? <Checkbox checked={selection.isSelected} onChange={selection.toggle} size="compact" accessibilityLabel={props.item.row.title} />
-    : <>{props.children}</>;
-}
-
 function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
   return row.materialized ? null : row.detail;
 }
@@ -768,15 +758,11 @@ export function useTriageListAnatomyV1(input: Readonly<{
       ...(tasks ? { leadingControl: (item: TriageListItemV1) => {
         const task = item.task ?? null;
         const { row, locator } = item;
-        // A stale or read-only row keeps its status mark at rest. Selection still uses the control slot so its
-        // checkbox is reachable beside the row press target, rather than under the decorative glyph layer.
-        const status = task === null || task.category === null || (task.transitions?.length ?? 0) === 0
+        // A stale or read-only row keeps its status mark. While selecting, the Collection draws its own mark here.
+        return task === null || task.category === null || (task.transitions?.length ?? 0) === 0
           || row.stale || row.sourceInstanceId === null || locator == null ? glyph(item)
           : <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
             address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
-        return <TriageTaskRowSelectionMark item={item}>
-          {status}
-        </TriageTaskRowSelectionMark>;
       } } : {}),
       title: (item) => item.row.title,
       // The table says the designation quietly after the title ("Retry … #2481") and Where is the place alone.
