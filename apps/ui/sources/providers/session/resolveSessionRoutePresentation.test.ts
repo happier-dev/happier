@@ -23,22 +23,27 @@ describe('session route presentation', () => {
             connectedAccountTargetLabels: [{ target: account.target, label: 'Work account' }, { target: pool.target, label: 'Work pool' }],
         };
         const view = resolveSessionRoutePresentation(input);
-        expect(view.applied).toMatchObject({ kind: 'provider', sourceLabel: 'Gateway · Work account' });
-        expect(view.pending).toMatchObject({ kind: 'provider', sourceLabel: 'Gateway · Work pool' });
-        expect(presentArmedSessionRouteSource(view, native)).toBe('Gateway · Work pool');
+        expect(view.applied).toMatchObject({ kind: 'provider', sourceLabel: 'Work account' });
+        expect(view.pending).toMatchObject({ kind: 'provider', sourceLabel: 'Work pool' });
+        expect(presentArmedSessionRouteSource(view, native)).toBe('Work pool');
         if (view.applied.kind !== 'provider') throw new Error('Expected the retained exact Account');
         expect(presentArmedSessionRouteSource({ applied: view.applied,
             pending: { ...view.applied, connectionId: 'connected-source:work', modelId: 'other-model' } }, native)).toBeNull();
         const { connectedAccountEndpointTemplateId: _endpoint, ...realGateway } = view.applied;
         expect(presentArmedSessionRouteSource({ applied: realGateway,
-            pending: { ...realGateway, connectionId: 'other-real-gateway' } }, native)).toBe('Gateway · Work account');
+            pending: { ...realGateway, connectionId: 'other-real-gateway' } }, native)).toBe('Work account');
         expect(presentArmedSessionRouteSource({ applied: view.applied,
             pending: { ...view.applied, connectionId: 'other-endpoint', connectedAccountEndpointTemplateId: 'another-api' } }, native))
-            .toBe('Gateway · Work account');
+            .toBe('Work account');
         expect(presentSessionRouteChip({ ...view, pending: null }, native))
-            .toEqual({ label: t('connectedServices.authChip.runsThrough', { source: 'Gateway · Work account' }) });
+            .toEqual({ label: t('connectedServices.authChip.runsThrough', { source: 'Work account' }) });
         expect(resolveSessionRoutePresentation({ ...input, connectedAccountTargetLabels: [{ target: account.target, label: null }] }).applied)
             .toEqual({ kind: 'unknown' });
+        // A Session that runs on a connected account has no Provider snapshot; its own binding names the account.
+        const withoutSource = resolveSessionRoutePresentation({ ...input, appliedProviderSource: null, transitionPending: false });
+        expect(withoutSource.applied).toMatchObject({ kind: 'provider', connectionId: null, sourceLabel: 'Work account' });
+        expect(presentSessionRouteChip(withoutSource, native))
+            .toEqual({ label: t('connectedServices.authChip.runsThrough', { source: 'Work account' }) });
         const plainProviderSelection = ProviderBoundModelRefSchema.parse({ agentTargetKey: selection.agentTargetKey,
             providerConnectionId: 'gateway', modelId: 'other-model' });
         expect(resolveSessionRoutePresentation({ ...input, selection: plainProviderSelection }).pending)
@@ -68,7 +73,7 @@ describe('session route presentation', () => {
         });
         expect(resolveSessionRoutePresentation({ phase: 'draft', selection,
             native: { label: 'Native', authSource: 'native', connectedCount: 0 }, sources: [source] }).applied)
-            .toMatchObject({ sourceLabel: 'Vercel AI Gateway · Vercel work' });
+            .toMatchObject({ sourceLabel: 'Vercel work' });
         const input = { selection, agentTargetKey: selection.agentTargetKey, providerSources: [source],
             declarationContext: { kind: 'account' }, acceptedConnectedServiceIds: ['happier.agent.claude/claude-subscription'] } as const;
         const providerRoute = resolveSelectedProviderRoute(input);

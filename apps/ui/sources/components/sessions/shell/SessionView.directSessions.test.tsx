@@ -6647,6 +6647,54 @@ describe('SessionView (direct sessions)', () => {
     }));
   });
 
+  it('names the connected account a Session runs on before anybody opens the model list', async () => {
+    connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: { ...readyAgentInventory.projection, agentsById: {
+        ...readyAgentInventory.projection.agentsById,
+        codex: { ...readyAgentInventory.projection.agentsById.codex,
+          connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+        },
+      } },
+    });
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const modelId = 'openai/gpt-5';
+    const connected = { source: 'connected_account' as const, agentTargetKey, modelId, endpointTemplateId: 'cliproxyapi-openai-responses',
+      purpose: { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'openrouter-upstream' } };
+    const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
+    const runtimeState = buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' });
+    const runner = { pid: runtimeState.runner.pid!, processStartTimeMs: 2_000 };
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({ state: runtimeState, runnerProcessIdentity: runner });
+    storageState.profile = AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{
+      revisionSemantics: 'legacy_unfenced', ref: { service, accountId: 'mine' }, status: 'connected',
+      authenticationModeId: null, configurationReady: true, configurationRevision: null,
+      credentialRevision: null, kind: 'token', expiresAt: null, lastUsedAt: null,
+      providerIdentity: {}, displayName: 'My OpenRouter key',
+    }] });
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    // What such a Session really stores: no Provider binding snapshot, only its model and its account bindings.
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      viewer: createSessionViewerFixture(), metadata: { ...metadata, flavor: 'codex',
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.provider.openrouter/openrouter-api-key': { source: 'connected', selection: 'profile', profileId: 'mine' },
+        } },
+        modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: connected },
+        sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11, currentModelId: modelId, availableModels: [{ id: modelId, name: 'GPT-5' }],
+          activeSelectionV1: { v: 2, source: 'runtime_apply', runner,
+            selection: { agentTargetKey, providerConnectionId: null, modelId }, connectedAccountSelection: connected },
+        },
+      } };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const { t } = await import('@/text');
+    await waitForHomeGovernance(() => {
+      const routeChip = (findAgentInput(screen).props.extraActionChips as readonly AgentInputExtraActionChip[])
+        .find(chip => chip.controlId === 'connectedServices');
+      expect(routeChip?.collapsedContentPopover?.label)
+        .toBe(t('connectedServices.authChip.runsThrough', { source: 'My OpenRouter key' }));
+    });
+  });
+
   it('rechecks a mounted current Provider binding after a pushed binding refusal without a catalog change', async () => {
     const connectionId = installBlockedProviderBindingFixture('failed');
     const failedSession = createSessionFixture(storageState.sessions.s1);

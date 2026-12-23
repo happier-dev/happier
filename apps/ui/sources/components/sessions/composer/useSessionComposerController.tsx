@@ -7,6 +7,7 @@ import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type 
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readProjectedConnectedAccountRoute } from '@/providers/session/resolveSessionRoutePresentation';
+import { readSessionConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { SessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { resolveSessionContinuationDaemonGeneration } from '@/components/sessions/agentPicker/resolveSessionAgentContinuationEligibility';
@@ -5883,6 +5884,10 @@ export function useSessionComposerController({
         // The requester-scoped status read can name the launch binding while the runner's
         // applied-model observation is absent. This is presentation evidence only.
         const confirmedProviderRoute = providerBindingStatus.status?.status === 'current' ? providerModelSelection?.ref : null;
+        const sessionConnectedAccountBindings = React.useMemo(() => readSessionConnectedAccountRouteBindings({
+            selection: modelSelectionDisposition?.activeRouteSelection ?? modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute,
+            metadata: ownerMetadata, agentId, projection: declarationProjection,
+        }), [agentId, confirmedProviderRoute, declarationProjection, modelSelectionDisposition, ownerMetadata]);
         const sessionAuthRoute = React.useMemo<Parameters<typeof useSessionConnectedServicesAuthSwitch>[0]['route']>(() => ({
                 phase: session.active === true || (!modelSelectionDisposition?.proposedSelectionV2 && !modelSelectionDisposition?.contextSelection)
                     ? 'running' : 'draft',
@@ -5892,14 +5897,14 @@ export function useSessionComposerController({
                 appliedProviderSource: providerLaunchBinding ? {
                     connectionId: providerLaunchBinding.connectionId, ...providerLaunchBinding.displaySnapshot,
                 } : null,
-                appliedConnectedAccountBindings: providerLaunchBinding?.managedPurposeBindings?.bindings,
+                appliedConnectedAccountBindings: providerLaunchBinding?.managedPurposeBindings?.bindings ?? sessionConnectedAccountBindings,
                 selectedConnectedAccountBinding: visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
                 transitionPending: Boolean(requestedRouteSelection) || (modelSelectionDisposition?.selectionTransitionPending ?? false),
                 sources: providerModelProjection.data?.groups,
                 teamSources: teamCredentialCatalog.resources.map(resource => ({
                     teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
                 })),
-        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, confirmedProviderRoute,
+        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, sessionConnectedAccountBindings, confirmedProviderRoute,
             visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
             providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
         const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1;

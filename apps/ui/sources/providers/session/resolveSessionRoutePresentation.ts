@@ -23,7 +23,8 @@ export type ProviderRouteSource = Readonly<{
 export type SessionRoute = Readonly<
     { kind: 'unknown' } |
     { kind: 'native'; sourceLabel: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown'; connectedCount: number; modelId: string | null } |
-    { kind: 'provider'; connectionId: string; sourceLabel: string | null; modelId: string; unavailable: boolean;
+    /** No `connectionId` when only the Session's own binding names the connected account. */
+    { kind: 'provider'; connectionId: string | null; sourceLabel: string | null; modelId: string; unavailable: boolean;
         connectedAccountBindings?: readonly QualifiedConnectedAccountPurposeBindingV1[];
         connectedAccountEndpointTemplateId?: Extract<SessionModelRefV2, { source: 'connected_account' }>['endpointTemplateId'] } |
     { kind: 'team'; teamId: string; resourceId: string; deliveryMode: TeamCredentialRouteV1; sourceLabel: string | null; modelId: string }
@@ -221,14 +222,15 @@ export function readProjectedConnectedAccountRoute(selection: Extract<SessionMod
 }
 
 export function resolveSessionRoutePresentation(input: SessionRoutePresentationInput): Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }> {
-    const boundSourceLabel = (source: ProviderRouteSource, bindings: readonly QualifiedConnectedAccountPurposeBindingV1[], connectedAccount: boolean): string | null => {
-        if (!bindings.length) return providerConnectionSourceLabel(source);
+    const accountLabelFor = (bindings: readonly QualifiedConnectedAccountPurposeBindingV1[]): string | null => {
         const labels = bindings.map(binding => input.connectedAccountTargetLabels?.find(entry => sameStrictJsonValue(entry.target, binding.target))?.label);
         if (labels.some(label => !label)) return null;
-        const accountLabel = [...new Set(labels)].join(', ');
-        return connectedAccount ? providerConnectionSourceLabel({ ...source, connectionName: accountLabel,
-            connectionRole: 'named', connectionDisplayNameMode: 'custom' })
-            : `${providerConnectionSourceLabel(source)} · ${accountLabel}`;
+        return [...new Set(labels)].join(', ');
+    };
+    const boundSourceLabel = (source: ProviderRouteSource, bindings: readonly QualifiedConnectedAccountPurposeBindingV1[]): string | null => {
+        if (!bindings.length) return providerConnectionSourceLabel(source);
+        const accountLabel = accountLabelFor(bindings);
+        return accountLabel === null ? null : `${providerConnectionSourceLabel(source)} · ${accountLabel}`;
     };
     const resolve = (selection: RouteSelection, applied: boolean): SessionRoute => {
         if (selection && 'source' in selection && selection.source === 'team_resource') {
@@ -245,11 +247,11 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
             // A retained runner's exact binding names its source before model browsing is demanded.
             // The same declared purpose also identifies the Gateway for a newly armed Account/Pool.
             const source = projected?.source ?? (binding && appliedBinding ? input.appliedProviderSource : null);
-            if (!source) return { kind: 'unknown' };
-            const sourceLabel = boundSourceLabel(source, binding ? [binding] : [], true);
+            // The person connected an account, so the account names this route, never the service that forwards to it.
+            const sourceLabel = binding ? accountLabelFor([binding]) : source?.connectionName ?? null;
             if (sourceLabel === null) return { kind: 'unknown' };
-            return { kind: 'provider', connectionId: source.connectionId, sourceLabel, modelId: selection.modelId,
-                unavailable: source.authorization?.authorized !== true,
+            return { kind: 'provider', connectionId: source?.connectionId ?? null, sourceLabel, modelId: selection.modelId,
+                unavailable: source?.authorization?.authorized !== true,
                 connectedAccountEndpointTemplateId: selection.endpointTemplateId,
                 ...(binding ? { connectedAccountBindings: [binding] } : {}) };
         }
@@ -261,7 +263,7 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
             const snapshot = input.appliedProviderSource?.connectionId === connectionId ? input.appliedProviderSource : null;
             const source = applied ? snapshot ?? current : current ?? snapshot;
             const bindings = applied && snapshot ? input.appliedConnectedAccountBindings ?? [] : [];
-            const sourceLabel = source ? boundSourceLabel(source, bindings, false) : null;
+            const sourceLabel = source ? boundSourceLabel(source, bindings) : null;
             if (source && bindings.length && sourceLabel === null) return { kind: 'unknown' };
             return { kind: 'provider', connectionId, sourceLabel, modelId: selection.modelId, unavailable: current === undefined,
                 ...(bindings.length ? { connectedAccountBindings: bindings } : {}) };
