@@ -1,0 +1,453 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
+
+vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('expo-audio', async () => (await import('@/dev/testkit/mocks/expoAudio')).expoAudioModuleMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', params: {}, segments: [] }).module);
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
+vi.mock('@/voice/runtime/input/WebVadController', () => import('@/voice/runtime/input/WebVadController.web'));
+vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
+    loadWebVad: async () => ({
+        assetBaseUrl: 'https://app.example/assets/voice-vad/',
+        MicVAD: { new: async () => ({ start: async () => {}, pause: async () => {} }) },
+    }),
+}));
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
+import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
+import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
+import '@/sync/syncEngine';
+import type { ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
+import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type { ComputerScreenStreamRequest } from '@/components/computer/ComputerScreenStreamScope';
+import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
+import { t } from '@/text';
+import { VoiceAnnouncer } from '@/components/voice/surface/VoiceAnnouncer';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { getVoiceContextSinkForSession } from '@/voice/context/getVoiceContextSinkForSession';
+import * as realtimeMicSession from '@/voice/runtime/mic/createRealtimeMicSession';
+import { VoiceSessionRuntime } from '@/voice/session/VoiceSessionRuntime';
+import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+
+class HostedVoiceSocket extends XaiVoiceWebSocket {
+    private announcedSession = false;
+
+    override send(frame: string) {
+        super.send(frame);
+        if (this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
+        this.announcedSession = true;
+        this.emit('message', { data: JSON.stringify({
+            type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true },
+        }) });
+    }
+}
+
+const voiceRequest = vi.fn<(path: string) => Response | undefined>();
+const sessionRpc = vi.fn<(method: string, params: unknown) => unknown>();
+let environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>;
+
+beforeEach(async () => {
+    voiceRequest.mockReset();
+    sessionRpc.mockReset();
+    environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest, sessionRpc });
+    voiceRequest.mockImplementation(path => {
+        if (path === '/v1/features' || path === '/v1/features/authenticated') {
+            return Response.json({ features: { voice: { enabled: true, happierVoice: { enabled: true } } }, capabilities: {} });
+        }
+        if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+            leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+            endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+        if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+    });
+});
+afterEach(async () => { await environment?.dispose(); });
+
+/** One connected call: the provider socket and the speaker are the only test-owned parts. */
+async function withCall(run: (call: Awaited<ReturnType<typeof openCall>>) => Promise<void>): Promise<void> {
+    const call = await openCall();
+    try { await run(call); } finally { await call.close(); }
+}
+
+async function openCall() {
+    const speaker = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => speaker as unknown as AudioContext });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    vi.stubGlobal('WebSocket', HostedVoiceSocket);
+    XaiVoiceWebSocket.instances.length = 0;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+        welcome: { ...voice.welcome, enabled: false } });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    const lifecycle = getVoiceSessionLifecycleController();
+    if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+    await act(async () => { await lifecycle.toggle(null); });
+    expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const socket = XaiVoiceWebSocket.instances.at(-1)!;
+    let eventId = 0;
+    const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', {
+        data: JSON.stringify({ event_id: `event_${eventId += 1}`, ...event }),
+    });
+    const sent = (): Array<Record<string, any>> => socket.sent.map(frame => JSON.parse(frame));
+    const replyRequests = () => sent().filter(event => event.type === 'response.create').length;
+    return {
+        speaker, emit, sent,
+        spokenTexts: () => sent().filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user')
+            .flatMap(event => event.item.content.map((part: { text?: string }) => part.text)),
+        replyRequests,
+        beginReply(id: string) { emit({ type: 'response.created', response: { id, status: 'in_progress' } }); },
+        playReply(id: string) {
+            emit({ type: 'response.output_audio.delta', response_id: id, item_id: `${id}_item`,
+                delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
+        },
+        endReply(id: string, output: readonly unknown[] = []) {
+            emit({ type: 'response.done', response: { id, status: 'completed', output } });
+        },
+        /** The person asks for something, and Voice answers with one tool call. */
+        async askFor(words: string, name: string, args: unknown): Promise<Record<string, any>> {
+            const id = `asked_${eventId}`;
+            const call_id = `${id}_call`;
+            const replies = replyRequests();
+            emit({ type: 'input_audio_buffer.speech_started', item_id: id });
+            emit({ type: 'input_audio_buffer.speech_stopped', item_id: id });
+            emit({ type: 'input_audio_buffer.committed', item_id: id });
+            emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: words });
+            await vi.waitFor(() => expect(replyRequests()).toBe(replies + 1));
+            emit({ type: 'response.created', response: { id, status: 'in_progress' } });
+            emit({ type: 'response.done', response: { id, status: 'completed',
+                output: [{ type: 'function_call', call_id, name, arguments: JSON.stringify(args) }] } });
+            const output = () => sent().find(event => event.item?.call_id === call_id)?.item.output;
+            await vi.waitFor(() => expect(output()).toBeDefined());
+            return JSON.parse(output());
+        },
+        async close() {
+            for (const source of speaker.sources) source.onended?.();
+            await screen.unmount();
+            await lifecycle.dispose();
+            setVoiceSessionLifecycleController(null);
+            capture.mockRestore();
+            browser.restore();
+            vi.unstubAllGlobals();
+        },
+    };
+}
+
+/** Every already queued provider event has been handled once a later one has. */
+async function settled() {
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+}
+
+const SESSION_ID = 'voice-history-openai-composed';
+
+/** The open Computer viewer of one shared display; its live frames and the canvas are the only test-owned parts. */
+async function openSharedViewer(call: { signal: AbortSignal }) {
+    const [{ useMachineComputerVoiceShare }, { ActiveComputerWatch }, { installVoicePictureCanvas }, { captureActiveServerAccountScopeLifetime },
+        { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId }] = await Promise.all([
+        import('@/components/computer/useMachineComputerVoiceShare'), import('@/components/computer/ComputerWatchRuntime'),
+        import('@/dev/testkit/harness/voicePictureCanvas'), import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/voice/session/voiceSessionStore'),
+    ]);
+    const raster = await installVoicePictureCanvas();
+    const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+    const { serverId, accountId } = accountLifetime.scope;
+    const target = { kind: 'display', displayId: 'main' } as const;
+    const binding = await feature.reviewComputerShare({ source: { machineId: 'machine', provider: 'cua', target }, access: 'see',
+        processingDestination: 'Happier Voice' }, { sourceId: 'screen', accountLifetime, signal: call.signal }).share();
+    if (!('marks' in binding)) throw new Error('Expected the shared display');
+    const deliveries = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
+    const admissions: string[] = [];
+    const scope = { serverId, machineId: 'machine', source: { kind: 'machine-person', personId: accountId } } as const;
+    const streamInput: ComputerScreenStreamRequest = {
+        scope, machineId: 'machine', serverId, accountLifetime, sourceId: 'screen', machineName: 'Machine', onStatusChange() {},
+        transport: {
+            resolveSocket: async () => ({ scopeUserId: accountId, machineId: 'machine', viewerId: accountId, socketId: 'viewer',
+                onSocketIdChange: () => () => {}, sendEnvelope() {},
+                onEnvelope(listener) { deliveries.add(listener); return () => { deliveries.delete(listener); }; },
+                disconnect: async () => {},
+            }),
+            openRelay: async ({ streamId }) => { admissions.push(streamId); return { ok: true, streamId }; },
+        },
+    };
+    const selection = { sourceId: 'screen', selectedTarget: target, provider: 'cua', access: 'see', consentGranted: true } as unknown as ComputerSelectedTargetResponseV1;
+    function Viewer() {
+        useMachineComputerVoiceShare({ feature: feature as Extract<typeof feature, { available: true }>, scope, accountLifetime: accountLifetime!, selection, streamInput,
+            execute: async () => { throw new Error('No Computer Action belongs to this journey'); } });
+        return null;
+    }
+    const screen = await renderScreen(React.createElement(React.Fragment, null,
+        React.createElement(ActiveComputerWatch, { feature }), React.createElement(Viewer)));
+    let sequence = 0;
+    return {
+        feature, binding, raster, screen,
+        watching: () => admissions.length,
+        async show(uri: string) {
+            const base64 = uri.split(',')[1]!;
+            sequence += 1;
+            await act(async () => {
+                for (const listener of [...deliveries]) listener({ v: 1, sourceMachineId: 'machine', targetMachineId: 'machine', viewerSocketId: 'viewer',
+                    message: { kind: 'frame', frame: { v: 1, streamId: admissions.at(-1)!, sequence, timestampMs: sequence, payloadKind: 'image_keyframe',
+                        payloadEncoding: 'binary_base64', payloadBase64: base64, payloadSizeBytes: Buffer.from(base64, 'base64').length } } });
+            });
+        },
+    };
+}
+
+describe('a watch started by speaking', () => {
+    it('says once that the part the person marked changed', async () => {
+        const share = new AbortController();
+        await withCall(async call => {
+            // The marked picture itself also goes to Voice with the person's words.
+            const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
+            const region = { target: { kind: 'marked_region' } };
+            expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ code: 'voice_watch_share_required' });
+            call.beginReply('no_share');
+            call.endReply('no_share');
+            const viewer = await openSharedViewer(share);
+            try {
+                expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ code: 'voice_watch_mark_required' });
+                call.beginReply('no_mark');
+                call.endReply('no_mark');
+                await settled();
+                const picture = { id: 'held', image: { width: 3, height: 3, scale: 1 }, uri: viewer.raster.uri };
+                viewer.binding.marks.present(picture);
+                viewer.binding.marks.update(picture, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's',
+                    rect: { x: 1, y: 1, width: 1, height: 1 } }]);
+                expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ status: 'completed' });
+                call.beginReply('confirmed');
+                call.endReply('confirmed');
+                await vi.waitFor(() => expect(viewer.watching()).toBe(1));
+                const decode = vi.spyOn(globalThis, 'createImageBitmap');
+                await viewer.show(viewer.raster.uri);
+                await vi.waitFor(() => expect(decode).toHaveBeenCalled());
+                await settled();
+                expect(reports()).toEqual([]);
+
+                await viewer.show(viewer.raster.picture('#00ff00'));
+                await vi.waitFor(() => expect(reports()).toHaveLength(1));
+                // Voice says it, so the screen reader is not told a second time.
+                expect(viewer.screen.getTextContent()).not.toContain(t('voicePresence.heldPicture.changed'));
+                await viewer.show(viewer.raster.uri);
+                call.beginReply('report');
+                call.endReply('report');
+                await settled();
+                expect(reports()).toHaveLength(1);
+            } finally {
+                share.abort();
+                await viewer.screen.unmount();
+            }
+        });
+    });
+
+    it('says once that the Run finished', async () => {
+        const run = { runId: 'run_docs', callId: 'call_docs', sidechainId: 'side_docs', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
+        let finish = (_status: 'succeeded' | 'failed') => {};
+        const finished = new Promise<'succeeded' | 'failed'>(resolve => { finish = resolve; });
+        sessionRpc.mockImplementation(async (method, params) => {
+            if (!method.startsWith(`${SESSION_ID}:execution.run.`)) return undefined;
+            if ((params as { runId?: string }).runId !== run.runId) {
+                return { ok: false, error: 'execution_run_not_found', errorCode: 'execution_run_not_found' };
+            }
+            if (method.endsWith('.get')) return { run: { ...run, status: 'running' } };
+            const status = await finished;
+            return { ok: true, status, result: { run: { ...run, status, finishedAtMs: 2 } } };
+        });
+        await withCall(async call => {
+            expect(await call.askFor('Tell me when that other Run is done', 'startVoiceWatch',
+                { target: { kind: 'run', runId: 'run_unknown', sessionId: SESSION_ID } })).toMatchObject({ code: 'execution_run_not_found' });
+            call.beginReply('refused');
+            call.endReply('refused');
+            const started = await call.askFor('Tell me when that Run is done', 'startVoiceWatch',
+                { target: { kind: 'run', runId: run.runId, sessionId: SESSION_ID } });
+            expect(started).toMatchObject({ status: 'completed' });
+
+            const announcer = await renderScreen(React.createElement(VoiceAnnouncer));
+            call.beginReply('confirmed');
+            call.playReply('confirmed');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            finish('succeeded');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+            call.endReply('confirmed');
+            for (const source of call.speaker.sources) source.onended?.();
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t('voicePresence.runWatch.finished'))]));
+
+            call.beginReply('report');
+            call.endReply('report');
+            await settled();
+            expect(call.spokenTexts()).toHaveLength(1);
+            // Voice says it, so the screen reader is not told a second time.
+            expect(announcer.getTextContent()).not.toContain(t('voicePresence.runWatch.finished'));
+            await announcer.unmount();
+        });
+    });
+});
+
+describe('a result that still waits to be said', () => {
+    it('is not said after the person says Stop watching', async () => {
+        const run = { runId: 'run_docs', callId: 'call_docs', sidechainId: 'side_docs', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
+        let finish = () => {};
+        const finished = new Promise<void>(resolve => { finish = resolve; });
+        sessionRpc.mockImplementation(async method => {
+            if (!method.startsWith(`${SESSION_ID}:execution.run.`)) return undefined;
+            if (method.endsWith('.get')) return { run: { ...run, status: 'running' } };
+            await finished;
+            return { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded', finishedAtMs: 2 } } };
+        });
+        await withCall(async call => {
+            expect(await call.askFor('Tell me when that Run is done', 'startVoiceWatch',
+                { target: { kind: 'run', runId: run.runId, sessionId: SESSION_ID } })).toMatchObject({ status: 'completed' });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            await settled();
+            const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the mounted visual attempt');
+
+            const before = call.replyRequests();
+            call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'stop' });
+            await new Promise(resolve => setTimeout(resolve, 200));
+            finish();
+            await vi.waitFor(() => expect(feature.runWatch.read()?.status).toBe('finished'));
+            call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'stop' });
+            call.emit({ type: 'input_audio_buffer.committed', item_id: 'stop' });
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(before + 1));
+            call.beginReply('stop_watching');
+            call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'stop', transcript: 'Stop watching' });
+            await settled();
+            call.endReply('stop_watching');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+        });
+    });
+});
+
+describe('host text during a call', () => {
+    it('counts a waiting request as read out only once Voice was given its words', async () => {
+        const [{ voiceHooks }, { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger }] = await Promise.all([
+            import('@/voice/context/voiceHooks'), import('@/sync/ops/actions/voiceActionApprovalAuthority'),
+        ]);
+        await withCall(async call => {
+            const ledger = createVoiceSpokenDecisionLedger();
+            const unregister = registerActiveVoiceDecisionLedger(ledger);
+            try {
+                call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'words' });
+                call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'words' });
+                call.emit({ type: 'input_audio_buffer.committed', item_id: 'words' });
+                await vi.waitFor(() => expect(call.replyRequests()).toBe(1));
+                call.beginReply('answer');
+                call.playReply('answer');
+                await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+                voiceHooks.onAgentRequest({ serverId: environment.accountConnection.home.id, sessionId: SESSION_ID },
+                    'request-1', 'permission', 'Bash', { command: 'rm -rf build' });
+                await settled();
+                expect(call.spokenTexts()).toEqual([]);
+                expect([...ledger.snapshotPendingReadout()]).toEqual([]);
+
+                call.endReply('answer');
+                for (const source of call.speaker.sources) source.onended?.();
+                await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining('request-1')]));
+                expect([...ledger.snapshotPendingReadout()]).toEqual([`permission:${SESSION_ID}:request-1`]);
+            } finally { unregister(); }
+        });
+    });
+
+    it.each([
+        ['a sound without words, which nobody answers', [{ type: 'input_audio_buffer.speech_stopped', item_id: 'noise' },
+            { type: 'input_audio_buffer.committed', item_id: 'noise' },
+            { type: 'conversation.item.input_audio_transcription.completed', item_id: 'noise', transcript: '' }]],
+        ['speech recognition that failed in the middle', [{ type: 'conversation.item.input_audio_transcription.failed',
+            item_id: 'noise', error: { code: 'voice_stt_failed' } }]],
+    ])('goes on after %s', async (_name, ending) => {
+        await withCall(async call => {
+            const sink = getVoiceContextSinkForSession(VOICE_AGENT_GLOBAL_SESSION_ID);
+            if (!sink) throw new Error('Expected the connected context channel');
+            call.beginReply('hello');
+            call.endReply('hello');
+            call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'noise' });
+            await new Promise(resolve => setTimeout(resolve, 200));
+            sink.sendTextMessage(VOICE_AGENT_GLOBAL_SESSION_ID, 'The Run finished.');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+            for (const event of ending) {
+                call.emit(event);
+                await settled();
+            }
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual(['The Run finished.']));
+        });
+    });
+
+    it('goes on after the person mutes in the middle of a sound', async () => {
+        const { voiceSessionManager } = await import('@/voice/session/voiceSession');
+        await withCall(async call => {
+            const sink = getVoiceContextSinkForSession(VOICE_AGENT_GLOBAL_SESSION_ID);
+            if (!sink) throw new Error('Expected the connected context channel');
+            call.beginReply('hello');
+            call.playReply('hello');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            call.endReply('hello');
+            for (const source of call.speaker.sources) source.onended?.();
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).not.toBe('speaking'));
+            call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'noise' });
+            await new Promise(resolve => setTimeout(resolve, 200));
+            sink.sendTextMessage(VOICE_AGENT_GLOBAL_SESSION_ID, 'The Run finished.');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+            // No audio of a muted microphone reaches the provider, so it never reports the end of that sound.
+            await voiceSessionManager.setMuted(getVoiceSessionSnapshot().sessionId!, true);
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual(['The Run finished.']));
+        });
+    });
+
+    it('sends a report that arrives while Voice is speaking once, after the speech', async () => {
+        await withCall(async call => {
+            const sink = getVoiceContextSinkForSession(VOICE_AGENT_GLOBAL_SESSION_ID);
+            if (!sink) throw new Error('Expected the connected context channel');
+            call.beginReply('answer');
+            call.playReply('answer');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+
+            const before = call.replyRequests();
+            sink.sendTextMessage(VOICE_AGENT_GLOBAL_SESSION_ID, 'The first Run finished.');
+            sink.sendTextMessage(VOICE_AGENT_GLOBAL_SESSION_ID, 'The second Run finished.');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+            // The words are all made, but the speaker is still playing them.
+            call.endReply('answer');
+            await settled();
+            expect(call.replyRequests()).toBe(before);
+
+            for (const source of call.speaker.sources) source.onended?.();
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual(['The first Run finished.']));
+            expect(call.replyRequests()).toBe(before + 1);
+
+            // The person takes the next turn before the second report could be said.
+            call.beginReply('first_report');
+            call.emit({ type: 'input_audio_buffer.speech_started', item_id: 'words' });
+            call.endReply('first_report');
+            await settled();
+            expect(call.spokenTexts()).toEqual(['The first Run finished.']);
+            call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'words' });
+            call.emit({ type: 'input_audio_buffer.committed', item_id: 'words' });
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(before + 2));
+            await settled();
+            expect(call.spokenTexts()).toEqual(['The first Run finished.']);
+            call.beginReply('answer_two');
+            call.endReply('answer_two');
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual(['The first Run finished.', 'The second Run finished.']));
+            expect(call.replyRequests()).toBe(before + 3);
+        });
+    });
+});

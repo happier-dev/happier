@@ -3,6 +3,7 @@ import {
   formatUserActionRequest,
   formatPermissionRequest,
   formatReadyEvent,
+  formatWatchReport,
   formatSessionFull,
   summarizeMessagesForVoiceHuman,
   summarizeAssistantMessagesForVoiceHuman,
@@ -200,7 +201,7 @@ export function createCurrentUiContextAutomaticUpdateProjector(): CurrentUiConte
   });
 }
 
-function reportAnnouncedSessionUpdate(sink: VoiceContextSink, sessionId: string, update: string | null | undefined) {
+function reportAnnouncedSessionUpdate(sink: VoiceContextSink, sessionId: string, update: string | null | undefined, admit?: () => boolean) {
   if (!update) return;
 
   if (sink.announceAssistantText) {
@@ -208,7 +209,8 @@ function reportAnnouncedSessionUpdate(sink: VoiceContextSink, sessionId: string,
     return;
   }
 
-  sink.sendTextMessage(sessionId, update);
+  if (admit) sink.sendTextMessage(sessionId, update, undefined, admit);
+  else sink.sendTextMessage(sessionId, update);
 }
 
 function announceAssistantText(sink: VoiceContextSink, sessionId: string, update: string | null | undefined) {
@@ -322,9 +324,14 @@ export const voiceHooks = {
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
     reportSession(sink, address);
-    recordActiveVoiceSpokenRequestObserved(
-      requestKind === 'user_action' ? `user_action:${sessionId}:${requestId}` : `permission:${sessionId}:${requestId}`,
-    );
+    // Only a reply that starts after Voice got the words can have read them out.
+    const observe = () => {
+      recordActiveVoiceSpokenRequestObserved(
+        requestKind === 'user_action' ? `user_action:${sessionId}:${requestId}` : `permission:${sessionId}:${requestId}`,
+      );
+      return true;
+    };
+    if (sink.announceAssistantText) observe();
     const prefs = getVoiceContextPrefs(address);
     announceAssistantText(
       sink,
@@ -338,6 +345,7 @@ export const voiceHooks = {
       requestKind === 'user_action'
         ? formatUserActionRequest(address, requestId, toolName, toolArgs, prefs)
         : formatPermissionRequest(address, requestId, toolName, toolArgs, prefs),
+      observe,
     );
   },
 
@@ -354,6 +362,17 @@ export const voiceHooks = {
     // snapshot is provider context, never the person's words or a Follow update.
     const needsYouScope = inbox.needsYouShelf === undefined ? 'the Account Inbox' : 'the displayed sidebar';
     sink.sendTextMessage(controlSessionId, t('voiceMoments.briefMe'), `INBOX BRIEF\n\n${brief.context}\n\nBrief me on needs-you work from ${needsYouScope}, then known Inbox failures and ready work, regardless of the bound Session. Answer directly from this snapshot without discovery or more reads. counts.needs_you is the total for ${needsYouScope}. A null count means that scope is unavailable. When naming an item, explain its supplied reason or request when present. Grouped entries use the Session labels shown in the app, within the sharing policy. For each category, remaining is the exact number not represented in those groups: use the plain remainder phrase "and N more". Do not describe those items as unnamed or invent titles, requests or reasons. Failure and ready counts cover the known projected Inbox entries. Use the supplied totals even when individual details are unavailable. Lead with the known outcome and briefly mention incomplete coverage. Do not claim caught up unless caughtUp is true. Follow the approval guidance in this Brief.`);
+    return true;
+  },
+
+  /** Says what a watch in this call found; false when Voice can't, so the screen announces it instead. */
+  onWatchReport(message: string, isWanted: () => boolean): boolean {
+    const snapshot = getVoiceSessionSnapshot();
+    if (snapshot.status !== 'connected' || !snapshot.sessionId) return false;
+    const sink = getVoiceContextSinkForSession(snapshot.sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return false;
+    if (sink.announceAssistantText) sink.announceAssistantText(snapshot.sessionId, message, isWanted);
+    else sink.sendTextMessage(snapshot.sessionId, formatWatchReport(message), undefined, isWanted);
     return true;
   },
 

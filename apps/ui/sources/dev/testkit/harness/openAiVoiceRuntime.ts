@@ -78,6 +78,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   voice?: unknown;
   serverFeatures?: FeaturesResponse;
   voiceRequest?: (path: string) => Response | undefined | Promise<Response | undefined>;
+  /** The Session's own computer answering a relayed call; undefined leaves the method unanswered. */
+  sessionRpc?: (method: string, params: unknown) => unknown;
 }> = {}): Promise<OpenAiVoiceRuntimeEnvironment> {
   const networkEvents = new EventTarget();
   const notifyNetwork = () => networkEvents.dispatchEvent(new Event('network'));
@@ -170,6 +172,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
         }
         if (event !== 'rpc-call') return { v: 1, ok: true, admittedSessionIds: [] };
         const request = payload as Readonly<{ method: string; params: unknown }>;
+        const answered = await options.sessionRpc?.(request.method, request.params);
+        if (answered !== undefined) return { ok: true, result: answered };
         if (request.method !== `${OPENAI_CREDENTIAL_MACHINE_ID}:${RPC_METHODS.DAEMON_VOICE_CLIENT_ACCOUNT_OPERATION}`) {
           return { ok: false, error: 'RPC_METHOD_NOT_AVAILABLE' };
         }

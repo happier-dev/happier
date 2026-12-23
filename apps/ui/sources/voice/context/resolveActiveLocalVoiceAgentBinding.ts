@@ -12,7 +12,7 @@ export type ActiveLocalVoiceAgentBinding = Readonly<{
   announcementSessionId: string;
   sendAutomaticUiContextUpdate: (update: string) => void;
   sendTextUpdate: (update: string, context?: string) => Promise<void>;
-  announceAssistantText: (text: string) => void;
+  announceAssistantText: (text: string, admit?: () => boolean) => void;
 }>;
 
 export function resolveActiveLocalVoiceAgentBinding(): ActiveLocalVoiceAgentBinding | null {
@@ -42,6 +42,6 @@ export function resolveActiveLocalVoiceAgentBinding(): ActiveLocalVoiceAgentBind
     announcementSessionId,
     sendAutomaticUiContextUpdate: (update) => localVoiceRuntimeController.appendAgentAutomaticUiContextUpdate(controlSessionId, update),
     sendTextUpdate: (update, context) => localVoiceRuntimeController.sendAgentTextUpdate(controlSessionId, update, context),
-    announceAssistantText: (text) => localVoiceRuntimeController.announceAgentAssistantText(announcementSessionId, text),
+    announceAssistantText: (text, admit) => localVoiceRuntimeController.announceAgentAssistantText(announcementSessionId, text, admit),
   };
 }

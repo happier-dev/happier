@@ -8828,6 +8828,15 @@ policy, says that it cannot decide there, and directs the person to tap the requ
 or switch to Local Voice. This does not widen its current-UI-only host surface or
 the attached Agent's authority. See [plugin platform](plugin-platform.md).
 
+In 0.3 development, `ui.voice_global.watch.start` starts the same per-call watch as
+the Run and Computer picture buttons, on a Run or on the region the person marked
+in the current share. The person's own spoken request starts it; Voice without one,
+agents and MCP callers need approval. Without a share, a mark or a known Run it
+returns `voice_watch_share_required`, `voice_watch_mark_required` or the Run
+lookup's code. The visual feature reports each result once through
+`voiceHooks.onWatchReport`, whoever started the watch. Host text that asks for a
+reply waits at its delivery owner until neither the person nor Voice is speaking.
+
 Presentation Actions borrow the answering window's mounted owners: Glance
 open/close, transcript visibility, Companion reveal, normalized Island/Orb
 position and setup expansion. An absent owner returns typed unavailability;

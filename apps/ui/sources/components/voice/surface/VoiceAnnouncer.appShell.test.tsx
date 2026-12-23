@@ -245,7 +245,7 @@ describe('one Voice announcer for the whole app shell', () => {
         }
     });
 
-    it('announces the watched Run finishing without Run details mounted', async (context) => {
+    it('announces the watched Run failing without Run details mounted', async (context) => {
         const scope = { serverId: 'home', accountId: 'watcher' };
         getStorage().setState({ profileScope: scope });
         const snapshot = { adapterId: 'local_conversation', sessionId: 'voice-watch', status: 'connecting', mode: 'idle', canStop: true } as const;
@@ -256,11 +256,11 @@ describe('one Voice announcer for the whole app shell', () => {
         preparation.adopt({ ...snapshot, status: 'connected' });
         const screen = await renderScreen(<VoiceAnnouncer />);
         try {
-            let finish!: (result: { status: 'finished'; runStatus: 'succeeded' }) => void;
+            let finish!: (result: { status: 'finished'; runStatus: 'failed' }) => void;
             await act(async () => feature.runWatch.start('run-1', () => new Promise(resolve => { finish = resolve; })));
-            await act(async () => finish({ status: 'finished', runStatus: 'succeeded' }));
+            await act(async () => finish({ status: 'finished', runStatus: 'failed' }));
             expect(screen.findByTestId(VOICE_ANNOUNCER_TEST_ID)?.props.children?.props.children)
-                .toBe(tLoose('voicePresence.runWatch.finished'));
+                .toBe(tLoose('voicePresence.runWatch.failed'));
         } finally { await screen.unmount(); preparation.dispose(); }
     });
 

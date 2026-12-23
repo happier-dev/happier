@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     emitSpeechRecEvent,
+    flushMicrotasks,
     expoSpeechSpeak,
     expoSpeechStop,
     getStorage,
@@ -175,6 +176,32 @@ describe('local voice engine real-producer barge-in', () => {
         expect(isVoiceTurnInterrupted('m1', 's1')).toBe(false);
         expect(expoSpeechStop).not.toHaveBeenCalled();
         expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
+    }, 180_000);
+
+    it('announces in order, only after the reply and the person have finished', async () => {
+        await registerControlSessionBinding();
+        const handle = await driveReplyToSpeaking(false, true);
+        const spoken = () => expoSpeechSpeak.mock.calls.map(([text]) => text);
+        handle.engine.announceLocalVoiceAgentAssistantText('s1', 'The first Run finished.');
+        handle.engine.announceLocalVoiceAgentAssistantText('s1', 'The second Run finished.');
+        await flushMicrotasks(50);
+        expect(spoken()).toEqual([REPLY_TEXT]);
+        expect(expoSpeechStop).not.toHaveBeenCalled();
+
+        emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: INTERRUPTING_TEXT, confidence: 0.9 }] });
+        handle.finishSpeak();
+        await handle.turnPromise;
+        await flushMicrotasks(50);
+        expect(spoken()).toEqual([REPLY_TEXT]);
+
+        emitFinal(INTERRUPTING_TEXT);
+        await flushMicrotasks(50);
+        expect(spoken()).toEqual([REPLY_TEXT]);
+        await handle.engine.commitLocalVoiceInput('s1');
+        await waitForLocalVoiceBoundaryEvent('speech', 4);
+        expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2);
+        expect(spoken()).toEqual([REPLY_TEXT, REPLY_TEXT, 'The first Run finished.', 'The second Run finished.']);
+        await waitForLocalVoiceState(state => state.status === 'recording');
     }, 180_000);
 
     it.each([false, true])('preserves correction across playback completion with hands-free %s', async (handsFree) => {

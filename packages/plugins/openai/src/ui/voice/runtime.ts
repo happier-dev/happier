@@ -428,6 +428,10 @@ function encodeTurnItem({ role, text }: CompletedTurn): VoiceRealtimeJsonValue {
 
 function readCompletedTurn(event: unknown): CompletedTurn | null {
   const value = record(event);
+  if (value?.type === 'response.output_text.done') {
+    const text = typeof value.text === 'string' ? value.text.trim() : '';
+    return text ? { role: 'assistant', text } : null;
+  }
   const text = typeof value?.transcript === 'string' ? value.transcript.trim() : '';
   if (!text) return null;
   if (value?.type === 'conversation.item.input_audio_transcription.completed') return { role: 'user', text };

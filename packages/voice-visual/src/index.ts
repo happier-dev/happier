@@ -20,7 +20,7 @@ import { showDesktopGuidance } from './desktopGuidance.js';
 import { createGlanceController } from './glanceController.js';
 import { createVisualHandoff } from './handoff.js';
 import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
-import { createBrowserWatchSource, createComputerRegionWatchSource, createRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
+import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
@@ -185,7 +185,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
         createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,
-        createRegionWatchSource,
         createComputerRegionWatchSource,
         createBrowserWatchSource,
         async showDesktopGuidance(invoke, source, presentation) {

@@ -152,12 +152,18 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         }
     }
 
+    // The same start serves the button and a spoken "tell me when this changes".
+    const startRegionWatch = active && regionWatch && input.streamInput
+        ? () => startComputerRegionWatch(regionWatch, active, input.streamInput!) : null;
+    React.useEffect(() => {
+        if (active && startRegionWatch) regionWatch?.offer(active, startRegionWatch);
+    });
     const onPictureChange = nativeHere ? nativePicture.report : undefined;
     function toggleRegionWatch() {
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
         if (watchingRegion) feature?.stopWatching(active);
-        else if (input.streamInput) startComputerRegionWatch(regionWatch, active, input.streamInput);
+        else startRegionWatch?.();
     }
     function leaveHeldPicture() {
         setEditing(false);

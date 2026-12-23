@@ -32,7 +32,7 @@ import { executeVoiceAttemptRecovery, readRetainedVoiceQuotaAttempt, resolveVoic
     type VoiceAttemptRecoveryContext } from '@/components/voice/attempt/voiceAttemptRecovery';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
 import type { VoiceMachineRecoveryAction } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveVoiceConversationNavigationAddress } from '@/voice/binding/resolveVoiceConversationNavigationAddress';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -181,7 +181,9 @@ async function readConversation(target: VoiceStartIntent = { kind: 'default' }):
 export async function executeVoiceConversationAction(
     actionId: Exclude<VoiceConversationActionId, 'ui.voice_global.conversations.list'>,
     input: unknown,
-    deps: Readonly<{ navigate: (href: unknown) => void | Promise<void>; isCurrent?: () => boolean; signal?: AbortSignal }>,
+    deps: Readonly<{ navigate: (href: unknown) => void | Promise<void>; isCurrent?: () => boolean; signal?: AbortSignal;
+        /** Where a Run named without its Session is looked up. */
+        run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }> }>,
 ): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>
     | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
@@ -229,6 +231,22 @@ export async function executeVoiceConversationAction(
         try { await Linking.openSettings(); }
         catch { return unavailable('voice_system_settings_unavailable'); }
         return { status: 'completed', voice: current.voice };
+    }
+    if (actionId === 'ui.voice_global.watch.start') {
+        if (!('target' in value) || !value.target || !('kind' in value.target)) return unavailable('invalid_voice_action_input');
+        const target = value.target;
+        const { attemptId } = current.voice;
+        const feature = attemptId && current.voice.status === 'connected' ? await getRegisteredVoiceVisualFeature(attemptId) : null;
+        if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available) return unavailable('voice_watch_unavailable');
+        let refused: string | null = 'invalid_voice_action_input';
+        if (target.kind === 'marked_region') refused = feature.regionWatch.startMarked();
+        else if (target.kind === 'run') {
+            const sessionId = target.sessionId ?? deps.run?.sessionId;
+            if (!deps.run || !sessionId) return unavailable('session_unavailable');
+            const { startNamedRunWatch } = await import('@/voice/visual/voiceRunWatch');
+            refused = await startNamedRunWatch(feature.runWatch, { scope: deps.run.scope, sessionId, runId: target.runId }, deps.signal);
+        }
+        return refused ? unavailable(refused) : { status: 'completed', voice: current.voice };
     }
     const openCompanion = async () => {
         const address = getFocusedSessionAddress() ?? current.voice.targetSessionAddress ?? current.voice.conversationSessionAddress;

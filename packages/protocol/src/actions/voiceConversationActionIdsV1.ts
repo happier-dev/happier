@@ -9,6 +9,7 @@ export const VOICE_CONVERSATION_ACTION_IDS = [
   'ui.voice_global.conversations.list', 'ui.voice_global.conversations.open',
   'ui.voice_global.recover', 'ui.voice_global.dismiss', 'ui.voice_global.turn_control',
   'ui.voice_global.hold_begin', 'ui.voice_global.hold_release', 'ui.voice_global.hold_cancel',
+  'ui.voice_global.watch.start',
   VOICE_BRIEF_REQUEST_ACTION_ID_V1, 'ui.voice_global.brief.retry', 'ui.voice_global.brief.stop',
   'ui.voice_global.brief.close', 'ui.voice_global.glance.open', 'ui.voice_global.glance.close',
   'ui.voice_global.transcript.set_visible', 'ui.voice_global.companion.reveal', 'ui.voice_global.position.set',

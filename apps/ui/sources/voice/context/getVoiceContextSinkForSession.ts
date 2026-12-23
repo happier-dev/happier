@@ -15,9 +15,9 @@ function createProjectedContextSink(adapterId: string, voiceSettings: unknown, d
     return {
         hostAuthoredContext: channel.hostAuthoredContext,
         sendContextualUpdate: (_sessionId, update, contextClass) => channel.sendContextualUpdate(update, contextClass),
-        sendTextMessage: (_sessionId, text, context) => channel.sendTextMessage(text, context),
+        sendTextMessage: (_sessionId, text, context, admit) => channel.sendTextMessage(text, context, admit),
         ...(channel.announceAssistantText
-            ? { announceAssistantText: (_sessionId: string, text: string) => channel.announceAssistantText?.(text) }
+            ? { announceAssistantText: (_sessionId: string, text: string, admit?: () => boolean) => channel.announceAssistantText?.(text, admit) }
             : {}),
     };
 }

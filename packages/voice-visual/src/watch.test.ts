@@ -3,7 +3,7 @@ import type { VoiceVisualComputerBinding, VoiceVisualComputerFrame } from '@happ
 
 import { createVoicePictureMarks } from './computerSharing.js';
 import {
-    createBrowserWatchSource, createComputerRegionWatchSource, createRegionWatchSource, createVoiceWatch, readHeldRegion,
+    createBrowserWatchSource, createComputerRegionWatchSource, createVoiceWatch, readHeldRegion,
     type VoiceWatchEvent, type VoiceWatchSource,
 } from './watch.js';
 
@@ -35,19 +35,20 @@ it('reports a terminal Run once and releases its subscription', () => {
 });
 
 it('keeps a held-region watch subscribed without a viewer and reports the first cropped change', () => {
-    const baseline = new Uint8Array([0, 0, 0, 255]);
+    const { binding } = heldComputer({ x: 0, y: 0, width: 1, height: 1 });
     const release = vi.fn();
     const publish = vi.fn();
     const watch = createVoiceWatch(new AbortController().signal)(publish, vi.fn());
-    let deliver!: (sample: { status: 'sample'; pixels: Uint8Array }) => void;
-    const source = createRegionWatchSource(new AbortController().signal, baseline, receive => {
+    let deliver!: (next: VoiceVisualComputerFrame) => void;
+    const source = createComputerRegionWatchSource(binding, receive => {
         deliver = receive;
         return release;
     });
+    if (!source) throw new Error('Expected a held Computer picture');
     watch.start(source);
-    deliver({ status: 'sample', pixels: new Uint8Array(baseline) });
+    deliver(frame());
     expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }]);
-    deliver({ status: 'sample', pixels: new Uint8Array([0, 1, 0, 255]) });
+    deliver(frame(0));
     expect(publish).toHaveBeenLastCalledWith({ kind: 'region', status: 'changed' });
     expect(release).toHaveBeenCalledOnce();
 });
@@ -154,14 +155,44 @@ it('alerts on a change inside the marked region only, with no work for unchanged
     if (!source) throw new Error('Expected a held region');
     createVoiceWatch(new AbortController().signal)(publish, vi.fn()).start(source);
 
-    deliver(frame());        // the first live frame is the baseline
-    deliver(frame());        // unchanged
-    deliver(frame(3, 7));    // an animation outside the marked left half
+    const sequence = Array.from({ length: 20 }, (_, index) => frame(index % 2 ? 3 : 7));
+    const set = vi.spyOn(Uint8Array.prototype, 'set');
+    try {
+        sequence.slice(0, 2).forEach(deliver);
+        const copiedBytes = () => set.mock.calls.reduce((bytes, [row]) => bytes + row.length, 0);
+        const twoFrames = copiedBytes();
+        sequence.slice(2).forEach(deliver);
+        expect(copiedBytes()).toBe(twoFrames);
+        expect(twoFrames).toBe(16);
+    } finally {
+        set.mockRestore();
+    }
     expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }]);
     expect(release).not.toHaveBeenCalled();
 
-    deliver(frame(3, 5));    // one pixel inside the region (column 1, row 1)
+    deliver(frame(3, 5)); // one pixel inside the region (column 1, row 1)
+    deliver(frame(3, 4)); // a late frame after the one-shot watch has already ended
     expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
+    expect(release).toHaveBeenCalledOnce();
+});
+
+it('releases the watch when the region changes shape with the same byte count', () => {
+    const { binding } = heldComputer({ x: 0, y: 0, width: 4, height: 2 });
+    const publish = vi.fn();
+    const release = vi.fn();
+    let deliver!: (next: VoiceVisualComputerFrame) => void;
+    const source = createComputerRegionWatchSource(binding, receive => { deliver = receive; return release; });
+    if (!source) throw new Error('Expected a held region');
+    createVoiceWatch(new AbortController().signal)(publish, vi.fn()).start(source);
+
+    deliver(frame());
+    const next = frame(0);
+    if (next.status !== 'frame') throw new Error('Expected pixels');
+    deliver({ ...next, width: 2, height: 4 });
+    expect(publish.mock.calls.flat()).toEqual([
+        { kind: 'region', status: 'watching' },
+        { kind: 'region', status: 'unavailable', code: 'region_geometry_changed' },
+    ]);
     expect(release).toHaveBeenCalledOnce();
 });
 

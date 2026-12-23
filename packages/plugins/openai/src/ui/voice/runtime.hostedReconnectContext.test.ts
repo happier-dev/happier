@@ -149,16 +149,18 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   }));
   expect(modelRequests[1]?.find(message => message.role === 'tool')?.content).not.toContain('AwIB');
   const picture = { width: 1440, height: 900, scale: 1 };
-  for (const event of leaf.encodeTextTurn('Use the staging branch', [{
+  const [typedItem] = leaf.encodeTextTurn('Use the staging branch', [{
     kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]),
     marks: { v: 1, image: picture, marks: [] },
-  }])) await first.driver.sendControl(event);
+  }]);
+  await first.driver.sendControl(typedItem!);
+  await first.driver.sendControl({ type: 'response.create', response: { output_modalities: ['text'] } });
   await vi.waitFor(() => expect(modelRequests[2]).toContainEqual(expect.objectContaining({
     role: 'user',
     parts: expect.arrayContaining([expect.objectContaining({ type: 'image' }), expect.objectContaining({ type: 'text', text: expect.stringContaining('[Marks on preceding image]') })]),
   })));
   await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
-    type: 'response.output_audio_transcript.done', transcript: 'Noted.',
+    type: 'response.output_text.done', text: 'Noted.',
   })));
 
   // A network drop ends the socket. The same attempt reconnects with its admitted lease.

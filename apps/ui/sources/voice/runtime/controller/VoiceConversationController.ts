@@ -124,6 +124,8 @@ export type VoiceConversationControllerDeps = Readonly<{
   onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
   onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): Promise<unknown>;
   onPersonTurnFinished?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
+  /** Something that `isTurnQuiet` reads may have changed. */
+  onTurnActivity?(): void;
   /** The provider never answers committed speech by itself; the App reports each request it makes. */
   clientRequestsResponses?: boolean;
   onConnectionReady?(input: Readonly<{
@@ -209,6 +211,11 @@ export type VoiceConversationController = Readonly<{
   noteResponseRequested(): void;
   noteSyntheticResponseRequested(attemptId: number): void;
   getActiveControlSessionId(): string | null;
+  /**
+   * Nobody is taking a turn: the person isn't talking and no reply is asked for, being made or waiting on a tool.
+   * With `inputClosed` no more audio reaches the provider, so it can't report the end of speech it already heard.
+   */
+  isTurnQuiet(inputClosed?: boolean): boolean;
   hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
@@ -280,6 +287,11 @@ type Attempt = {
   /** Last actual input for SDKs that expose call IDs but no response identity. */
   currentTurnInput: ResponseInput | null;
   responseInputs: Map<string, ResponseInput>;
+  /** A reply was asked for and the provider has not begun it yet. */
+  replyAwaited: boolean;
+  /** How this provider has shown that a reply begins; nothing waits for a sign it may never give. */
+  replySign: 'response' | 'sound' | null;
+  personSpeaking: boolean;
   decisionLedger: VoiceSpokenDecisionLedger;
   unregisterDecisionLedger: () => void;
   currentResponseInterrupted: boolean;
@@ -315,6 +327,8 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.stoppedResponseIds.clear();
   attempt.outputResponseId = null;
   attempt.outputStoppedByPerson = false;
+  attempt.replyAwaited = false;
+  attempt.personSpeaking = false;
 }
 
 function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
@@ -329,6 +343,7 @@ function recordResponseInput(attempt: Attempt, input: ResponseInput, opensRespon
   const unanswered = !attempt.responseRequested && attempt.pendingResponseInput?.audioItemId !== undefined;
   const pending = unanswered || attempt.pendingResponseInput?.stopped ? null : attempt.pendingResponseInput;
   if (opensResponse) {
+    if (input.audioItemId === undefined || attempt.responseRequested) attempt.replyAwaited = true;
     // response.created has no opening-input identity. Overlapping distinct
     // inputs therefore cannot grant person authority to either response.
     attempt.pendingResponseInput = pending ? {
@@ -823,6 +838,8 @@ export function createVoiceConversationController(
             await settleSelectionInvalidated(attempt);
             return;
           }
+          if (event.type === 'input_speech_started') attempt.personSpeaking = true;
+          if (event.type === 'input_speech_stopped' || event.type === 'input_audio_committed') attempt.personSpeaking = false;
           const privacy = readPrivateEntryMediaSignal();
           if (event.type === 'input_speech_started') {
             if (speech?.privacy.aborted && speech.itemId) privateAudioItems.add(speech.itemId);
@@ -847,6 +864,9 @@ export function createVoiceConversationController(
           }
           if (event.type === 'provider_error') {
             invalidatePendingReadout(attempt);
+            attempt.replyAwaited = false;
+            // The provider dropped the speech it was hearing and reports no end for it.
+            if (event.code === 'voice_transcription_failed') attempt.personSpeaking = false;
             if (event.terminal) {
               await settleReconnectFailure(attempt, event.code, event.providerCode, event.failureCause);
               return;
@@ -904,6 +924,12 @@ export function createVoiceConversationController(
           if (event.type === 'input_speech_started') {
             invalidatePendingReadout(attempt);
           }
+          // A provider that answers by itself owes its reply from here, before it commits the audio.
+          if (event.type === 'input_speech_stopped' && !deps.clientRequestsResponses) attempt.replyAwaited = true;
+          if ((event.type === 'assistant_output_started' || event.type === 'assistant_output_stopped') && attempt.replySign !== 'response') {
+            if (event.type === 'assistant_output_started') attempt.replySign = 'sound';
+            attempt.replyAwaited = false;
+          }
           if (event.type === 'assistant_output_started' && event.responseId) {
             if (attempt.stoppedResponseIds.has(event.responseId)) continue;
             attempt.outputResponseId = event.responseId;
@@ -919,6 +945,8 @@ export function createVoiceConversationController(
             maybeMarkPendingReadoutComplete(attempt);
           }
           if (event.type === 'response_created') {
+            attempt.replySign = 'response';
+            attempt.replyAwaited = false;
             if (attempt.pendingResponseInput?.stopped) {
               attempt.stoppedResponseIds.add(event.responseId);
               attempt.pendingResponseInput = null;
@@ -953,6 +981,9 @@ export function createVoiceConversationController(
             continue;
           }
           if (event.type === 'transcript') {
+            // Speech without words may get no reply at all, and no sign of that either.
+            if (userTranscript?.type === 'voice.transcript.final' && !userTranscript.text.trim()
+              && userTranscript.itemId === attempt.currentTurnInput?.audioItemId) attempt.replyAwaited = false;
             if (deps.projectTranscript) {
               deps.projectTranscript({
                 controlSessionId: attempt.controlSessionId,
@@ -995,12 +1026,14 @@ export function createVoiceConversationController(
             }).finally(() => {
               attempt.activeToolResponseIds.delete(responseId);
               attempt.toolTasks.delete(task);
+              deps.onTurnActivity?.();
             });
             attempt.toolTasks.add(task);
             continue;
           }
           await deps.onCanonicalEvent(event, attempt.abortController.signal);
         }
+        deps.onTurnActivity?.();
       }
       if (owns(attempt) && attempt.connection === connection && connection.state() === 'closed') {
         await reconnect(attempt, 'reconnect');
@@ -1102,6 +1135,9 @@ export function createVoiceConversationController(
       responseRequested: !deps.clientRequestsResponses,
       currentTurnInput: null,
       responseInputs: new Map(),
+      replyAwaited: false,
+      replySign: null,
+      personSpeaking: false,
       decisionLedger: (() => {
         const ledger = createVoiceSpokenDecisionLedger();
         return ledger;
@@ -1375,12 +1411,15 @@ export function createVoiceConversationController(
     }
     const connection = attempt.connection;
     await connection.sendControl(encoded);
+    // Discarded speech never gets its own end from the provider.
+    if (action === 'clear_input') attempt.personSpeaking = false;
     if (action === 'commit_input') {
       const ownsConnection = () => owns(attempt) && deps.isSelectionCurrent()
         && attempt.connection === connection && connection.state() === 'open';
       if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
       if (!await deps.onInputCommitted?.(connection, attempt.abortController.signal)) {
         attempt.responseRequested = true;
+        attempt.replyAwaited = true;
         for (const event of deps.adapter.encodePostInputCommitControls?.() ?? []) {
           if (!ownsConnection()) return { status: 'unavailable', code: 'voice_connection_not_open' };
           await connection.sendControl(event);
@@ -1431,7 +1470,9 @@ export function createVoiceConversationController(
   };
 
   const noteResponseRequested = (): void => {
-    if (current && owns(current)) current.responseRequested = true;
+    if (!current || !owns(current)) return;
+    current.responseRequested = true;
+    current.replyAwaited = true;
   };
 
   const stopActiveResponse = (): void => {
@@ -1459,6 +1500,13 @@ export function createVoiceConversationController(
     return attempt && owns(attempt) && attempt.connection?.state() === 'open'
       ? attempt.controlSessionId
       : null;
+  };
+
+  const isTurnQuiet = (inputClosed = false): boolean => {
+    const attempt = current;
+    return !!attempt && getActiveControlSessionId() !== null && !attempt.reconnecting && !attempt.heldInput
+      && (inputClosed || !attempt.personSpeaking) && !(attempt.replyAwaited && attempt.replySign)
+      && attempt.responseInputs.size === 0 && attempt.activeToolResponseIds.size === 0;
   };
 
   const canCommitInput = (): boolean => {
@@ -1508,7 +1556,10 @@ export function createVoiceConversationController(
           await performTurnControl(commit && admitted ? 'commit_input' : 'clear_input', undefined, hold);
         } finally {
           try { await setOpen(null); }
-          finally { if (attempt.heldInput === hold) attempt.heldInput = null; }
+          finally {
+            if (attempt.heldInput === hold) attempt.heldInput = null;
+            deps.onTurnActivity?.();
+          }
         }
       })();
       return finishing;
@@ -1587,6 +1638,7 @@ export function createVoiceConversationController(
     noteSyntheticResponseRequested,
     noteResponseRequested,
     getActiveControlSessionId,
+    isTurnQuiet,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,

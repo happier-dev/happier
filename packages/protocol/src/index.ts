@@ -4124,7 +4124,6 @@ export type {
   VoiceVisualOverlayPresentation,
   VoiceVisualPictureMarksController,
   VoiceVisualRefusal,
-  VoiceVisualRegionSample,
   VoiceVisualComputerFrame,
   VoiceVisualRunWatchResult,
   VoiceVisualSelection,

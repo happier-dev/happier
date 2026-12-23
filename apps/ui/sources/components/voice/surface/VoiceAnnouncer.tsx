@@ -29,7 +29,8 @@ const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 const noSubscription = () => () => {};
 type RunWatch = Extract<VoiceVisualFeatureRegistration, { available: true }>['runWatch'];
 
-function useRunWatchState(attemptId: string | null) {
+/** What the screen has to announce: a result that Voice says aloud itself has no text here. */
+function useRunWatchAnnouncement(attemptId: string | null) {
     const [mounted, setMounted] = React.useState<{ attemptId: string; watch: RunWatch } | null>(null);
     React.useEffect(() => {
         if (!attemptId) return;
@@ -42,7 +43,8 @@ function useRunWatchState(attemptId: string | null) {
 
     const watch = mounted?.attemptId === attemptId ? mounted.watch : null;
     const read = () => watch?.read() ?? null;
-    return React.useSyncExternalStore(watch?.subscribe ?? noSubscription, read, read);
+    const state = React.useSyncExternalStore(watch?.subscribe ?? noSubscription, read, read);
+    return { status: state?.status, text: watch?.readSpoken() ? null : resolveVoiceRunWatchMessage(state) };
 }
 
 /*
@@ -302,8 +304,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         control.sessionId ?? '',
     ].join('|'), [accountScope, control.sessionId]);
 
-    const watchState = useRunWatchState(getGlobalVoiceVisualAttemptId(accountScope));
-    const watchMessage = resolveVoiceRunWatchMessage(watchState);
+    const { status: watchStatus, text: watchMessage } = useRunWatchAnnouncement(getGlobalVoiceVisualAttemptId(accountScope));
     const browserWork = resolveVoiceBrowserWorkAnnouncement(useVoiceBrowserWork(accountScope)?.state ?? null);
     const leaseWarningMinutes = snap.hostedLeaseWarningMinutes;
     const recoveryMessage = resolveVoiceListeningNotice(control) ?? (control.recoveryAvailable ? control.recoveryLabel : null);
@@ -331,7 +332,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         },
         {
             id: 'run-watch',
-            transitionKey: `voice-run-watch:${watchState?.status ?? 'idle'}`,
+            transitionKey: `voice-run-watch:${watchStatus ?? 'idle'}`,
             text: watchMessage,
         },
         {
@@ -348,7 +349,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         recoveryMessage,
         leaseWarningMinutes,
         watchMessage,
-        watchState?.status,
+        watchStatus,
         browserWork,
     ]);
     return (

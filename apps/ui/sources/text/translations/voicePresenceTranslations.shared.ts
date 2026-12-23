@@ -50,7 +50,7 @@ export type VoicePresenceTranslation = Readonly<{
     /** Read-aloud (Say) outside a conversation: its status word and Stop. */
     readAloud: Readonly<{ preparing: string; speaking: string; stop: string }>;
     nativeGuidance: Readonly<{ point: string; viewerFallback: string; localMacOnly: string }>;
-    runWatch: Readonly<{ start: string; stop: string; finished: string; unavailable: string }>;
+    runWatch: Readonly<{ start: string; stop: string; finished: string; failed: string; unavailable: string }>;
     /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
     heldPicture: Readonly<{ marked: string; modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; changed: string; unavailable: string }>;
     browser: Readonly<{
@@ -113,7 +113,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         recovery: { allow: "Allow", setUp: "Set up" },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
-        runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', unavailable: 'Could not watch this Run.' },
+        runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", unavailable: 'Could not watch this Run.' },
         heldPicture: { marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", changed: "The region changed.", unavailable: "Could not watch this region." },
         browser: {
             chooseTab: 'Share Browser tab', noTabs: 'Open a managed Browser tab to share.', shareUnavailable: 'This tab changed. Choose it again to share it.',

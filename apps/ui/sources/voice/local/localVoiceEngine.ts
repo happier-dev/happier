@@ -40,7 +40,7 @@ import {
   surfaceRecoverableVoiceCaptureError,
   transitionVoiceRuntimeToIdle,
 } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
-import { getVoiceConversationRuntimeSnapshot } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
+import { getVoiceConversationRuntimeSnapshot, useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
 import {
   createLocalVoiceCaptureOwner,
@@ -103,6 +103,11 @@ import { isAbortError } from '@/sync/http/abortError';
 
 let activeNativePermissionInput: NativeVoicePermissionInput | null = null;
 let inFlight: Promise<void> | null = null;
+let currentVoiceTurn: Promise<void> | null = null;
+/** The person's words now being recognized; settles once the capture hands them over or drops them. */
+let liveUtterance: Readonly<{ ended: Promise<void>; end(): void }> | null = null;
+let announcementTail: Promise<void> = Promise.resolve();
+const waitingAnnouncements = new Map<string, (() => boolean) | undefined>();
 let activeTurnAbortController: AbortController | null = null;
 let activeTurnAbortSessionId: string | null = null;
 let activeDaemonWarmAbortController: AbortController | null = null;
@@ -163,10 +168,20 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
     bargeInController.cancelUserSpeechCandidate({ sessionId: controlSessionId });
   },
   onPartialTranscript: ({ controlSessionId, transcript }) => {
+    if (!liveUtterance) {
+      let end = () => {};
+      const ended = new Promise<void>(resolve => { end = resolve; });
+      liveUtterance = { ended, end };
+    }
     const carrier = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId });
     projectLocalVoiceCapturePartial(carrier?.conversationSessionId ?? controlSessionId, transcript);
   },
-  onPartialTranscriptCleared: clearLocalVoiceCapturePartial,
+  onPartialTranscriptCleared: () => {
+    const utterance = liveUtterance;
+    liveUtterance = null;
+    clearLocalVoiceCapturePartial();
+    utterance?.end();
+  },
   // Continuous mic amplitude stays in the runtime-owned level store. The UI
   // bridges this channel to Reanimated without importing component code here.
   onLevel: (level) => {
@@ -1040,6 +1055,19 @@ async function runVoiceTurnWithSendFailureHandling(
   sessionId: string,
   runner: (signal: AbortSignal) => Promise<void>,
 ): Promise<void> {
+  const turn = submitVoiceTurn(sessionId, runner);
+  currentVoiceTurn = turn;
+  try {
+    await turn;
+  } finally {
+    if (currentVoiceTurn === turn) currentVoiceTurn = null;
+  }
+}
+
+async function submitVoiceTurn(
+  sessionId: string,
+  runner: (signal: AbortSignal) => Promise<void>,
+): Promise<void> {
   const admission = readCaptureAdmission(sessionId);
   const captureAttempt = admission?.captureAttempt;
   let startsPlaybackCapture = false;
@@ -1385,7 +1413,25 @@ export function readLocalVoiceInputDeviceLabel(controlSessionId: string): string
   return localVoiceCaptureOwner.getInputDeviceLabel(controlSessionId);
 }
 
-export function announceLocalVoiceAgentAssistantText(sessionId: string, text: string): void {
+/** Waits until neither the person nor Voice has the floor; false when there was nothing to wait for. */
+async function waitForQuietMoment(admission: LocalVoiceCaptureAdmission): Promise<boolean> {
+  let waited = false;
+  while (isCaptureAdmissionCurrent(admission) && !admission.captureAbortController.signal.aborted) {
+    const { state } = voiceConversationRuntimeMachine.getSnapshot();
+    const busy = inFlight ?? currentVoiceTurn ?? liveUtterance?.ended
+      ?? (state === 'speaking' || state === 'transcribing'
+        ? new Promise<void>(resolve => {
+          const unsubscribe = useVoiceConversationRuntimeStore.subscribe(() => { unsubscribe(); resolve(); });
+        })
+        : null);
+    if (!busy) break;
+    waited = true;
+    await busy.catch(() => {});
+  }
+  return waited;
+}
+
+export function announceLocalVoiceAgentAssistantText(sessionId: string, text: string, admit?: () => boolean): void {
   const settings = storage.getState().settings;
   const controlSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const admission = readCaptureAdmission(controlSessionId);
@@ -1394,14 +1440,25 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
     fireAndForget(persistLocalVoiceAgentAssistantText(sessionId, text), { tag: 'voice.assistantAnnouncement.persist' });
     return;
   }
-  const captureAttempt = admission.captureAttempt;
-  const playbackEpoch = playbackController.captureEpoch();
+  // A part that keeps changing still has one thing to say.
+  const alreadyWaits = waitingAnnouncements.has(text);
+  waitingAnnouncements.set(text, admit);
+  if (alreadyWaits) return;
+  const requestedEpoch = playbackController.captureEpoch();
   // A delegated Session can finish after the carrier Voice turn has settled.
   // Its sync announcement still uses the active attempt's playback and rearm.
-  fireAndForget((async () => {
+  // Announcements keep their order and never talk over the person or a reply.
+  const announcement = announcementTail.then(async () => {
+    const waited = await waitForQuietMoment(admission);
+    const admitted = waitingAnnouncements.get(text)?.() !== false;
+    waitingAnnouncements.delete(text);
+    if (!admitted) return;
     if (await activeNativePermissionInput?.waitForPendingReadout()) return;
-    await readNativeTurnMessage(admission, captureAttempt, text, true, () => true, () => {}, playbackEpoch);
-  })(), { tag: 'voice.nativeSession.announce' });
+    await readNativeTurnMessage(admission, admission.captureAttempt, text, true, () => true, () => {},
+      waited ? playbackController.captureEpoch() : requestedEpoch);
+  });
+  announcementTail = announcement.catch(() => {});
+  fireAndForget(announcement, { tag: 'voice.nativeSession.announce' });
 }
 
 export function prepareLocalVoiceAgentTextTurn(sessionId: string, text: string): (

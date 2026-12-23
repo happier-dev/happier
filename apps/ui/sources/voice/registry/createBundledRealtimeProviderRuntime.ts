@@ -1525,6 +1525,7 @@ export function createBundledRealtimeProviderRuntime(
         bargeInCoordinator?.onInputSpeechStopped();
       }
     },
+    onTurnActivity: () => { sendWaitingHostText(); },
     clientRequestsResponses: config.encodePostBargeInControls !== undefined,
     onPersonTurnAdmitted: async (ledger, seq) => {
       const binding = visualConnection;
@@ -2036,6 +2037,31 @@ export function createBundledRealtimeProviderRuntime(
     });
   };
 
+  // Host text that asks for a reply never talks over the person or Voice: it waits for a quiet
+  // moment, goes out one at a time, and ends with its call.
+  let waitingHostText: { attemptId: number; text: string; events: readonly VoiceRealtimeJsonValue[]; admit?: () => boolean }[] = [];
+  const sendHostText = (text: string, events: readonly VoiceRealtimeJsonValue[], admit?: () => boolean): void => {
+    const attemptId = runtime!.getOwnedAttemptId();
+    if (attemptId === null || events.length === 0) return;
+    // A part that keeps changing still has one thing to say.
+    const same = waitingHostText.find(waiting => waiting.attemptId === attemptId && waiting.text === text);
+    if (same) same.admit = admit;
+    else waitingHostText.push({ attemptId, text, events, admit });
+    sendWaitingHostText();
+  };
+  function sendWaitingHostText(): void {
+    if (waitingHostText.length === 0) return;
+    const attemptId = runtime!.getOwnedAttemptId();
+    waitingHostText = waitingHostText.filter(waiting => waiting.attemptId === attemptId);
+    // A muted PCM microphone sends nothing, not even the silence that ends a sound.
+    const inputClosed = attemptId !== null && resourceAttempts.get(attemptId)?.microphoneMode === 'host_pcm' && mic.isMuted();
+    if (spokenObservation || !runtime!.isTurnQuiet(inputClosed) || projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking') return;
+    let next = waitingHostText.shift();
+    while (next?.admit?.() === false) next = waitingHostText.shift();
+    if (next) sendContextEvents(next.events, true);
+  }
+  const unsubscribeWaitingHostText = host.machine.subscribe(sendWaitingHostText);
+
   const adapter: VoiceAdapterController = Object.freeze({
     id: providerId,
     engineKind: 'realtime',
@@ -2154,7 +2180,7 @@ export function createBundledRealtimeProviderRuntime(
     },
     sendContextText({ text }) {
       if (runtime!.getActiveControlSessionId()) {
-        sendContextEvents(config.encodeTextTurn(text), true);
+        sendHostText(text, config.encodeTextTurn(text));
       }
     },
     resolveVisualTurn(controlSessionId) {
@@ -2334,11 +2360,11 @@ export function createBundledRealtimeProviderRuntime(
         hostAuthoredContext,
         canReceiveAutomaticSessionUpdates: runtime!.hasActivePersonInput,
         sendContextualUpdate: (update) => { sendContextEvents(config.encodeContextUpdate(update), false); },
-        sendTextMessage: (text, context) => {
-          sendContextEvents([
+        sendTextMessage: (text, context, admit) => {
+          sendHostText(text, [
             ...(context === undefined ? [] : config.encodeContextUpdate(context)),
             ...config.encodeTextTurn(text),
-          ], true);
+          ], admit);
         },
       };
     },
@@ -2350,6 +2376,7 @@ export function createBundledRealtimeProviderRuntime(
       disposePromise ??= (async () => {
         disposed = true;
         unsubscribePrivateEntry();
+        unsubscribeWaitingHostText();
         retireTypedTurnQueue();
         activeStartAttempt = null;
         clearHostedLeaseNotices();

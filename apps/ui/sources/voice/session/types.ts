@@ -51,9 +51,12 @@ export type VoiceAdapterContextChannel = Readonly<{
   /** Which host-authored context this provider's execution kind authorizes. */
   hostAuthoredContext: VoiceHostAuthoredContextScope;
   sendContextualUpdate(update: string, contextClass: HostAuthoredContextClass): void;
-  /** Context reaches the provider without becoming the person's visible request. */
-  sendTextMessage(text: string, context?: string): void;
-  announceAssistantText?(text: string): void;
+  /**
+   * Context reaches the provider without becoming the person's visible request. The words can wait for a quiet
+   * moment: `admit` runs when they really go out, and false drops them.
+   */
+  sendTextMessage(text: string, context?: string, admit?: () => boolean): void;
+  announceAssistantText?(text: string, admit?: () => boolean): void;
   canReceiveAutomaticSessionUpdates?(): boolean;
 }>;
 

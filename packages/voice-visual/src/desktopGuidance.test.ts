@@ -1,4 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import type { VoiceVisualComputerBinding } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { createVoicePictureMarks } from './computerSharing.js';
+import { createComputerDesktopGuidanceSource } from './desktopGuidancePresentation.js';
 import { acknowledgeDesktopGuidancePaint, showDesktopGuidance, type DesktopGuidancePlacement, type DesktopOverlayInvoke } from './desktopGuidance.js';
 
 function fixture() {
@@ -43,6 +46,53 @@ it('opens passively, acknowledges paint in the overlay, follows the picture and 
         ['desktop_native_overlay_close'],
     ]);
     expect(release).toHaveBeenCalledOnce();
+});
+
+it('moves the native overlay with the shared window and keeps the mark on the same window point', async () => {
+    const { invoke, controller, presentation } = fixture();
+    const marks = createVoicePictureMarks(controller.signal);
+    const target = { kind: 'window', displayId: 'main', windowId: 'window', pid: 12 } as const;
+    const binding = {
+        source: { machineId: 'machine', provider: 'cua', target },
+        signal: controller.signal,
+        marks,
+    } as VoiceVisualComputerBinding;
+    const picture = {
+        id: 'window-capture',
+        uri: 'data:image/png;base64,AQID',
+        image: { width: 300, height: 200, scale: 1 },
+        geometry: { captureWidth: 300, captureHeight: 200, nativeWidth: 300, nativeHeight: 200,
+            originX: 80, originY: 40, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 300, height: 200 } },
+    };
+    marks.present(picture);
+    let bounds = { x: 80, y: 40, width: 300, height: 200 };
+    let onFrame: (() => void) | undefined;
+    const source = createComputerDesktopGuidanceSource(binding, {
+        primaryDisplayHeight: 900,
+        read: () => ({ up: true, nativeGeometry: { kind: 'window', bounds, scaleFactor: 1 } }),
+        subscribe(listener) {
+            onFrame = listener;
+            return () => { onFrame = undefined; };
+        },
+    }, controller.signal, () => 'point');
+    if (!source) throw new Error('Expected the held window to be guideable');
+    const shown = await showDesktopGuidance(invoke, source, presentation);
+    if (!shown.ok) throw new Error('Expected to open guidance');
+
+    try {
+        expect(invoke).toHaveBeenCalledWith('desktop_native_overlay_open', { ...presentation, bounds: [80, 660, 300, 200] });
+        bounds = { ...bounds, x: -120, y: 110 };
+        onFrame?.();
+        await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_native_overlay_set_bounds', { bounds: [-120, 590, 300, 200] }));
+        await shown.setInput('pointer');
+        const point = { x: 30, y: 40 };
+        expect(shown.point({ pictureKey: picture.id, point })).toBe(true);
+        expect(marks.read()?.person.marks).toMatchObject([{ kind: 'step', at: point }]);
+    } finally {
+        controller.abort();
+        await shown.done;
+    }
+    expect(onFrame).toBeUndefined();
 });
 
 it('preserves native unsupported status and leaves viewer fallback to the host', async () => {

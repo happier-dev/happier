@@ -3,7 +3,6 @@ import type {
     VoiceVisualBrowserCondition as BrowserConditionResult,
     VoiceVisualComputerBinding,
     VoiceVisualComputerFrame as ComputerFrame,
-    VoiceVisualRegionSample as RegionSample,
     VoiceVisualRunWatchResult,
     VoiceVisualSelection,
     VoiceVisualWatchKind as WatchKind,
@@ -14,42 +13,13 @@ import type {
 
 export type { VoiceWatchEvent, VoiceWatchSource } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-/**
- * The source supplies only the pixels inside the held region and retires an invalid mapping. Without a baseline the
- * first sample after subscription becomes it, so a live source is compared with itself and never with a re-encoded capture.
- */
-export function createRegionWatchSource(
-    signal: AbortSignal,
-    initialBaseline: Uint8Array | null,
-    subscribe: (receive: (sample: RegionSample) => void, signal: AbortSignal) => () => void,
-    continueOnChange = false,
-): WatchSource<'region'> {
-    return {
-        kind: 'region',
-        signal,
-        continueOnChange,
-        subscribe(receive, operation) {
-            let baseline = initialBaseline;
-            return subscribe(sample => {
-                if (operation.aborted) return;
-                if (sample.status === 'unavailable') {
-                    receive(sample);
-                    return;
-                }
-                const { pixels } = sample;
-                const current = baseline;
-                if (!current) {
-                    baseline = pixels;
-                } else if (pixels.length !== current.length) {
-                    receive({ status: 'unavailable', code: 'region_geometry_changed' });
-                } else if (pixels.some((value, index) => value !== current[index])) {
-                    baseline = pixels;
-                    receive({ status: 'changed' });
-                }
-            }, operation);
-        },
-    };
-}
+type RegionPixels = Readonly<{
+    pixels: Uint8Array;
+    offset: number;
+    stride: number;
+    rowBytes: number;
+    rows: number;
+}>;
 
 type Region = Readonly<{ x: number; y: number; width: number; height: number }>;
 
@@ -83,21 +53,21 @@ export function readHeldRegion(document: ImageMarksDocumentV1): Region {
     return clamp({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
 }
 
-/** The region's RGBA bytes in a live frame, scaled from the held picture's pixels to the frame's. */
-function cropFrame(frame: Extract<ComputerFrame, { status: 'frame' }>, image: ImageMarksImageV1, region: Region): Uint8Array {
+/** Address the held region in the live frame without copying its pixels. */
+function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, image: ImageMarksImageV1, region: Region): RegionPixels {
     const scaleX = frame.width / image.width;
     const scaleY = frame.height / image.height;
     const x0 = Math.max(0, Math.floor(region.x * scaleX));
     const y0 = Math.max(0, Math.floor(region.y * scaleY));
     const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * scaleX));
     const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * scaleY));
-    const row = Math.max(0, x1 - x0) * 4;
-    const pixels = new Uint8Array(row * Math.max(0, y1 - y0));
-    for (let y = y0; y < y1; y += 1) {
-        const start = (y * frame.width + x0) * 4;
-        pixels.set(frame.rgba.subarray(start, start + row), (y - y0) * row);
-    }
-    return pixels;
+    return {
+        pixels: frame.rgba,
+        offset: (y0 * frame.width + x0) * 4,
+        stride: frame.width * 4,
+        rowBytes: Math.max(0, x1 - x0) * 4,
+        rows: Math.max(0, y1 - y0),
+    };
 }
 
 /**
@@ -113,9 +83,54 @@ export function createComputerRegionWatchSource(
     if (!held?.picture.uri || binding.signal.aborted) return null;
     const { image } = held.picture;
     const region = readHeldRegion(held.person);
-    return createRegionWatchSource(binding.signal, null, (receive, signal) => subscribeFrames(frame => {
-        receive(frame.status === 'frame' ? { status: 'sample', pixels: cropFrame(frame, image, region) } : frame);
-    }, signal), continueOnChange);
+    return {
+        kind: 'region',
+        signal: binding.signal,
+        continueOnChange,
+        subscribe(receive, operation) {
+            let baseline: Uint8Array | undefined;
+            let rowBytes = 0;
+            let rows = 0;
+            return subscribeFrames(frame => {
+                if (operation.aborted) return;
+                if (frame.status === 'unavailable') {
+                    receive(frame);
+                    return;
+                }
+                const sample = frameRegion(frame, image, region);
+                const current = baseline;
+                if (current && (rowBytes !== sample.rowBytes || rows !== sample.rows)) {
+                    receive({ status: 'unavailable', code: 'region_geometry_changed' });
+                    return;
+                }
+                rowBytes = sample.rowBytes;
+                rows = sample.rows;
+                let changed = false;
+                if (current) {
+                    for (let row = 0; row < rows && !changed; row += 1) {
+                        const start = sample.offset + row * sample.stride;
+                        const baselineStart = row * rowBytes;
+                        for (let column = 0; column < rowBytes; column += 1) {
+                            if (sample.pixels[start + column] !== current[baselineStart + column]) {
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!changed) return;
+                }
+                // Copy only the seed or the next baseline of a continuing watch.
+                if (!current || continueOnChange) {
+                    baseline = current ?? new Uint8Array(rowBytes * rows);
+                    for (let row = 0; row < rows; row += 1) {
+                        const start = sample.offset + row * sample.stride;
+                        baseline.set(sample.pixels.subarray(start, start + rowBytes), row * rowBytes);
+                    }
+                }
+                if (changed) receive({ status: 'changed' });
+            }, operation);
+        },
+    };
 }
 
 function createConditionWatchSource<K extends 'run' | 'browser'>(

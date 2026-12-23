@@ -2901,6 +2901,35 @@ describe('VoiceConversationController', () => {
     await controller.stop();
   });
 
+  it('is not quiet between the end of speech and the answer of a provider that answers by itself', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const quiet: boolean[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      onTurnActivity: () => { quiet.push(controller.isTurnQuiet()); },
+      createToolBarrier: () => ({ run: async () => ({ status: 'submitted' as const }), cancel: () => {}, dispose: () => {} }),
+    });
+    await controller.start({ controlSessionId: 'provider-driven' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      quiet.length = 0;
+      fixture.emitControl(event);
+      await vi.waitFor(() => expect(quiet).toHaveLength(1));
+      return quiet[0];
+    };
+    await emit({ type: 'response_created', responseId: 'welcome' });
+    expect(await emit({ type: 'response_finished', responseId: 'welcome' })).toBe(true);
+    expect(await emit({ type: 'input_speech_started', itemId: 'words' })).toBe(false);
+    expect(await emit({ type: 'input_speech_stopped', itemId: 'words' })).toBe(false);
+    expect(await emit({ type: 'input_audio_committed', itemId: 'words' })).toBe(false);
+    expect(await emit({ type: 'response_created', responseId: 'answer' })).toBe(false);
+    expect(await emit({ type: 'response_finished', responseId: 'answer' })).toBe(true);
+    await controller.stop();
+  });
+
   it.each([
     { name: 'the App never requested an answer to it', requested: false, expected: { turnOrigin: 'person', personTurnSeq: 2 } },
     { name: 'its requested answer has not started', requested: true, expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },

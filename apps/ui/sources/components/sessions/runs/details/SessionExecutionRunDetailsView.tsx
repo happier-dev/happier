@@ -1,7 +1,6 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunGetResponseSchema, ExecutionRunWaitResultSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -98,11 +97,6 @@ import { requestRegisteredSessionComposerFocus } from '@/components/sessions/pre
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
-import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
-import { randomUUID } from '@/platform/randomUUID';
 import { useSetting } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { sendExecutionRunResultToSession } from './sendExecutionRunResultToSession';
@@ -192,8 +186,6 @@ type SessionExecutionRunDetailsViewProps = Readonly<{
      */
     onTitleResolved?: (title: string) => void;
 }>;
-
-const executeVoiceRunWait = createFrontDoorActionExecute();
 
 export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     // Explicit absence also masks a surrounding Session pane's transcript authority.
@@ -1050,42 +1042,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ) : null}
                 {presented && pendingOutboxScope && state.source === 'session_rpc' ? <VoiceRunWatchControl
                     key={runAddressKey}
-                    runKey={runAddressKey}
-                    scope={pendingOutboxScope}
+                    run={{ scope: pendingOutboxScope, sessionId: props.sessionId, workspace: props.workspace, runId: props.runId }}
                     running={state.run.status === 'running'}
-                    wait={async signal => {
-                        const actionId = EXECUTION_RUN_WAIT_ACTION_ID_V1;
-                        const requestId = randomUUID();
-                        let result = await executeVoiceRunWait(actionId,
-                            { sessionId: props.sessionId, runId: props.runId }, {
-                                ...runOperation, signal, actionRequestId: requestId, surface: 'ui', authority: 'present_user',
-                                actionCaller: { kind: 'host' },
-                                serverId: pendingOutboxScope.serverId, expectedAccountId: pendingOutboxScope.accountId,
-                            });
-                        const outcome = classifyHomeActionOutcome(result);
-                        if (outcome.kind === 'approval_pending' && !signal.aborted) {
-                            const account = await captureLazyActionAccountContext(pendingOutboxScope.serverId, signal, undefined, pendingOutboxScope);
-                            let modalId: string | undefined;
-                            try {
-                                modalId = showApprovalReview({ artifactId: outcome.artifactId,
-                                    serverId: pendingOutboxScope.serverId, onDismissed: () => {} });
-                                result = await waitForDeferredActionResult({ result, actionId, requestId, signal,
-                                    lifetime: account.accountLifetime,
-                                    fetchArtifact: (artifactId, signal) => account.fetchArtifact(artifactId, { signal, prepareRecipientKeys: false }),
-                                });
-                            } finally {
-                                if (modalId) Modal.hide(modalId);
-                                account.dispose();
-                            }
-                        }
-                        if (!result.ok) return { status: 'unavailable', code: result.errorCode, cause: result };
-                        const observed = ExecutionRunWaitResultSchema.safeParse(result.result);
-                        if (!observed.success) return { status: 'unavailable', code: 'execution_run_wait_result_invalid' };
-                        if (!observed.data.ok) return { status: 'unavailable', code: observed.data.code, cause: observed.data };
-                        return isExecutionRunTerminalStatus(observed.data.status)
-                            ? { status: 'finished', runStatus: observed.data.status }
-                            : { status: 'unavailable', code: 'disposition' in observed.data ? observed.data.disposition : 'execution_run_wait_result_invalid', cause: observed.data };
-                    }}
                 /> : null}
                 {discussionOrigin ? (
                     <ExecutionRunContextChip

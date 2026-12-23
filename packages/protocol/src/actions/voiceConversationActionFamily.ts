@@ -62,6 +62,11 @@ export const VoiceDictationActionResultSchema = lazyZodSchema(() => z.discrimina
     'dictation_cancelled', 'dictation_failed']) }),
 ]));
 export type VoiceDictationActionResult = z.infer<typeof VoiceDictationActionResultSchema>;
+const WatchInputSchema = lazyZodSchema(() => z.strictObject({ target: z.discriminatedUnion('kind', [
+  /** Without a Session, the Run belongs to the Session this call acts in. */
+  z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema) }),
+  z.strictObject({ kind: z.literal('marked_region') }),
+]) }));
 export const VoiceConversationActionInputSchemas = {
   'ui.voice_global.say.start': z.strictObject({ text: z.string().check(z.trim(), z.minLength(1)) }),
   'ui.voice_global.say.stop': z.strictObject({}),
@@ -82,6 +87,7 @@ export const VoiceConversationActionInputSchemas = {
   'ui.voice_global.hold_begin': AttemptInputSchema,
   'ui.voice_global.hold_release': AttemptInputSchema,
   'ui.voice_global.hold_cancel': AttemptInputSchema,
+  'ui.voice_global.watch.start': WatchInputSchema,
   'ui.voice_global.brief.request': BriefInputSchema,
   'ui.voice_global.brief.retry': BriefInputSchema,
   'ui.voice_global.brief.stop': BriefInputSchema,
@@ -162,6 +168,7 @@ export const VoiceConversationActionOutputSchemas = {
   'ui.voice_global.hold_begin': VoiceConversationActionResultSchema,
   'ui.voice_global.hold_release': VoiceConversationActionResultSchema,
   'ui.voice_global.hold_cancel': VoiceConversationActionResultSchema,
+  'ui.voice_global.watch.start': VoiceConversationActionResultSchema,
   'ui.voice_global.brief.request': BriefResultSchema,
   'ui.voice_global.brief.retry': BriefResultSchema,
   'ui.voice_global.brief.stop': BriefResultSchema,
@@ -206,6 +213,7 @@ const VOICE_CONVERSATION_ACTION_SUMMARIES = {
   'ui.voice_global.hold_begin': 'Start speaking in hold-to-talk.',
   'ui.voice_global.hold_release': 'Finish speaking in hold-to-talk and send what you said.',
   'ui.voice_global.hold_cancel': 'Stop speaking in hold-to-talk without sending anything.',
+  'ui.voice_global.watch.start': 'Watch a Run, or the part the person marked in the shared Computer picture, during this call. Voice says it aloud by itself when the Run ends or the marked part changes, so do not wait or ask again.',
   'ui.voice_global.brief.request': 'Hear a spoken summary of what needs you in your Inbox.',
   'ui.voice_global.brief.retry': 'Ask for the spoken summary again when it failed.',
   'ui.voice_global.brief.stop': 'Stop the spoken summary.',
@@ -234,7 +242,9 @@ const VOICE_CONVERSATION_ACTION_SUMMARIES = {
 function createVoiceConversationActionSpecs() {
   return VOICE_CONVERSATION_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
   id, approval: { result: 'required' },
-  approvalPolicy: { uiConfirmation: 'direct' },
+  // The person's own words in the call start a watch; anyone else asks them first.
+  approvalPolicy: id === 'ui.voice_global.watch.start'
+    ? { uiConfirmation: 'direct', agentDefault: 'egress', requiredSurfaces: ['voice', 'agent', 'mcp', 'plugin'] } : { uiConfirmation: 'direct' },
   ...(id === 'ui.voice_global.history.clear' ? {
     hostReviewedChildren: [{ action: 'session.delete', role: 'delete' }],
   } : {}),
@@ -253,6 +263,7 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.recover': { title: 'Recover Voice conversation' }, 'ui.voice_global.dismiss': { title: 'Dismiss ended or failed Voice attempt' },
     'ui.voice_global.turn_control': { title: 'Control current Voice turn' }, 'ui.voice_global.hold_begin': { title: 'Begin Voice hold-to-talk' },
     'ui.voice_global.hold_release': { title: 'Release Voice hold-to-talk' }, 'ui.voice_global.hold_cancel': { title: 'Cancel Voice hold-to-talk' },
+    'ui.voice_global.watch.start': { title: 'Tell me when it finishes or changes' },
     'ui.voice_global.brief.request': { title: 'Brief me', titleKey: 'voiceMoments.briefMe' }, 'ui.voice_global.brief.retry': { title: 'Retry Voice brief' },
     'ui.voice_global.brief.stop': { title: 'Stop Voice brief' },
     'ui.voice_global.brief.close': { title: 'Close Voice brief' },
@@ -271,7 +282,7 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.history.export': { title: 'Export Voice History' }, 'ui.voice_global.history.clear': { title: 'Clear Voice History' },
   }[id],
   description: id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
-    || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
+    || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
     : 'Use the answering client’s existing Voice lifecycle, input, recovery and Inbox Brief owners. Mutations require the captured attempt identity; navigation cannot retarget them. Local Voice and host-tool realtime may decide pending requests when Voice agent can approve requests is enabled (the default); when off, a tap is required. Native Codex Realtime cannot decide: tap the request or switch to Local Voice. Confirm outcomes only from canonical request state.',
   safety: id === 'ui.voice_global.start' || id === 'ui.voice_global.recover' || id === 'ui.voice_global.hold_begin'
     || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
@@ -285,9 +296,10 @@ function createVoiceConversationActionSpecs() {
   placements: VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS.includes(id) ? ['command_palette'] : [],
   bindings: { mcpToolName: id.replaceAll('.', '_'),
     ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { voiceClientToolName: 'requestVoiceBrief' } : {}),
+    ...(id === 'ui.voice_global.watch.start' ? { voiceClientToolName: 'startVoiceWatch' } : {}),
   },
-  ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 ? { prompting: { voiceHotPath: true } } : {}),
-  surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
+  ...(id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' ? { prompting: { voiceHotPath: true } } : {}),
+  surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
     || id.startsWith('ui.voice_global.conversations.'), agent: true, mcp: true, cli: false, rpc: false },
   inputSchema: VoiceConversationActionInputSchemas[id], outputSchema: VoiceConversationActionOutputSchemas[id],
   inputHints: { description: VOICE_CONVERSATION_ACTION_SUMMARIES[id], fields: isVoiceHistoryActionId(id)
@@ -306,6 +318,7 @@ function createVoiceConversationActionSpecs() {
     ] : id === 'ui.voice_global.continue_conversation' || id === 'ui.voice_global.conversations.open'
       ? [{ path: 'conversationSessionAddress', title: 'Exact Voice conversation', widget: 'json', required: true }]
     : id === 'ui.voice_global.conversations.list' ? []
+    : id === 'ui.voice_global.watch.start' ? [{ path: 'target', title: 'What to watch', description: 'A Run, or the marked part of the shared picture.', widget: 'json', required: true }]
     : id.startsWith('ui.voice_global.brief.') ? [{ path: 'expectedAttemptId', title: 'Voice conversation', widget: 'text' }]
     : id === 'ui.voice_global.position.set' ? [
       { path: 'x', title: 'Horizontal position', widget: 'number', required: true },

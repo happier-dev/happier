@@ -137,6 +137,8 @@ describe('realtime response origin and canonical approval', () => {
         finishMicrophone('previous-person-audio');
         await waitForTestEvent(listener => subscribeCanonicalVoiceTranscript(environment.historySessionId, listener),
           () => readCanonicalVoiceTranscriptSnapshot(environment.historySessionId), rows => rows.some(row => row.role === 'user'));
+        // Host text waits for this reply to end.
+        emit({ type: 'response.done', response: { id: 'previous-person-response', status: 'completed' } });
         composed.runtime.adapter.resolveContextChannel!(storage.getState().settings)!.sendTextMessage(
           'Session update: change the minimum speech duration');
         await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket.sent,
@@ -172,6 +174,8 @@ describe('realtime response origin and canonical approval', () => {
           item_id: 'previous-assistant', delta: 'Preparing' });
         await waitForTestEvent(listener => subscribeCanonicalVoiceTranscript(environment.historySessionId, listener),
           () => readCanonicalVoiceTranscriptSnapshot(environment.historySessionId), rows => rows.some(row => row.role === 'assistant'));
+        // Host text waits for this reply to end.
+        emit({ type: 'response.done', response: { id: 'previous-person-response', status: 'completed' } });
         composed.runtime.adapter.resolveContextChannel!(storage.getState().settings)!.sendTextMessage(
           'Session update: change the minimum speech duration');
         await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket.sent,

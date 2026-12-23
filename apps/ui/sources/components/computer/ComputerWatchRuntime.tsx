@@ -22,7 +22,7 @@ export function ComputerWatchRuntime({ attemptId }: Readonly<{ attemptId: string
 }
 
 export function ActiveComputerWatch({ feature }: Readonly<{ feature: Extract<VoiceVisualFeatureRegistration, { available: true }> }>) {
-    const { subscribe, read, readStream } = feature.regionWatch;
+    const { subscribe, read, readSpoken, readStream } = feature.regionWatch;
     const status = React.useSyncExternalStore(subscribe, read, read);
     const stream = React.useSyncExternalStore(subscribe, readStream, readStream);
     const changes = status && 'changes' in status ? status.changes : 0;
@@ -30,7 +30,7 @@ export function ActiveComputerWatch({ feature }: Readonly<{ feature: Extract<Voi
         {stream ? <WatchRelay stream={stream} /> : null}
         <PoliteAccessibilityStatus statusTestID="computer-voice-watch-announcement"
             transitionKey={`${status?.status ?? 'idle'}:${changes}`}
-            announcement={resolveComputerRegionWatchMessage(status)} />
+            announcement={readSpoken() ? '' : resolveComputerRegionWatchMessage(status)} />
     </>;
 }
 

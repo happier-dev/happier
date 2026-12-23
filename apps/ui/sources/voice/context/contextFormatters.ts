@@ -553,6 +553,11 @@ export function formatSessionFull(session: Session, messages: Message[], prefs?:
         + JSON.stringify(lines.join('\n\n'));
 }
 
+/** A watch the person asked for reached its result. The words are the ones the screen shows. */
+export function formatWatchReport(message: string): string {
+    return `${message} Report this to the human immediately.`;
+}
+
 export function formatReadyEvent(
     sessionId: SessionAddress | string,
     messages?: ReadonlyArray<Message>,

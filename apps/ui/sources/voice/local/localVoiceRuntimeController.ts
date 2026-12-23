@@ -36,7 +36,7 @@ export type LocalVoiceRuntimeController = Readonly<{
   prepareForReadAloud: () => Promise<void>;
   isInputEndpointDriven: () => boolean;
   getInputDeviceLabel: (sessionId: string) => string | undefined;
-  announceAgentAssistantText: (sessionId: string, text: string) => void;
+  announceAgentAssistantText: (sessionId: string, text: string, admit?: () => boolean) => void;
   /** Explicit current-attempt context; synchronized Session updates do not use this seam. */
   appendAgentContextUpdate: (sessionId: string, update: string) => void;
   appendAgentAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
@@ -68,8 +68,8 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
     prepareForReadAloud: async () => await runWithLocalVoiceEngine((engine) => engine.prepareLocalVoiceForReadAloud()),
     isInputEndpointDriven: () => loadedLocalVoiceEngine?.isLocalVoiceInputEndpointDriven() ?? false,
     getInputDeviceLabel: (sessionId) => loadedLocalVoiceEngine?.readLocalVoiceInputDeviceLabel(sessionId),
-    announceAgentAssistantText: (sessionId, text) => {
-      loadedLocalVoiceEngine?.announceLocalVoiceAgentAssistantText(sessionId, text);
+    announceAgentAssistantText: (sessionId, text, admit) => {
+      loadedLocalVoiceEngine?.announceLocalVoiceAgentAssistantText(sessionId, text, admit);
     },
     appendAgentContextUpdate: (sessionId, update) => {
       loadedLocalVoiceEngine?.appendLocalVoiceAgentAttemptContextUpdate(sessionId, update);

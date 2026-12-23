@@ -3244,7 +3244,9 @@ function deferActionPort<T>(create: () => T): () => T {
       throwIfAborted(context.signal);
       if ('ok' in modules) return modules;
       const [{ executeVoiceConversationAction }, { router }, { resolveHref }, { openWorkspaceHrefOrElse }] = modules;
-      return await executeVoiceConversationAction(actionId, input, { signal: context.signal, isCurrent: () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, navigate: async (href) => {
+      return await executeVoiceConversationAction(actionId, input, { signal: context.signal,
+        run: { scope: accountContext.accountLifetime.scope, sessionId: context.defaultSessionId ?? null },
+        isCurrent: () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, navigate: async (href) => {
         accountContext.assertCurrent();
         throwIfAborted(context.signal);
         const destination = href as Parameters<typeof router.push>[0];

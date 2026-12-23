@@ -23,6 +23,23 @@ const unavailable = {
     message: 'Voice visual assistance is not available in this build.',
 } as const;
 
+function heldComputerWatchSource(
+    feature: Extract<Awaited<ReturnType<typeof registerVoiceVisualFeature>>, { available: true }>,
+    signal: AbortSignal,
+    release: () => void,
+) {
+    const marks = feature.createVoicePictureMarks(signal);
+    marks.present({ id: 'held', image: { width: 1, height: 1, scale: 1 }, uri: 'data:image/png;base64,AQID' });
+    const binding = {
+        source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } },
+        access: 'see', processingDestination: 'Local conversation', sourceId: 'watch-test',
+        accountScope: { serverId: 'home', accountId: 'requester' }, signal, marks, release() {},
+    } as const;
+    const source = feature.createComputerRegionWatchSource(binding, () => release);
+    if (!source) throw new Error('Expected a held Computer picture');
+    return source;
+}
+
 it('registers the optional visual feature during Voice preparation', async () => {
     const scope = { serverId: 'home', accountId: 'requester' };
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
@@ -433,7 +450,7 @@ it('keeps an adopted Voice attempt’s mounted picker and region watch on the sa
         const publish = vi.fn();
         const release = vi.fn();
         const watch = feature.createVoiceWatch(publish, error => { throw error; });
-        watch.start(feature.createRegionWatchSource(selection.signal, new Uint8Array([0]), () => release));
+        watch.start(heldComputerWatchSource(feature, selection.signal, release));
         retireVoiceSessionAttempt(snapshot.adapterId, 'mounted-voice');
         expect(publish.mock.calls).toEqual([
             [{ kind: 'region', status: 'watching' }],
@@ -669,11 +686,12 @@ it.runIf(packagePresent)('releases mounted Run, Browser and region watch demand 
         expect(browserWait.mock.calls[0]?.[1].aborted).toBe(true);
         expect(lifetime.signal.aborted).toBe(false);
         expect(selection.signal.aborted).toBe(false);
-        watch.start(feature.createRegionWatchSource(lifetime.signal, new Uint8Array([0]), () => release));
+        const regionSource = heldComputerWatchSource(feature, lifetime.signal, release);
+        watch.start(regionSource);
         expect(release).not.toHaveBeenCalled();
 
         const remounted = feature.createVoiceWatch(publish, error => { throw error; }, new AbortController().signal);
-        remounted.start(feature.createRegionWatchSource(lifetime.signal, new Uint8Array([0]), () => release));
+        remounted.start(regionSource);
         retireVoiceSessionAttempt(snapshot.adapterId, 'mounted-voice');
         expect(release).toHaveBeenCalledOnce();
         expect(lifetime.signal.aborted).toBe(false);
@@ -697,7 +715,7 @@ it.runIf(packagePresent)('redirects Watch across mounted surfaces without lettin
     const wait = vi.fn((_operation: AbortSignal) => new Promise<never>(() => {}));
     const release = vi.fn();
     run.start(feature.createRunWatchSource(runSurface.signal, wait));
-    region.start(feature.createRegionWatchSource(regionSurface.signal, new Uint8Array([0]), () => release));
+    region.start(heldComputerWatchSource(feature, regionSurface.signal, release));
     expect(wait.mock.calls[0]?.[0].aborted).toBe(true);
     expect(runStatus).toHaveBeenLastCalledWith({ kind: 'run', status: 'stopped' });
     run.stop();
@@ -764,6 +782,43 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         expect(release).toHaveBeenCalledTimes(3);
     } finally {
         getStorage().setState({ settings: previous.settings, settingsScope: previous.settingsScope });
+        attempt.abort();
+    }
+});
+
+it.runIf(packagePresent)('ends the watch on the shared picture with Stop sharing, but keeps watching a Run until Stop watching', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({ attemptId: 'stops', signal: attempt.signal, readAccountScope: () => scope });
+    if (!feature.available) throw new Error('Expected the installed visual feature');
+    const share = async () => {
+        const binding = await feature.reviewComputerShare({
+            source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } },
+            access: 'see', processingDestination: 'Local conversation',
+        }, {
+            sourceId: 'stops-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }).share();
+        if (!('marks' in binding)) throw new Error('Expected the Computer selection');
+        return binding;
+    };
+    try {
+        const binding = await share();
+        binding.marks.present({ id: 'held', image: { width: 2, height: 1, scale: 1 }, uri: 'data:image/png;base64,AQID' });
+        feature.regionWatch.start(binding, () => () => {});
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        feature.stopSharing();
+        // The person ended it, so there is no result to announce.
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
+
+        await share();
+        feature.runWatch.start('run', () => new Promise(() => {}));
+        feature.stopSharing();
+        expect(feature.readComputerShare()).toBeNull();
+        expect(feature.runWatch.read('run')).toEqual({ kind: 'run', status: 'watching' });
+        feature.stopWatching();
+        expect(feature.runWatch.read('run')).toEqual({ kind: 'run', status: 'stopped' });
+    } finally {
         attempt.abort();
     }
 });

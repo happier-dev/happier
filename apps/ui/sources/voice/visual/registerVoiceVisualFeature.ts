@@ -89,6 +89,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     runWatch: Readonly<{
         read(runKey?: string): VoiceVisualWatchState | null;
         subscribe(listener: () => void): () => void;
+        /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
+        readSpoken(): boolean;
         start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
         stop(runKey: string): void;
     }>;
@@ -103,6 +105,12 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         start(binding: VoiceVisualComputerBinding,
             frames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void,
             stream?: ComputerWatchStream): void;
+        /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
+        readSpoken(): boolean;
+        /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
+        offer(binding: VoiceVisualComputerBinding, start: () => void): void;
+        /** Start watching what the person marked in the current share; a code says why it could not. */
+        startMarked(): 'voice_watch_share_required' | 'voice_watch_mark_required' | 'voice_watch_unavailable' | null;
     }>;
     readSharedContext(): string | null;
     readAccountScope: VoiceVisualFeatureHost['readAccountScope'];
@@ -265,12 +273,21 @@ export async function registerVoiceVisualFeature(
     const [{ isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1 }, { findVoiceExecutionActionSpec }, { DaemonBrowserViewListResponseV1Schema }, {
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema,
-    }] = await Promise.all([
+    }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
         import('@happier-dev/protocol/browser/control/v1'),
         import('@happier-dev/protocol/browser/automation/v1'),
+        import('@/voice/context/voiceHooks'),
+        import('./resolveVoiceRunWatchMessage'),
+        import('./resolveComputerRegionWatchMessage'),
     ]);
+    // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
+    const report = (message: string | null, isWanted: () => boolean) =>
+        !!message && !attempt.signal.aborted && voiceHooks.onWatchReport(message, isWanted);
+    // Ending a watch replaces its value here, which also takes back a result that still waits to be said.
+    let runReports = {};
+    let regionReports = {};
     const hasConcealedBrowserDraft = (selection: VoiceVisualSelection) => {
         const draft = readRegisteredBrowserContextAnnotationAdapter({ ...selection.target, scope: selection.accountScope })
             ?.readFrozenDraft?.();
@@ -361,8 +378,11 @@ export async function registerVoiceVisualFeature(
     const runWatchListeners = new Set<() => void>();
     let watchedRun: string | null = null;
     let runWatchState: VoiceVisualWatchState | null = null;
+    let runWatchSpoken = false;
     const runWatch = registered.createVoiceWatch(state => {
         runWatchState = state;
+        const reports = runReports;
+        runWatchSpoken = report(resolveVoiceRunWatchMessage(state), () => runReports === reports);
         for (const listener of runWatchListeners) listener();
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
     const browserWatchListeners = new Set<() => void>();
@@ -380,8 +400,12 @@ export async function registerVoiceVisualFeature(
         changes: number;
     } | null = null;
     let regionWatchState: RegionWatchState | null = null;
+    let regionWatchSpoken = false;
+    let offeredRegionWatch: Readonly<{ binding: VoiceVisualComputerBinding; start: () => void }> | null = null;
     const publishRegion = (state: RegionWatchState) => {
         regionWatchState = state;
+        const reports = regionReports;
+        regionWatchSpoken = report(resolveComputerRegionWatchMessage(state), () => regionReports === reports);
         for (const listener of regionWatchListeners) listener();
     };
     const regionWatch = registered.createVoiceWatch(state => {
@@ -447,14 +471,27 @@ export async function registerVoiceVisualFeature(
         },
         stopWatching(selection) {
             if (!selection || selection === watchedBrowser) browserWatch.stop();
-            if (!selection || selection === watchedRegion?.binding) regionWatch.stop();
-            if (!selection) runWatch.stop();
+            if (!selection || selection === watchedRegion?.binding) {
+                regionReports = {};
+                regionWatch.stop();
+            }
+            if (!selection) {
+                runReports = {};
+                runWatch.stop();
+            }
         },
         stopSharing(selection) {
             const computer = registered.readComputerShare();
             const browser = registered.readVoiceVisualSelection(attempt.attemptId);
-            if (computer && (!selection || selection === computer)) computer.release();
-            if (browser && (!selection || selection === browser)) registered.clearVoiceVisualTarget(browser);
+            // The person ended what these watches look at, so they end without a result. A Run watch shares nothing and goes on.
+            if (computer && (!selection || selection === computer)) {
+                mounted.stopWatching(computer);
+                computer.release();
+            }
+            if (browser && (!selection || selection === browser)) {
+                mounted.stopWatching(browser);
+                registered.clearVoiceVisualTarget(browser);
+            }
         },
         publishComputerControlResult,
         readComputerControlResult: selection => computerControlResult?.selection === selection ? computerControlResult.outcome : null,
@@ -585,6 +622,7 @@ export async function registerVoiceVisualFeature(
                 runWatchListeners.add(listener);
                 return () => { runWatchListeners.delete(listener); };
             },
+            readSpoken: () => runWatchSpoken,
             start(key, wait) {
                 if (attempt.signal.aborted) return;
                 watchedRun = key;
@@ -617,6 +655,17 @@ export async function registerVoiceVisualFeature(
             subscribe(listener) {
                 regionWatchListeners.add(listener);
                 return () => { regionWatchListeners.delete(listener); };
+            },
+            readSpoken: () => regionWatchSpoken,
+            offer(binding, start) { offeredRegionWatch = { binding, start }; },
+            startMarked() {
+                const share = registered.readComputerShare();
+                if (!share || share.signal.aborted) return 'voice_watch_share_required';
+                const held = share.marks.read();
+                if (!held?.picture.uri || (!held.person.marks.length && !held.person.crop)) return 'voice_watch_mark_required';
+                if (offeredRegionWatch?.binding !== share) return 'voice_watch_unavailable';
+                offeredRegionWatch.start();
+                return null;
             },
             start(binding, frames, stream) {
                 if (attempt.signal.aborted || binding !== registered.readComputerShare()) return;
