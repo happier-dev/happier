@@ -57,6 +57,9 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+// The renderer has no viewport. Keep the real picker and its rows inside the recycler boundary.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 // Expo navigation is a platform boundary; Account, auth, workspace state and guards stay real.
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -1299,10 +1302,12 @@ describe('editor workflow composer', () => {
         expect(router.push).toHaveBeenLastCalledWith(`/workflows/runs/${startRequests()[0]!.runId}?invocationId=review&serverId=${encodeURIComponent(getStorage().getState().profileScope!.serverId)}`);
     });
 
-    it('starts Test step for the draft from the step occurrence, this device\'s pins sent unchanged as mock outputs (Plan D OD-D1)', async () => {
+    it('starts Test step from the selected occurrence with only earlier pins as mock outputs', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000003';
-        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
-            document: { text: 'Saved contents', references: [], attachments: [] } }] });
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
+            { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
+            { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } },
+        ] });
         await seedSavedDefinition(definitionId, definition);
         runStart.mockImplementation(async (request) => {
             return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) };
@@ -1316,8 +1321,12 @@ describe('editor workflow composer', () => {
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
         // A pin is device-local editor state: it reaches the server only inside this start request.
         const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
-        const pin = { occurrencePath: { blockId: 'review', scope: [] }, output: { approved: true, note: 'Looks right' } };
-        await act(async () => { pinWorkflowOutput(scope, definitionId, pin); });
+        const earlierPin = { occurrencePath: { blockId: 'prepare', scope: [] }, output: 'Prepared input' };
+        const selectedPin = { occurrencePath: { blockId: 'review', scope: [] }, output: { approved: true, note: 'Looks right' } };
+        await act(async () => {
+            pinWorkflowOutput(scope, definitionId, earlierPin);
+            pinWorkflowOutput(scope, definitionId, selectedPin);
+        });
         try {
             const changeWhere = body.props.onChangeProjectTarget;
             if (!changeWhere) throw new Error('Expected the editor target control');
@@ -1333,11 +1342,12 @@ describe('editor workflow composer', () => {
             expect(startRequests()).toHaveLength(1);
             expect(startRequests()[0]).toMatchObject({
                 source: { kind: 'inline', sourceArtifactId: definitionId,
-                    testStep: { fromOccurrencePath: { blockId: 'review', scope: [] }, mockOutputs: [pin] } },
+                    testStep: { fromOccurrencePath: { blockId: 'review', scope: [] }, mockOutputs: [earlierPin] } },
             });
             expect(definitionWrites()).toHaveLength(0);
         } finally {
-            unpinWorkflowOutput(scope, definitionId, pin.occurrencePath);
+            unpinWorkflowOutput(scope, definitionId, selectedPin.occurrencePath);
+            unpinWorkflowOutput(scope, definitionId, earlierPin.occurrencePath);
         }
     });
 
