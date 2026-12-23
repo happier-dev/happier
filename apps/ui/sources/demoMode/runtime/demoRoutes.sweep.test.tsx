@@ -135,6 +135,7 @@ const { GlassNavigationThemeProvider } = await import('@/components/ui/glass/Gla
 const { SafeAreaProvider, initialWindowMetrics } = await import('react-native-safe-area-context');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+const { WorkflowEventsFilterProvider } = await import('@/components/workflows/events/workflowEventsFilter');
 const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
 const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/setup/TeamSetupPlanProvider');
 const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
@@ -651,14 +652,15 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                                     <AuthenticatedTeamSetupPlanProvider>
                                         <MainAppTabStateProvider>
                                             <InboxSummaryProvider>
-                                                <CommandPaletteProvider>
+                                                {/* The shell's sidebar holds the Events filter for every route it draws. */}
+                                                <WorkflowEventsFilterProvider><CommandPaletteProvider>
                                                     {/* The root layout draws a signed-out route's Welcome (the recovery page) here, above the outlet. */}
                                                     <WelcomeHost>
                                                         <div data-demo-qa-route-body>
                                                             <RootLayoutRedirectGate>{outlet}</RootLayoutRedirectGate>
                                                         </div>
                                                     </WelcomeHost>
-                                                </CommandPaletteProvider>
+                                                </CommandPaletteProvider></WorkflowEventsFilterProvider>
                                             </InboxSummaryProvider>
                                         </MainAppTabStateProvider>
                                     </AuthenticatedTeamSetupPlanProvider>

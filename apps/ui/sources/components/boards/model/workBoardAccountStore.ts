@@ -19,7 +19,7 @@ export type WorkBoardRetainedSummaries = Readonly<{
 }>;
 
 export function createWorkBoardAccountStore(transport: WorkBoardArtifactTransportV1, shouldContinue: () => boolean,
-    retained?: WorkBoardRetainedSummaries) {
+    retained?: WorkBoardRetainedSummaries, readBoards?: () => Promise<readonly WorkBoardV1[]>) {
     let boards = DEFAULT_WORK_BOARDS_V1;
     let summaries: readonly WorkBoardArtifactSummaryV1[] = retained?.summaries ?? [];
     const revisions = new Map<string, WorkBoardArtifactRevisionV1>();
@@ -145,8 +145,27 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
         displayedBoards.set(id, { acknowledged, pending, board });
         return board;
     };
+    function acceptProjection(next: readonly WorkBoardV1[]) {
+        reconcileSummaries(next.flatMap(board => {
+            const summary = readWorkBoardArtifactSummaryV1(board.id, buildWorkBoardArtifactHeaderV1(board));
+            return summary ? [summary] : [];
+        }));
+        for (const board of next) {
+            acceptBoard(board.id, board, undefined, { othersCanWrite: false });
+            setBodyReadState(board.id, { status: 'ready', hasSnapshot: true });
+        }
+        for (const board of boards.boards) if (!next.some(item => item.id === board.id)) acceptBoard(board.id, null);
+        if (readState.status !== 'ready') {
+            readState = { status: 'ready', hasSnapshot: true };
+            notify();
+        }
+    }
     return {
         queue,
+        acknowledgeProjectedBoard(board: WorkBoardV1) {
+            writes++;
+            acceptBoard(board.id, board);
+        },
         readBoardAccess: port.readBoardAccess,
         getBoard,
         getDisplayedBoard,
@@ -196,6 +215,12 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             if (!shouldContinue()) return;
             if (readState.status === 'error') { readState = { status: 'loading', hasSnapshot: readState.hasSnapshot }; notify(); }
             try {
+                if (readBoards) {
+                    const before = writes;
+                    const next = await readBoards();
+                    if (shouldContinue() && before === writes) acceptProjection(next);
+                    return;
+                }
                 if (options.inventory !== false || readState.status !== 'ready') {
                     const before = writes;
                     const next = await port.list();
