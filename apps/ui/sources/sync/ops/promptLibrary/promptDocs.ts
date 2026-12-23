@@ -1,6 +1,8 @@
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema, PromptDocRevisionV1Schema, type PromptDocRevisionV1, type PromptDocCreateActionInputV1 } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { ArtifactOrganizationMutationFailureV1, ArtifactOrganizationMutationFailureDetailsV1Schema, readArtifactOrganizationV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
 
+import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { withUiPromptLibraryArtifactStore } from './promptLibraryArtifactStore';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -67,7 +69,7 @@ export async function updatePromptDoc(
 }
 
 export async function duplicatePromptDoc(artifactId: string, options?: Readonly<{
-  serverId?: string | null; expectedAccountId?: string; signal?: AbortSignal; executeAction?: MountedAuthoringActionExecute;
+  owner?: ArtifactOwnerV1; serverId?: string | null; expectedAccountId?: string; signal?: AbortSignal; executeAction?: MountedAuthoringActionExecute;
 }>): Promise<string> {
   const { executeBeforeDefaultActionCapture } = await import('@/sync/ops/actions/defaultActionExecutor');
   return executeBeforeDefaultActionCapture('prompt_doc.create', {}, {
@@ -87,17 +89,20 @@ export async function duplicatePromptDoc(artifactId: string, options?: Readonly<
     if (!parsed.success) throw new Error('prompt_doc_invalid_body');
 
     const header = PromptDocArtifactHeaderV1Schema.parse(existing.header);
-    if (!store.organization) throw new Error('artifact_organization_unavailable');
-    const read = await readArtifactOrganizationV1({ port: store.organization, artifactId, signal: options?.signal });
-    if (read.status !== 'ready') throw Object.assign(new Error(read.reason), { code: read.reason });
-    const organization = read.header;
+    let organization: ArtifactOrganizationHeaderV1 = {};
+    if (options?.owner?.kind !== 'team') {
+      if (!store.organization) throw new Error('artifact_organization_unavailable');
+      const read = await readArtifactOrganizationV1({ port: store.organization, artifactId, signal: options?.signal });
+      if (read.status !== 'ready') throw Object.assign(new Error(read.reason), { code: read.reason });
+      organization = { folderId: read.header.folderId ?? null, tags: read.header.tags ?? [] };
+    }
 
     return await createPromptDoc({
       title: `${header.title || 'Prompt'} Copy`,
       markdown: parsed.data.markdown,
-      folderId: organization.folderId ?? null,
-      tags: organization.tags ?? [],
-      serverId: store.organization.serverId,
+      ...organization,
+      ...(options?.owner ? { owner: options.owner } : {}),
+      serverId: account.serverId,
       expectedAccountId: account.accountId,
       signal: options?.signal,
       executeAction: options?.executeAction ?? (async (actionId, request, execution) => {

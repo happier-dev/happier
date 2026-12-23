@@ -201,6 +201,8 @@ export function createUiPromptLibraryArtifactStore(
     body: typeof artifact.body === 'string' ? artifact.body : null,
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
     owned: artifact.access === 'owner', access: artifact.access,
+    ...(artifact.owner ? { owner: artifact.owner } : {}),
+    ...(artifact.canDelete === undefined ? {} : { canDelete: artifact.canDelete }),
   } : null;
   const organization: ArtifactFolderActionPortV1 | undefined = account ? {
     serverId: account.serverId,
