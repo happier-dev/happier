@@ -22,10 +22,12 @@ export function createRegionWatchSource(
     signal: AbortSignal,
     initialBaseline: Uint8Array | null,
     subscribe: (receive: (sample: RegionSample) => void, signal: AbortSignal) => () => void,
+    continueOnChange = false,
 ): WatchSource<'region'> {
     return {
         kind: 'region',
         signal,
+        continueOnChange,
         subscribe(receive, operation) {
             let baseline = initialBaseline;
             return subscribe(sample => {
@@ -41,6 +43,7 @@ export function createRegionWatchSource(
                 } else if (pixels.length !== current.length) {
                     receive({ status: 'unavailable', code: 'region_geometry_changed' });
                 } else if (pixels.some((value, index) => value !== current[index])) {
+                    baseline = pixels;
                     receive({ status: 'changed' });
                 }
             }, operation);
@@ -104,6 +107,7 @@ function cropFrame(frame: Extract<ComputerFrame, { status: 'frame' }>, image: Im
 export function createComputerRegionWatchSource(
     binding: VoiceVisualComputerBinding,
     subscribeFrames: (receive: (frame: ComputerFrame) => void, signal: AbortSignal) => () => void,
+    continueOnChange = false,
 ): WatchSource<'region'> | null {
     const held = binding.marks.read();
     if (!held?.picture.uri || binding.signal.aborted) return null;
@@ -111,7 +115,7 @@ export function createComputerRegionWatchSource(
     const region = readHeldRegion(held.person);
     return createRegionWatchSource(binding.signal, null, (receive, signal) => subscribeFrames(frame => {
         receive(frame.status === 'frame' ? { status: 'sample', pixels: cropFrame(frame, image, region) } : frame);
-    }, signal));
+    }, signal), continueOnChange);
 }
 
 function createConditionWatchSource<K extends 'run' | 'browser'>(
@@ -206,7 +210,9 @@ export function createVoiceWatch(attempt: AbortSignal) {
         if (operation.signal.aborted) return;
         try {
             release = source.subscribe(event => {
-                if (event.status !== 'observing') settle({ kind, ...event });
+                if (operation.signal.aborted || event.status === 'observing') return;
+                if (event.status === 'changed' && source.continueOnChange) publish({ kind, ...event });
+                else settle({ kind, ...event });
             }, operation.signal);
         } catch (cause) {
             settle({ kind, status: 'unavailable', code: 'watch_subscription_failed', cause });

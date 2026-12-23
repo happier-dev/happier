@@ -797,6 +797,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           attemptId,
           error: error as Parameters<typeof voiceConversationRuntimeMachine.setError>[0]['error'],
         })),
+      setCaptureNotice: (controlSessionId, adapterId, notice, attemptId) =>
+        generation.runIfCurrent(() => voiceConversationRuntimeMachine.setCaptureNotice({ controlSessionId, adapterId, attemptId, notice })),
       setMuted: (controlSessionId: string, adapterId: string, attemptId: number, muted: boolean) =>
         generation.runIfCurrent(() => voiceConversationRuntimeMachine.setMuted({
           controlSessionId,

@@ -52,6 +52,7 @@ import {
     useComputerScreenChrome,
     useComputerScreenPicture,
     type ComputerScreenStreamRequest,
+    type ComputerWatchStream,
 } from './ComputerScreenStreamScope';
 
 /** Native click, release-time atomic drag, scroll and keys share the registered source relay. */
@@ -154,6 +155,7 @@ export type ComputerScreenViewerProps = Readonly<{
     stream: BrowserStreamedSurfaceRuntime | null;
     /** Live callers leave frame ingestion beneath the control model; specimens may supply `stream`. */
     streamInput?: ComputerScreenStreamRequest;
+    watchStream?: ComputerWatchStream | null;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     presence: BrowserCopresence;
     /** The agent's action is in flight ("is using"), not merely allowed ("can use"). */
@@ -323,10 +325,21 @@ function ViewerStreamInput(props: Readonly<{
  * same takeover, except while a stop is unconfirmed: then nobody can use the window from Happier.
  */
 export function ComputerScreenViewer(props: ComputerScreenViewerProps): React.ReactElement {
+    if (props.watchStream) return <WatchingComputerViewer {...props} watchStream={props.watchStream} />;
     const body = <ComputerScreenViewerBody {...props} />;
     return props.streamInput
         ? <ComputerScreenStreamOwner input={props.streamInput}>{body}</ComputerScreenStreamOwner>
         : <ComputerScreenStreamScope runtime={props.stream}>{body}</ComputerScreenStreamScope>;
+}
+
+function WatchingComputerViewer({ watchStream, streamInput, ...props }: ComputerScreenViewerProps & Readonly<{
+    watchStream: ComputerWatchStream;
+}>) {
+    const stream = React.useSyncExternalStore(watchStream.subscribe, watchStream.read, watchStream.read);
+    const input = React.useMemo(() => stream?.input && streamInput?.enabled !== false && streamInput?.inputEnabled !== false
+        ? { ...stream.input, clipboardShortcut: streamInput?.clipboardShortcut } : null,
+    [stream?.input, streamInput?.clipboardShortcut, streamInput?.enabled, streamInput?.inputEnabled]);
+    return <ComputerScreenStreamScope runtime={stream && { ...stream, input }}><ComputerScreenViewerBody {...props} /></ComputerScreenStreamScope>;
 }
 
 function ComputerStreamPicture(props: Readonly<{ testID: string }>): React.ReactElement | null {

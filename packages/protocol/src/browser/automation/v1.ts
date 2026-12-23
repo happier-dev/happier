@@ -13,6 +13,7 @@ import {
 import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserDiagnosticsEvalRequestV1Schema } from '../diagnostics/v1.js';
 import { BrowserAutomationErrorCodeV1Schema } from './errors.js';
+import { BrowserReviewedFormV1Schema } from './reviewedForm.js';
 import { BrowserAutomationFidelityV1Schema } from './fidelity.js';
 import {
   BrowserAutomationActionKindV1Schema,
@@ -276,6 +277,8 @@ export type BrowserAutomationJavaScriptDialogSummaryV1 = z.infer<
   typeof BrowserAutomationJavaScriptDialogSummaryV1Schema
 >;
 
+export { BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from './reviewedForm.js';
+
 /** Explicitly approved content reads; never copied into timeline/diagnostic summaries. */
 export const BrowserInteractionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('clipboard'), text: z.string() }),
@@ -286,6 +289,13 @@ export const BrowserInteractionResultV1Schema = lazyZodSchema(() => z.discrimina
     offset: BrowserDownloadInputEventV1Schema.shape.offset,
     dataBase64: BrowserUploadFileV1Schema.shape.dataBase64,
     eof: z.boolean(),
+  }),
+  z.strictObject({ kind: z.literal('form'), form: BrowserReviewedFormV1Schema }),
+  z.strictObject({
+    kind: z.literal('submission'),
+    /** What the page showed after a reviewed click: the form gone or emptied, a form error, or neither. */
+    outcome: z.enum(['accepted', 'refused', 'unconfirmed']),
+    messages: z.array(z.string()),
   }),
 ]));
 export type BrowserInteractionResultV1 = z.infer<typeof BrowserInteractionResultV1Schema>;

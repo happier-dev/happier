@@ -28,6 +28,8 @@ import type {
   VoiceRealtimeProtocolAdapter,
 } from '@/voice/runtime/protocol/VoiceRealtimeProtocolAdapter';
 import { createRealtimeBargeInCoordinator } from '@/voice/runtime/realtime/createRealtimeBargeInCoordinator';
+import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
+import { isPrivateEntryOpen, readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import { ensureInterruptionWordSegmentationAvailable } from '@/voice/runtime/input/segmentInterruptionWords';
 import { createWebVadController } from '@/voice/runtime/input/WebVadController';
 import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
@@ -237,6 +239,7 @@ export function createBundledRealtimeProviderRuntime(
     recordVoiceRuntimeFailure(providerId, 'transcript_dropped', kind, reason, undefined, undefined, failureCause);
   };
   let visualConnection: Readonly<{
+    attemptId: string | null;
     connection: VoiceRealtimeConnection;
     feature: Promise<VoiceVisualFeatureRegistration | null> | null;
     signal: AbortSignal;
@@ -421,7 +424,7 @@ export function createBundledRealtimeProviderRuntime(
           return null;
         }
         const muted = readMuted();
-        await config.setInputMuted?.(attempt.holdCaptureOpen === null ? muted : !attempt.holdCaptureOpen);
+        await config.setInputMuted?.(isPrivateEntryOpen() || (attempt.holdCaptureOpen === null ? muted : !attempt.holdCaptureOpen));
         return muted;
       };
       if (!config.setInputMuted) return await applyInputMute();
@@ -636,7 +639,7 @@ export function createBundledRealtimeProviderRuntime(
         // Mute belongs to the controller attempt. A fresh Start establishes an
         // unmuted baseline once; reconnect/auth-refresh reuse the same resource
         // attempt and therefore preserve an intentional user mute.
-        if (!usesProviderManagedMic) mic.setMuted(false);
+        if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen());
       }
       // Mic ownership is claimed synchronously, before preparation's first
       // await. Release must be able to invalidate this attempt's acquisition
@@ -722,7 +725,7 @@ export function createBundledRealtimeProviderRuntime(
           && attempt.inputMuted === settledMuted
         ) {
           attempt.appliedInputMuted = settledMuted;
-          if (!usesProviderManagedMic) mic.setMuted(settledMuted);
+          if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen() || settledMuted);
           if (settledMuted) inputLevelWriter?.reset();
           host.machine.setMuted(
             input.controlSessionId,
@@ -865,7 +868,7 @@ export function createBundledRealtimeProviderRuntime(
         const muted = await settleInputMute(controlSessionId, attemptId, attempt, () => attempt.inputMuted);
         if (muted === null || resourceAttempts.get(attemptId) !== attempt
           || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
-        const captureMuted = attempt.holdCaptureOpen === null ? muted : !attempt.holdCaptureOpen;
+        const captureMuted = isPrivateEntryOpen() || (attempt.holdCaptureOpen === null ? muted : !attempt.holdCaptureOpen);
         mic.setMuted(captureMuted);
         if (captureMuted) inputLevelWriter?.reset();
       },
@@ -881,7 +884,7 @@ export function createBundledRealtimeProviderRuntime(
           const attempt = resourceAttempts.get(attemptId);
           if (attempt) {
             attempt.holdCaptureOpen = null;
-            if (attempt.microphoneMode === 'host_webrtc') mic.setMuted(attempt.inputMuted);
+            if (attempt.microphoneMode === 'host_webrtc') mic.setMuted(isPrivateEntryOpen() || attempt.inputMuted);
           }
         }
         if (retryAvailable === undefined) {
@@ -1192,6 +1195,7 @@ export function createBundledRealtimeProviderRuntime(
           const role = transcript.role;
           const type = transcript.type;
           const text = transcript.text;
+          if (role === 'user' && projectedEvent.provenance === 'replay') return;
           const itemId = typeof transcript.itemId === 'string'
             ? transcript.itemId
             : null;
@@ -1214,6 +1218,7 @@ export function createBundledRealtimeProviderRuntime(
             // an await. It may still be current now, so the generation owner
             // atomically decides whether this may enter live barge-in state.
             host.runCurrentGenerationEffect(() => {
+              if (runtime?.getOwnedAttemptId() !== attemptId) return;
               void notifyTranscript().catch(failInterruptionIfCurrent);
             });
           };
@@ -1521,6 +1526,15 @@ export function createBundledRealtimeProviderRuntime(
       }
     },
     clientRequestsResponses: config.encodePostBargeInControls !== undefined,
+    onPersonTurnAdmitted: async (ledger, seq) => {
+      const binding = visualConnection;
+      if (!binding) return;
+      const { admitRealtimeVisualTurn } = await import('../visual/voiceVisualTurn');
+      if (visualConnection === binding) await admitRealtimeVisualTurn(ledger, seq, binding);
+    },
+    onPersonTurnFinished: (ledger, seq) => {
+      void import('../visual/voiceVisualTurn').then(({ finishVoiceVisualTurn }) => finishVoiceVisualTurn(ledger, seq));
+    },
     onInputCommitted: (connection, signal) => sendSpokenObservation(connection, signal),
     onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
@@ -1547,17 +1561,18 @@ export function createBundledRealtimeProviderRuntime(
           && resourceAttempt.inputMuted === settledMuted
         ) {
           resourceAttempt.appliedInputMuted = settledMuted;
-          if (!usesProviderManagedMic) mic.setMuted(settledMuted);
+          if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen() || settledMuted);
           if (settledMuted) inputLevelWriter?.reset();
           host.machine.setMuted(controlSessionId, providerId, attemptId, settledMuted);
         }
       }
       if (config.execution.kind === 'direct_media' && controlSessionId === host.globalVoiceSessionId) {
-        const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+        const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
         abortIfRequested(signal);
         stopPublishingSharedContext?.();
         spokenObservation?.abort();
-        const binding = { connection, signal, feature: getRegisteredVoiceVisualFeature() };
+        const attemptId = getVoiceSessionAttemptId();
+        const binding = { attemptId, connection, signal, feature: getRegisteredVoiceVisualFeature(attemptId) };
         visualConnection = binding;
         void binding.feature?.then(feature => {
           if (!feature?.available || signal.aborted || visualConnection !== binding) return;
@@ -1599,6 +1614,7 @@ export function createBundledRealtimeProviderRuntime(
       onSetupRequired: error => fireAndForget(runtime!.fail(error.reason), { tag: 'VoiceConversation.agentSetupRequired' }),
       adapterId: providerId,
       exposure: toolExposure,
+      canSubmitImage: () => !!config.readImageTurnDestination?.(),
       resolveSessionId: (explicitSessionId) => explicitSessionId
         ?? host.resolveConversationSessionId(controlSessionId, providerId),
       async submitResults(_responseId, results, signal) {
@@ -1612,6 +1628,7 @@ export function createBundledRealtimeProviderRuntime(
         abortIfRequested(signal);
         await config.beforeToolContinuation?.(responseId, signal);
         abortIfRequested(signal);
+        if (runtime!.isResponseStopped(responseId)) return;
         const sent = await runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true, personTurnSeq });
         if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
       },
@@ -1659,6 +1676,9 @@ export function createBundledRealtimeProviderRuntime(
   const interruptActiveResponse = async (
     playback?: Parameters<NonNullable<BundledRealtimeProviderRuntimeConfig['encodePostCancelControls']>>[0],
   ): Promise<void> => {
+    spokenObservation?.abort();
+    runtime!.beginOutputInterruptionCandidate();
+    runtime!.resolveOutputInterruptionCandidate('confirmed');
     let localFailure: unknown = null;
     try {
       await config.beforeInterrupt?.();
@@ -1672,10 +1692,31 @@ export function createBundledRealtimeProviderRuntime(
     if (localFailure) throw localFailure;
   };
 
+  async function controlSharedWork(control: Exclude<DirectedVoicePlaybackControl, 'hang_up' | 'stop_speaking'>): Promise<void> {
+    if (control === 'stop_sharing') spokenObservation?.abort();
+    const binding = visualConnection;
+    if (!binding?.feature || binding.signal.aborted) return;
+    const feature = await binding.feature;
+    if (!feature?.available || visualConnection !== binding || binding.signal.aborted) return;
+    await feature.controlSharedWork(control);
+  }
+
+  const stopActiveWork = async (
+    playback?: Parameters<typeof interruptActiveResponse>[0],
+    outputAlreadyInterrupted = false,
+  ): Promise<void> => {
+    runtime!.stopActiveResponse();
+    await Promise.all([
+      controlSharedWork('stop'),
+      outputAlreadyInterrupted ? undefined : interruptActiveResponse(playback),
+    ]);
+  };
+
   async function sendSpokenObservation(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean> {
+    if (isPrivateEntryOpen()) return true;
     const destination = config.readImageTurnDestination?.();
     const binding = visualConnection;
-    if (!destination || !binding?.feature || binding.connection !== connection || signal.aborted) return false;
+    if (!binding?.feature || binding.connection !== connection || signal.aborted) return false;
 
     const turn = new AbortController();
     spokenObservation?.abort();
@@ -1683,19 +1724,35 @@ export function createBundledRealtimeProviderRuntime(
     const abort = () => turn.abort();
     signal.addEventListener('abort', abort, { once: true });
     try {
-      const observation = await binding.feature.then(feature => feature?.available && !turn.signal.aborted
-        ? feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal) : null).catch(error => {
+      const observation = await binding.feature.then(feature => {
+        if (!feature?.available || turn.signal.aborted) return null;
+        if (destination) return feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal);
+        return feature.readSharedObservation('Shared visual source', 'spoken')
+          ? { status: 'refused', code: 'observation_unavailable' } as const : null;
+      }).catch(error => {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.spokenObservation', logError: false });
-        return null;
+        return { status: 'refused', code: 'observation_unavailable' } as const;
       });
       // Cancellation of this audio turn suppresses its response. A missing
       // picture leaves the ordinary audio response path available.
       const cancelled = () => turn.signal.aborted || visualConnection !== binding || connection.state() !== 'open';
       if (cancelled()) return true;
-      if (!observation || observation.sourceSignal.aborted) return false;
+      if (!observation) return false;
+      const code = observation.status === 'refused' ? observation.code
+        : observation.result.source.signal.aborted || observation.result.source.isCurrent?.() === false ? 'observation_unavailable' : null;
+      if (code) {
+        const controlSessionId = runtime?.getOwnedControlSessionId();
+        const attemptId = runtime?.getOwnedAttemptId();
+        if (code !== 'tool_cancelled' && controlSessionId && attemptId != null) {
+          host.machine.setCaptureNotice?.(controlSessionId, providerId,
+            host.createMachineError({ kind: 'provider_error', reason: code }), attemptId);
+        }
+        return false;
+      }
+      if (observation.status !== 'sent') return false;
 
       // The provider's existing multimodal encoder puts the image before the response request.
-      const events = config.encodeTextTurn('', observation.images);
+      const events = config.encodeTextTurn('', observation.result.images);
       for (const event of events) {
         if (cancelled()) return true;
         await connection.sendControl(event);
@@ -1721,8 +1778,24 @@ export function createBundledRealtimeProviderRuntime(
       });
     },
     interrupt: interruptActiveResponse,
+    onStop: stopActiveWork,
+    onPause: () => controlSharedWork('pause'),
+    onTakeOver: () => controlSharedWork('take_over'),
+    onContinue: () => controlSharedWork('continue'),
+    async onHangUp() {
+      const sessionId = runtime?.getOwnedControlSessionId();
+      const attemptId = runtime?.getOwnedAttemptId();
+      if (!sessionId) return;
+      const { voiceSessionManager } = await import('@/voice/session/voiceSession');
+      if (runtime?.getOwnedAttemptId() === attemptId && isCurrentGeneration()) {
+        await voiceSessionManager.stop(sessionId);
+      }
+    },
+    onStopWatching: () => controlSharedWork('stop_watching'),
+    onStopSharing: () => controlSharedWork('stop_sharing'),
     ...(encodePostBargeInControls
       ? { continueAfterConfirmedSpeech: async () => {
+          if (isPrivateEntryOpen()) return;
           runtime!.noteResponseRequested();
           const binding = visualConnection;
           if (binding && await sendSpokenObservation(binding.connection, binding.signal)) return;
@@ -1736,6 +1809,35 @@ export function createBundledRealtimeProviderRuntime(
     transitionToConnected: (controlSessionId) => host.machine.transitionToConnected(controlSessionId, providerId),
     getControlSessionId: () => runtime!.getOwnedControlSessionId(),
     getInterruptionPolicy,
+  });
+
+  const unsubscribePrivateEntry = subscribeToPrivateEntry(open => {
+    const controlSessionId = runtime?.getOwnedControlSessionId();
+    const attemptId = runtime?.getOwnedAttemptId();
+    if (!controlSessionId || attemptId == null || !isCurrentGeneration()) return;
+    const attempt = resourceAttempts.get(attemptId);
+    if (!attempt || attempt.releasePromise) return;
+    if (!usesProviderManagedMic) mic.setMuted(open || attempt.inputMuted);
+    if (open) {
+      inputLevelWriter?.reset();
+      spokenObservation?.abort();
+      bargeInCoordinator?.discardInput();
+    }
+    fireAndForget((async () => {
+      await settleInputMute(controlSessionId, attemptId, attempt, () => attempt.inputMuted);
+      if (open) {
+        if (runtime?.getOwnedAttemptId() !== attemptId || !isPrivateEntryOpen()) return;
+        await runtime.cancelHoldToTalk?.();
+        if (runtime.getOwnedAttemptId() === attemptId && isPrivateEntryOpen()) {
+          await runtime.performTurnControl('clear_input');
+        }
+      }
+    })().catch(async error => {
+      if (isPrivateEntryOpen() && runtime?.getOwnedAttemptId() === attemptId) {
+        await runtime.fail('voice_input_mute_failed');
+      }
+      throw error;
+    }), { tag: 'VoiceConversation.privateEntry', logError: false });
   });
 
   /**
@@ -1949,14 +2051,14 @@ export function createBundledRealtimeProviderRuntime(
       await runtime?.requestReconnect();
     },
     async interrupt() {
-      await interruptActiveResponse();
+      await stopActiveWork();
     },
     async commitInput({ sessionId }) {
-      if (!runtime || runtime.getActiveControlSessionId() !== sessionId) return;
+      if (isPrivateEntryOpen() || !runtime || runtime.getActiveControlSessionId() !== sessionId) return;
       await runtime.performTurnControl('commit_input');
     },
     beginHoldToTalk({ sessionId }) {
-      if (runtime?.getActiveControlSessionId() !== sessionId) return null;
+      if (isPrivateEntryOpen() || runtime?.getActiveControlSessionId() !== sessionId) return null;
       return runtime.beginHoldToTalk?.() ?? null;
     },
     async cancelHoldToTalk({ sessionId }) {
@@ -1964,7 +2066,7 @@ export function createBundledRealtimeProviderRuntime(
       await runtime.cancelHoldToTalk?.();
     },
     async bargeIn() {
-      await interruptActiveResponse();
+      await stopActiveWork();
     },
     setOutputFocusState({ state }) {
       return runtime?.setOutputFocusState?.(state) ?? 'unsupported';
@@ -2039,7 +2141,7 @@ export function createBundledRealtimeProviderRuntime(
         return;
       }
       resourceAttempt.appliedInputMuted = settledMuted;
-      if (!usesProviderManagedMic) mic.setMuted(settledMuted);
+      if (!usesProviderManagedMic) mic.setMuted(isPrivateEntryOpen() || settledMuted);
       if (settledMuted) inputLevelWriter?.reset();
       host.machine.setMuted(controlSessionId, providerId, attemptId, settledMuted);
     },
@@ -2058,6 +2160,15 @@ export function createBundledRealtimeProviderRuntime(
       return { nativeDestination: config.readImageTurnDestination?.() ?? null };
     },
     prepareTextTurn({ controlSessionId, conversationSessionId, text, media }) {
+      const privateEntry = media && readPrivateEntryMediaSignal();
+      const assertCurrentMedia = () => {
+        if (media && (privateEntry?.aborted || !media.isCurrent())) {
+          throw createVoiceTextTurnRejectedBeforeEffectError(
+            Object.assign(new Error('tool_cancelled'), { code: 'tool_cancelled' }),
+            'runtime_disposed_before_delivery',
+          );
+        }
+      };
       return async ({ localId, onAccepted }) => {
       const queue = typedTurnQueue;
       const previousTurn = queue.tail;
@@ -2073,12 +2184,7 @@ export function createBundledRealtimeProviderRuntime(
             'runtime_disposed_before_delivery',
           );
         }
-        if (media && !media.isCurrent()) {
-          throw createVoiceTextTurnRejectedBeforeEffectError(
-            Object.assign(new Error('tool_cancelled'), { code: 'tool_cancelled' }),
-            'runtime_disposed_before_delivery',
-          );
-        }
+        assertCurrentMedia();
         let providerText = text;
         const images = media?.input.parts.filter(part => part.kind === 'image');
         if (media) {
@@ -2147,6 +2253,7 @@ export function createBundledRealtimeProviderRuntime(
         void acceptanceBarrier.catch(() => {});
         activeTypedTurnAcceptanceBarrier = acceptanceBarrier;
         try {
+          assertCurrentMedia();
           await sendEvents(events.slice(0, 1), 'person');
           if (host.resolveConversationSessionId(controlSessionId, providerId) !== conversationSessionId) {
             throw new Error('voice_transcript_carrier_changed');
@@ -2240,6 +2347,7 @@ export function createBundledRealtimeProviderRuntime(
     dispose() {
       disposePromise ??= (async () => {
         disposed = true;
+        unsubscribePrivateEntry();
         retireTypedTurnQueue();
         activeStartAttempt = null;
         clearHostedLeaseNotices();

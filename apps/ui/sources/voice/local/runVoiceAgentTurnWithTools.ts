@@ -11,6 +11,7 @@ import {
   resolveVoiceToolEffectClass,
   type VoiceToolHandler,
 } from '@/voice/tools/handlers';
+import { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
@@ -184,6 +185,10 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const effectiveTurnOrigin: SpokenActionTurnOrigin = params.turnOrigin ?? 'person';
   const decisionLedger = readLocalVoiceSpokenDecisionLedger(params.voiceAgentSessions)!;
   const personTurnSeq = effectiveTurnOrigin === 'person' ? decisionLedger.beginPersonTurn() : undefined;
+  if (personTurnSeq !== undefined) {
+    await admitVoiceVisualTurn(decisionLedger, personTurnSeq,
+      params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId)?.accountLifetime.scope ?? storage.getState().profileScope);
+  }
   let tools: ReturnType<typeof createVoiceToolHandlers> | undefined;
   const getTools = () => tools ??= createVoiceToolHandlers({
     ...(params.voiceAgentSessions.readVoiceAgentHandle ? {
@@ -319,108 +324,112 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   let spokenActionOutcome: string | null = null;
   let ownerPresentsOutcome = false;
 
-  for (let turnIndex = 0; ; turnIndex += 1) {
-    throwIfAborted(params.signal);
+  try {
+    for (let turnIndex = 0; ; turnIndex += 1) {
+      throwIfAborted(params.signal);
 
-    const response = await params.voiceAgentSessions.sendTurn(
-      params.sessionId,
-      nextPrompt,
-      {
-        turnOrigin: effectiveTurnOrigin,
-        ...(personTurnSeq !== undefined ? { personTurnSeq } : {}),
-        ...(params.playHostText ? { playHostText: params.playHostText } : {}),
-        ...(turnIndex === 0 && params.context ? { context: params.context } : {}),
-        onOutputEvent: async output => {
-          if (output.effects.some(effect => effect.kind === 'execute_side_effect'
-            && readSpokenActionOutcomeOwner(effect.action.t, effect.action.args))) ownerPresentsOutcome = true;
-          // Action-bearing prose precedes execution; follow-up prose can contradict
-          // a refusal. Neither can replace this mutation owner's settlement.
-          await params.onOutputEvent?.(ownerPresentsOutcome ? { ...output,
-            effects: output.effects.filter(effect => effect.kind !== 'speak' && effect.kind !== 'persist_final'),
-          } : output);
+      const response = await params.voiceAgentSessions.sendTurn(
+        params.sessionId,
+        nextPrompt,
+        {
+          turnOrigin: effectiveTurnOrigin,
+          ...(personTurnSeq !== undefined ? { personTurnSeq } : {}),
+          ...(params.playHostText ? { playHostText: params.playHostText } : {}),
+          ...(turnIndex === 0 && params.context ? { context: params.context } : {}),
+          onOutputEvent: async output => {
+            if (output.effects.some(effect => effect.kind === 'execute_side_effect'
+              && readSpokenActionOutcomeOwner(effect.action.t, effect.action.args))) ownerPresentsOutcome = true;
+            // Action-bearing prose precedes execution; follow-up prose can contradict
+            // a refusal. Neither can replace this mutation owner's settlement.
+            await params.onOutputEvent?.(ownerPresentsOutcome ? { ...output,
+              effects: output.effects.filter(effect => effect.kind !== 'speak' && effect.kind !== 'persist_final'),
+            } : output);
+          },
+          ...(params.onPreparedInstructionsFor ? { onPreparedInstructionsFor: params.onPreparedInstructionsFor } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+          ...(turnIndex === 0
+            ? { onUserTranscriptAccepted: noteUserTranscriptAccepted }
+            : {}),
+          userTranscript: turnIndex === 0
+            // Pending already owns this durable input. A second native write
+            // under the same localId has different metadata/sidechain and makes
+            // Pending's exact-envelope settlement conflict. Keep the id for
+            // provider correlation; the acceptance callback settles the sole row.
+            ? { mode: 'suppress' as const, localId: params.durableLocalId }
+            : { mode: 'suppress' as const },
         },
-        ...(params.onPreparedInstructionsFor ? { onPreparedInstructionsFor: params.onPreparedInstructionsFor } : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-        ...(turnIndex === 0
-          ? { onUserTranscriptAccepted: noteUserTranscriptAccepted }
-          : {}),
-        userTranscript: turnIndex === 0
-          // Pending already owns this durable input. A second native write
-          // under the same localId has different metadata/sidechain and makes
-          // Pending's exact-envelope settlement conflict. Keep the id for
-          // provider correlation; the acceptance callback settles the sole row.
-          ? { mode: 'suppress' as const, localId: params.durableLocalId }
-          : { mode: 'suppress' as const },
-      },
-    );
+      );
 
-    throwIfAborted(params.signal);
+      throwIfAborted(params.signal);
 
-    const actions = Array.isArray(response.actions) ? response.actions : [];
-    totalActions += actions.length;
-    if (actions.length === 0) {
-      // Action-bearing text precedes execution and cannot confirm an outcome.
-      // Only the follow-up informed by the real result is a spoken answer.
-      const assistantText = spokenActionOutcome ?? String(response.assistantText ?? '').trim();
-      assistantTurns.push(assistantText);
-      await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
-      return {
-        disposition: 'completed',
-        assistantTurns,
-        toolResultBatches,
-        totalActions,
-      };
+      const actions = Array.isArray(response.actions) ? response.actions : [];
+      totalActions += actions.length;
+      if (actions.length === 0) {
+        // Action-bearing text precedes execution and cannot confirm an outcome.
+        // Only the follow-up informed by the real result is a spoken answer.
+        const assistantText = spokenActionOutcome ?? String(response.assistantText ?? '').trim();
+        assistantTurns.push(assistantText);
+        await params.onAssistantTurn?.({ assistantText, actions, turnIndex });
+        return {
+          disposition: 'completed',
+          assistantTurns,
+          toolResultBatches,
+          totalActions,
+        };
+      }
+
+      // Tool-result rounds continue the initiating turn, including its approval authority.
+      const actionRun = await runActionsOnce(actions, params.turnOrigin ?? 'person');
+      const toolResults = actionRun.results;
+      toolResultBatches.push(toolResults);
+      const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
+      const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => resolveVoiceToolResultHumanSummary({
+        toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
+        shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
+        outcomeOnly: true,
+        resolveSentToLabel: input => {
+          const sessionId = input?.sessionId ?? params.currentToolSessionAddress?.sessionId;
+          const serverId = input?.serverId ?? params.currentToolSessionAddress?.serverId;
+          if (typeof sessionId !== 'string' || typeof serverId !== 'string') return null;
+          const target = { serverId, sessionId };
+          const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings,
+            sessionId, sessionAddress: target });
+          return resolveVoiceSessionLabel(target, prefs, { fallbackLabel: 'the session' });
+        },
+      })).filter(outcome => outcome !== null);
+      if (outcomes.length > 0) {
+        ownerPresentsOutcome = true;
+        spokenActionOutcome = [spokenActionOutcome, ...outcomes.filter(outcome => typeof outcome === 'string')]
+          .filter(Boolean).join(' ');
+      }
+      await params.onToolResults?.({
+        toolResults,
+        turnIndex,
+      });
+
+      if (actionRun.interruptedAfterRetainedOutcome || outcomes.some(outcome =>
+        typeof outcome !== 'string' && outcome.kind === 'delegated_reply')) {
+        return {
+          disposition: 'completed',
+          assistantTurns,
+          toolResultBatches,
+          totalActions,
+        };
+      }
+
+      if (toolResults.length === 0) {
+        return {
+          disposition: 'completed',
+          assistantTurns,
+          toolResultBatches,
+          totalActions,
+        };
+      }
+
+      nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs());
     }
-
-    // Tool-result rounds continue the initiating turn, including its approval authority.
-    const actionRun = await runActionsOnce(actions, params.turnOrigin ?? 'person');
-    const toolResults = actionRun.results;
-    toolResultBatches.push(toolResults);
-    const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();
-    const outcomes = projectVoiceToolResultsForFollowUp(toolResults, summaryPrefs).map(entry => resolveVoiceToolResultHumanSummary({
-      toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
-      shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
-      outcomeOnly: true,
-      resolveSentToLabel: input => {
-        const sessionId = input?.sessionId ?? params.currentToolSessionAddress?.sessionId;
-        const serverId = input?.serverId ?? params.currentToolSessionAddress?.serverId;
-        if (typeof sessionId !== 'string' || typeof serverId !== 'string') return null;
-        const target = { serverId, sessionId };
-        const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings,
-          sessionId, sessionAddress: target });
-        return resolveVoiceSessionLabel(target, prefs, { fallbackLabel: 'the session' });
-      },
-    })).filter(outcome => outcome !== null);
-    if (outcomes.length > 0) {
-      ownerPresentsOutcome = true;
-      spokenActionOutcome = [spokenActionOutcome, ...outcomes.filter(outcome => typeof outcome === 'string')]
-        .filter(Boolean).join(' ');
-    }
-    await params.onToolResults?.({
-      toolResults,
-      turnIndex,
-    });
-
-    if (actionRun.interruptedAfterRetainedOutcome || outcomes.some(outcome =>
-      typeof outcome !== 'string' && outcome.kind === 'delegated_reply')) {
-      return {
-        disposition: 'completed',
-        assistantTurns,
-        toolResultBatches,
-        totalActions,
-      };
-    }
-
-    if (toolResults.length === 0) {
-      return {
-        disposition: 'completed',
-        assistantTurns,
-        toolResultBatches,
-        totalActions,
-      };
-    }
-
-    nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs());
+  } finally {
+    if (personTurnSeq !== undefined) finishVoiceVisualTurn(decisionLedger, personTurnSeq);
   }
 
 }

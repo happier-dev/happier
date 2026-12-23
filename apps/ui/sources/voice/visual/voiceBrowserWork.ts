@@ -1,0 +1,322 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    BrowserAutomationActionResultV1Schema, type BrowserInteractionResultV1, type BrowserReviewedFormV1,
+} from '@happier-dev/protocol/browser/automation/v1';
+import type { VoiceVisualSelection } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+
+import { t } from '@/text';
+import { randomUUID } from '@/platform/randomUUID';
+import { recordActiveVoiceSpokenRequestObserved, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+
+export type VoiceBrowserStep = Readonly<{
+    id: string; actionId: string; input: unknown;
+    /** `asked`: the ordinary approval still has to answer it, so nothing happened on the page. */
+    status: 'running' | 'asked' | 'done' | 'failed';
+}>;
+
+export type VoiceBrowserWorkState = Readonly<{
+    steps: readonly VoiceBrowserStep[];
+    phase: 'working' | 'review' | 'sending' | 'accepted' | 'refused' | 'unconfirmed' | 'cancelled';
+    /** Voice waits before its next step. `taken` once the page confirmed that the person has its controls. */
+    hold: 'paused' | 'taken' | null;
+    review: Readonly<{
+        id: string;
+        form: BrowserReviewedFormV1;
+        /** The page no longer held what was reviewed, so it is asked again. */
+        changed: boolean;
+        /** Voice was handed this review and reads it out. */
+        spoken: boolean;
+    }> | null;
+    /** What the page or the refusing owner said about the outcome. */
+    messages: readonly string[];
+}>;
+
+export type VoiceBrowserActionResult = ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>;
+type BrowserCall = (actionId: string, payload: Readonly<Record<string, unknown>>) => Promise<ActionExecuteResult>;
+type Submit = Readonly<{
+    proposal: Readonly<{ locator: string; field: Readonly<{ locator: string; value: string }> }>;
+    call: BrowserCall;
+}>;
+
+export type VoiceBrowserWork = Readonly<{
+    read(): VoiceBrowserWorkState | null;
+    subscribe(listener: () => void): () => void;
+    /** Hold before the next step; the step already on its way finishes. */
+    pause(): void;
+    resume(): Promise<void>;
+    /** Stop before the next effect and keep the result of an effect already on its way. */
+    canStop(): boolean;
+    cancel(): void;
+    takeOver(): Promise<void>;
+    handBack(): Promise<void>;
+    /** Settle one review with an admitted decision. `by` says who is told the outcome or asked again. */
+    decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap'): Promise<VoiceBrowserActionResult>;
+}>;
+
+const REVIEW_ID_PREFIX = 'browser_review:';
+/** Whether a decision's request id names a form under review here rather than an approval record. */
+export const isVoiceBrowserReviewId = (id: unknown): id is string => typeof id === 'string' && id.startsWith(REVIEW_ID_PREFIX);
+const cancelled = { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' } as const;
+/** The page was not clicked. Any other failure may have followed a click, so it is never reported as "not sent". */
+const NOT_CLICKED: ReadonlySet<string> = new Set([
+    'policy_denied', 'selector_not_found', 'stale_navigation', 'permission_denied', 'access_denied', 'target_unavailable',
+    'invalid_parameters', 'unsupported_action', 'action_disabled', 'view_closed',
+]);
+const PAGE_CHANGED: ReadonlySet<string> = new Set(['policy_denied', 'selector_not_found']);
+
+function readInteraction(result: ActionExecuteResult): BrowserInteractionResultV1 | undefined {
+    if (!result.ok) return undefined;
+    const parsed = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+    return parsed.success ? parsed.data.interactionResult : undefined;
+}
+
+/**
+ * What Voice is doing in the shared Browser tab, for the one card that shows it: its steps, a hold, the reviewed draft and
+ * what the page showed after Send. It lives with the Voice attempt and decides no permission: a spoken yes is
+ * admitted by `executeSpokenAction` before it reaches {@link VoiceBrowserWork.decide}.
+ */
+export function createVoiceBrowserWork(host: Readonly<{
+    signal: AbortSignal;
+    control(kind: 'takeControl' | 'handBack', selection: VoiceVisualSelection): Promise<ActionExecuteResult>;
+    readApprovalGuidance(): VoiceApprovalGuidance;
+    /** Bring the card in front of the person. */
+    present(): void;
+}>) {
+    const listeners = new Set<() => void>();
+    let state: VoiceBrowserWorkState | null = null;
+    let current: Readonly<{ selection: VoiceVisualSelection; call: BrowserCall }> | null = null;
+    /** The submit under review, or the one to review again after a hold. */
+    let submit: Submit | null = null;
+    let gateWaiting = false;
+    let stopped = false;
+    let gate: Readonly<{ opened: Promise<boolean>; open(proceed: boolean): void }> | null = null;
+
+    const publish = (next: VoiceBrowserWorkState | null) => {
+        state = next;
+        for (const listener of [...listeners]) listener();
+    };
+    const patch = (change: Partial<VoiceBrowserWorkState>) => { if (state) publish({ ...state, ...change }); };
+    const openGate = (proceed: boolean) => {
+        gate?.open(proceed);
+        gate = null;
+    };
+    const holdNextStep = () => {
+        if (gate) return;
+        let open: (proceed: boolean) => void = () => {};
+        const opened = new Promise<boolean>(resolve => { open = resolve; });
+        gate = { opened, open };
+    };
+    const clear = () => {
+        submit = null;
+        current = null;
+        openGate(false);
+        if (state) publish(null);
+    };
+    host.signal.addEventListener('abort', clear, { once: true });
+
+    async function mayProceed(signal: AbortSignal | undefined): Promise<boolean> {
+        if (stopped) {
+            stopped = false;
+            return false;
+        }
+        while (gate) {
+            const { opened } = gate;
+            let stop: () => void = () => {};
+            const retired = new Promise<boolean>(resolve => { stop = () => resolve(false); });
+            signal?.addEventListener('abort', stop, { once: true });
+            gateWaiting = true;
+            try {
+                if (signal?.aborted || !await Promise.race([opened, retired])) return false;
+            } finally {
+                gateWaiting = false;
+                signal?.removeEventListener('abort', stop);
+            }
+        }
+        return !signal?.aborted && !host.signal.aborted;
+    }
+
+    /** A new step continues the work on this tab, or starts it again after it ended or another tab was shared. */
+    function enter(selection: VoiceVisualSelection, call: BrowserCall): void {
+        submit = null;
+        const continues = state && current?.selection === selection && state.phase !== 'accepted' && state.phase !== 'cancelled';
+        if (current?.selection !== selection) {
+            selection.signal.addEventListener('abort', () => { if (current?.selection === selection) clear(); }, { once: true });
+        }
+        current = { selection, call };
+        publish({ steps: continues ? state!.steps : [], phase: 'working', hold: null, review: null, messages: [] });
+        if (!continues) host.present();
+    }
+
+    function ask(next: Submit, form: BrowserReviewedFormV1, changed: boolean, spoken: boolean): VoiceBrowserActionResult {
+        const id = `${REVIEW_ID_PREFIX}${randomUUID()}`;
+        submit = next;
+        patch({ phase: 'review', review: { id, form, changed, spoken: false }, messages: [] });
+        host.present();
+        return spoken ? handReviewToVoice({ id, form, changed }) : { ok: true };
+    }
+
+    /** Voice reads this review out; the ledger admits a yes only in a later turn, once that read-out completed. */
+    function handReviewToVoice(open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {
+        const { id, form, changed } = open;
+        recordActiveVoiceSpokenRequestObserved(`approval:${id}`);
+        patch({ review: { id, form, changed, spoken: true } });
+        return {
+            ok: true,
+            result: { kind: 'approval_request_created', artifactId: id, actionId: 'browser.automation.click', browserForm: form },
+            voiceApprovalGuidance: host.readApprovalGuidance(),
+        };
+    }
+
+    /** Ask with what the page holds now, never with what was proposed. */
+    async function readAndAsk(next: Submit, changed: boolean, spoken: boolean): Promise<VoiceBrowserActionResult> {
+        const read = await next.call('browser.automation.queryElements', { locator: next.proposal.locator, form: true });
+        const interaction = readInteraction(read);
+        if (!state || !current || state.phase === 'cancelled') return cancelled;
+        if (interaction?.kind === 'form') return ask(next, interaction.form, changed, spoken);
+        const failure = read.ok ? { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const : read;
+        patch({ phase: 'refused', review: null, messages: describeFailure(failure) });
+        return failure;
+    }
+
+    async function settleOutcome(next: Submit, result: ActionExecuteResult, by: 'voice' | 'tap', allowReview: boolean): Promise<VoiceBrowserActionResult> {
+        const interaction = readInteraction(result);
+        if (interaction?.kind === 'submission' && interaction.outcome === 'accepted') {
+            submit = null;
+            patch({ phase: 'accepted', review: null, messages: interaction.messages });
+            return { ok: true, result: { status: 'sent', pageMessages: interaction.messages } };
+        }
+        if (interaction?.kind === 'submission' && interaction.outcome === 'refused') {
+            patch({ phase: 'refused', review: null, messages: interaction.messages });
+            return { ok: false, errorCode: 'invalid_input', error: 'invalid_input',
+                details: { status: 'not_sent', pageMessages: interaction.messages } };
+        }
+        if (allowReview && !result.ok && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice');
+        if (!result.ok && NOT_CLICKED.has(result.errorCode)) {
+            patch({ phase: 'refused', review: null, messages: describeFailure(result) });
+            return result;
+        }
+        const messages = interaction?.kind === 'submission' ? interaction.messages : [];
+        patch({ phase: 'unconfirmed', review: null, messages });
+        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { status: 'unconfirmed', pageMessages: messages } };
+    }
+
+    /** Leave a hold. A draft that was waiting is read and asked again, whatever changed meanwhile. */
+    async function proceed(): Promise<void> {
+        const waiting = submit;
+        openGate(true);
+        patch({ hold: null, messages: [] });
+        if (waiting) await readAndAsk(waiting, false, false);
+    }
+
+    const work: VoiceBrowserWork = {
+        read: () => state,
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        pause() {
+            if (state?.phase !== 'working' || state.hold) return;
+            holdNextStep();
+            patch({ hold: 'paused' });
+        },
+        async resume() {
+            if (state?.hold === 'paused') await proceed();
+            else if (state?.hold === 'taken') await work.handBack();
+        },
+        canStop() {
+            return state?.phase === 'working' || state?.phase === 'review' || state?.phase === 'refused' || state?.phase === 'sending';
+        },
+        cancel() {
+            if (!state || !work.canStop()) return;
+            if (state.phase === 'sending') {
+                stopped = true;
+                openGate(false);
+                return;
+            }
+            submit = null;
+            // Voice may be between two steps; its next call learns that the person stopped the work.
+            stopped = state.phase === 'working' && !gateWaiting;
+            openGate(false);
+            patch({ phase: 'cancelled', hold: null, review: null, messages: [] });
+        },
+        async takeOver() {
+            const held = current;
+            if (!state || !held || state.phase === 'sending' || state.hold === 'taken') return;
+            holdNextStep();
+            patch({ phase: 'working', hold: 'paused', review: null, messages: [] });
+            const result = await host.control('takeControl', held.selection);
+            if (current !== held || !gate) return;
+            patch(result.ok ? { hold: 'taken' } : { messages: describeFailure(result) });
+        },
+        async handBack() {
+            const held = current;
+            if (!held || state?.hold !== 'taken') return;
+            const result = await host.control('handBack', held.selection);
+            if (current !== held || !gate) return;
+            if (!result.ok) {
+                patch({ messages: describeFailure(result) });
+                return;
+            }
+            // The Machine admits Voice's next input only after it has looked at the page again.
+            await (submit ?? held).call('browser.automation.semanticSnapshot', {});
+            if (current === held && gate) await proceed();
+        },
+        async decide(reviewId, decision, by) {
+            const next = submit;
+            if (!next || !state?.review || state.phase !== 'review') return cancelled;
+            const { review } = state;
+            // The answer was to an earlier draft: read the present one out and ask again.
+            if (review.id !== reviewId) return by === 'voice' ? handReviewToVoice(review) : cancelled;
+            if (decision === 'reject') {
+                work.cancel();
+                return { ok: true, result: { status: 'not_sent' } };
+            }
+            patch({ phase: 'sending' });
+            // Nothing else touches the page until it has answered.
+            holdNextStep();
+            // The Machine clicks only while the page still holds exactly what was reviewed.
+            const result = await next.call('browser.automation.click', { reviewedClick: { ...next.proposal, form: review.form } })
+                .catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
+            if (submit !== next) return result;
+            const allowReview = gate !== null;
+            openGate(true);
+            return settleOutcome(next, result, by, allowReview);
+        },
+    };
+
+    return {
+        work,
+        async step(input: Readonly<{
+            id: string; actionId: string; input: unknown; selection: VoiceVisualSelection; call: BrowserCall; signal?: AbortSignal;
+        }>, run: () => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+            if (!await mayProceed(input.signal)) return cancelled;
+            enter(input.selection, input.call);
+            const step = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' } as const;
+            patch({ steps: [...state!.steps, step] });
+            const result = await run().catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
+            const steps = state?.steps;
+            const status = !result.ok ? 'failed' : readRecord(result.result).kind === 'approval_request_created' ? 'asked' : 'done';
+            if (steps?.includes(step)) {
+                patch({
+                    steps: steps.map(entry => entry === step ? { ...step, status } : entry),
+                    ...(!result.ok ? { messages: describeFailure(result) } : {}),
+                });
+            }
+            return result;
+        },
+        async reviewSubmit(input: Readonly<{ selection: VoiceVisualSelection; signal?: AbortSignal }> & Submit): Promise<VoiceBrowserActionResult> {
+            if (!await mayProceed(input.signal)) return cancelled;
+            enter(input.selection, input.call);
+            return readAndAsk({ proposal: input.proposal, call: input.call }, false, true);
+        },
+    };
+}
+
+function describeFailure(result: Extract<ActionExecuteResult, { ok: false }>): readonly string[] {
+    const message = resolveActionExecutionFailureMessage(result, t('common.requestFailed'), {
+        outcomeUnknownMessage: t('computerUse.presentation.inputUnknown'),
+    });
+    return message ? [message] : [];
+}

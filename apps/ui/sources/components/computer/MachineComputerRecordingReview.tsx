@@ -7,7 +7,6 @@ import type { VoiceVisualDraftReceipt, VoiceVisualHandoff } from '@happier-dev/p
 
 import { readAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { appendToSessionDraft } from '@/components/sessions/composer/appendToSessionDraft';
-import { readSessionFileUploadAvailability } from '@/components/sessions/files/readSessionFileUploadAvailability';
 import { SessionChooser } from '@/components/sessions/selection/SessionChooser';
 import { readSessionChooserPage, readSessionSelectionSnapshot, type SessionChooserPageRequest } from '@/components/sessions/selection/readSessionChooserPage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -29,7 +28,7 @@ type Capture = Readonly<{
     source: Extract<Awaited<ReturnType<typeof downloadComputerRecording>>, { ok: true }>['source'];
 }>;
 type Refusal = Readonly<{ ok: false; errorCode: string; error: string }>;
-type Handoff = VoiceVisualHandoff<Capture, Refusal, Refusal>;
+type Handoff = VoiceVisualHandoff<Capture, Refusal>;
 type Review = NonNullable<ReturnType<Handoff['offer']>>;
 
 const styles = StyleSheet.create(theme => ({
@@ -102,12 +101,10 @@ export function MachineComputerRecordingReview(props: Readonly<{
             maxBytes: readAttachmentsUploadConfig().maxFileBytes,
         });
         if (!transfer.ok) return { ...transfer, errorCode: transfer.errorCode ?? 'computer_recording_transfer_unavailable' };
-        const handoff = feature.createVisualHandoff<Capture, Refusal, Refusal>({
+        const handoff = feature.createVisualHandoff<Capture, Refusal>({
             async attach(capture, destination, attachSignal) {
                 if (destination.serverId !== serverId || !accountLifetime.isCurrent()) return refuse('action_account_scope_changed');
-                const availability = await readSessionFileUploadAvailability(destination);
                 attachSignal.throwIfAborted();
-                if (!availability.uploadAvailable) return refuse('session_input_target_unavailable');
                 const result = await appendToSessionDraft({
                     sessionTarget: { ...destination, accountId }, items: [{ kind: 'video', source: capture.source }],
                 });
@@ -115,10 +112,6 @@ export function MachineComputerRecordingReview(props: Readonly<{
                     return refuse(result.status === 'invalidOperation' ? result.reason : result.status);
                 }
                 return { ok: true, receipt: { destination, attachmentIds: result.attachmentIds } };
-            },
-            async deliver() {
-                // The destination composer displays and submits its whole draft.
-                return refuse('session_input_target_unavailable');
             },
         }, signal);
         const review = handoff.offer({ kind: 'recording', source: transfer.source }, signal);

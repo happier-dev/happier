@@ -20988,7 +20988,13 @@ const voicePresenceTranslations = { ru: {
             selector: "CSS-селектор элемента", waitSeconds: "Время ожидания в секундах", watch: "Ждать появления элемента",
             stopWatch: "Прекратить наблюдение", watchUnavailable: "Не удалось наблюдать за вкладкой.", matched: "Элемент появился.",
         },
-        reviewedSubmit: { title: "Отправить эту форму в браузере?", message: "Voice отправит форму, только если в проверенном поле осталось это значение.", submit: "Отправить форму", control: "Элемент отправки", field: "Проверенное поле", value: "Проверенное значение" },
+        browserWork: {
+            working: "Работает в браузере", paused: "Приостановлено", pause: "Приостановить", next: "Проверка перед отправкой",
+            ready: "Готово к отправке", changed: "Страница изменилась. Проверьте её ещё раз.", destination: "Куда уйдёт", button: "Кнопка",
+            hidden: "Скрыто", empty: "Пусто", sayOrTap: "Скажите «отправь» или нажмите", tap: "Нажмите, чтобы отправить",
+            sending: "Отправка…", sent: "Отправлено", notSent: "Не отправлено", draftKept: "Черновик остался на странице.",
+            unconfirmed: "Не удалось подтвердить отправку", checkPage: "Проверьте страницу, прежде чем пробовать снова.", cancelled: "Остановлено",
+        },
         containerA11y: ({ status }) => `Голос, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ru">;
 

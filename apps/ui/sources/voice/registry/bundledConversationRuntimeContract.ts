@@ -2,7 +2,7 @@ import type {
   ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type {
   VoiceRealtimeJsonValue,
-  VoiceRealtimeToolResultV1,
+  VoiceRealtimeToolDelivery,
   VoiceTranscriptCanonicalEventV1,
 } from '@happier-dev/protocol/voice/realtime/events';
 import type {
@@ -150,6 +150,7 @@ export type BundledVoiceRuntimeMachinePort = Readonly<{
   transitionToEnding(controlSessionId: string, adapterId: string, attemptId?: number): void;
   transitionToDisconnected(controlSessionId: string, adapterId: string, error: unknown | null, attemptId?: number): void;
   setError(controlSessionId: string, adapterId: string, error: unknown, attemptId?: number): void;
+  setCaptureNotice?(controlSessionId: string, adapterId: string, notice: VoiceMachineError, attemptId: number): void;
   setMuted(controlSessionId: string, adapterId: string, attemptId: number, muted: boolean): void;
   getSnapshot(): unknown;
   projectSnapshot(adapterId: string, snapshot: unknown): VoiceSessionSnapshot;
@@ -348,10 +349,11 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     onSetupRequired?: (error: import('@/voice/runtime/machine/voiceMachineError').VoiceMachineError) => void;
     adapterId: string;
     exposure?: 'voice_assistant' | 'current_ui_only';
+    canSubmitImage?: () => boolean;
     resolveSessionId(explicitSessionId?: string | null): string | null;
     submitResults(
       responseId: string,
-      results: readonly VoiceRealtimeToolResultV1[],
+      results: readonly VoiceRealtimeToolDelivery[],
       signal: AbortSignal,
     ): Promise<void>;
     continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number): Promise<void>;
@@ -399,7 +401,7 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
     execution: VoiceProviderExecutionAuthority;
     onSyntheticResponseRequested?: () => void;
   }>): Promise<VoiceRealtimeConnection>;
-  encodeToolResults(results: readonly VoiceRealtimeToolResultV1[]): readonly VoiceRealtimeJsonValue[];
+  encodeToolResults(results: readonly VoiceRealtimeToolDelivery[]): readonly VoiceRealtimeJsonValue[];
   encodeToolContinuation(responseId: string): VoiceRealtimeJsonValue;
   beforeToolContinuation?(responseId: string, signal: AbortSignal): Promise<void>;
   playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;

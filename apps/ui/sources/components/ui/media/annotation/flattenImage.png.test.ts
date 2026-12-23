@@ -71,6 +71,21 @@ function installCanvasBoundary() {
 }
 
 describe('transparent window PNGs through sending flatten', () => {
+    it.each(['web', 'native'] as const)('covers selected pixels with an opaque fill (%s)', async platform => {
+        if (platform === 'web') installCanvasBoundary();
+        const flattenAnnotatedImage = platform === 'web' ? flattenWeb : flattenNative;
+        const result = await flattenAnnotatedImage({ uri, width: 3, height: 3, scale: 1 }, {
+            v: 1, image: { width: 3, height: 3, scale: 1 }, marks: [
+                { id: 'covered', kind: 'blur', rect: { x: 0.5, y: 0.5, width: 1.5, height: 0.75 }, size: 's' },
+            ],
+        }, { opaqueRedaction: true });
+        if (!result.ok) throw new Error(result.reason);
+        const image = skia.Image.MakeImageFromEncoded(skia.Data.fromBytes(result.png))!;
+        const pixels = image.readPixels(0, 0, { width: 3, height: 3,
+            colorType: skiaTypes.ColorType.RGBA_8888, alphaType: skiaTypes.AlphaType.Unpremul })!;
+        for (const index of [0, 1, 3, 4]) expect(Array.from(pixels.slice(index * 4, index * 4 + 4))).toEqual([0, 0, 0, 255]);
+        expect(pixels[8 * 4 + 3]).toBe(0);
+    });
     it.each(['web', 'native'] as const)('keeps four corner alphas zero and window content opaque (%s)', async platform => {
         if (platform === 'web') installCanvasBoundary();
         const flattenAnnotatedImage = platform === 'web' ? flattenWeb : flattenNative;

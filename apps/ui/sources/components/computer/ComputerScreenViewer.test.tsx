@@ -15,6 +15,8 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createComputerControlClient, getComputerSessionProjection, publishComputerStreamInputFailure } from '@/sync/domains/computer/computerControlClient';
 import { projectComputerCopresence } from '@/sync/domains/computer/presence';
+import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import type { ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 import {
   ComputerScreenViewer,
@@ -59,6 +61,92 @@ Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: (qu
   addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true,
 }) });
 afterEach(() => { pointer.coarse = false; });
+
+it('reports one region change after the Computer viewer closes and releases its relay on Stop', async () => {
+  const { ActiveComputerWatch } = await import('./ComputerWatchRuntime');
+  const { startComputerRegionWatch } = await import('./computerPicture');
+  const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+  const { getStorage } = await import('@/sync/domains/state/storage');
+  const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+  const raster = await installVoicePictureCanvas();
+  const attempt = new AbortController();
+  const scope = { serverId: 'home', accountId: 'requester' };
+  const accountLifetime = { scope, isCurrent: () => !attempt.signal.aborted, onRetire: () => ({ dispose() {} }) };
+  const feature = await registerVoiceVisualFeature({ attemptId: 'region', signal: attempt.signal, readAccountScope: () => scope });
+  if (!feature.available) throw new Error('Expected the mounted visual attempt');
+  const source = { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'main' } } as const;
+  const binding = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Voice' }, {
+    sourceId: 'screen', signal: attempt.signal, accountLifetime,
+  }).share();
+  if (!('marks' in binding)) throw new Error('Expected the Computer selection');
+  const frame = { id: 'held', image: { width: 3, height: 3, scale: 1 }, uri: raster.uri };
+  binding.marks.present(frame);
+  binding.marks.update(frame, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's', rect: { x: 1, y: 1, width: 1, height: 1 } }]);
+
+  const deliveries = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
+  const admissions: string[] = [];
+  const sent: MachineLiveStreamRelayEnvelopeV1[] = [];
+  const stream: ComputerScreenStreamRequest = {
+    scope: { serverId: scope.serverId, machineId: source.machineId, source: { kind: 'machine-person', personId: scope.accountId } },
+    machineId: source.machineId, serverId: scope.serverId, accountLifetime, sourceId: binding.sourceId, machineName: 'Machine',
+    onStatusChange() {},
+    transport: {
+      resolveSocket: async () => ({ scopeUserId: scope.accountId, machineId: source.machineId, viewerId: scope.accountId, socketId: 'viewer',
+        onSocketIdChange: () => () => {}, sendEnvelope: envelope => { sent.push(envelope); },
+        onEnvelope(listener) { deliveries.add(listener); return () => { deliveries.delete(listener); }; },
+        disconnect: async () => {},
+      }),
+      openRelay: async ({ streamId }) => { admissions.push(streamId); return { ok: true, streamId }; },
+    },
+  };
+  function Viewer() {
+    const watch = React.useSyncExternalStore(feature.regionWatch.subscribe, feature.regionWatch.readStream, feature.regionWatch.readStream);
+    return <ComputerScreenViewer {...props({ streamInput: stream, watchStream: watch })} />;
+  }
+  function App({ viewer }: Readonly<{ viewer: boolean }>) {
+    return <><ActiveComputerWatch feature={feature} />{viewer ? <Viewer /> : null}</>;
+  }
+  const previous = getStorage().getState();
+  getStorage().setState({ settingsScope: scope, settings: { ...previous.settings, voice: {
+    ...previous.settings.voice, visual: { ...previous.settings.voice.visual, observationMode: 'live_watch' },
+  } } });
+  const screen = await renderScreen(<App viewer />);
+  try {
+    await vi.waitFor(() => expect(admissions).toHaveLength(1));
+    await act(async () => startComputerRegionWatch(feature.regionWatch, binding, stream));
+    await vi.waitFor(() => expect(admissions).toHaveLength(2));
+    const activeStream = admissions[1]!;
+    expect(deliveries.size).toBe(1);
+    async function relay(sequence: number, uri: string) {
+      const base64 = uri.split(',')[1]!;
+      await act(async () => {
+        for (const listener of deliveries) listener({ v: 1, sourceMachineId: source.machineId, targetMachineId: source.machineId, viewerSocketId: 'viewer',
+          message: { kind: 'frame', frame: { v: 1, streamId: activeStream, sequence, timestampMs: sequence,
+            payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: base64, payloadSizeBytes: Buffer.from(base64, 'base64').length } },
+        });
+      });
+    }
+    const decode = vi.spyOn(globalThis, 'createImageBitmap');
+    await relay(1, raster.uri);
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
+    await act(async () => screen.update(<App viewer={false} />));
+    const changed = raster.picture('#00ff00');
+    await relay(2, changed);
+    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 }));
+    await relay(3, changed);
+    expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+    expect(admissions).toHaveLength(2);
+    await act(async () => feature.stopWatching(binding));
+    expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'stopped' });
+    expect(deliveries.size).toBe(0);
+    expect(sent).toContainEqual(expect.objectContaining({ message: { kind: 'control', control: expect.objectContaining({ kind: 'stop', streamId: activeStream }) } }));
+  } finally {
+    attempt.abort();
+    await screen.unmount();
+    getStorage().setState({ settings: previous.settings, settingsScope: previous.settingsScope });
+    vi.unstubAllGlobals();
+  }
+});
 
 function props(
   overrides: Partial<ComputerScreenViewerProps> = {},

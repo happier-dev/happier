@@ -1,7 +1,4 @@
-import type {
-    VoiceVisualGlanceHost as GlanceHost,
-    VoiceVisualGlanceReplyMode as GlanceReplyMode,
-} from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceVisualGlanceHost as GlanceHost } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 export type { VoiceVisualGlanceHost as GlanceHost } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -44,21 +41,5 @@ export function createGlanceController(host: GlanceHost, surfaceSignal: AbortSig
         },
         releaseHold: () => finishHold(true),
         cancelHold: () => finishHold(false),
-        async submitText(text: string, replyMode: GlanceReplyMode) {
-            if (surfaceSignal.aborted) return { ok: false as const, errorCode: 'tool_cancelled' };
-            const expectedAttemptId = host.readAttemptId();
-            return host.submitText({
-                text, expectedAttemptId, replyMode: expectedAttemptId === null ? 'text_only' : replyMode,
-                signal: surfaceSignal,
-            });
-        },
-        async handleDirectedSpeech(attemptId: string, origin: 'conversation' | 'dictation', text: string): Promise<boolean> {
-            if (surfaceSignal.aborted || origin !== 'conversation' || host.readAttemptId() !== attemptId) return false;
-            const command = host.classifyDirectedSpeech(text);
-            if (!command) return false;
-            if (command === 'stop_playback') await host.stopPlayback(attemptId);
-            else await host.endAttempt(attemptId);
-            return true;
-        },
     };
 }

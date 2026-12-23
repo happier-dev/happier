@@ -1,0 +1,71 @@
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import type { VoiceVisualFeatureRegistration } from './registerVoiceVisualFeature';
+
+type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
+
+function readSelection(feature: Feature, attemptId: string, scope: ServerAccountScope) {
+    const computer = feature.readComputerShare();
+    return { feature, scope, browser: feature.readVoiceVisualSelection(attemptId), computer, picture: computer?.marks.read() };
+}
+
+export async function captureVisualTools(scope: ServerAccountScope) {
+    const { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+    const attempt = getGlobalVoiceVisualAttemptId(scope);
+    if (!attempt) return null;
+    const feature = await getRegisteredVoiceVisualFeature(attempt);
+    return feature?.available ? readSelection(feature, attempt, scope) : null;
+}
+
+// Reverse Action dispatch constructs handlers per call, so the existing conversation ledger keys the admitted selection.
+const visualTurns = new WeakMap<VoiceSpokenDecisionLedger, {
+    seq: number;
+    selection: Promise<ReturnType<typeof readSelection> | null>;
+}>();
+
+export function finishVoiceVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: number): void {
+    const turn = visualTurns.get(ledger);
+    if (turn?.seq !== seq) return;
+    visualTurns.delete(ledger);
+    void turn.selection.then(held => {
+        const picture = held?.picture;
+        const marks = held?.computer?.marks;
+        if (picture && (picture.person.marks.length || picture.person.crop) && marks?.read()?.person === picture.person) {
+            marks.present(null);
+        }
+    });
+}
+
+export function admitVoiceVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: number, scope = getStorage().getState().profileScope) {
+    return admit(ledger, seq, () => scope ? captureVisualTools(scope) : Promise.resolve(null));
+}
+
+export function admitRealtimeVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: number, binding: Readonly<{
+    attemptId: string | null;
+    signal: AbortSignal;
+    feature: Promise<VoiceVisualFeatureRegistration | null> | null;
+}>) {
+    return admit(ledger, seq, async () => {
+        const feature = await binding.feature;
+        if (!binding.attemptId || binding.signal.aborted || !feature?.available) return null;
+        const scope = feature.readAccountScope();
+        return scope ? readSelection(feature, binding.attemptId, scope) : null;
+    });
+}
+
+function admit(ledger: VoiceSpokenDecisionLedger, seq: number, select: () => Promise<ReturnType<typeof readSelection> | null>) {
+    const previous = visualTurns.get(ledger);
+    if (previous?.seq === seq) return previous.selection;
+    if (previous) finishVoiceVisualTurn(ledger, previous.seq);
+    const selection = select().catch(() => null);
+    visualTurns.set(ledger, { seq, selection });
+    return selection;
+}
+
+export async function readAdmittedVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: number) {
+    const turn = visualTurns.get(ledger);
+    if (turn?.seq !== seq) return null;
+    const held = await turn.selection;
+    return visualTurns.get(ledger) === turn ? held : null;
+}

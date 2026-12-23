@@ -20845,7 +20845,13 @@ const voicePresenceTranslations = { 'zh-Hant': {
             selector: "要等待的元素的 CSS 選擇器", waitSeconds: "等待時間（秒）", watch: "等待元素",
             stopWatch: "停止監看", watchUnavailable: "無法監看此分頁。", matched: "元素已出現。",
         },
-        reviewedSubmit: { title: "送出此瀏覽器表單？", message: "只有在已核對的欄位仍為此值時，語音才會送出表單。", submit: "送出表單", control: "送出控制項", field: "已核對的欄位", value: "已核對的值" },
+        browserWork: {
+            working: "正在瀏覽器中操作", paused: "已暫停", pause: "暫停", next: "傳送前核對",
+            ready: "可以傳送", changed: "頁面已變更，請重新核對。", destination: "傳送至", button: "按鈕",
+            hidden: "已隱藏", empty: "空白", sayOrTap: "說「傳送」，或點一下", tap: "點一下即可傳送",
+            sending: "正在傳送…", sent: "已傳送", notSent: "未傳送", draftKept: "草稿仍在頁面中。",
+            unconfirmed: "無法確認是否已傳送", checkPage: "請先檢查頁面，再重試。", cancelled: "已停止",
+        },
         containerA11y: ({ status }) => `語音，${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "zh-Hant">;
 

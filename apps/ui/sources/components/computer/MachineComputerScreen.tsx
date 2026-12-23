@@ -43,7 +43,6 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
         </ItemGroup>
     );
 }
-
 function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePersonScope; accountLifetime: ServerCredentialAccountScopeBinding; autoPickForVoice: boolean }>) {
     const { resolveChooseWindow, selection, ...model } = useMachineComputerScreen(props);
     const pickerOpened = React.useRef(false);
@@ -73,7 +72,7 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
     const canShare = model.shared && !computerCaptureNeedsPermission(model) && mounted.ready;
     const voice = useMachineComputerVoiceShare({
         ...props, feature: visualReady && canShare ? registration?.feature ?? null : null,
-        selection, targetTitle: model.targetTitle, execute: mounted.execute,
+        selection, targetTitle: model.targetTitle, execute: mounted.execute, streamInput: model.streamInput,
     });
     const recording = useSessionComputerRecording({
         capture: true, machineId: props.scope.machineId, serverId: props.accountLifetime.scope.serverId,
@@ -83,7 +82,7 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
     });
     return (
         <>
-            <ComputerScreenViewer {...model} inPage compact={compact} testID="machine-computer-screen"
+            <ComputerScreenViewer {...model} watchStream={voice.watchStream} inPage compact={compact} testID="machine-computer-screen"
                 heldAnnotation={voice.heldAnnotation}
                 onPictureChange={voice.onPictureChange}
                 onStopSharing={() => { voice.stopVoiceSharing(); return model.onStopSharing(); }}

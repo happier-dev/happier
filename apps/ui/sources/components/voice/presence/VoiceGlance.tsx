@@ -14,14 +14,13 @@ import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceS
 import type { VoiceSurfaceTranscriptEntry } from '@/components/voice/surface/mergeVoiceSurfaceTranscriptEntries';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
-import type { Settings } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
   deriveLatestPendingRequestObservedAtFromSession,
   derivePendingRequestFlagsFromSession,
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
-import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
+import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import {
   getSessionName,
   getSessionStatus,
@@ -58,6 +57,7 @@ import {
 } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceQuotaActions } from './VoiceQuotaActions';
 import { VoiceVisualControls } from './VoiceBrowserControls';
+import { VoiceBrowserWorkCard } from './VoiceBrowserWorkCard';
 
 /** How many of the latest turns the glance reads back; the full history is the conversation itself. */
 const GLANCE_TURNS = 3;
@@ -283,11 +283,14 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       {model.delegatedWork ? (
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />
       ) : null}
-      {voice.live && !voice.targetSessionAddress
-        ? <VoiceVisualControls
-            canUseBrowserTools={voice.canUseBrowserTools === true}
-            processor={voice.serviceTitle ?? t('voicePresence.title')}
-          /> : null}
+      {voice.live && !voice.targetSessionAddress ? <>
+        <VoiceBrowserWorkCard onStop={model.onCancelTurn} />
+        <VoiceVisualControls
+          canUseBrowserTools={voice.canUseBrowserTools === true}
+          onStop={model.onCancelTurn}
+          processor={voice.serviceTitle ?? t('voicePresence.title')}
+        />
+      </> : null}
       <VoiceTransport
         voice={voice}
         size={sheet ? 'sheet' : 'glance'}
@@ -306,11 +309,8 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
  * out; with spoken approval on the person may answer aloud, otherwise only a tap decides. The
  * preference is read through the same reader that tells the Voice agent whether it may approve.
  */
-const selectVoiceApprovalPreference = (settings: Settings) =>
-  getVoiceContextFormatterPrefs({ settings: { voice: settings.voice } }).voiceCanApproveRequests;
-
 function VoiceNeedsYouHint(props: Readonly<{ testID: string }>): React.ReactElement {
-  const spoken = useSettingsSelector(selectVoiceApprovalPreference, ['voice']);
+  const spoken = useSettingsSelector(selectVoiceCanApproveRequests, ['voice']);
   return (
     <Text testID={props.testID} style={stylesheet.needsYouHint}>
       {spoken ? t('voicePresence.needsYouHint.spoken') : t('voicePresence.needsYouHint.tap')}

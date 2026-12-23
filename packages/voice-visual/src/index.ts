@@ -9,18 +9,22 @@ import type {
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_QUERY_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { bindVoiceBrowserActions, mountVoiceBrowserPicker } from './browserPicker.js';
-import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture } from './computerSharing.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
 import { createGlanceController } from './glanceController.js';
 import { createVisualHandoff } from './handoff.js';
 import { createMultimodalClient, prepareMountedVoiceVisualTurn } from './multimodalClient.js';
-import { createOrderedWorkflow, executeVoiceCodeModeOperation } from './orderedWorkflow.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
+export { readComputerPictureConcealment, recordComputerPicturePoint } from './computerSharing.js';
 
 const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
@@ -65,7 +69,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         const controller = new AbortController();
         const binding: VoiceVisualSelection = {
             attemptId: host.attemptId, accountScope: input.accountLifetime.scope,
-            target: view.target, source: view.row, machineId: input.machineId, access, signal: controller.signal,
+            target: { ...view.target }, source: view.row, machineId: input.machineId, access, signal: controller.signal,
         };
         let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
         setSelected({
@@ -132,27 +136,32 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             computerShareListeners.add(listener);
             return () => { computerShareListeners.delete(listener); };
         },
-        async executeComputerAction(actionId, operands, scope, dispatch, signal, share = readComputerShare()) {
+        async executeComputerAction(actionId, operands, scope, dispatch, signal, share = readComputerShare(), refreshPicture = false) {
             if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
-            if (actionId === 'computer.input' && share.access !== 'use') return refuse('access_denied');
+            if (actionId === COMPUTER_INPUT_ACTION_ID && share.access !== 'use') return refuse('access_denied');
             const lifetime = host.mergeSignals([share.signal, signal]);
             try {
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
-                const held = share.marks.read();
-                if (actionId === 'computer.capture' && held?.picture.geometry && (held.person.marks.length || held.voice.marks.length)) {
-                    const receipt = computerCaptureReceipt(held.picture.id, held.picture.geometry);
-                    const annotation = executeComputerAnnotation(share.marks, { actionId: 'media.annotation.read', input: {
-                        scope, target: receipt.target,
-                    } });
-                    if ('image' in annotation) return { ok: true, result: receipt };
-                    return refuse('target_unavailable');
-                }
+                const readHeldResult = (): ActionExecuteResult | undefined => {
+                    const held = share.marks.read();
+                    if (!held) return;
+                    const concealment = readComputerPictureConcealment(held.person);
+                    if (actionId === COMPUTER_QUERY_ACTION_ID && concealment) return refuse('access_denied');
+                    if (actionId === COMPUTER_CAPTURE_ACTION_ID && (concealment || (!refreshPicture && (held.person.marks.length || held.voice.marks.length)))) {
+                        if (refreshPicture) return refuse('access_denied');
+                        return held.picture.geometry
+                            ? { ok: true, result: computerCaptureReceipt(held.picture.id, held.picture.geometry) }
+                            : refuse('target_unavailable');
+                    }
+                };
+                const heldResult = readHeldResult();
+                if (heldResult) return heldResult;
                 const result = await dispatch({ ...operands, ...share.source, sourceId: share.sourceId }, {
                     account: share.accountScope, machineId: share.source.machineId, signal: lifetime.signal,
                 });
-                if (actionId === 'computer.input') return result;
+                if (actionId === COMPUTER_INPUT_ACTION_ID) return result;
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
-                return actionId === 'computer.capture' ? presentComputerCapture(share, result) : result;
+                return readHeldResult() ?? (actionId === COMPUTER_CAPTURE_ACTION_ID ? presentComputerCapture(share, result) : result);
             } catch (error) {
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
                 throw error;
@@ -173,15 +182,6 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             return createMultimodalClient({ signal: host.signal, mergeSignals: host.mergeSignals, send: ports.send }, scope, ports.readRoute);
         },
         prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),
-        createOrderedWorkflow,
-        async executeVoiceCodeModeOperation(request, execute, surfaceSignal) {
-            const lifetime = host.mergeSignals([host.signal, surfaceSignal]);
-            try {
-                return await executeVoiceCodeModeOperation(request, execute, lifetime.signal);
-            } finally {
-                lifetime.dispose();
-            }
-        },
         createVoiceWatch: createVoiceWatch(host.signal),
         createRunWatchSource,
         createRegionWatchSource,
@@ -247,6 +247,8 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             const { kind, access } = action;
             if (access === 'use' && selection.access !== 'use') return refuse('access_denied');
             if (kind === 'click' && !('reviewedClick' in operands)) return refuse('invalid_tool_call');
+            const readIsConcealed = () => access === 'see' && host.hasConcealedBrowserDraft?.(selection);
+            if (readIsConcealed()) return refuse('access_denied');
 
             if (!actionRequestId.trim() || 'browserSessionId' in operands || 'viewId' in operands || 'navigationGeneration' in operands) {
                 return refuse('invalid_tool_call');
@@ -291,7 +293,13 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     externalActionTarget: { kind: 'machine', machineId: selection.machineId },
                     defaultSessionId: null, actionRequestId, signal: merged.signal,
                 });
-                return merged.signal.aborted && access === 'see' && result.ok ? refuse('tool_cancelled') : result;
+                // A page that Voice's own step opened is still the tab the person shared.
+                const settled = access === 'use' ? BrowserAutomationActionResultV1Schema.safeParse(readRecord(result).result) : null;
+                if (settled?.success && settled.data.navigationGenerationBefore === selection.target.navigationGeneration) {
+                    Object.assign(selection.target, { navigationGeneration: settled.data.navigationGenerationAfter });
+                }
+                if (merged.signal.aborted && access === 'see' && result.ok) return refuse('tool_cancelled');
+                return readIsConcealed() ? refuse('access_denied') : result;
             } finally {
                 merged.dispose();
             }

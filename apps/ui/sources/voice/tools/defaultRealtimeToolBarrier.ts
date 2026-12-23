@@ -1,5 +1,5 @@
 import type {
-  VoiceRealtimeToolResultV1,
+  VoiceRealtimeToolDelivery,
 } from '@happier-dev/protocol/voice/realtime/events';
 
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
@@ -37,9 +37,10 @@ type VoiceHandlerBarrierDeps = Readonly<{
   handlers: VoiceToolHandlers;
   exposure?: 'voice_assistant' | 'current_ui_only';
   readRedactionPrefs: () => VoiceToolResultRedactionPrefs;
+  canSubmitImage?: () => boolean;
   submitResults: (
     responseId: string,
-    results: readonly VoiceRealtimeToolResultV1[],
+    results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
   continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
@@ -59,9 +60,10 @@ type DefaultRealtimeToolBarrierDeps = Readonly<{
   resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
   /** Provider-local current-context capability; absent means no such tool. */
   currentUiContext?: VoiceCurrentUiToolPort;
+  canSubmitImage?: () => boolean;
   submitResults: (
     responseId: string,
-    results: readonly VoiceRealtimeToolResultV1[],
+    results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
   continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
@@ -78,6 +80,7 @@ function parseHandlerResult(serialized: string): unknown {
 export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarrierDeps) {
   return createRealtimeToolBarrier({
     readRedactionContext: deps.readRedactionPrefs,
+    canSubmitImage: deps.canSubmitImage,
     validateCall: (call) => {
       const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
       if (deps.exposure === 'current_ui_only') {
@@ -89,7 +92,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
         : { ...rejected, failure: input };
     },
     classifyCall: (call) => resolveVoiceToolEffectClass(call.toolName, call.arguments),
-    executeCall: async (call, signal, turnOrigin, browserTurn, personTurnSeq) => {
+    executeCall: async (call, signal, turnOrigin, browserTurn, personTurnSeq, attachImage) => {
       const handler = deps.handlers[call.toolName];
       if (!handler) throw new RealtimeToolExecutionError('error', 'unsupported_action');
       return parseHandlerResult(await handler(call.arguments, {
@@ -98,6 +101,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
         turnOrigin,
         personTurnSeq,
         browserTurn,
+        ...(attachImage ? { attachImage } : {}),
       }));
     },
     redactResult: (value, call) => (call.toolName === VOICE_ACTION_EXECUTE_TOOL_NAME
@@ -131,6 +135,7 @@ export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrie
       ...(deps.currentUiContext ? { currentUiContext: deps.currentUiContext } : {}),
     }),
     exposure: deps.exposure,
+    canSubmitImage: deps.canSubmitImage,
     readRedactionPrefs: () => {
       const settings = (storage.getState() as { settings?: unknown }).settings;
       const privacy = readVoicePrivacySettings(settings);

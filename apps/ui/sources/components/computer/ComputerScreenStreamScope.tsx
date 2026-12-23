@@ -13,6 +13,27 @@ export type ComputerScreenStreamRequest = ComputerScreenStreamInput & Readonly<{
     onStatusChange: () => void;
 }>;
 
+/** A watch's relay presentation, shared with the viewer if it is open. */
+export function createComputerWatchStream(input: ComputerScreenStreamInput) {
+    let runtime: BrowserStreamedSurfaceRuntime | null = null;
+    const listeners = new Set<() => void>();
+    return {
+        input,
+        read: () => runtime,
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        publish(next: BrowserStreamedSurfaceRuntime | null) {
+            if (next === runtime) return;
+            runtime = next;
+            for (const listener of listeners) listener();
+        },
+    };
+}
+
+export type ComputerWatchStream = ReturnType<typeof createComputerWatchStream>;
+
 type ComputerScreenChrome = Readonly<{
     hasPlayer: boolean;
     connecting: boolean;

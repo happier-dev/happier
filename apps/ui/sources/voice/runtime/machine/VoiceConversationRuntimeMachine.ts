@@ -68,7 +68,7 @@ export type VoiceConversationRuntimeMachine = Readonly<{
         retryAvailable?: boolean;
         recoveryNotice?: VoiceMachineError | null;
     }) => void;
-    setLocalCaptureNotice: (args: Readonly<{ controlSessionId: string; notice: VoiceMachineError }>) => void;
+    setCaptureNotice: (args: TransitionArgs & Readonly<{ notice: VoiceMachineError }>) => void;
     setMuted: (args: MuteArgs) => void;
     setInUseVoice: (args: TransitionArgs & { inUseVoice: VoiceConversationInUseVoice | null }) => void;
     setHostedLeaseWarning: (args: Readonly<{
@@ -263,8 +263,12 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                     : (transition.attemptId ?? activeAttemptId);
 
             const endingAfterCaptureNotice = transition.toState === 'ending'
-                && (current.error?.reason === 'voice_capture_recovered' || current.error?.reason === 'empty_transcript');
-            const nextError = transition.clearError || endingAfterCaptureNotice
+                && (current.error?.reason === 'voice_capture_recovered' || current.error?.reason === 'empty_transcript'
+                    || current.error?.reason === 'observation_unavailable');
+            // The words may still get a response. Keep the picture result visible through that reply.
+            const answeringWithoutPicture = current.error?.reason === 'observation_unavailable'
+                && (transition.toState === 'thinking' || transition.toState === 'speaking');
+            const nextError = (transition.clearError && !answeringWithoutPicture) || endingAfterCaptureNotice
                 ? null
                 : transition.error !== undefined
                     ? transition.error
@@ -469,10 +473,11 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                 );
             });
         },
-        setLocalCaptureNotice: ({ controlSessionId, notice }) => {
+        setCaptureNotice: ({ controlSessionId, adapterId = null, attemptId = null, notice }) => {
             patchSnapshot(current => {
-                if (current.controlSessionId !== controlSessionId || current.adapterId !== null
-                    || (current.state !== 'connected' && current.state !== 'listening') || current.error) {
+                if (current.controlSessionId !== controlSessionId || current.adapterId !== adapterId
+                    || (adapterId !== null && activeAttemptId !== attemptId)
+                    || (current.state !== 'connected' && current.state !== 'listening' && current.state !== 'thinking') || current.error) {
                     return current;
                 }
                 return { ...current, error: notice };

@@ -1,3 +1,5 @@
+import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
+import { isPrivateEntryOpen, readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createAttemptGuard } from '@/utils/timing/attemptGuard';
@@ -151,7 +153,7 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
   },
   onSpeechCandidateStart: ({ controlSessionId }) => {
     const admission = readCaptureAdmission(controlSessionId);
-    if (!admission) return;
+    if (!admission || isPrivateEntryOpen()) return;
     bargeInController.onUserSpeechCandidate({
       sessionId: controlSessionId,
       bargeInEnabled: isVoiceBargeInEnabled(admission.captureAttempt.settings),
@@ -174,6 +176,14 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
   createRecordingMicSession: createExpoAudioRecordingMicSession,
   createDeviceSttController,
   createSherpaSttController: createSherpaStreamingSttController,
+});
+
+subscribeToPrivateEntry(() => {
+  const admission = captureAdmission;
+  if (!admission) return;
+  fireAndForget(localVoiceCaptureOwner.setMuted({ sessionId: admission.controlSessionId }).catch(async () => {
+    if (captureAdmission === admission) await stopLocalVoiceSession();
+  }), { tag: 'localVoiceEngine.privateEntry' });
 });
 
 function detachCaptureCurrentUiContext(controlSessionId?: string): void {
@@ -716,7 +726,7 @@ function beginEndpointDrivenStopAndSend(
 function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
   const current = getCurrentLocalRuntimeCompatState();
   const admission = readCaptureAdmission(signal.sessionId);
-  if (!admission?.inputEnabled) return false;
+  if (!admission?.inputEnabled || isPrivateEntryOpen()) return false;
   const captureAttempt = admission.captureAttempt;
   const { settings, provider } = captureAttempt;
 
@@ -1148,6 +1158,7 @@ async function stopAndSendRecordedTurn(
   ) {
     return;
   }
+  const privacy = readPrivateEntryMediaSignal();
   const dispatch = prepareVoiceTextTurn({ sessionId, playbackController, voiceAgentSessions });
   const permissionResponse = activeNativePermissionInput?.captureResponse();
   voiceConversationRuntimeMachine.transitionToTranscribing({ controlSessionId: sessionId });
@@ -1184,18 +1195,27 @@ async function stopAndSendRecordedTurn(
     }
 
     if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
+    if (privacy.aborted) {
+      transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
+      return;
+    }
 
     let text: string | null = null;
+    const transcription = mergeAbortSignals([admission.captureAbortController.signal, privacy]);
     try {
       text = await recordedAudioTranscriptionController.transcribe({
         sessionId,
         uri,
         executionMachineId: captureAttempt.executionMachineId,
         settings: captureAttempt.settings,
-        signal: admission.captureAbortController.signal,
+        signal: transcription.signal,
       });
     } catch (error) {
       if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
+      if (privacy.aborted) {
+        transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
+        return;
+      }
       if (error instanceof MissingBundledSpeechCredentialError) {
         transitionVoiceRuntimeToIdle({
           controlSessionId: sessionId,
@@ -1208,9 +1228,15 @@ async function stopAndSendRecordedTurn(
         reason: resolveRecordedAudioTranscriptionFailureReason(error),
       });
       return;
+    } finally {
+      transcription.dispose();
     }
 
     if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
+    if (privacy.aborted) {
+      transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
+      return;
+    }
     if (permissionResponse && await permissionResponse(text ?? '')) return;
     if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
     if (!text) {
@@ -1255,6 +1281,7 @@ async function stopSttAndSend(
     });
     return;
   }
+  const privacy = readPrivateEntryMediaSignal();
   const dispatch = prepareVoiceTextTurn({ sessionId, playbackController, voiceAgentSessions });
   const permissionResponse = activeNativePermissionInput?.captureResponse();
   voiceConversationRuntimeMachine.transitionToTranscribing({ controlSessionId: sessionId });
@@ -1267,6 +1294,11 @@ async function stopSttAndSend(
   resetInputLevel();
   if (!isCaptureAttemptCurrent(admission, captureAttempt)) return;
 
+  if (privacy.aborted) {
+    transitionVoiceRuntimeToIdle({ controlSessionId: sessionId });
+    await resumeNativeVoiceListening(admission, captureAttempt);
+    return;
+  }
   if (endpointDecision.kind === 'ignore') {
     if (voiceConversationRuntimeMachine.getSnapshot().error) {
       return;
@@ -1281,7 +1313,7 @@ async function stopSttAndSend(
       await resumeNativeVoiceListening(admission, captureAttempt);
     }
     if (endpointDecision.reason === 'empty_transcript' && isCaptureInputEnabled(admission, admission.captureAttempt)) {
-      voiceConversationRuntimeMachine.setLocalCaptureNotice({
+      voiceConversationRuntimeMachine.setCaptureNotice({
         controlSessionId: sessionId,
         notice: createVoiceMachineError({ kind: 'provider_error', reason: endpointDecision.reason }),
       });

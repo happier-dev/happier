@@ -80,6 +80,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     provider_response_invalid: 'settingsVoice.local.machineErrors.provider_response_invalid',
     plugin_voice_provider_operation_failed: 'settingsVoice.local.machineErrors.provider_response_invalid',
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
+    observation_unavailable: 'hunkReview.imageUnreadable',
 } as const;
 
 export type VoiceMachineErrorTranslationKey =
@@ -99,6 +100,7 @@ export function resolveVoiceMachineErrorTranslationKey(
 ): VoiceMachineErrorTranslationKey {
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
+    if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
     if (kind === 'provider_error' && isHostedVoiceTtsStopCause(copyReason)) return VOICE_MACHINE_ERROR_TRANSLATION_KEYS.tts_failed;
     if ((kind === 'session_unavailable' || kind === 'execution_machine_unavailable'
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'

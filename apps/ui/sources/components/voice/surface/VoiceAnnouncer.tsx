@@ -5,6 +5,8 @@ import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
+import { useVoiceBrowserWork } from '@/components/voice/presence/useVoiceBrowserWork';
+import { resolveVoiceBrowserWorkAnnouncement } from '@/components/voice/presence/VoiceBrowserWorkCard';
 import { resolveVoiceListeningNotice } from '@/components/voice/presence/resolveVoicePresenceCaption';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -302,6 +304,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
 
     const watchState = useRunWatchState(getGlobalVoiceVisualAttemptId(accountScope));
     const watchMessage = resolveVoiceRunWatchMessage(watchState);
+    const browserWork = resolveVoiceBrowserWorkAnnouncement(useVoiceBrowserWork(accountScope)?.state ?? null);
     const leaseWarningMinutes = snap.hostedLeaseWarningMinutes;
     const recoveryMessage = resolveVoiceListeningNotice(control) ?? (control.recoveryAvailable ? control.recoveryLabel : null);
     const stateAnnouncements = React.useMemo<readonly VoiceStateAnnouncement[]>(() => [
@@ -331,6 +334,11 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
             transitionKey: `voice-run-watch:${watchState?.status ?? 'idle'}`,
             text: watchMessage,
         },
+        {
+            id: 'browser-work',
+            transitionKey: `voice-browser-work:${browserWork ?? 'none'}`,
+            text: browserWork,
+        },
     ], [
         control.statusCell,
         control.statusWord,
@@ -341,6 +349,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         leaseWarningMinutes,
         watchMessage,
         watchState?.status,
+        browserWork,
     ]);
     return (
         <VoiceAnnouncerSurface

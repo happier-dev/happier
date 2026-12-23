@@ -49,6 +49,7 @@ export function HeldComputerAnnotation({ annotation, compact }: Readonly<{
         source: annotation.source, initial: annotation.document, tools: { crop: false },
         onDocumentChange: annotation.onDocumentChange,
     });
+    React.useLayoutEffect(() => annotator.receiveDocument(annotation.document), [annotation.document, annotator]);
     // A desktop bar hangs from the picture's foot: the picture fits above the bar's room, so picture and bar stand
     // centred as one group.
     const barRoom = compact ? 0 : barHeight + theme.space.s8;

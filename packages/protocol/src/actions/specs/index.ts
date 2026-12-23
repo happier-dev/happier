@@ -212,7 +212,7 @@ function createRuntimeActionSpecFor<
     } } } : {}),
     ...(isComputerVoiceShareActionId(actionId) ? { surfaceBindings: { voice: {
       inputSchema: actionId === 'computer.input'
-        ? z.pick(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS['computer.input'], { captureId: true, operation: true })
+        ? z.pick(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS['computer.input'], { captureId: true, operation: true, coordinateSpace: true })
         : z.strictObject({}),
       inputHints: { fields: actionId === 'computer.input'
         ? readComputerActionInputHintFields(params.inputSchema).filter(({ path }) => path === 'captureId' || path.startsWith('operation'))

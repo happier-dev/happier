@@ -20949,7 +20949,13 @@ const voicePresenceTranslations = { it: {
             selector: "Selettore CSS dell’elemento", waitSeconds: "Tempo di attesa in secondi", watch: "Attendi l’elemento",
             stopWatch: "Interrompi monitoraggio", watchUnavailable: "Impossibile monitorare questa scheda.", matched: "L’elemento è apparso.",
         },
-        reviewedSubmit: { title: "Inviare questo modulo del browser?", message: "Voice invierà il modulo solo se il campo verificato contiene ancora questo valore.", submit: "Invia il modulo", control: "Comando di invio", field: "Campo verificato", value: "Valore verificato" },
+        browserWork: {
+            working: "Al lavoro nel browser", paused: "In pausa", pause: "Metti in pausa", next: "Controlla prima di inviare",
+            ready: "Pronto per l’invio", changed: "La pagina è cambiata. Ricontrollala.", destination: "Destinazione", button: "Pulsante",
+            hidden: "Nascosto", empty: "Vuoto", sayOrTap: "Di’ “invia” o tocca", tap: "Tocca per inviare",
+            sending: "Invio in corso…", sent: "Inviato", notSent: "Non inviato", draftKept: "La bozza è ancora nella pagina.",
+            unconfirmed: "Invio non confermato", checkPage: "Controlla la pagina prima di riprovare.", cancelled: "Interrotto",
+        },
         containerA11y: ({ status }) => `Voce, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "it">;
 

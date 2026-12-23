@@ -1,9 +1,10 @@
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isSessionSpawnNewActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_QUERY_ACTION_ID, isSessionSpawnNewActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SessionMessageReplyMutationResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { ComputerActionResultV1Schema, ComputerCaptureResponseV1Schema, ComputerQueryResponseV1Schema } from '@happier-dev/protocol/computer/v1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -20,8 +21,11 @@ export type VoiceSpawnObservedSession = Readonly<{
 
 /** A deferred approval preserves its receipt and pauses dependent effects. */
 export function isVoiceActionApprovalPending(value: unknown): boolean {
-  return ActionApprovalRequestCreatedResultSchema.safeParse(value).success
-    || (isRecord(value) && value.ok === true && ActionApprovalRequestCreatedResultSchema.safeParse(value.result).success);
+  if (ActionApprovalRequestCreatedResultSchema.safeParse(value).success) return true;
+  if (!isRecord(value) || value.ok !== true) return false;
+  // A tool named directly carries the receipt beside `ok` and its spoken guidance; action_execute nests it.
+  const { ok: _ok, voiceApprovalGuidance: _guidance, ...receipt } = value;
+  return ActionApprovalRequestCreatedResultSchema.safeParse(value.result ?? receipt).success;
 }
 
 /**
@@ -58,6 +62,21 @@ function jsonOkFromUnknown(value: unknown): string {
 }
 
 function getNestedActionFailure(actionId: ActionId, value: unknown): { errorCode: string; errorMessage: string; details?: unknown } | null {
+  const computerSchema = actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema
+    : actionId === COMPUTER_CAPTURE_ACTION_ID ? ComputerCaptureResponseV1Schema
+    : actionId === COMPUTER_QUERY_ACTION_ID ? ComputerQueryResponseV1Schema : undefined;
+  const computer = computerSchema?.safeParse(value);
+  if (computer?.success) {
+    const settlement = computer.data;
+    if (settlement.status === 'failed') return { errorCode: settlement.code, errorMessage: settlement.code };
+    if (settlement.status === 'target_selection_required') {
+      return { errorCode: settlement.status, errorMessage: settlement.status };
+    }
+    if (settlement.status === 'interrupted') {
+      const errorCode = settlement.completion === 'unknown' ? 'outcome_unknown' : settlement.code ?? 'tool_cancelled';
+      return { errorCode, errorMessage: errorCode };
+    }
+  }
   if (actionId === 'session.message.reply') {
     const reply = SessionMessageReplyMutationResultV1Schema.safeParse(value);
     if (reply.success && !reply.data.ok) {

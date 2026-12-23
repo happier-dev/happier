@@ -302,7 +302,7 @@ describe('BundledConversationSettingsSection', () => {
     }, null, { accountScope: account.scope, conversationScope: null });
     const feature = await getRegisteredVoiceVisualFeature();
     if (!feature?.available) return skip();
-    const screen = await render(account.settings.voice, <VoiceVisualControls processor="Voice" canUseBrowserTools />);
+    const screen = await render(account.settings.voice, <VoiceVisualControls processor="Voice" canUseBrowserTools onStop={() => {}} />);
     const useLabel = t('computerUse.picker.accessValue');
     const seeLabel = t('computerUse.picker.accessSee');
     await flushHookEffects();

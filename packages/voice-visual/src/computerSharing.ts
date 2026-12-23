@@ -1,4 +1,4 @@
-import { applyImageMarksOperations, hasBlur, type ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { applyImageMarksOperations, hasBlur, type ImageMarksDocumentV1, type ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { ComputerCaptureResponseV1Schema, computerTargetKeyV1, type ComputerCaptureGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MediaAnnotationActionRequestV1, MediaAnnotationReadResultV1, MediaAnnotationApplyResultV1 } from '@happier-dev/protocol/actions/mediaAnnotationAction';
@@ -37,6 +37,11 @@ type PictureMarks = Readonly<{
     person: ImageMarksDocumentV1;
     voice: ImageMarksDocumentV1;
 }>;
+
+export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 'blur' | 'crop' | null {
+    if (hasBlur(document)) return 'blur';
+    return document.crop ? 'crop' : null;
+}
 
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
 export function createVoicePictureMarks(selectionSignal: AbortSignal) {
@@ -79,12 +84,26 @@ export function executeComputerAnnotation(
         return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
     }
     if (request.actionId === 'media.annotation.read') {
+        if (readComputerPictureConcealment(current.person)) {
+            return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
+        }
         return { document: current.person, image: current.picture.image, hasBlur: hasBlur(current.person) };
     }
     const next = applyImageMarksOperations(current.voice, request.input.reset ? [{ kind: 'reset' }] : request.input.operations!);
     if (next.crop) return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
     marks?.update(current.picture, 'voice', next.marks);
     return { status: request.input.reset ? 'reverted' : 'replaced' };
+}
+
+export function recordComputerPicturePoint(
+    binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1, makeMarkId: () => string,
+): boolean {
+    const current = binding.marks.read();
+    if (!current || current.picture.id !== pictureKey || binding.signal.aborted) return false;
+    const { width, height } = current.picture.image;
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || point.x < 0 || point.x > width || point.y < 0 || point.y > height) return false;
+    return binding.marks.update(current.picture, 'person', [...current.person.marks,
+        { id: makeMarkId(), kind: 'step', color: 'blue', size: 'm', at: point }]);
 }
 
 export function computerCaptureReceipt(captureId: string, geometry: ComputerCaptureGeometryV1) {

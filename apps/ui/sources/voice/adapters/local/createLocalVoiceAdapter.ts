@@ -80,7 +80,15 @@ export function createLocalVoiceAdapter(
   };
 
   const interrupt = async (opts: Readonly<{ sessionId: string }>) => {
-    await localVoiceRuntimeController.abortTurn(opts.sessionId);
+    await Promise.all([
+      localVoiceRuntimeController.abortTurn(opts.sessionId),
+      (async () => {
+        const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
+        const attempt = getVoiceSessionAttemptId();
+        const feature = await getRegisteredVoiceVisualFeature(attempt);
+        if (feature?.available && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork('stop');
+      })(),
+    ]);
   };
 
   const bargeIn = async (opts: Readonly<{ sessionId: string }>) => {

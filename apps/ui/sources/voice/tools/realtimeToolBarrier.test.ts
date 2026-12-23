@@ -3,6 +3,7 @@ import type { VoiceRealtimeToolCallV1, VoiceRealtimeToolResultV1 } from '@happie
 
 import { createRealtimeToolBarrier, RealtimeToolExecutionError } from './realtimeToolBarrier';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { serializeVoiceActionExecuteResult } from './voiceActionResult';
 
 function call(callId: string, order: number, toolName = 'listMachines') {
   return {
@@ -16,6 +17,59 @@ function call(callId: string, order: number, toolName = 'listMachines') {
 }
 
 describe('realtime tool barrier', () => {
+  it('submits a live tool image once and only reuses the mutation receipt after a failed delivery', async () => {
+    const image = { kind: 'image' as const, mimeType: 'image/png' as const, bytes: Uint8Array.of(3, 2, 1) };
+    const capture = new AbortController();
+    const submissions: unknown[] = [];
+    const barrier = createRealtimeToolBarrier({
+      canSubmitImage: () => true,
+      async executeCall(_call, _signal, _turn, _response, _seq, attachImage) {
+        attachImage?.(image, capture.signal);
+        return { status: 'dispatched' };
+      },
+      classifyCall: () => 'mutation',
+      redactResult: value => value,
+      async submitResults(_responseId, results) {
+        submissions.push(results);
+        if (submissions.length === 1) throw new Error('socket failed');
+      },
+      continueResponse: async () => {},
+    });
+    const response = { responseId: 'response-1', calls: [call('input', 0)] };
+    try {
+      const failed = await barrier.run(response);
+      expect(failed.status).toBe('failed');
+      expect(submissions[0]).toMatchObject([{ output: { status: 'dispatched' }, image }]);
+      expect(failed.results[0]).not.toHaveProperty('image');
+      expect(await barrier.run(response)).toMatchObject({ status: 'submitted' });
+      expect(submissions[1]).toMatchObject([{ output: { status: 'dispatched' } }]);
+      expect(submissions[1]).not.toMatchObject([{ image }]);
+    } finally { barrier.dispose(); }
+  });
+  it.each([
+    [{ status: 'failed', code: 'stale_capture' }, 'stale_capture'],
+    [{ status: 'interrupted', completion: 'unknown', code: 'driver_unavailable' }, 'outcome_unknown'],
+    [{ status: 'target_selection_required', approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: true } }, 'target_selection_required'],
+  ] as const)('reports a Computer settlement %j and cancels the effect suffix', async (settlement, errorCode) => {
+    const computerCall = (id: string, order: number) => ({
+      ...call(id, order, 'action_execute'),
+      arguments: { actionId: 'computer.input', input: { captureId: 'picture', operation: { kind: 'click', x: 220, y: 540 } } },
+    });
+    const executeCall = vi.fn(async () => JSON.parse(serializeVoiceActionExecuteResult('computer.input', {
+      ok: true, result: settlement.status === 'target_selection_required' ? settlement
+        : { target: { kind: 'display', displayId: 'primary' }, sourceId: 'source', ...settlement },
+    }, { canonicalResult: true })));
+    const barrier = createRealtimeToolBarrier({ executeCall, classifyCall: () => 'mutation',
+      redactResult: value => value, submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      expect(await barrier.run({ responseId: 'response-1', calls: [computerCall('first', 0), computerCall('second', 1)] }))
+        .toMatchObject({ status: 'submitted', results: [
+          { callId: 'first', status: 'error', errorCode },
+          { callId: 'second', status: 'cancelled', errorCode: 'tool_cancelled' },
+        ] });
+      expect(executeCall.mock.calls).toHaveLength(1);
+    } finally { barrier.dispose(); }
+  });
   it('projects a fresh read once when the privacy context is unchanged', async () => {
     const redactResult = vi.fn((value: unknown) => value);
     const summarizeResult = vi.fn(() => 'safe summary');

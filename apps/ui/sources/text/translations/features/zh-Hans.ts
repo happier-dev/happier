@@ -20825,7 +20825,13 @@ const voicePresenceTranslations = { 'zh-Hans': {
             selector: "要等待的元素的 CSS 选择器", waitSeconds: "等待时间（秒）", watch: "等待元素",
             stopWatch: "停止监视", watchUnavailable: "无法监视此标签页。", matched: "元素已出现。",
         },
-        reviewedSubmit: { title: "提交此浏览器表单？", message: "只有在已核对的字段仍为此值时，语音才会提交表单。", submit: "提交表单", control: "提交控件", field: "已核对的字段", value: "已核对的值" },
+        browserWork: {
+            working: "正在浏览器中操作", paused: "已暂停", pause: "暂停", next: "发送前核对",
+            ready: "可以发送", changed: "页面已更改，请重新核对。", destination: "发送到", button: "按钮",
+            hidden: "已隐藏", empty: "空", sayOrTap: "说“发送”，或点按", tap: "点按发送",
+            sending: "正在发送…", sent: "已发送", notSent: "未发送", draftKept: "草稿仍在页面中。",
+            unconfirmed: "无法确认是否已发送", checkPage: "请先检查页面，再重试。", cancelled: "已停止",
+        },
         containerA11y: ({ status }) => `语音，${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "zh-Hans">;
 

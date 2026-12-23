@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonVoiceSpeechTranscribeRequestSchema, DaemonVoiceSpeechTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import { createDeferred } from '@/dev/testkit';
+import { createElement } from 'react';
+import { renderScreen } from '@/dev/testkit';
+import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 
 import {
     getStorage,
@@ -28,6 +31,28 @@ afterAll(() => restoreHarnessModuleLoader());
 
 describe('local voice engine recording lifecycle', () => {
     registerLocalVoiceEngineHarnessHooks();
+
+    it('suspends a recording for private entry and restores the existing microphone choice', async () => {
+        const { toggleLocalVoiceTurn, setLocalVoiceMuted } = await loadLocalVoiceEngineWithCompatState();
+        const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
+        function PrivateEntry() {
+            usePrivateEntry(true);
+            return null;
+        }
+        await toggleLocalVoiceTurn('private-recording');
+        const recorder = localVoiceSpeechOutputBoundary.fileRecording;
+        const entry = await renderScreen(createElement(PrivateEntry));
+        try {
+            expect(recorder.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
+            expect(getVoiceConversationRuntimeSnapshot().micMuted).toBe(false);
+            await setLocalVoiceMuted('private-recording', true);
+        } finally {
+            await entry.unmount();
+        }
+        expect(recorder.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
+        await setLocalVoiceMuted('private-recording', false);
+        expect(recorder.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
+    });
 
     it.each([
         ['HE BEGAN A CONFUSED COMPLAINT AGAINST THE WIZARD.', 'He began a confused complaint against the wizard.'],

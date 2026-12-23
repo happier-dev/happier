@@ -14,6 +14,7 @@ import { Platform, View, type StyleProp, type TextInputProps as RNTextInputProps
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { FIELD_BOX_METRICS, resolveFieldBoxColors, resolveFieldBoxStagedColors } from '@/components/ui/forms/fieldBox';
+import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
@@ -118,6 +119,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
         // A read-only field (`HappierField readOnly`) shows this value as an uneditable one, at full ink (R4-2).
         const fieldReadOnly = useHappierFieldReadOnly();
         const editable = fieldReadOnly ? false : props.editable;
+        usePrivateEntry(props.secureTextEntry === true || props.secretDocument !== undefined);
         const host = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
         const [dropFailure, setDropFailure] = React.useState<'file_read_failed' | null>(null);
         const [droppedDocument, setDroppedDocument] = React.useState<Readonly<{ value: string; name: string }> | null>(null);

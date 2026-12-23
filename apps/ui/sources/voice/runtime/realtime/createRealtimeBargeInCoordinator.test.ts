@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
@@ -8,7 +9,7 @@ import { createXaiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/xaiVoice
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPublicPcmVoiceConversationForTest } from '@/voice/registry/externalVoiceProviderActivation.testkit';
-import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { createRealtimeBargeInCoordinator } from './createRealtimeBargeInCoordinator';
 
 vi.mock('react-native', async () => (
@@ -22,6 +23,10 @@ vi.mock('socket.io-client', async importOriginal => (
 vi.mock('expo-audio', async () => (
   await import('@/dev/testkit/mocks/expoAudio')
 ).expoAudioModuleMock());
+
+vi.mock('react-native-unistyles', async () => (
+  await import('@/dev/testkit/mocks/unistyles')
+).createUnistylesMock());
 
 const cleanups: Array<() => Promise<void>> = [];
 beforeEach(() => createVoiceConversationRuntimeMachine().reset());
@@ -357,11 +362,11 @@ async function startActualOpenAiConversation() {
       state: 'speaking', controlSessionId: composed.controlSessionId,
     });
   };
-  const startSpeech = () => emit({ type: 'input_audio_buffer.speech_started', item_id: 'coordinator-user', audio_start_ms: 0 });
-  const stopSpeech = () => emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'coordinator-user', audio_end_ms: 1_500 });
+  const startSpeech = (itemId = 'coordinator-user') => emit({ type: 'input_audio_buffer.speech_started', item_id: itemId, audio_start_ms: 0 });
+  const stopSpeech = (itemId = 'coordinator-user') => emit({ type: 'input_audio_buffer.speech_stopped', item_id: itemId, audio_end_ms: 1_500 });
   const stopOutput = () => emit({ type: 'output_audio_buffer.stopped', response_id: 'coordinator-response' });
-  const finalizeUser = (text: string) => emit({
-    type: 'conversation.item.input_audio_transcription.completed', item_id: 'coordinator-user', content_index: 0,
+  const finalizeUser = (text: string, itemId = 'coordinator-user') => emit({
+    type: 'conversation.item.input_audio_transcription.completed', item_id: itemId, content_index: 0,
     transcript: text, usage: { type: 'duration', seconds: 1 },
   });
   const waitForUser = async (text: string) => {
@@ -370,6 +375,7 @@ async function startActualOpenAiConversation() {
     expect(readCanonicalVoiceTranscriptSnapshot(environment.historySessionId))
       .toEqual(expect.arrayContaining([expect.objectContaining({ role: 'user', text })]));
   };
+  const readTranscript = () => readCanonicalVoiceTranscriptSnapshot(environment.historySessionId);
   const waitForControl = (type: string) => peer.channel.controlSent(serialized => {
     const event: unknown = JSON.parse(serialized);
     return event !== null && typeof event === 'object' && 'type' in event && event.type === type;
@@ -379,11 +385,81 @@ async function startActualOpenAiConversation() {
     () => remoteAudio.volume, predicate,
   );
   return { composed, controller, browser, remoteAudio, emit, controls, startOutput, stopOutput, startSpeech, stopSpeech, finalizeUser, waitForUser,
+    readTranscript, scope: storage.getState().profileScope,
     waitForControl, waitForVolume, playbackEntered: playbackEntered.promise,
     advanceClock: (milliseconds: number) => { now += milliseconds; } };
 }
 
 describe('realtime barge-in through the actual OpenAI producer', () => {
+  it.each([false, true])('suspends audio and pictures while the confidential form is open and restores mute=%s', async (muted) => {
+    const conversation = await startActualOpenAiConversation();
+    const { ConfidentialSecretApproval } = await import('@/components/approvals/ConfidentialSecretApproval');
+    const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+    const scope = conversation.scope;
+    if (!scope) throw new Error('Expected the active test Account');
+    const lifetime = new AbortController();
+    cleanups.push(async () => lifetime.abort());
+    const feature = await registerVoiceVisualFeature({ attemptId: 'private-test', signal: lifetime.signal, readAccountScope: () => scope });
+    if (!feature.available) throw new Error('Expected the installed visual feature');
+    const shared = await feature.reviewComputerShare({
+      source: { machineId: 'machine', target: { kind: 'display', displayId: 'display' }, provider: 'cua' },
+      access: 'see', processingDestination: 'Voice',
+    }, { sourceId: 'screen', signal: lifetime.signal, accountLifetime: {
+      scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+    } }).share();
+    if (!('marks' in shared)) throw new Error('Expected the shared Computer');
+    expect(feature.presentComputerCapture(shared, { ok: true, result: {
+      status: 'captured', captureId: 'picture', sourceId: shared.sourceId, provider: shared.source.provider, target: shared.source.target,
+      geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, originX: 0, originY: 0,
+        scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 1, height: 1 } },
+      frame: { mimeType: 'image/png', base64: 'CQ==' },
+    } }).ok).toBe(true);
+    const picture = feature.readHeldComputerObservation('Selected picture');
+    expect(await picture?.readImage(lifetime.signal)).toMatchObject({ kind: 'image' });
+    await conversation.composed.runtime.adapter.setMuted?.({ muted });
+    expect(conversation.browser.micTrack.enabled).toBe(!muted);
+    const field = await renderScreen(createElement(ConfidentialSecretApproval, {
+      artifactId: 'secret-approval', serverId: scope.serverId, isOpen: true, isDeciding: false, blocked: null,
+      approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
+        expectedServerIdentityId: null, inputs: [{ path: 'value', label: 'Value' }] },
+      onDecision: async () => {},
+    }));
+    try {
+      expect(conversation.browser.micTrack.enabled).toBe(false);
+      expect(feature.readHeldComputerObservation('Selected picture')).toBeNull();
+      expect(await picture?.readImage(lifetime.signal)).toBeNull();
+      conversation.startSpeech();
+      conversation.stopSpeech();
+    } finally {
+      await field.unmount();
+    }
+    expect(conversation.browser.micTrack.enabled).toBe(!muted);
+    expect(picture?.isCurrent?.()).toBe(false);
+    expect(await feature.readHeldComputerObservation('Selected picture')?.readImage(lifetime.signal)).toMatchObject({ kind: 'image' });
+    conversation.startSpeech('public-user');
+    conversation.finalizeUser('Private fixture input');
+    conversation.stopSpeech('public-user');
+    conversation.finalizeUser('Public fixture input', 'public-user');
+    await conversation.waitForUser('Public fixture input');
+    expect(conversation.readTranscript()).not.toContainEqual(expect.objectContaining({ text: 'Private fixture input' }));
+    expect(conversation.controls()).toEqual(['response.create']);
+  });
+
+  it('cancels the idle response requested before the final Stop transcript', async () => {
+    const conversation = await startActualOpenAiConversation();
+    conversation.startSpeech();
+    conversation.stopSpeech();
+    await conversation.waitForControl('response.create');
+    conversation.finalizeUser('Stop.');
+    await conversation.waitForUser('Stop.');
+    await conversation.waitForControl('output_audio_buffer.clear');
+    conversation.emit({ type: 'response.created', response: { id: 'late-idle-response' } });
+    conversation.emit({ type: 'output_audio_buffer.started', response_id: 'late-idle-response' });
+    await vi.waitFor(() => expect(conversation.controller.isResponseStopped('late-idle-response')).toBe(true));
+    expect(conversation.controls()).toEqual(['response.create', 'response.cancel', 'output_audio_buffer.clear']);
+    expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'connected' });
+  });
+
   it('cancels WebRTC playback for a short Stop in the protected speech head without restarting the reply', async () => {
     const conversation = await startActualOpenAiConversation();
     conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);
@@ -395,7 +471,7 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     conversation.advanceClock(100);
     conversation.stopSpeech();
     conversation.finalizeUser('Stop.');
-    await conversation.waitForVolume(volume => volume === 1);
+    await conversation.waitForVolume(volume => volume === 0);
     await vi.waitFor(() => expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']), { timeout: 5000 });
     await conversation.waitForUser('Stop.');
     vi.useFakeTimers();
@@ -403,6 +479,12 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'connected' });
     expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear']);
+    conversation.emit({ type: 'output_audio_buffer.started', response_id: 'coordinator-response' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.remoteAudio.volume).toBe(0);
+    conversation.emit({ type: 'output_audio_buffer.started', response_id: 'fresh-response' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.remoteAudio.volume).toBe(1);
   });
 
   it('ducks actual attached RTC audio for speech and restores it for a finalized backchannel', async () => {

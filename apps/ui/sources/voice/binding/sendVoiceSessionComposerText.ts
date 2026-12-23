@@ -349,7 +349,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
             return { ok: false, reason: 'visual_turn_refused', errorCode: 'observation_unavailable' };
         }
         localId = typeof localId === 'string' && localId.trim() ? localId : randomUUID();
-        const isCurrent = () => ownsVisualTurn() && !source.signal.aborted;
+        const isCurrent = () => ownsVisualTurn() && !source.signal.aborted && source.isCurrent?.() !== false;
         const prepared = await prepareMountedVoiceVisualTurn(feature, {
             ...visual, turnId: localId, text: params.text,
         }, {

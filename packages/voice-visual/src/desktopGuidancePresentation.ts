@@ -18,6 +18,7 @@ import type {
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { acknowledgeDesktopGuidancePaint } from './desktopGuidance.js';
+import { recordComputerPicturePoint } from './computerSharing.js';
 
 type OpenGuidance = (source: VoiceVisualGuidanceSource, options: VoiceVisualOverlayPresentation) => Promise<VoiceVisualGuidanceResult>;
 type Snapshot = Pick<VoiceVisualGuidanceRenderer, 'pictureKey' | 'mode' | 'assistantDocument' | 'personDocument'>;
@@ -65,10 +66,7 @@ export function createComputerDesktopGuidanceSource(
     return {
         initial, signal,
         recordPoint({ pictureKey, point }) {
-            const current = read();
-            if (!current || current.pictureKey !== pictureKey) return;
-            binding.marks.update(held, 'person', [...current.personDocument.marks,
-                { id: makeMarkId(), kind: 'step', color: 'blue', size: 'm', at: point }]);
+            if (read()?.pictureKey === pictureKey) recordComputerPicturePoint(binding, pictureKey, point, makeMarkId);
         },
         recordDocument(pictureKey, document) {
             if (read()?.pictureKey === pictureKey) binding.marks.update(held, 'person', document.marks);

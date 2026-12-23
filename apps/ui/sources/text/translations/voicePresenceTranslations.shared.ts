@@ -58,7 +58,14 @@ export type VoicePresenceTranslation = Readonly<{
         shareDetails: (params: Readonly<{ processor: string }>) => string;
         selector: string; waitSeconds: string; watch: string; stopWatch: string; watchUnavailable: string; matched: string;
     }>;
-    reviewedSubmit: Readonly<{ title: string; message: string; submit: string; control: string; field: string; value: string }>;
+    /** What Voice does in a shared Browser tab, and the review before a form is sent. */
+    browserWork: Readonly<Record<
+        | 'working' | 'paused' | 'pause' | 'next' | 'ready' | 'changed'
+        | 'destination' | 'button' | 'hidden' | 'empty' | 'sayOrTap' | 'tap'
+        | 'sending' | 'sent' | 'notSent' | 'draftKept' | 'unconfirmed' | 'checkPage'
+        | 'cancelled',
+        string
+    >>;
     containerA11y: (params: Readonly<{ status: string }>) => string;
 }>;
 
@@ -114,10 +121,12 @@ export const voicePresenceTranslationsEnglish = { en: {
             selector: 'CSS selector to wait for', waitSeconds: 'Wait time in seconds', watch: 'Watch for element',
             stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'The element appeared.',
         },
-        reviewedSubmit: {
-            title: 'Submit this browser form?',
-            message: 'Voice will submit only if the reviewed field still has this value.',
-            submit: 'Submit form', control: 'Submit control', field: 'Reviewed field', value: 'Reviewed value',
+        browserWork: {
+            working: "Working in the browser", paused: "Paused", pause: "Pause", next: "Review before sending",
+            ready: "Ready to send", changed: "The page changed. Check it again.", destination: "Goes to", button: "Button",
+            hidden: "Hidden", empty: "Empty", sayOrTap: "Say “send it”, or tap", tap: "Tap to send",
+            sending: "Sending…", sent: "Sent", notSent: "Not sent", draftKept: "The draft is still in the page.",
+            unconfirmed: "Couldn’t confirm it was sent", checkPage: "Check the page before you try again.", cancelled: "Stopped",
         },
         containerA11y: ({ status }) => `Voice, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "en">;

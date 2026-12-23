@@ -637,6 +637,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'response.done', event_id: 'cancelled_reply', response: { id: 'action_continuation', status: 'cancelled', output: [] } });
       await vi.waitFor(() => expect(sent('response.create')).toHaveLength(3));
       beginReply('recovery');
+      emit({ type: 'response.output_audio.delta', event_id: 'late_pcm', response_id: 'action_continuation',
+        item_id: 'heard_reply', delta: Buffer.from(new Int16Array(24_000).fill(100).buffer).toString('base64') });
       playReply('recovery', 'recovered_reply');
       await vi.waitFor(() => expect(context.sources[1]?.start).toHaveBeenCalledOnce());
       const recovered = context.sources[1]!;
@@ -1147,6 +1149,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   it('updates Hosted Voice when a Computer window is shared and sends its marked picture before a spoken response', async () => {
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+    const raster = await installVoicePictureCanvas();
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
     });
@@ -1176,7 +1180,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     });
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
     await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
-      visual: { ...voice.visual, observationMode: 'turn_snapshot' },
+      visual: { ...voice.visual, observationMode: 'live_watch' },
     });
     const mount = new AbortController();
     const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
@@ -1213,9 +1217,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(computerUpdates()).toEqual(expect.arrayContaining([
         expect.stringMatching(/Computer window.*use.*computer.input/i),
       ])));
-      const picture = { id: 'held-frame', image: { width: 40, height: 30, scale: 1 }, uri: 'data:image/png;base64,cGljdHVyZQ==' };
+      const picture = { id: 'held-frame', image: { width: 3, height: 3, scale: 1 }, uri: raster.uri };
       binding.marks.present(picture);
-      binding.marks.update(picture, 'person', [{ id: 'step', kind: 'step', size: 'm', color: 'red', at: { x: 10, y: 20 } }]);
+      binding.marks.update(picture, 'person', [
+        { id: 'step', kind: 'step', size: 'm', color: 'red', at: { x: 2, y: 2 } },
+        { id: 'covered', kind: 'blur', size: 's', rect: { x: 0, y: 0, width: 2, height: 2 } },
+      ]);
       const start = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken', event_id: 'speech_start' });
       emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'spoken', event_id: 'speech_end' });
@@ -1225,10 +1232,27 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(sent().slice(start).map(event => event.type)).toEqual([
         'conversation.item.create', 'response.create',
       ]));
-      expect(sent()[start]?.item.content).toEqual([
-        { type: 'input_image', image_url: picture.uri },
+      const parts = sent()[start]?.item.content;
+      expect(parts).toEqual([
+        { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
+        // The model clicks on the picture it is shown, so it needs that picture's own capture.
+        { type: 'input_text', text: '[captureId of preceding image] held-frame' },
         { type: 'input_text', text: expect.stringContaining('"id":"step"') },
       ]);
+      expect(parts[2].text).not.toContain('"id":"covered"');
+      const pixels = raster.pixels(parts[0].image_url)!;
+      for (const index of [0, 1, 3, 4]) expect(Array.from(pixels.slice(index * 4, index * 4 + 4))).toEqual([0, 0, 0, 255]);
+      expect(Array.from(pixels.slice(32, 36))).toEqual([255, 0, 0, 255]);
+      emit({ type: 'response.created', event_id: 'started', response: { id: 'reply', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'finished', response: { id: 'reply', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(binding.marks.read()).toBeNull());
+      const followUp = sent().length;
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken-again', event_id: 'next-start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'spoken-again', event_id: 'next-end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'spoken-again', event_id: 'next-commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-again',
+        event_id: 'next-transcript', transcript: 'And now?' });
+      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual(['response.create']));
       binding.release();
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/no Computer window or display is shared/i));
     } finally {

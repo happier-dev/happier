@@ -3,8 +3,10 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACTION_ID_FAMILIES_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
+import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -62,8 +64,11 @@ import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailu
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 import { classifyVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import type { AttachImage } from './realtimeToolBarrier';
+import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voiceVisualTurn';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
+export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
 
 type AgentRequestKind = SessionPendingRequest['kind'];
 type PendingVoiceRequest = Readonly<{
@@ -86,6 +91,7 @@ export type VoiceToolInvocationContext = Readonly<{
   personTurnSeq?: number;
   /** Shared by the calls in one admitted turn, including calls after a prior effect. */
   browserTurn?: object;
+  attachImage?: AttachImage;
 }>;
 
 export type VoiceToolHandler = (parameters: unknown, context?: VoiceToolInvocationContext) => Promise<string>;
@@ -419,31 +425,20 @@ export function createVoiceToolHandlers(
   } satisfies NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
   const actionExecute = createFrontDoorActionExecute(undefined, actionExecuteOptions);
 
-  const visualTurns = new WeakMap<object, ReturnType<typeof captureVisualTools>>();
-  async function captureVisualTools(ctx: VoiceToolInvocationContext | undefined, invocationExecute: typeof actionExecute) {
+  function readVisualToolScope(ctx: VoiceToolInvocationContext | undefined) {
     const scope = deps.readVoiceAgentHandle?.()?.accountLifetime.scope ?? storage.getState().profileScope;
     const serverId = ctx?.serverId ?? deps.currentServerId;
-    if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) return null;
-    const { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
-    const attempt = getGlobalVoiceVisualAttemptId(scope);
-    if (!attempt) return null;
-    const feature = await getRegisteredVoiceVisualFeature(attempt);
-    if (!feature?.available) return null;
-    return {
-      feature, scope,
-      browser: feature.bindMountedBrowserTools(feature.readVoiceVisualSelection(attempt), invocationExecute),
-      computer: feature.readComputerShare(),
-    };
+    return scope && (!serverId || areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) ? scope : null;
   }
 
-  function readTurnVisualTools(ctx: VoiceToolInvocationContext | undefined, invocationExecute: typeof actionExecute) {
-    const turn = ctx?.browserTurn;
-    if (!turn) return captureVisualTools(ctx, invocationExecute);
-    const previous = visualTurns.get(turn);
-    if (previous) return previous;
-    const held = captureVisualTools(ctx, invocationExecute);
-    visualTurns.set(turn, held);
-    return held;
+  async function readTurnVisualTools(ctx: VoiceToolInvocationContext | undefined) {
+    const seq = ctx?.personTurnSeq;
+    if (!seq || ctx?.turnOrigin !== 'person' || ctx.signal?.aborted) return null;
+    const ledger = resolveDecisionLedger();
+    if (seq !== ledger.currentPersonTurnSeq()) return null;
+    const held = await readAdmittedVisualTurn(ledger, seq);
+    const serverId = ctx.serverId ?? deps.currentServerId;
+    return held && !ctx.signal?.aborted && (!serverId || areServerProfileIdentifiersEquivalent(serverId, held.scope.serverId)) ? held : null;
   }
 
   const execute = async (
@@ -456,7 +451,8 @@ export function createVoiceToolHandlers(
     const input = asPlainObject(parameters ?? {});
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
-      const execute = (await readTurnVisualTools(ctx, invocationExecute))?.browser;
+      const held = await readTurnVisualTools(ctx);
+      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute);
       const requestId = resolveVoiceActionRequestId(ctx);
       const result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
@@ -466,7 +462,8 @@ export function createVoiceToolHandlers(
     }
     const computer = isComputerVoiceShareActionId(actionId);
     if (computer || (ACTION_ID_FAMILIES_V1.media_annotation as readonly ActionId[]).includes(actionId)) {
-      const held = await (computer ? readTurnVisualTools(ctx, invocationExecute) : captureVisualTools(ctx, invocationExecute));
+      const scopeForAnnotation = computer ? null : readVisualToolScope(ctx);
+      const held = await (computer ? readTurnVisualTools(ctx) : scopeForAnnotation && captureVisualTools(scopeForAnnotation));
       const format = (result: ActionExecuteResult) => serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
       if (!held) {
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
@@ -479,13 +476,47 @@ export function createVoiceToolHandlers(
           actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal: ctx?.signal,
         }, ctx?.turnOrigin, deps.playHostText));
       }
-      return format(await feature.executeComputerAction(actionId, input ?? {}, scope, (operands, { account, machineId, signal }) =>
-          executeSpokenAction(invocationExecute, actionId, operands, {
+      const requestId = resolveVoiceActionRequestId(ctx);
+      const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };
+      const runComputer = (id: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>>, refresh = false) => {
+        const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
+          parentActionId: actionId, childActionId: id, parentRequestId: requestId, position: 0,
+        }) : requestId ?? undefined;
+        return feature.executeComputerAction(id, operands, scope, (boundOperands, { account, machineId, signal }) =>
+          executeSpokenAction(invocationExecute, id, boundOperands, {
             surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
             defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
-            externalActionTarget: { kind: 'machine', machineId },
-            actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal,
-          }, ctx?.turnOrigin, deps.playHostText), ctx?.signal, held.computer));
+            externalActionTarget: { kind: 'machine', machineId }, actionRequestId, signal,
+          }, ctx?.turnOrigin, deps.playHostText, decisionTurn), ctx?.signal, held.computer, refresh);
+      };
+      const result = await runComputer(actionId, input ?? {});
+      const settlement = result.ok && actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
+      if (held.computer && actionId === COMPUTER_INPUT_ACTION_ID) {
+        if (settlement?.success) feature.publishComputerControlResult(held.computer, { ok: true, value: settlement.data });
+        else if (!result.ok) feature.publishComputerControlResult(held.computer, { ok: false, code: result.errorCode, actionFailure: result });
+      }
+      if (!result.ok || !held.computer) return format(result);
+      const capture = actionId === COMPUTER_CAPTURE_ACTION_ID;
+      const sentInput = settlement?.success && (settlement.data.status === 'dispatched' || settlement.data.status === 'verified');
+      const value = asPlainObject(result.result);
+      if (!value || (!sentInput && !(capture && value.status === 'captured'))) return format(result);
+      try {
+        const fresh = sentInput ? await runComputer(COMPUTER_CAPTURE_ACTION_ID, {}, true) : result;
+        if (!ctx?.attachImage) return format({ ...result, result: { ...value, imageStatus: 'unsupported' } });
+        const receipt = fresh.ok ? asPlainObject(fresh.result) : null;
+        const captureId = receipt?.status === 'captured' && typeof receipt.captureId === 'string' ? receipt.captureId : null;
+        const source = captureId && feature.readHeldComputerObservation('Shared visual source', undefined, false, {
+          selection: held.computer, captureId,
+        });
+        const image = source && await source.readImage(ctx.signal ?? source.signal);
+        if (image && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
+          ctx.attachImage(image, source.signal, source.isCurrent);
+          return format(sentInput ? { ...result, result: { ...value, observation: receipt } } : result);
+        }
+      } catch (error) {
+        fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.computerObservation', logError: false });
+      }
+      return format({ ...result, result: { ...value, imageStatus: ctx?.attachImage ? 'unavailable' : 'unsupported' } });
     }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;

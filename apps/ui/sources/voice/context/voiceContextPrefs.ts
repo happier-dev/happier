@@ -70,3 +70,8 @@ export function getVoiceContextFormatterPrefs(params: Readonly<{
     voiceShareDeviceInventory: privacy.shareDeviceInventory,
   };
 }
+
+/** Whether a spoken yes may settle a request (`voice.canApproveRequests`), for a subscription keyed on `voice`. */
+export function selectVoiceCanApproveRequests(settings: Readonly<{ voice?: unknown }>): boolean {
+  return getVoiceContextFormatterPrefs({ settings: { voice: settings.voice } }).voiceCanApproveRequests;
+}

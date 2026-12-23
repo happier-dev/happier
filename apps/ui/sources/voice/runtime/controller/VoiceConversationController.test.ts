@@ -2496,6 +2496,52 @@ describe('VoiceConversationController', () => {
     }
   });
 
+  it('keeps the active tool result after Stop without running the remaining tools or continuing the response', async () => {
+    const connection = createConnectionFixture();
+    const first = {
+      v: 1 as const, responseId: 'stopped-response', callId: 'admitted-call',
+      toolName: 'sendSessionMessage', order: 0, arguments: { message: 'first' },
+    };
+    const second = { ...first, callId: 'next-call', order: 1, arguments: { message: 'second' } };
+    connection.events.push(openAiToolResponse(first.responseId, [first, second]));
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const submitted = deferred<readonly unknown[]>();
+    const executeCall = vi.fn(async () => {
+      entered.resolve();
+      await release.promise;
+      return { ok: true, receipt: 'kept' };
+    });
+    const continueResponse = vi.fn(async () => {});
+    const controller = createVoiceConversationController({
+      adapter: createAdapter(),
+      machine: createMachineFixture().machine,
+      createConnection: async () => connection.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: () => createRealtimeToolBarrier({
+        classifyCall: () => 'mutation', executeCall, redactResult: value => value,
+        submitResults: async (_id, results) => { submitted.resolve(results); },
+        continueResponse,
+      }),
+    });
+    try {
+      await controller.start({ controlSessionId: 'stop-tools' });
+      await entered.promise;
+      controller.stopActiveResponse();
+      release.resolve();
+      expect(await submitted.promise).toEqual([
+        expect.objectContaining({ callId: first.callId, status: 'success', output: { ok: true, receipt: 'kept' } }),
+        expect.objectContaining({ callId: second.callId, status: 'cancelled' }),
+      ]);
+      expect(executeCall).toHaveBeenCalledOnce();
+      expect(continueResponse).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await controller.stop();
+    }
+  });
+
   it('settles a dropped pending call as unrecoverable and Retry starts a clean conversation', async () => {
     const first = createConnectionFixture();
     const second = createConnectionFixture();

@@ -167,6 +167,8 @@ export function createVoiceMachineError(params: Readonly<{
         ...(params.reason === 'empty_transcript'
             || (params.kind === 'transport_disconnect' && params.reason === 'voice_capture_recovered')
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
+        ...(params.reason === 'observation_unavailable'
+            ? { presentation: 'notice' as const, recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
         ...(providerError ? {
             providerError,
             retryPolicy: providerError.retryable ? 'user_action' as const : 'never' as const,
@@ -186,7 +188,7 @@ export function createVoiceMachineError(params: Readonly<{
         // Only a notice ends gracefully. A blocked microphone stays on screen ("Microphone blocked"
         // with Allow, lab ST): projected as a graceful disconnect it was drawn as plain rest.
         recoverable: !providerError && !uxDiagnostic && params.reason !== 'usage_limit'
-            && !hostedVoiceStopped && policy.presentation === 'notice',
+            && !hostedVoiceStopped && (policy.presentation === 'notice' || params.reason === 'observation_unavailable'),
     };
 }
 

@@ -16,6 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { ConfidentialEntryNotice, useConfidentialHomeSignIn } from './ConfidentialEntryNotice';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PrivateEntryFormContext, usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { SecretsList } from '@/components/secrets/SecretsList';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -163,14 +164,23 @@ function readChoice(draft: Draft): PrivateSecretChoiceV1 | null {
  * fill (one credential for one field) or a consuming Action waiting for its declared secret inputs (one entry
  * per input); both go privately to the request's own continuation.
  */
-export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string; approval: ReviewedApproval;
+type ConfidentialSecretApprovalProps = Readonly<{ artifactId: string; approval: ReviewedApproval;
     serverId: string | null; isOpen: boolean; isDeciding: boolean;
     /** Why this viewer can't enter it here, as the request's own Home, access and Session already say. */
     blocked: ConfidentialEntryBlock | null;
     /** The request's durable record already says the entry did not happen (the page's Request section shows it). */
     outcomeRecorded?: boolean;
     onDecision: (decision: 'cancel' | 'reject') => Promise<void>;
-    tray?: ConfidentialSecretTrayPresentation }>) {
+    tray?: ConfidentialSecretTrayPresentation }>;
+
+export function ConfidentialSecretApproval(props: ConfidentialSecretApprovalProps) {
+    usePrivateEntry(props.isOpen);
+    return <PrivateEntryFormContext.Provider value={true}>
+        <ConfidentialSecretApprovalContent {...props} />
+    </PrivateEntryFormContext.Provider>;
+}
+
+function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProps) {
     // The parent keys this leaf by immutable reviewed semantics, not lifecycle
     // status/bodyVersion. Normal executing/executed receipts cannot cancel Remember.
     const [reviewed] = React.useState(() => props.approval);

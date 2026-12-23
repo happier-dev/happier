@@ -6,7 +6,6 @@ import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/u
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { resolveDirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import {
     getRegisteredVoiceVisualFeature,
     getVoiceSessionAttemptId,
@@ -26,8 +25,7 @@ export function useVoiceGlanceHold(
         signal: AbortSignal;
     }> | null>(null);
     const begin = useEventCallback(voice.beginHoldToTalk);
-    const stopPlayback = useEventCallback(onBargeIn);
-    const end = useEventCallback(voice.onToggle);
+    const stop = useEventCallback(onBargeIn);
 
     React.useEffect(() => {
         if (!attemptId) return;
@@ -63,19 +61,11 @@ export function useVoiceGlanceHold(
                     }
                     return { ok: false, errorCode: 'hold_cancelled' };
                 },
-                // This host presents the held microphone. The composer owns typed turns.
-                submitText: async () => ({ ok: false, errorCode: 'voice_turn_action_unsupported' }),
-                classifyDirectedSpeech(text) {
-                    const command = resolveDirectedVoicePlaybackControl(text);
-                    return command === 'hang_up' ? command : command ? 'stop_playback' : null;
-                },
-                async stopPlayback() { await stopPlayback(); },
-                async endAttempt() { await end(); },
             }, signal.signal);
             setMounted({ attemptId, controller, signal: signal.signal });
         }), { tag: 'VoiceGlance.registerHold' });
         return () => signal.abort();
-    }, [attemptId, begin, end, stopPlayback]);
+    }, [attemptId, begin]);
 
     const controller = mounted && mounted.attemptId === attemptId && !mounted.signal.aborted ? mounted.controller : null;
     const beginHoldToTalk = React.useMemo(() => controller ? () => {
@@ -89,7 +79,7 @@ export function useVoiceGlanceHold(
     } : undefined, [controller]);
     const interrupt = React.useCallback(async () => {
         await controller?.cancelHold();
-        return stopPlayback();
-    }, [controller, stopPlayback]);
+        return stop();
+    }, [controller, stop]);
     return { beginHoldToTalk, onBargeIn: controller ? interrupt : onBargeIn };
 }

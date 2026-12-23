@@ -1,3 +1,4 @@
+import { isPrivateEntryOpen } from '@/components/ui/forms/privateEntry';
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import {
     createTurnEndpointController,
@@ -110,7 +111,7 @@ export type LocalVoiceCaptureOwner = Readonly<{
     }>) => Promise<ReturnType<RuntimeTurnPolicyController['resolveStoppedCaptureAction']>>;
     /** False when capture retires before the platform acknowledges this request. */
     setMuted: (args: Readonly<{
-        muted: boolean;
+        muted?: boolean;
         sessionId: string;
     }>) => Promise<boolean>;
     clearHandsFree: (args: Readonly<{
@@ -420,6 +421,7 @@ export function createLocalVoiceCaptureOwner(
         });
     };
     const emitThrottledPartial = (controlSessionId: string, transcript: string, flush: boolean): void => {
+        if (isPrivateEntryOpen()) return;
         const trimmed = normalizeRecognizedTranscriptText(transcript) ?? '';
         if (trimmed.length === 0) {
             return;
@@ -720,7 +722,7 @@ export function createLocalVoiceCaptureOwner(
 
     const syncMutedStateForSession = async (sessionId: string, requestedMuted?: boolean): Promise<void> => {
         const normalizedSessionId = normalizeSessionId(sessionId);
-        const nextMuted = requestedMuted ?? (normalizedSessionId !== null && mutedSessionId === normalizedSessionId && muted);
+        const nextMuted = isPrivateEntryOpen() || (requestedMuted ?? (normalizedSessionId !== null && mutedSessionId === normalizedSessionId && muted));
         if (activeCaptureProvider === 'recorded_audio' && recordingMicSession) {
             await recordingMicSession.setMuted(nextMuted);
             return;
@@ -1072,7 +1074,7 @@ export function createLocalVoiceCaptureOwner(
             }
         },
         stopEndpointDrivenCapture,
-        setMuted: async ({ muted: nextMuted, sessionId }) => {
+        setMuted: async ({ muted: requestedMuted, sessionId }) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             if (!normalizedSessionId) {
                 return false;
@@ -1081,6 +1083,7 @@ export function createLocalVoiceCaptureOwner(
             const provider = activeCaptureProvider;
             const controller = deviceSttController;
             const wasMuted = mutedSessionId === normalizedSessionId && muted;
+            const nextMuted = requestedMuted ?? wasMuted;
             if (activeCaptureSessionId === normalizedSessionId) {
                 const isCurrent = (): boolean => (
                     captureLifecycleGeneration === generation
@@ -1091,10 +1094,12 @@ export function createLocalVoiceCaptureOwner(
                 try {
                     await syncMutedStateForSession(normalizedSessionId, nextMuted);
                     if (!isCurrent()) return false;
+                    const effectiveMuted = isPrivateEntryOpen() || nextMuted;
+                    if (effectiveMuted) clearPartialTranscript();
                     if (provider === 'device' && controller) {
-                        await controller.setMuted(nextMuted);
+                        await controller.setMuted(effectiveMuted);
                     } else if (provider === 'local_neural' && activeLocalNeuralExecution === 'daemon') {
-                        await daemonStreamingSttController?.setMuted(nextMuted);
+                        await daemonStreamingSttController?.setMuted(effectiveMuted);
                     }
                     if (!isCurrent()) return false;
                 } catch (error) {
@@ -1105,9 +1110,11 @@ export function createLocalVoiceCaptureOwner(
             }
             // Keep the acknowledged preference while native input is changing;
             // a restart must not inherit an unfinished request from a retired mic.
-            mutedSessionId = normalizedSessionId;
-            muted = nextMuted;
-            if (wasMuted && !nextMuted && provider !== 'recorded_audio') {
+            if (requestedMuted !== undefined) {
+                mutedSessionId = normalizedSessionId;
+                muted = requestedMuted;
+            }
+            if ((wasMuted || requestedMuted === undefined) && !nextMuted && provider !== 'recorded_audio') {
                 armActiveMicPlateauWatchdog?.();
             }
             return true;

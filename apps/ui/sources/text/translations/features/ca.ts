@@ -20963,7 +20963,13 @@ const voicePresenceTranslations = { ca: {
             selector: "Selector CSS de l’element", waitSeconds: "Temps d’espera en segons", watch: "Espera l’element",
             stopWatch: "Deixa de vigilar", watchUnavailable: "No s’ha pogut vigilar la pestanya.", matched: "L’element ha aparegut.",
         },
-        reviewedSubmit: { title: "Vols enviar aquest formulari del navegador?", message: "Voice només enviarà el formulari si el camp revisat encara té aquest valor.", submit: "Envia el formulari", control: "Control d’enviament", field: "Camp revisat", value: "Valor revisat" },
+        browserWork: {
+            working: "Treballant al navegador", paused: "En pausa", pause: "Posa en pausa", next: "Revisa abans d’enviar",
+            ready: "A punt per enviar", changed: "La pàgina ha canviat. Torna-la a revisar.", destination: "S’envia a", button: "Botó",
+            hidden: "Ocult", empty: "Buit", sayOrTap: "Digues «envia-ho» o toca", tap: "Toca per enviar",
+            sending: "S’està enviant…", sent: "Enviat", notSent: "No enviat", draftKept: "L’esborrany continua a la pàgina.",
+            unconfirmed: "No s’ha pogut confirmar l’enviament", checkPage: "Revisa la pàgina abans de tornar-ho a provar.", cancelled: "Aturat",
+        },
         containerA11y: ({ status }) => `Veu, ${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ca">;
 

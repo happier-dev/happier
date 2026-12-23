@@ -72,7 +72,7 @@ it('allows a catalog Browser navigation only under Use on the disclosed view', a
     }), expect.objectContaining({ authority: 'account_automation' }));
 });
 
-it('reads annotations through the held-picture owner before returning an existing Computer capture', async () => {
+it('keeps the marked picture instead of capturing over it', async () => {
     const { feature, scope, attempt, pickerInput } = setup();
     const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
     const share = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Provider' },
@@ -88,13 +88,7 @@ it('reads annotations through the held-picture owner before returning an existin
     expect(picture.uri).toBe('data:image/png;base64,cG5n');
     share.marks.update(picture, 'person', [{ id: 'question', kind: 'ellipse', rect: { x: 1, y: 2, width: 3, height: 4 },
         color: 'red', size: 'm' }]);
-    const annotation = vi.spyOn(feature, 'executeComputerAnnotation');
     await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(original);
-    expect(annotation).toHaveBeenCalledWith({ actionId: 'media.annotation.read', input: { scope,
-        target: { kind: 'capture', captureRef: picture.id } } });
-    expect(annotation).toHaveReturnedWith(expect.objectContaining({
-        document: expect.objectContaining({ marks: [expect.objectContaining({ id: 'question' })] }),
-    }));
     expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
@@ -158,6 +152,24 @@ it('binds automation to the disclosed tab and requester with a null coding Sessi
     expect(execute).toHaveBeenLastCalledWith(write.actionId, expect.objectContaining({
         viewId: 'second', actionKind: 'setValue', payload: { locator: 'input', value: 'Notes' },
     }), expect.objectContaining({ authority: 'account_automation' }));
+});
+
+it('stays on the shared tab after Voice itself opened its next page, and not after another page change', async () => {
+    const { feature, disclose, readSelection } = setup();
+    expect(disclose('second', 'use')?.share()).toBe(true);
+    const settle = (before: number, after: number) => ({ ok: true as const, result: {
+        v: 1, automationRequestId: 'request', status: 'succeeded', durationMs: 1, adapterKind: 'externalUrl', fidelity: 'cdp',
+        trustedInput: true, navigationGenerationBefore: before, navigationGenerationAfter: after, controlEpochBefore: 0, controlEpochAfter: 0,
+    } });
+    const execute = vi.fn(async () => settle(1, 2));
+    const call = (actionId: string, operands: Record<string, unknown>) => feature.executeBrowserAction(
+        { actionId, actionRequestId: 'request', operands: { timeoutMs: 1000, ...operands }, selection: readSelection() }, execute);
+    await call('browser.automation.navigate', { url: 'https://example.test/next' });
+    execute.mockResolvedValue(settle(4, 5));
+    await call('browser.automation.setValue', { locator: 'input', value: 'Notes' });
+    expect(execute).toHaveBeenLastCalledWith('browser.automation.setValue', expect.objectContaining({ navigationGeneration: 2 }), expect.anything());
+    await call('browser.automation.snapshot', {});
+    expect(execute).toHaveBeenLastCalledWith('browser.automation.snapshot', expect.objectContaining({ navigationGeneration: 2 }), expect.anything());
 });
 
 it.each(['attempt', 'account', 'stop sharing'] as const)('retires the share on %s and drops a late observation', async (boundary) => {

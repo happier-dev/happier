@@ -26,6 +26,7 @@ import {
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
+import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 
 type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
 type Choice = Readonly<{ item: DropdownMenuItem; share(): Promise<void> }>;
@@ -38,18 +39,18 @@ const styles = StyleSheet.create(theme => ({
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));
 
-type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string }>;
+type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string; onStop(): void }>;
 const selectMachines = (machines: readonly Machine[]) => machines;
 
-export function VoiceVisualControls({ canUseBrowserTools, processor }: VisualControlsProps) {
+export function VoiceVisualControls({ canUseBrowserTools, processor, onStop }: VisualControlsProps) {
     const scope = useStorage(state => state.profileScope);
     const readAttempt = () => getGlobalVoiceVisualAttemptId(scope ?? null);
     const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
     return attemptId ? <AttemptVisualControls key={attemptId} attemptId={attemptId} scope={scope ?? null}
-        canUseBrowserTools={canUseBrowserTools} processor={processor} /> : null;
+        canUseBrowserTools={canUseBrowserTools} processor={processor} onStop={onStop} /> : null;
 }
 
-function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor }: VisualControlsProps & Readonly<{ attemptId: string; scope: Parameters<typeof readVoiceVisualPreferences>[0] | null }>) {
+function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor, onStop }: VisualControlsProps & Readonly<{ attemptId: string; scope: Parameters<typeof readVoiceVisualPreferences>[0] | null }>) {
     const [mounted, setMounted] = React.useState<{ feature: Feature; signal: AbortSignal } | null>(null);
     React.useEffect(() => {
         const registration = getRegisteredVoiceVisualFeature(attemptId);
@@ -64,13 +65,38 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     const computerShare = React.useSyncExternalStore(
         mounted?.feature.subscribeComputerShare ?? noSubscription, readShare, readShare,
     );
+    const readComputerResult = () => computerShare ? mounted?.feature.readComputerControlResult(computerShare) ?? null : null;
+    const controlResult = React.useSyncExternalStore(
+        mounted?.feature.subscribeComputerControlResult ?? noSubscription, readComputerResult, readComputerResult,
+    );
+    const regionWatch = mounted?.feature.regionWatch;
+    const readRegion = () => computerShare ? regionWatch?.read(computerShare) ?? null : null;
+    const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
     if (computerShare) {
         const status = t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') });
+        const controlStatus = !controlResult ? null
+            : !controlResult.ok ? resolveActionExecutionFailureMessage(
+                controlResult.actionFailure ?? { ok: false, errorCode: controlResult.code }, t('common.requestFailed'),
+            )
+            : controlResult.value.status === 'interrupted'
+                ? (controlResult.value.completion === 'unknown' ? t('computerUse.presentation.inputUnknown')
+                    : t('computerUse.strip.pausedDetail', { target: controlResult.value.targetLabel }))
+                : controlResult.value.status === 'failed'
+                    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: controlResult.value.code }, t('common.requestFailed'))
+                    : controlResult.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
+        const watchStatus = resolveComputerRegionWatchMessage(region);
         return <View style={styles.column}>
             <Text variant="meta">{status}</Text>
-            <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement" transitionKey="computer-shared" announcement={status} />
+            {controlStatus && <Text variant="meta">{controlStatus}</Text>}
+            {watchStatus && <Text variant="meta">{watchStatus}</Text>}
+            <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
+                transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? status} />
+            {mounted?.feature.canStopSharedWork() && <RoundButton size="small" display="secondary"
+                testID="voice-glance-computer-stop-work" title={t('common.stop')} onPress={onStop} />}
             <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop"
-                title={t('computerUse.picker.stopSharing')} onPress={computerShare.release} />
+                title={t('computerUse.picker.stopSharing')} onPress={() => mounted?.feature.stopSharing(computerShare)} />
+            {region?.status === 'watching' && <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
+                title={t('voicePresence.heldPicture.stopWatch')} onPress={() => mounted?.feature.stopWatching(computerShare)} />}
         </View>;
     }
     if (!mounted) return null;
@@ -206,7 +232,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
                     title={t('voicePresence.browser.chooseTab')} onPress={toggle} />}
             />
             {selection && <RoundButton size="small" display="secondary"
-                title={t('computerUse.picker.stopSharing')} onPress={() => feature.clearVoiceVisualTarget(selection)} />}
+                title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />}
         </View>
         {selection && <Text variant="meta">
             {[selection.source?.title || selection.source?.url || t('computerUse.presentation.sourceBrowser'),
@@ -239,7 +265,7 @@ function BrowserConditionWatch({ feature, selection }: Readonly<{
         ) ?? t('voicePresence.browser.watchUnavailable') : '';
     return <View style={styles.column}>
         {state?.status === 'watching' ? <RoundButton size="small" display="secondary"
-            title={t('voicePresence.browser.stopWatch')} onPress={() => watch.stop(selection)} />
+            title={t('voicePresence.browser.stopWatch')} onPress={() => feature.stopWatching(selection)} />
             : editing ? <>
                 <FieldTextInput value={locator} onChangeText={setLocator} autoCapitalize="none" monospace
                     accessibilityLabel={t('voicePresence.browser.selector')} placeholder={t('voicePresence.browser.selector')} />

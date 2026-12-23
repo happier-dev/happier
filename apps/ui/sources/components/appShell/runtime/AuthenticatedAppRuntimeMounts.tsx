@@ -14,6 +14,7 @@ import { ActionOperationRuntime } from '@/sync/domains/actionOperations/actionOp
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { useDesktopHomeResponder } from '@/desktop/window/appWindowRuntime';
 import { createDeferredMount } from '@/boot/createDeferredMount';
+import { getVoiceSessionAttemptId, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 
 const IosActivitySurfacesRuntimeMount = createDeferredMount(
     () => import('@/activity/adapters/ios/runtime/ActivitySurfacesRuntime').then((module) => module.ActivitySurfacesRuntime),
@@ -56,6 +57,15 @@ const DeferredPetAppShellCompanionMount = createDeferredMount(
 const DeferredVoiceKeyboardRuntime = createDeferredMount(
     () => import('@/components/voice/attempt/VoiceKeyboardRuntime').then((module) => module.VoiceKeyboardRuntime),
 );
+
+const DeferredComputerWatchRuntime = createDeferredMount<Readonly<{ attemptId: string }>>(
+    () => import('@/components/computer/ComputerWatchRuntime').then(module => module.ComputerWatchRuntime),
+);
+
+function VoiceComputerWatchRuntime(): React.ReactElement | null {
+    const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, getVoiceSessionAttemptId, getVoiceSessionAttemptId);
+    return attemptId ? <DeferredComputerWatchRuntime key={attemptId} attemptId={attemptId} /> : null;
+}
 
 const DeferredRequesterMachineNoticeRuntime = createDeferredMount(
     () => import('@/components/machines/managed/RequesterMachineNoticeRuntime').then((module) => module.RequesterMachineNoticeRuntime),
@@ -158,6 +168,7 @@ export const AuthenticatedAppRuntimeMounts = React.memo(function AuthenticatedAp
         {props.isAuthenticated ? <ActionOperationRuntime /> : null}
         {props.isAuthenticated ? <CurrentSessionPresentationRuntime /> : null}
         {props.isAuthenticated ? <DeferredVoiceKeyboardRuntime /> : null}
+        {props.isAuthenticated ? <VoiceComputerWatchRuntime /> : null}
         {props.isAuthenticated ? <DeferredEntityDragRealmPreview /> : null}
         {props.isAuthenticated ? <AppReverseRuntimeMounts isDesktopShell={props.isDesktopShell} /> : null}
     </>;

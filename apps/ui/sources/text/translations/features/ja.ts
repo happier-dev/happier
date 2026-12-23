@@ -20885,7 +20885,13 @@ const voicePresenceTranslations = { ja: {
             selector: "要素のCSSセレクター", waitSeconds: "待ち時間（秒）", watch: "要素を待つ",
             stopWatch: "監視を停止", watchUnavailable: "このタブを監視できませんでした。", matched: "要素が表示されました。",
         },
-        reviewedSubmit: { title: "ブラウザーのフォームを送信しますか？", message: "確認した項目にこの値が残っている場合に限り、Voiceがフォームを送信します。", submit: "フォームを送信", control: "送信コントロール", field: "確認した項目", value: "確認した値" },
+        browserWork: {
+            working: "ブラウザーで作業中", paused: "一時停止中", pause: "一時停止", next: "送信前に確認",
+            ready: "送信の準備ができました", changed: "ページが変わりました。もう一度確認してください。", destination: "送信先", button: "ボタン",
+            hidden: "非表示", empty: "空欄", sayOrTap: "「送信して」と言うか、タップしてください", tap: "タップして送信",
+            sending: "送信中…", sent: "送信しました", notSent: "送信されていません", draftKept: "下書きはページに残っています。",
+            unconfirmed: "送信を確認できませんでした", checkPage: "もう一度試す前にページを確認してください。", cancelled: "停止しました",
+        },
         containerA11y: ({ status }) => `音声、${status}`,
     } } satisfies Pick<Readonly<Record<string, VoicePresenceTranslation>>, "ja">;
 

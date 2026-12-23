@@ -16,7 +16,7 @@ import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoicePr
 import { canVoiceAdapterStartNewConversation, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
-    getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
+    getRegisteredVoiceVisualFeature, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { resolveVoiceStartAdmission, resolveCurrentVoiceRuntimePlatform } from '@/components/voice/surface/resolveVoiceStartAdmission';
@@ -324,8 +324,16 @@ export async function executeVoiceConversationAction(
                     if (current.capabilities?.bargeInEnabled !== true || current.voice.mode !== 'speaking' || current.voice.muted) return unavailable('voice_interrupt_unavailable');
                     await voiceSessionManager.bargeIn(sessionId);
                 } else {
-                    if (current.capabilities?.cancelResponse !== 'immediate' || current.voice.status !== 'connected'
-                        || (current.voice.mode !== 'thinking' && current.voice.mode !== 'speaking')) return unavailable('voice_cancel_unavailable');
+                    if (current.voice.status !== 'connected') return unavailable('voice_cancel_unavailable');
+                    const canCancelReply = current.capabilities?.cancelResponse === 'immediate'
+                        && (current.voice.mode === 'thinking' || current.voice.mode === 'speaking');
+                    if (!canCancelReply) {
+                        const attemptId = current.voice.attemptId;
+                        const feature = attemptId ? await getRegisteredVoiceVisualFeature(attemptId) : null;
+                        if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available || !feature.canStopSharedWork()) {
+                            return unavailable('voice_cancel_unavailable');
+                        }
+                    }
                     await voiceSessionManager.interrupt(sessionId);
                 }
                 break;

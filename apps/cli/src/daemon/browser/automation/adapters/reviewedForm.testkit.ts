@@ -1,0 +1,63 @@
+import type { BrowserAutomationActionRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
+import type { LoopbackWebSocketJsonClientV1 } from '../../../../plugins/runtime/exec/privateContract';
+
+import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
+import { createBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
+import { executeBrowserAutomationAction } from '../actions';
+import { createBrowserAutomationCdpAdapter } from './cdp';
+import { createControlAdapterAutomationTransport } from './controlBridge';
+
+const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
+
+/**
+ * A managed page whose DOM is the test's own jsdom document. Only the CDP peer and layout are substituted;
+ * the controller, page binding, input adapter, redaction and result envelope are the production path.
+ */
+export async function createReviewedFormPage() {
+  // jsdom has no layout: a connected element that is not inside a hidden one is on screen.
+  const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown } } };
+  page.Element.prototype.getClientRects = function (this: { isConnected: boolean; closest(selector: string): unknown }) {
+    return this.isConnected && !this.closest('[hidden]') ? [{}] : [];
+  };
+  const listeners = new Set<(message: unknown) => void | Promise<void>>();
+  const emit = async (message: unknown) => { for (const listener of [...listeners]) await listener(message); };
+  const client: LoopbackWebSocketJsonClientV1 = {
+    closed: new Promise<void>(() => {}),
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    async sendJson(message) {
+      const { id, method, params } = message as { id: number; method: string; params?: Record<string, unknown> };
+      const result = method === 'Target.createTarget' ? { targetId: 'target' }
+        : method === 'Target.attachToTarget' ? { sessionId: 'cdp' }
+        : method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
+        : method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
+        : method === 'Runtime.evaluate' ? { result: { value: (0, eval)(String(params?.expression)) as unknown } } : {};
+      await emit({ id, result });
+    },
+  };
+  const transport = createBrowserSidecarCdpTransport({ client });
+  const control = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport });
+  await control.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
+    target: { kind: 'externalUrl', targetId: 'external', url: 'https://mail.example.test/' } });
+  const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
+    adapter: control,
+    contextCapture: { transport, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState,
+      subscribeCdpEvents: transport.subscribeCdpEvents },
+  }) });
+  const readGeneration = () => control.getNavigationState(view)?.navigationGeneration ?? 0;
+  const timeline: unknown[] = [];
+  return {
+    ...view,
+    readGeneration,
+    timeline,
+    async execute(request: BrowserAutomationActionRequestV1, signal?: AbortSignal) {
+      const { result, timelineEntry } = await executeBrowserAutomationAction({
+        request, adapter, controlEpoch: 0, navigationGenerationBefore: readGeneration(), getNavigationGenerationAfter: readGeneration,
+        generateTimelineEntryId: () => `entry:${request.automationRequestId}`,
+        executionContext: { ...(signal ? { signal } : {}), ...(request.timeoutMs ? { deadlineMs: Date.now() + request.timeoutMs } : {}) },
+      });
+      timeline.push(timelineEntry);
+      return result;
+    },
+    dispose() { control.dispose(); transport.dispose(); },
+  };
+}

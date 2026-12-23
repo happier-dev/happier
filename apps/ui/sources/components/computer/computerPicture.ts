@@ -4,14 +4,76 @@ import {
     readComputerPngNativeGeometry,
     type ComputerNativeGeometryV1,
 } from '@happier-dev/protocol/computer/v1';
-import { decodeCanonicalPaddedBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, decodeCanonicalPaddedBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { VoiceVisualComputerBinding, VoiceVisualComputerFrame } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { decodeImageRgba } from '@/utils/image/decodeImageRgba';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
+
+import { createComputerWatchStream, type ComputerScreenStreamRequest, type ComputerWatchStream } from './ComputerScreenStreamScope';
+
+const FRAME_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,/;
+
+export function startComputerRegionWatch(
+    watch: Extract<VoiceVisualFeatureRegistration, { available: true }>['regionWatch'],
+    binding: VoiceVisualComputerBinding,
+    request: ComputerScreenStreamRequest,
+): void {
+    if (request.sourceId !== binding.sourceId || !request.accountLifetime) return;
+    const { onStatusChange: _viewerStatus, clipboardShortcut: _viewerClipboard, ...relay } = request;
+    const stream = createComputerWatchStream({ ...relay,
+        accountLifetime: readServerAccountScopeOwnerLifetime(request.accountLifetime),
+        inputEnabled: true,
+    });
+    watch.start(binding, subscribeComputerWatchFrames(stream), stream);
+}
+
+/** Decode one frame at a time; the latest waiting frame replaces the previous one. */
+function subscribeComputerWatchFrames(stream: ComputerWatchStream) {
+    return (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => {
+        let last: string | undefined;
+        let waiting: string | undefined;
+        let decoding = false;
+        const end = (code: string, cause?: unknown) => { if (!signal.aborted) receive({ status: 'unavailable', code, cause }); };
+        async function drain() {
+            decoding = true;
+            while (waiting && !signal.aborted) {
+                const url = waiting;
+                waiting = undefined;
+                const header = FRAME_DATA_URL.exec(url);
+                if (!header) { end('computer_frame_unreadable'); break; }
+                try {
+                    const { width, height, rgba } = await decodeImageRgba(decodeBase64(url.slice(header[0].length)), header[1]!);
+                    if (!signal.aborted) receive({ status: 'frame', width, height, rgba });
+                } catch (cause) {
+                    end('computer_frame_unreadable', cause);
+                    break;
+                }
+            }
+            decoding = false;
+        }
+        const onPicture = () => {
+            const state = stream.read()?.playerState;
+            if (state?.phase === 'stopped' || state?.phase === 'error' || state?.diagnostic?.reasonCode === 'socket_disconnected') {
+                end(state.diagnostic?.reasonCode ?? 'computer_picture_unavailable', state.diagnostic?.failureCause);
+                return;
+            }
+            const url = state?.lastFrameUrl;
+            if (!url || url === last) return;
+            last = url;
+            waiting = url;
+            if (!decoding) void drain();
+        };
+        const unsubscribe = stream.subscribe(onPicture);
+        onPicture();
+        return unsubscribe;
+    };
+}
 
 export type ComputerScreenPicture = Readonly<{
     up: boolean;
     size: Readonly<{ width: number; height: number }> | null;
     nativeGeometry?: ComputerNativeGeometryV1;
-    /** The live frame now shown, while the picture is up and live; a region watch samples these. */
-    frameUrl?: string;
 }>;
 
 const geometryBase64Length = Math.ceil(COMPUTER_PNG_NATIVE_GEOMETRY_PREFIX_BYTES / 3) * 4;
@@ -38,14 +100,12 @@ export function ComputerPictureReporter({ up, width, height, frameUrl, onChange 
     const kind = geometry?.kind;
     const { x = 0, y = 0, width: nativeWidth = 0, height: nativeHeight = 0 } = geometry?.bounds ?? {};
     const scaleFactor = geometry?.scaleFactor ?? 0;
-    const frame = up && frameUrl ? frameUrl : undefined;
     useEffect(() => {
         const size = width && height ? { width, height } : null;
         onChange({
             up, size,
             ...(kind ? { nativeGeometry: { kind, bounds: { x, y, width: nativeWidth, height: nativeHeight }, scaleFactor } } : {}),
-            ...(frame ? { frameUrl: frame } : {}),
         });
-    }, [frame, height, kind, nativeHeight, nativeWidth, onChange, scaleFactor, up, width, x, y]);
+    }, [height, kind, nativeHeight, nativeWidth, onChange, scaleFactor, up, width, x, y]);
     return null;
 }

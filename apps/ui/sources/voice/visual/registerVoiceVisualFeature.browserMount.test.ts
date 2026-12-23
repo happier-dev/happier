@@ -1,10 +1,14 @@
 import { existsSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
-const confirm = vi.hoisted(() => vi.fn());
-vi.mock('@/modal', () => ({ Modal: { confirm } }));
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
+    machineRpcWithServerScope: machineRpc,
+}));
 
 const machineRefusal = { ok: false, errorCode: 'permission_denied', error: 'permission_denied' } as const;
 const scope = { serverId: 'home', accountId: 'requester' };
@@ -29,6 +33,71 @@ async function mountedBrowser(access: 'see' | 'use') {
 }
 
 describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))('mounted Browser Voice', () => {
+    it('never requests fresh Browser pixels while the shared view has a concealed draft', async () => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { browserSessionId, viewId, navigationGeneration } = selection.target;
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+        const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { createBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/annotationAdapter');
+        const { registerBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/runtimeAnnotationRegistry');
+        const { startBrowserAnnotationDraft } = await import('@/sync/domains/browser/context/annotationDraft');
+        const { createBrowserContextState } = await import('@/sync/domains/browser/context/state');
+        const created = applyBrowserControlEvent(createBrowserControlState(), {
+            kind: 'sessionCreated', eventId: 'session-created', browserSessionId, profileId: 'profile', occurredAt: 1,
+        });
+        const state = applyBrowserControlEvent(created, {
+            kind: 'viewOpened', eventId: 'view-opened', browserSessionId, viewId, navigationGeneration, occurredAt: 2,
+            target: { kind: 'externalUrl', targetId: 'test-page', url: 'https://example.test/' }, platform: 'web',
+            adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+                adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+            }),
+        });
+        const stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId, managedAutomationMachineId: selection.machineId,
+            control: { readState: () => state, applyDispatchResult: () => {},
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } },
+        });
+        const captured = BrowserContextItemV1Schema.parse({ v: 1, kind: 'browserScreenshot', contextId: 'screenshot',
+            sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration,
+            lifecycleState: 'available', redactionLevel: 'none', capturedAtMs: 3,
+            media: { mediaId: 'image', mediaKind: 'image', width: 1, height: 1, sizeBytes: 1 }, viewport: { width: 1, height: 1 },
+        });
+        if (captured.kind !== 'browserScreenshot') throw new Error('Expected screenshot fixture');
+        let context = startBrowserAnnotationDraft(createBrowserContextState(), { browserSessionId, viewId, navigationGeneration,
+            source: { uri: 'data:image/png;base64,CQ==', width: 1, height: 1, scale: 1 }, capture: captured.media, nowMs: 3,
+        });
+        const adapter = createBrowserContextAnnotationAdapter({
+            resolveBinding: () => ({ state: context, view: state.viewsById[viewId], browserContextEnabled: true,
+                contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
+                    supportedAdapterKinds: ['chromiumSidecar'], screenshot: { supported: true, requiresAttachmentUploads: true },
+                    text: { maxSelectionChars: 20, maxSummaryChars: 20 }, disabledReasons: [], policyDeniedReasons: [] } }),
+            onStateChange: next => { context = next; },
+        });
+        const stopAnnotation = registerBrowserContextAnnotationAdapter({ browserSessionId, viewId, scope, adapter });
+        machineRpc.mockResolvedValue(machineRefusal);
+        try {
+            const source = feature.readSharedObservation('Browser');
+            if (!source) throw new Error('Expected shared Browser observation');
+            await source.readImage(attempt.signal);
+            expect(machineRpc).toHaveBeenCalledOnce();
+            machineRpc.mockClear();
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+                id: 'secret', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 }, size: 's',
+            } }] });
+            const dispatch = vi.fn(async () => machineRefusal);
+            const execute = feature.bindMountedBrowserTools(selection, dispatch);
+            await expect(execute('browser.automation.snapshot', { timeoutMs: 1000 }, 'locked-read'))
+                .resolves.toMatchObject({ ok: false, errorCode: 'access_denied' });
+            expect(dispatch).not.toHaveBeenCalled();
+            await expect(source.readImage(attempt.signal)).resolves.toBeNull();
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally {
+            stopAnnotation();
+            stopControl();
+            attempt.abort();
+            machineRpc.mockReset();
+        }
+    });
     it('binds view commands to the managed share and keeps sibling tabs out of tool results', async () => {
         const see = await mountedBrowser('see');
         const use = await mountedBrowser('use');
@@ -82,23 +151,22 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         attempt.abort();
     });
 
-    it('only dispatches a guarded click after explicit review and preserves the Machine refusal', async () => {
+    it('never clicks when the Machine cannot say what the form would send', async () => {
         const { feature, selection, surface } = await mountedBrowser('use');
-        expect(feature.bindMountedBrowserTools).toBeTypeOf('function');
-        confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const readNothing = { ok: true, result: { v: 1, status: 'succeeded' } } as const;
+        const dispatch = vi.fn<Parameters<typeof feature.bindMountedBrowserTools>[1]>()
+            .mockResolvedValueOnce(machineRefusal).mockResolvedValueOnce(readNothing);
+        const execute = feature.bindMountedBrowserTools(selection, dispatch);
+        const input = { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'draft@example.test' } } }, timeoutMs: 1000 };
         try {
-            const dispatch = vi.fn(async () => machineRefusal);
-            const execute = feature.bindMountedBrowserTools(selection, dispatch);
-            const payload = { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'draft@example.test' } } };
-            await expect(execute('browser.automation.click', { payload, timeoutMs: 1000 }, 'denied', surface.signal))
-                .resolves.toMatchObject({ errorCode: 'tool_cancelled' });
-            expect(dispatch).not.toHaveBeenCalled();
-            await expect(execute('browser.automation.click', { payload, timeoutMs: 1000 }, 'approved', surface.signal))
-                .resolves.toBe(machineRefusal);
-            expect(dispatch).toHaveBeenCalledExactlyOnceWith('browser.automation.click',
-                expect.objectContaining({ payload, automationRequestId: 'approved' }), expect.anything());
+            await expect(execute('browser.automation.click', input, 'refused', surface.signal)).resolves.toBe(machineRefusal);
+            await expect(execute('browser.automation.click', input, 'older-machine', surface.signal)).resolves.toMatchObject({ ok: false });
+            expect(dispatch.mock.calls.map(([id, request]) => [id, 'payload' in request && request.payload])).toEqual([
+                ['browser.automation.queryElements', { locator: '#send', form: true }],
+                ['browser.automation.queryElements', { locator: '#send', form: true }],
+            ]);
+            expect(feature.browserWork.read()).toMatchObject({ phase: 'refused', review: null });
         } finally {
-            confirm.mockReset();
             surface.abort();
         }
     });
@@ -127,7 +195,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         surface.abort();
         expect(watch.read(selection)).toMatchObject({ status: 'watching' });
         expect(signalList[0]?.aborted).toBe(false);
-        watch.stop(selection);
+        feature.stopWatching(selection);
         expect(signalList[0]?.aborted).toBe(true);
         expect(watch.read(selection)).toMatchObject({ status: 'stopped' });
 

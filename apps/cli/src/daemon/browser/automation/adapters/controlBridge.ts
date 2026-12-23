@@ -17,7 +17,9 @@ import { BrowserSidecarCdpTransportError, isBrowserSidecarCdpCommandNotDispatche
 import { browserCdpOperationFailure } from '../cdpOperationFailure';
 import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
+import { BrowserInteractionResultV1Schema, BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserAutomationViewRef } from '../owners';
+import { readReviewedFormExpression, reviewedClickExpression, reviewedOutcomeExpression } from './reviewedForm';
 import {
   synthesizeLocatorElementExpression,
   synthesizeLocatorElementsExpression,
@@ -150,25 +152,6 @@ function selectOptionExpression(selector: string | ParsedLocator, value: string)
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
-  })()`;
-}
-
-function reviewedClickExpression(locator: string, field: Readonly<{ locator: string; value: string }>): string {
-  return `(() => {
-    const controls = ${synthesizeLocatorElementsExpression(parseLocator(locator))};
-    const fields = ${synthesizeLocatorElementsExpression(parseLocator(field.locator))};
-    if (controls.length !== 1 || fields.length !== 1) return 'selector_not_found';
-    const [control] = controls;
-    const [input] = fields;
-    if (!(control instanceof HTMLButtonElement || control instanceof HTMLInputElement)
-      || control.type !== 'submit' || !control.isConnected || control.matches(':disabled')
-      || !control.getClientRects().length || !control.form
-      || !(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)
-      || input.form !== control.form
-      || input.type === 'password' || !input.isConnected || input.matches(':disabled')
-      || input.value !== ${JSON.stringify(field.value)}) return 'policy_denied';
-    HTMLElement.prototype.click.call(control);
-    return 'activated';
   })()`;
 }
 
@@ -515,6 +498,40 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     }, context);
   }
 
+  /** The main frame's isolated world for reviewed submits; Chromium keeps one per document and name. */
+  async function reviewedWorld(handle: BrowserSidecarCdpPageHandle, context: BrowserAutomationAdapterExecutionContext): Promise<number | null> {
+    const tree = record(await dispatchPageCommand(handle, 'Page.getFrameTree', undefined, context));
+    const frameId = stringField(record(tree?.frameTree)?.frame, 'id');
+    if (!frameId) return null;
+    const world = record(await dispatchPageCommand(handle, 'Page.createIsolatedWorld', {
+      frameId, worldName: 'happier-reviewed-click',
+    }, context));
+    return typeof world?.executionContextId === 'number' ? world.executionContextId : null;
+  }
+
+  /** Look at the page until it answers the reviewed click. The action's own deadline ends the look, never the click. */
+  async function observeReviewedOutcome(
+    handle: BrowserSidecarCdpPageHandle, locator: string, form: BrowserReviewedFormV1, context: BrowserAutomationAdapterExecutionContext,
+  ): Promise<BrowserAutomationCdpInputResult> {
+    let last = BrowserInteractionResultV1Schema.parse({ kind: 'submission', outcome: 'unconfirmed', messages: [] });
+    while (!context.signal?.aborted && (context.deadlineMs === undefined || Date.now() < context.deadlineMs)) {
+      try {
+        const contextId = await reviewedWorld(handle, context);
+        const seen = contextId === null ? null
+          : record(evaluateValue(await evaluate(handle, reviewedOutcomeExpression(locator, form), context, contextId)));
+        const parsed = BrowserInteractionResultV1Schema.safeParse({ kind: 'submission', outcome: seen?.outcome, messages: seen?.messages });
+        if (parsed.success) last = parsed.data;
+        if (seen?.settled === true) break;
+      } catch {
+        // A navigation replaces the document mid-look; the next look reads the new one.
+      }
+      // Direct seam callers have no containing action; they get a single look.
+      if (context.deadlineMs === undefined) break;
+      await delay(Math.min(100, Math.max(0, context.deadlineMs - Date.now())));
+    }
+    return { ok: true, interactionResult: last };
+  }
+
   async function withHandledDialogs(
     handle: BrowserSidecarCdpPageHandle,
     context: BrowserAutomationAdapterExecutionContext,
@@ -619,6 +636,14 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const selector = normalizeBrowserAutomationLocator(query.payload);
           if (!selector) {
             return { ok: false, errorCode: 'unsupported_action' };
+          }
+          if (query.payload.form === true) {
+            const contextId = await reviewedWorld(handle, query);
+            const form = contextId === null ? null
+              : evaluateValue(await evaluate(handle, readReviewedFormExpression(selector), query, contextId));
+            const parsed = BrowserReviewedFormV1Schema.safeParse(form);
+            if (parsed.success) return { ok: true, interactionResult: { kind: 'form', form: parsed.data } };
+            return { ok: false, errorCode: form === 'selector_not_found' || form === 'policy_denied' ? form : 'runtime_unavailable' };
           }
           const result = evaluateValue(await evaluate(handle, queryLocatorExpression(selector), query));
           const r = record(result);
@@ -782,26 +807,22 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     const clickReviewedSubmit = async (): Promise<BrowserAutomationCdpInputResult> => {
       const click = record(command.payload.reviewedClick);
       const field = record(click?.field);
+      const form = click?.form === undefined ? null : BrowserReviewedFormV1Schema.safeParse(click.form);
       if (Object.keys(command.payload).length !== 1 || typeof click?.locator !== 'string' || !click.locator.trim()
-        || typeof field?.locator !== 'string' || !field.locator.trim() || typeof field.value !== 'string') {
+        || typeof field?.locator !== 'string' || !field.locator.trim() || typeof field.value !== 'string' || form?.success === false) {
         return { ok: false, errorCode: 'policy_denied' };
       }
-      const tree = record(await dispatchPageCommand(handle, 'Page.getFrameTree', undefined, effectScope));
-      const frameId = stringField(record(tree?.frameTree)?.frame, 'id');
-      if (!frameId) return { ok: false, errorCode: 'view_closed' };
-      const world = record(await dispatchPageCommand(handle, 'Page.createIsolatedWorld', {
-        frameId, worldName: 'happier-reviewed-click',
-      }, effectScope));
+      const contextId = await reviewedWorld(handle, effectScope);
       if (contextCapture.getNavigationState?.(command)?.navigationGeneration !== command.navigationGeneration) {
         return { ok: false, errorCode: 'stale_navigation' };
       }
-      const contextId = world?.executionContextId;
-      if (typeof contextId !== 'number') return { ok: false, errorCode: 'view_closed' };
+      if (contextId === null) return { ok: false, errorCode: 'view_closed' };
       // Check and activate in the same document turn. A later navigation invalidates the CDP world.
-      const result = evaluateValue(await read(reviewedClickExpression(click.locator, {
-        locator: field.locator, value: field.value,
-      }), true, contextId));
-      if (result === 'activated') return { ok: true };
+      const result = evaluateValue(await read(reviewedClickExpression(click.locator, form ? { form: form.data }
+        : { field: { locator: field.locator, value: field.value } }), true, contextId));
+      if (result === 'activated') {
+        return form ? observeReviewedOutcome(handle, click.locator, form.data, { ...effectScope, signal: command.signal }) : { ok: true };
+      }
       if (result === 'selector_not_found' || result === 'policy_denied') return { ok: false, errorCode: result };
       return { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain' };
     };

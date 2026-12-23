@@ -1675,7 +1675,10 @@ export function isComputerRecoveryActionIdV1(actionId: string): actionId is type
 }
 
 /** Effects that can use the exact Machine-person source shared with a Global Voice attempt. */
-const COMPUTER_VOICE_SHARE_ACTION_IDS = ['computer.capture', 'computer.query', 'computer.input'] as const;
+export const COMPUTER_CAPTURE_ACTION_ID = 'computer.capture';
+export const COMPUTER_QUERY_ACTION_ID = 'computer.query';
+export const COMPUTER_INPUT_ACTION_ID = 'computer.input';
+const COMPUTER_VOICE_SHARE_ACTION_IDS = [COMPUTER_CAPTURE_ACTION_ID, COMPUTER_QUERY_ACTION_ID, COMPUTER_INPUT_ACTION_ID] as const;
 export type ComputerVoiceShareActionId = typeof COMPUTER_VOICE_SHARE_ACTION_IDS[number];
 export function isComputerVoiceShareActionId(actionId: string): actionId is ComputerVoiceShareActionId {
   return (COMPUTER_VOICE_SHARE_ACTION_IDS as readonly string[]).includes(actionId);

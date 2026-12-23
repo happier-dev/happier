@@ -1,7 +1,7 @@
 import { stepNumbers, type ImageMarksDocumentV1, type ImageRectV1, type ImageMarkSizeV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { releaseCanvasBackingStore } from '../releaseCanvasBackingStore';
 import type { ImageAnnotationSource } from './types';
-import type { FlattenImageResult } from './flattenImage.types';
+import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
 import { markTextFont } from './markTextFont';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
@@ -81,7 +81,7 @@ function burnBlur(
 }
 
 /** Blur reads only the untouched raster; every vector is drawn afterwards in document order. */
-export async function flattenAnnotatedImage(source: ImageAnnotationSource, document: ImageMarksDocumentV1): Promise<FlattenImageResult> {
+export async function flattenAnnotatedImage(source: ImageAnnotationSource, document: ImageMarksDocumentV1, options?: FlattenImageOptions): Promise<FlattenImageResult> {
   let image: HTMLImageElement;
   try { image = await decodeSource(source); }
   catch { return { ok: false, reason: 'decodeFailed' }; }
@@ -96,7 +96,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
     context.drawImage(image, -crop.x, -crop.y, source.width, source.height);
     let outputUntouched = true;
     for (const mark of document.marks) {
-      if (mark.kind !== 'blur') continue;
+      if (options?.opaqueRedaction || mark.kind !== 'blur') continue;
       if (!burnBlur(image, context, mark.rect, mark.size, source, crop, outputUntouched)) {
         return { ok: false, reason: 'canvasUnavailable' };
       }
@@ -126,6 +126,14 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
         context.font = markTextFont(text.fontSize);
         context.fillStyle = text.color; context.textAlign = text.align; context.textBaseline = 'alphabetic';
         context.fillText(text.text, text.x, text.y);
+      }
+    }
+    if (options?.opaqueRedaction) {
+      context.fillStyle = '#000000';
+      for (const mark of document.marks) {
+        if (mark.kind !== 'blur') continue;
+        const { x, y, width, height } = clippedRect(mark.rect, source);
+        context.fillRect(x, y, width, height);
       }
     }
     const png = await encodePng(output);

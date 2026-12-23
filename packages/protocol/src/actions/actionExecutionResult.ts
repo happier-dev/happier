@@ -9,6 +9,7 @@ import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { isPluginError } from '../plugins/errorPredicate.js';
 import { ApprovalProfileResolutionV1Schema } from './approvalProfileIdV1.js';
+import { BrowserReviewedFormV1Schema } from '../browser/automation/reviewedForm.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';
@@ -167,6 +168,8 @@ export type ActionOperationAcceptedResult = z.infer<typeof ActionOperationAccept
 export const ActionApprovalRequestCreatedResultSchema = lazyZodSchema(() => z.strictObject({
   approvalProfile: z.optional(ApprovalProfileResolutionV1Schema),
   accountErasure: z.optional(AccountErasureReviewV1Schema),
+  /** The draft a Voice Browser submit is waiting on, as the page holds it. */
+  browserForm: z.optional(BrowserReviewedFormV1Schema),
   kind: z.literal('approval_request_created'),
   artifactId: z.string().check(z.trim(), z.minLength(1)),
   actionId: z.string().check(z.trim(), z.minLength(1)),

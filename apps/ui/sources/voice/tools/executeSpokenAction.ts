@@ -1,5 +1,6 @@
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -8,12 +9,16 @@ import {
   isVoiceSpokenDecisionAction,
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
+  mayVoiceApproveBySpokenConsent,
   type VoiceApprovalGuidance,
   type VoiceSpokenDecisionLedger,
 } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { t } from '@/text';
+import { isVoiceBrowserReviewId, type VoiceBrowserActionResult } from '@/voice/visual/voiceBrowserWork';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
+import { getRegisteredVoiceVisualFeature, getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
 
 export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
@@ -41,6 +46,18 @@ export function announceVoiceApprovalTap(
     { tag: 'voice.approvalTapPlayback', logError: false });
 }
 
+/** A form Voice wants to send lives with this call, not with an approval record; the ordinary spoken consent settles it. */
+async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionResult | null> {
+  const { artifactId, decision } = readRecord(input);
+  if (!isVoiceBrowserReviewId(artifactId) || (decision !== 'approve' && decision !== 'reject')) return null;
+  if (!mayVoiceApproveBySpokenConsent(selectVoiceCanApproveRequests(getStorage().getState().settings), 'present_user')) {
+    return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+  }
+  const feature = await getRegisteredVoiceVisualFeature();
+  return feature?.available ? feature.browserWork.decide(artifactId, decision, 'voice')
+    : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+}
+
 /** Consume shared admission facts; the live carrier owns only read-back completion. */
 export async function executeSpokenAction(
   execute: FrontDoorActionExecute,
@@ -50,7 +67,7 @@ export async function executeSpokenAction(
   turnOrigin?: SpokenActionTurnOrigin,
   playHostText?: VoiceHostTextPlayback,
   decisionTurn?: SpokenActionDecisionTurn,
-): Promise<ActionExecuteResult> {
+): Promise<ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>> {
   if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }
@@ -60,6 +77,10 @@ export async function executeSpokenAction(
       // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.
       const errorCode = decisionKey && decisionTurn && turnOrigin === 'person' ? 'spoken_decision_required' : 'present_user_required';
       return { ok: false, errorCode, error: errorCode };
+    }
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+      const reviewed = await decideBrowserReview(input);
+      if (reviewed) return reviewed;
     }
   }
   const recordResult = (result: ActionExecuteResult): ActionExecuteResult => {

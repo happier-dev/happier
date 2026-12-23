@@ -3,7 +3,7 @@ import { stepNumbers, type ImageMarksDocumentV1, type ImageMarkSizeV1, type Imag
 
 import { drawMarkGeometry } from './drawMarkSkia.native';
 import { annotationImageDataSource, decodeAnnotationImage } from './decodeAnnotationImage.native';
-import type { FlattenImageResult } from './flattenImage.types';
+import type { FlattenImageOptions, FlattenImageResult } from './flattenImage.types';
 import { getMarkGeometry } from './markGeometry';
 import { loadMarkTypeface, measureMarkText } from './markTextFont.native';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
@@ -61,7 +61,7 @@ function blurredRegion(untouched: SkImage, rect: ImageRectV1, size: ImageMarkSiz
 }
 
 /** Blur reads only the untouched raster; every vector is drawn afterwards in document order (D4). */
-export async function flattenAnnotatedImage(source: ImageAnnotationSource, document: ImageMarksDocumentV1): Promise<FlattenImageResult> {
+export async function flattenAnnotatedImage(source: ImageAnnotationSource, document: ImageMarksDocumentV1, options?: FlattenImageOptions): Promise<FlattenImageResult> {
   let image: SkImage | null = await decodeSource(source);
   if (!image) return { ok: false, reason: 'decodeFailed' };
   let original: ReturnType<typeof Skia.Surface.Make> = null;
@@ -96,7 +96,7 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
     const canvas = output.getCanvas();
     canvas.drawImage(untouched, -crop.x, -crop.y);
     for (const mark of document.marks) {
-      if (mark.kind !== 'blur') continue;
+      if (options?.opaqueRedaction || mark.kind !== 'blur') continue;
       const burned = blurredRegion(untouched, mark.rect, mark.size, source);
       if (burned) {
         try {
@@ -113,6 +113,15 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
     const numbers = stepNumbers(document);
     for (const mark of document.marks) {
       if (mark.kind !== 'blur') drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, numbers[mark.id], measureMarkText));
+    }
+    if (options?.opaqueRedaction) {
+      drawPaint = Skia.Paint();
+      drawPaint.setColor(Skia.Color('#000000'));
+      for (const mark of document.marks) {
+        if (mark.kind !== 'blur') continue;
+        const { x, y, width, height } = clippedRect(mark.rect, source);
+        canvas.drawRect(Skia.XYWHRect(x, y, width, height), drawPaint);
+      }
     }
     output.flush();
     outputSnapshot = output.makeImageSnapshot();

@@ -3,10 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveComputerAccess, type ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import type { VoiceVisualComputerFrame, VoiceVisualGuidancePresentationResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceVisualComputerBinding, VoiceVisualGuidancePresentationResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -14,17 +12,17 @@ import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } from '@/comp
 import { Modal } from '@/modal';
 import { subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readServerAccountScopeOwnerLifetime, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { desktopHostKind, desktopHostPlatform } from '@/utils/platform/desktopHost';
-import { decodeImageRgba } from '@/utils/image/decodeImageRgba';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
+import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
-import type { ComputerScreenPicture } from './computerPicture';
+import { startComputerRegionWatch, type ComputerScreenPicture } from './computerPicture';
+import type { ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 type NativeGuidance = Extract<VoiceVisualGuidancePresentationResult, { ok: true }>;
 type GuidancePresentation = Readonly<{
@@ -40,59 +38,6 @@ function readGuidanceFailureCode(error: unknown): string {
 
 const noSubscription = () => () => {};
 const readNoComputerShare = () => null;
-const FRAME_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,/;
-
-type LivePicture = Readonly<{
-    read(): ComputerScreenPicture | null;
-    subscribe(listener: () => void): () => void;
-}>;
-
-/**
- * The viewer's live frames for a region watch, decoded one at a time (the newest waiting frame wins). A frame identical to the
- * last one is never decoded. The watch ends with a reason when the picture goes down or the viewer that feeds it unmounts.
- */
-function subscribeLiveFrames(picture: LivePicture, viewer: AbortSignal) {
-    return (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => {
-        let last: string | undefined;
-        let waiting: string | undefined;
-        let decoding = false;
-        const end = (code: string, cause?: unknown) => { if (!signal.aborted) receive({ status: 'unavailable', code, ...(cause ? { cause } : {}) }); };
-        async function drain() {
-            decoding = true;
-            while (waiting && !signal.aborted) {
-                const url = waiting;
-                waiting = undefined;
-                const header = FRAME_DATA_URL.exec(url);
-                if (!header) { end('computer_frame_unreadable'); break; }
-                try {
-                    const { width, height, rgba } = await decodeImageRgba(decodeBase64(url.slice(header[0].length)), header[1]!);
-                    if (!signal.aborted) receive({ status: 'frame', width, height, rgba });
-                } catch (cause) {
-                    end('computer_frame_unreadable', cause);
-                    break;
-                }
-            }
-            decoding = false;
-        }
-        const onPicture = () => {
-            const current = picture.read();
-            if (current && !current.up) { end('computer_picture_unavailable'); return; }
-            const url = current?.frameUrl;
-            if (!url || url === last) return;
-            last = url;
-            waiting = url;
-            if (!decoding) void drain();
-        };
-        const hidden = () => end('viewer_hidden');
-        viewer.addEventListener('abort', hidden, { once: true });
-        const unsubscribe = picture.subscribe(onPicture);
-        onPicture();
-        return () => {
-            viewer.removeEventListener('abort', hidden);
-            unsubscribe();
-        };
-    };
-}
 const styles = StyleSheet.create(theme => ({
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s8 },
 }));
@@ -104,6 +49,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     selection: ComputerSelectedTargetResponseV1 | null;
     targetTitle?: string | null;
     execute: ComputerActionExecute;
+    streamInput?: ComputerScreenStreamRequest;
 }>) {
     const { feature, scope, accountLifetime, selection, targetTitle, execute } = input;
     const sourceId = selection?.sourceId;
@@ -127,14 +73,15 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         setPending(false);
     }, [active]);
     const subscribe = active?.marks.subscribe ?? noSubscription;
-    const readPicture = () => active?.marks.read()?.picture ?? null;
-    const readGuidance = () => active?.marks.read()?.voice ?? null;
-    const picture = React.useSyncExternalStore(subscribe, readPicture, readPicture);
-    const guidance = React.useSyncExternalStore(subscribe, readGuidance, readGuidance);
+    const readMarks = active?.marks.read ?? readNoComputerShare;
+    const marks = React.useSyncExternalStore(subscribe, readMarks, readMarks);
+    const picture = marks?.picture;
+    const guidance = marks?.voice;
     const regionWatch = feature?.regionWatch;
     const readRegion = () => active && regionWatch ? regionWatch.read(active) : null;
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
     const watchingRegion = region?.status === 'watching';
+    const watchStream = active && watchingRegion ? regionWatch?.readStream(active) : null;
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
     const nativePicture = React.useMemo(() => {
@@ -205,41 +152,37 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         }
     }
 
-    // Live frames are read only for the native overlay or a running region watch.
-    const onPictureChange = nativeHere || watchingRegion ? nativePicture.report : undefined;
+    const onPictureChange = nativeHere ? nativePicture.report : undefined;
     function toggleRegionWatch() {
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
-        if (watchingRegion) regionWatch.stop(active);
-        else regionWatch.start(active, subscribeLiveFrames(nativePicture, viewer));
+        if (watchingRegion) feature?.stopWatching(active);
+        else if (input.streamInput) startComputerRegionWatch(regionWatch, active, input.streamInput);
     }
     function leaveHeldPicture() {
         setEditing(false);
         active?.marks.present(null);
     }
-    const regionMessage = region?.status === 'changed' || (region?.status === 'watching' && 'changes' in region)
-        ? t('voicePresence.heldPicture.changed')
-        : region?.status === 'unavailable' ? resolveActionExecutionFailureMessage(
-            region.cause ?? { ok: false, errorCode: region.code }, t('voicePresence.heldPicture.unavailable'),
-        ) ?? t('voicePresence.heldPicture.unavailable') : '';
+    const regionMessage = resolveComputerRegionWatchMessage(region);
     const target = selection?.selectedTarget;
     const provider = selection?.provider;
-    const heldAnnotation: HeldComputerAnnotationProps | undefined = active && picture?.uri && (editing || guidance?.marks.length)
+    const heldAnnotation: HeldComputerAnnotationProps | undefined = active && marks && picture?.uri && (editing || guidance?.marks.length)
         ? {
-            id: picture.id, source: { uri: picture.uri, ...picture.image }, document: active.marks.read()!.person,
+            id: picture.id, source: { uri: picture.uri, ...picture.image }, document: marks.person,
             guidance: guidance ?? undefined,
             onDocumentChange: document => { active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
+            onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
             ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion } : {}),
         } : undefined;
 
     function stopVoiceSharing() {
-        active?.release();
+        if (active) feature?.stopSharing(active);
         setEditing(false);
         setPending(false);
     }
 
-    if (!feature || !sourceId || !target || !provider) return { heldAnnotation, controls: null, stopVoiceSharing, onPictureChange };
+    if (!feature || !sourceId || !target || !provider) return { heldAnnotation, controls: null, stopVoiceSharing, onPictureChange, watchStream };
     const registered = feature;
 
     async function share(processingDestination: string) {
@@ -296,7 +239,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     }
 
     return {
-        heldAnnotation, stopVoiceSharing, onPictureChange,
+        heldAnnotation, stopVoiceSharing, onPictureChange, watchStream,
         controls: <View style={styles.actions}>
             {active ? <>
                 {nativeHandle ? <>
@@ -310,8 +253,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     title={t(nativeHere ? 'voicePresence.nativeGuidance.viewerFallback' : 'voicePresence.nativeGuidance.localMacOnly')}
                     diagnosticCode={nativeRefusal} /> : null}
                 <RoundButton size="small" display="secondary" testID="computer-voice-mark" disabled={pending}
-                    title={t(heldAnnotation ? 'common.done' : 'files.annotate.annotate')} onPress={() => {
-                        if (heldAnnotation) leaveHeldPicture();
+                    title={t(editing ? 'common.done' : 'files.annotate.annotate')} onPress={() => {
+                        if (editing) setEditing(false);
                         else fireAndForget(annotate(), { tag: 'computer.voice.annotate', logError: false });
                     }} />
                 {watchingRegion && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
@@ -320,8 +263,6 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     title={`${t('voicePresence.title')} · ${t('computerUse.picker.stopSharing')}`} onPress={stopVoiceSharing} />
             </> : <ShareWithVoice disabled={pending} onShare={share} />}
             {active && regionMessage ? <Text variant="meta" testID="computer-voice-watch-result">{regionMessage}</Text> : null}
-            {active ? <PoliteAccessibilityStatus statusTestID="computer-voice-watch-announcement"
-                transitionKey={region ? `${region.status}:${'changes' in region ? region.changes : 0}` : 'idle'} announcement={regionMessage} /> : null}
         </View>,
     };
 }
