@@ -231,7 +231,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(await read(requester)).toMatchObject({ crew: edited, revision: committed.revision });
   });
 
-  it.fails('delivers an admitted Session row edit only to its branch and later descendants (Presets and Crews U3 and U11, F11)', async () => {
+  it('delivers an admitted Session row edit only to its branch and later descendants (Presets and Crews U3 and U11, F11)', async () => {
     const reviewer = { ...builder, rowId: 'reviewer', label: 'Reviewer', job: 'Read through the release notes' };
     const crewId = await createCrew({ name: 'Working Crew', lead, members: [builder, reviewer, check] });
     const leadId = await spawn(crewId);
