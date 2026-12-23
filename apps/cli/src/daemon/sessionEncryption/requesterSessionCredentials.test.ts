@@ -2062,8 +2062,11 @@ describe('requester Session lifecycle custody', () => {
       const scope = buildExecutionRunProfileCatalog([], {
         resolveReviewScmScope: request => resolveReviewScmScope({ ...request, registry: createScmBackendRegistry([]) }),
       });
+      // The Home stamps the Session owner on Start and on Run observation.
+      const sessionOwner = { scopePrefix: binding.sessionId, callerAuthority: 'present_user',
+        authorization: { kind: 'session.write', sessionId: binding.sessionId, authority: 'sessionOwner' } } as const;
       const client = createEncryptedRpcTestClient({
-        scopePrefix: binding.sessionId, callerAuthority: 'present_user',
+        ...sessionOwner,
         registerHandlers: rpc => {
           registration = registerExecutionRunRpcHandlers(rpc, {
             sessionId: binding.sessionId, cwd: directory!, machineId: attribution.machineId,
@@ -2073,6 +2076,8 @@ describe('requester Session lifecycle custody', () => {
             // Substitute only the private daemon transport. The runner receives
             // the daemon's bounded projection and has no Account operation.
             readProtectedRunSettings: async () => projectDaemonSettings(),
+            // The Session registrar reads this from the same custody record.
+            readRequesterWorkAttributionV1: async () => bootstrap.attribution,
             // As in the protected launch: no local Account operation, and the
             // daemon's real Role overrides producer behind the private channel.
             resolveAccountSettingsSnapshot: Object.assign(async () => null, {
@@ -2103,13 +2108,21 @@ describe('requester Session lifecycle custody', () => {
       expect(ownerRead, JSON.stringify({ ownerRead, paths: host.requests.slice(before).map(request => request.path) })).toMatchObject({ status: 'ready', overrides: { reviewer: { instructionsOverride: roleInstructionsFromTextV1(instructions) } } });
       expect(reply, JSON.stringify({ reply, catalogReadsDuringStart: after - before }))
         .toMatchObject({ runId: expect.any(String) });
-      // The ephemeral Run is reaped once the fixture runtime ends it, so the proof is the prompt it received, below.
+      const listRuns = async (from = client) => (await from.call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}) as { runs: unknown[] }).runs;
+      expect(await listRuns()).toEqual([expect.objectContaining({ intent: 'review' })]);
+      // A caller the Home does not name as this Session's owner sees none of the owner's Runs.
+      expect(await listRuns(createEncryptedRpcTestClient({ ...sessionOwner, manager: client.manager, registerHandlers: () => {},
+        authorization: { kind: 'session.write', sessionId: binding.sessionId } }))).toEqual([]);
       // The bounded Run provisions and prompts its native runtime after the start reply.
       const runId = (reply as { runId: string }).runId;
       await vi.waitFor(async () => {
         const state = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId });
         expect(reviewerInputs.join('\n'), JSON.stringify(state).slice(0, 3000)).toContain(instructions);
       }, { timeout: 20_000 });
+      // The ended Run stays listed with its outcome.
+      await vi.waitFor(async () => expect(await listRuns()).toEqual([
+        expect.objectContaining({ runId, status: expect.stringMatching(/^(succeeded|failed)$/) }),
+      ]), { timeout: 20_000 });
     } finally {
       registration?.dispose();
       daemonAdmission.mockRestore();
