@@ -16,7 +16,10 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, createSealedRpcSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
+import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -46,6 +49,59 @@ vi.mock('@/api/session/sockets', async importOriginal => {
 
 describe('CLI host Message admission', () => {
   beforeEach(() => vi.resetAllMocks());
+  it('keeps the automation ceiling when notifying the Session that its attachment was accepted', async () => {
+    const sessionId = 'cmv3attachmentacceptanceaa';
+    const credentials = { token: 'test-account-token', encryption: null };
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+      if (url.includes('/messages/by-local-id/')) throw Object.assign(new Error('Missing input'), {
+        isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+      });
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', machineId: 'machine-1',
+        metadata: JSON.stringify({ machineId: 'machine-1' }),
+      }) } };
+      throw new Error(`Unexpected attachment HTTP read: ${url}`);
+    });
+    let acceptedUnder: unknown;
+    sockets.connect.mockImplementation((options: { authorityCeiling?: 'account_automation' }) => {
+      const socket = createSealedRpcSocketStub(null, ({ method, params }) => {
+        if (method.endsWith(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1)) {
+          expect(options.authorityCeiling).toBe('account_automation');
+          const input = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(params);
+          return { ok: true, text: input.text, structuredInput: input.structuredInput, stagedMediaHandles: [] };
+        }
+        if (method.endsWith(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1)) {
+          acceptedUnder = options;
+          return { ok: true };
+        }
+        throw new Error(`Unexpected attachment RPC: ${method}`);
+      });
+      return { socket, transport: createSocketTransportAdapter(socket) };
+    });
+    const registry = createTargetComposerAttachmentRegistry({
+      declaredAttachments: [{ attachment: { pluginId: 'acme.plugin', localId: 'entry' },
+        title: { key: 'entry.title', fallback: 'Entry' }, cardinality: 'many', valueSchema: { type: 'string' } }],
+      targetRegistrations: [], activateAttachmentOnDemand: async () => {},
+      resolveOccurrenceLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
+      createInvocationContext: () => { throw new Error('The receiving Session prepares the attachment'); },
+    });
+    const deps = createCliActionDeps({
+      token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+      composerAttachmentPreparationTarget: 'session', resolveComposerAttachmentSendPreparation: () => registry,
+      machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
+    });
+    await expect(deps.sessionSendMessage({
+      sessionId, message: 'Read this', callerSurface: 'plugin', idempotencyKey: 'message-attachment',
+      actionCaller: { kind: 'plugin', pluginId: 'acme.plugin', contributionLocalId: 'send' },
+      requestedAction: { v: 1, kind: 'enqueue' },
+      attachments: [{ attachmentLocalId: 'entry', value: { key: 'entry-1', value: 'Notes', presentation: { label: 'Notes' } } }],
+    })).resolves.toMatchObject({ status: 'accepted' });
+    await vi.waitFor(() => expect(acceptedUnder).toBeDefined());
+    expect(acceptedUnder).toMatchObject({ authorityCeiling: 'account_automation' });
+  });
+
   it.each([false, true])('admits Workflow Message input with its retained source authority (mediated=%s)', async mediated => {
     const accountId = 'workflow-owner';
     const sessionId = 'cmv3workflowmessageaaaaaa';

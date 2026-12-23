@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createNonRepositorySnapshot } from '@/scm/runtime';
-import { runWithScmAccountScope } from '@/scm/accountScope';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runWithScmAccountScope, runWithScmRequesterCredentials } from '@/scm/accountScope';
 import { registerScmHandlers } from './scm';
 
 function statusResponse(projectKey: string) {
@@ -160,7 +163,7 @@ describe('registerScmHandlers status snapshot coalescing', () => {
     expect(statusCallCount).toBe(2);
   });
 
-  it('does not coalesce or serve cached status snapshots across distinct requester accounts', async () => {
+  it.each(['account scope', 'bound requester'] as const)('does not serve cached status snapshots across distinct accounts using %s', async scope => {
     process.env.HAPPIER_SCM_STATUS_SNAPSHOT_CACHE_TTL_MS = '60000';
     const handlers = new Map<string, RpcHandler>();
     const registrar: RpcHandlerRegistrar = {
@@ -178,8 +181,37 @@ describe('registerScmHandlers status snapshot coalescing', () => {
       .mockResolvedValueOnce(responseA)
       .mockResolvedValueOnce(responseB);
 
-    const resultA = await runWithScmAccountScope('account-a', () => handler({ cwd: '.' }));
-    const resultB = await runWithScmAccountScope('account-b', () => handler({ cwd: '.' }));
+    const readStatus = (accountId: string) => {
+      const read = () => handler({ cwd: '.' });
+      if (scope === 'account scope') return runWithScmAccountScope(accountId, read);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'admitted', binding: {
+          accountId, custodianAccountId: 'installed', actionId: 'scm.status.snapshot', requestId: accountId,
+          admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+          serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+        },
+      });
+      const credentials = { token: 'requester', encryption: null };
+      const serverHttpBaseUrl = 'https://home.example.test';
+      const isCurrent = async () => true;
+      return runWithScmRequesterCredentials({
+        signal: new AbortController().signal,
+        account: { authorization, credentials, serverHttpBaseUrl, isCurrent,
+          accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture(),
+          accountSettingsContext: null,
+          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent }),
+          resolveEncryption: async () => null,
+          refreshAccountSettings: async () => true,
+          subscribeEnvironmentAccess: () => () => {},
+          retain: () => async () => {},
+          dispose: async () => {},
+        },
+      }, read);
+    };
+    const resultA = await readStatus('account-a');
+    expect(await readStatus('account-a')).toBe(responseA);
+    const resultB = await readStatus('account-b');
 
     expect(resultA).toBe(responseA);
     expect(resultB).toBe(responseB);

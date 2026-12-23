@@ -345,7 +345,7 @@ it.each(custodyCases)(
         await retainWorkflowRequesterCredentials({ scopeId: custody === 'another Run' ? 'b9e2d7c4-1111-4222-8333-944455556666' : runId,
           credentials: runRequester, happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
           attribution: { serverId, accountId: custodyAccountId, machineId, installationId: installation.installationId },
-          machineAdmission: { actorAccountId: custodyAccountId, custodianAccountId: 'owner', role: 'use' } });
+          machineAdmission: { actorAccountId: custodyAccountId, custodianAccountId: 'owner', role: 'use', encryptionMode: 'plain' } });
 
         // A person-started Run retains its authenticated starter in the accepted origin.
         const caller = { kind: 'workflowRun' as const, runId, authorization: accepted.authorization,

@@ -1920,7 +1920,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
           await retainWorkflowRequesterCredentials({ scopeId: input.runId, credentials: requesterCredentials,
             attribution: { serverId: homeId, accountId, machineId: workspace.machineId, installationId: installation.installationId },
             happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
-            machineAdmission: { actorAccountId: accountId, custodianAccountId: installedAccountId, role: 'use' } });
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: installedAccountId, role: 'use', encryptionMode: 'plain' } });
 
           const saved = (await store.readInvocationBindingRow!(row()!.recordId))!;
           const { id, sequence, parentRecordId, memberOrdinal, attempt } = saved.index;

@@ -101,7 +101,7 @@ export async function validateMachineIsolationConfiguredSandboxes(input: Readonl
       continue;
     }
     const snapshot = readRequesterAccountEncryptionMaterialSnapshot(authorization);
-    if (!snapshot || !authorization) return 'unavailable';
+    if (!snapshot || !authorization || snapshot.material.type === 'contentRoot') return 'unavailable';
     const accountKey = resolveAccountContentSecretKey(snapshot.material);
     try {
       const opened = openManagedMachinePresetContentV1({ presetId: preset.id, mode: 'e2ee', content: preset.content,

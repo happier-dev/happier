@@ -15,6 +15,8 @@ import { prepareManagedSessionSshTrust } from './enrollmentSshTrust';
 import { createManagedSshSessionTransport } from './sessionSshTransport';
 import type { createManagedNativeInvocation } from './reconcile';
 
+type NativeInvocation = ReturnType<typeof createManagedNativeInvocation>;
+
 /** Last observed native node, available only through the caller's existing Machine content authority. */
 export async function readManagedDeleteTailnetWarning(machineId: string, host: Readonly<{
     credentials: StoredCredentials; serverUrl: string; context?: ActionExecutorContext; signal?: AbortSignal;
@@ -34,7 +36,9 @@ export async function readManagedDeleteTailnetWarning(machineId: string, host: R
 
 /** Runs on the exact enrolled guest under the controller's already-admitted Delete. */
 export async function logoutManagedDeleteGuest(machine: ManagedMachineFullV1,
-    native: ReturnType<typeof createManagedNativeInvocation>, invokeGuestRole: Parameters<NonNullable<ManagedNativeInvocationIO['beforeDestroy']>>[0],
+    native: Pick<NativeInvocation, 'readBootstrapInput' | 'materializeBootstrapCredential'>
+        & Readonly<{ contribution: Pick<NativeInvocation['contribution'], 'definition'> }>,
+    invokeGuestRole: Parameters<NonNullable<ManagedNativeInvocationIO['beforeDestroy']>>[0],
     host: Parameters<typeof readManagedDeleteTailnetWarning>[1],
 ): Promise<ManagedDeleteTailnetWarningV1 | undefined> {
     if (!machine.enrolledMachineId || !machine.resource) return;
@@ -55,7 +59,7 @@ export async function logoutManagedDeleteGuest(machine: ManagedMachineFullV1,
             if (carrier.kind === 'ssh') {
                 const credential = await native.materializeBootstrapCredential(carrier.credentialRef);
                 cleanup = credential.dispose;
-                const trust = await prepareManagedSessionSshTrust({ correlation: machine, carrier,
+                const trust = await prepareManagedSessionSshTrust({ correlation: { homeId: machine.homeId, managedId: machine.id }, carrier,
                     guestHostPublicKey: credential.guestHostPublicKey });
                 io = createManagedSshSessionTransport({ carrier, credentialPath: credential.path, knownHostsPath: trust.knownHostsPath,
                     lifetime: signal ?? new AbortController().signal, wrapCommand }).io;

@@ -491,7 +491,7 @@ export function createCliMessageActionDeps(
               ...(prepared.stagedMediaReleaseIntents
                 ? { stagedMediaReleaseIntents: prepared.stagedMediaReleaseIntents } : {}),
               ...(prepared.sessionMediaMetadata ? { sessionMediaMetadata: prepared.sessionMediaMetadata } : {}),
-            }, undefined, undefined, 'account_automation');
+            }, undefined, undefined, { authorityCeiling: 'account_automation' });
         } else {
           const { admitPluginSessionInputAttachmentsV1 } = await import("@/session/composer/admitPluginSessionInputAttachmentsV1");
           const attachmentAdmission = await admitPluginSessionInputAttachmentsV1({

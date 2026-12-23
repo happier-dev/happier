@@ -379,9 +379,13 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
     let replay: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
     try {
       await app.ready();
-      await retainWorkflowRequesterCredentials({ scopeId: runId, credentials: identities.requester.credentials, attribution, happyHomeDir: configuration.happyHomeDir,
-        homeServerIdentityId: homeId, fromRunClaim: true,
-        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: 'use' } });
+      const claimed = { scopeId: runId, credentials: identities.requester.credentials, attribution, happyHomeDir: configuration.happyHomeDir,
+        homeServerIdentityId: homeId, fromRunClaim: true as const,
+        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: 'use' as const } };
+      // Custody without the claim's encryption mode is no longer available; the mode is never guessed.
+      await retainWorkflowRequesterCredentials(claimed);
+      expect(await acquire(identities.requester.accountId)).toBeNull();
+      await retainWorkflowRequesterCredentials({ ...claimed, machineAdmission: { ...claimed.machineAdmission, encryptionMode: 'plain' } });
       // Cross-person refusal: neither the installed owner nor another person can reopen the guest's Run custody.
       expect(await acquire(identities.installed.accountId)).toBeNull();
       expect(await acquire(identities.foreign.accountId)).toBeNull();
@@ -467,7 +471,7 @@ it.each([
       await retainWorkflowRequesterCredentials({ scopeId: runId, credentials: requester.credentials,
         attribution: { serverId, accountId: requesterId, machineId, installationId: installation.installationId },
         happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
-        machineAdmission: { actorAccountId: requesterId, custodianAccountId: 'owner', role: opens ? 'manage' : 'use' } });
+        machineAdmission: { actorAccountId: requesterId, custodianAccountId: 'owner', role: opens ? 'manage' : 'use', encryptionMode: 'e2ee' } });
       replay = await runWithServerHttpBaseUrl(endpoint, () => acquireWorkflowApprovalRequester({
         requester: { serverId, homeServerIdentityId: homeId, accountId: requesterId, machineId, runId,
           requestId: 'approved-step', principal: 'requester' },

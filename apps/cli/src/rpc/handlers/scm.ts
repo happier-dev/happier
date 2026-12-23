@@ -550,7 +550,7 @@ export function registerScmHandlers(
         // The same path read under another execution placement or requester Account is another answer.
         requesterPlacement: isRequesterScmCommandRunnerSelected(),
         requesterAccountOnly: Boolean(readScmRequesterCredentials()),
-        requesterAccountId: readScmAccountScope() ?? readScmRequesterCredentials()?.account?.accountId ?? null,
+        requesterAccountId: readScmRequesterCredentials()?.account?.authorization.binding.accountId ?? readScmAccountScope() ?? null,
         workingDirectory: routeBase.workingDirectory,
         accessPolicy: routeBase.accessPolicy,
         cwd: request.cwd ?? null,

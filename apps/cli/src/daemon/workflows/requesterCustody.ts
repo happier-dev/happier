@@ -640,8 +640,9 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     machineId, installationId: input.installationId, scopeId: runId, accountId, homeServerIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
   if (!retained) return null;
-  if (!retained.machineAdmission?.role) { await retained.release(); return null; }
-  const machineAdmission = { ...retained.machineAdmission, role: retained.machineAdmission.role,
+  const { role, encryptionMode } = retained.machineAdmission ?? {};
+  if (!retained.machineAdmission || !role || !encryptionMode) { await retained.release(); return null; }
+  const machineAdmission = { ...retained.machineAdmission, role, encryptionMode,
     machineId: retained.attribution.machineId, installationId: retained.attribution.installationId };
   // Origin currentness verified the exact admission. Replay follows its local cancellation signal.
   const verifyMachineAdmissionCurrent = async (signal?: AbortSignal) => !input.signal?.aborted && !signal?.aborted;
