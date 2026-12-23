@@ -82,7 +82,7 @@ describe('bundled Inspector canonical UI graph', () => {
             artifactId: 'inspector-app-native',
             tier: 'reactNative',
             builtWith: expect.objectContaining({ bundler: 'esbuild' }),
-            executable: { exports: ['renderSurface'] },
+            executable: expect.objectContaining({ exports: ['renderSurface'] }),
           }),
         ]);
         expect(inspectorArtifacts[0]).not.toHaveProperty('platform');

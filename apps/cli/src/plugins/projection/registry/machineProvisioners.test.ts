@@ -18,7 +18,7 @@ describe('machine provisioner projection', () => {
         const loaded = createLoadedMachineProvisionerFixture(pluginId);
         const native = MachineProvisionerCheckInputV1Schema;
         const artifact = defineProtocolObject({ launch: native }, { policy: 'closed' });
-        const schemas = defineMachineProvisionerPreparationSchemas({ input: native, artifact, nativeOperation: native });
+        const schemas = defineMachineProvisionerPreparationSchemas({ input: native, launch: native, artifact, nativeOperation: native });
         const preparation = { inputSchema: native.jsonSchema, artifactSchema: artifact.jsonSchema, nativeOperationSchema: native.jsonSchema, artifactLaunchPath: 'launch',
             actions: { build: 'prepare-build', inspect: 'prepare-inspect', destroy: 'prepare-destroy' } };
         const action = loaded.manifest.contributes.actions[0]!;

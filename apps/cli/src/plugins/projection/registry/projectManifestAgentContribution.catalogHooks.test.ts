@@ -4,6 +4,7 @@ import type { PluginAgentContributionV2 } from '@happier-dev/protocol';
 
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
 import { projectManifestAgentContribution } from './projectManifestAgentContribution';
 import { projectLoadedPluginContributes } from './fullProjection';
@@ -124,7 +125,7 @@ function loadedExternalAgentPluginWithCliSystemTool(
             id: PLUGIN_ID,
             version: '1.0.0',
             displayName: 'Acme Agent',
-            engines: { happier: '^1.0.0' },
+            engines: createPluginManifestV2Fixture().engines,
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
@@ -287,15 +288,12 @@ describe('external Agent catalog-entry hook routing', () => {
     });
 
     it('rejects a manifest whose Agent CLI system-tool binding names no declared system tool', async () => {
-        const { validatePluginManifest } = await import('@/plugins/manifest/validate');
+        const { ingestCanonicalPluginManifest } = await import('@/plugins/manifest/ingest');
         const manifest = loadedExternalAgentPluginWithCliSystemTool(
             { agentCliSystemTool: { toolId: 'missing-cli' } },
         ).manifest;
 
-        const result = validatePluginManifest(manifest, {
-            sourceProvenance: 'localSource',
-            parsedManifest: manifest as never,
-        });
+        const result = ingestCanonicalPluginManifest(manifest, { sourceProvenance: 'localSource' });
         expect(result.ok).toBe(false);
         expect(result.ok === false && result.diagnostics.map((entry) => entry.message)).toEqual([
             expect.stringContaining('missing-cli'),

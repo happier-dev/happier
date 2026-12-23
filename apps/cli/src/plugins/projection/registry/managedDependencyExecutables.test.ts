@@ -13,20 +13,20 @@ import {
 } from './managedDependencyExecutables';
 
 /**
- * The real bundled Antigravity declaration rather than a restatement of it: the
- * pinned ACP server's published platform matrix is the fact under test.
+ * The real bundled TypeScript declaration rather than a restatement of it: the
+ * pinned language server's published platform matrix is the fact under test.
  */
-function readBundledAntigravityAcpServerContribution(): ResolvedInstallableContribution {
+function readBundledTypeScriptServerContribution(): ResolvedInstallableContribution {
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS
-        .find((candidate) => candidate.pluginId === 'happier.agent.antigravity');
-    if (!locator) throw new Error('Bundled Antigravity plugin locator is missing');
+        .find((candidate) => candidate.pluginId === 'happier.language.typescript');
+    if (!locator) throw new Error('Bundled TypeScript plugin locator is missing');
     const manifest = readBundledPluginManifest(locator) as Readonly<{
         contributes: Readonly<{ managedDependencies: readonly unknown[] }>;
     }>;
     const declaration = manifest.contributes.managedDependencies
         .map((candidate) => PluginManagedDependencyContributionV2Schema.parse(candidate))
-        .find((candidate) => candidate.id === 'agy-acp-server');
-    if (!declaration) throw new Error('Bundled Antigravity ACP server dependency is missing');
+        .find((candidate) => candidate.id === 'typescript-native');
+    if (!declaration) throw new Error('Bundled TypeScript language server dependency is missing');
     return {
         provenance: 'first_party',
         source: { kind: 'bundled' },
@@ -356,19 +356,19 @@ describe('selectExecutableManagedDependencies', () => {
 
 describe('pinned archive managed dependencies', () => {
     const PUBLISHED_HOSTS = [
-        { targetKey: 'darwin-arm64', platform: 'darwin', architecture: 'arm64', executableSubpath: 'agy_acp_server.par' },
-        { targetKey: 'darwin-x64', platform: 'darwin', architecture: 'x64', executableSubpath: 'agy_acp_server.par' },
-        { targetKey: 'linux-x64', platform: 'linux', architecture: 'x64', executableSubpath: 'agy_acp_server.par' },
-        { targetKey: 'linux-arm64', platform: 'linux', architecture: 'arm64', executableSubpath: 'agy_acp_server.par' },
-        { targetKey: 'win32-x64', platform: 'win32', architecture: 'x64', executableSubpath: 'agy_acp_server.exe' },
-        { targetKey: 'win32-arm64', platform: 'win32', architecture: 'arm64', executableSubpath: 'agy_acp_server.exe' },
+        { targetKey: 'darwin-arm64', platform: 'darwin', architecture: 'arm64', executableSubpath: 'package/lib/tsc' },
+        { targetKey: 'darwin-x64', platform: 'darwin', architecture: 'x64', executableSubpath: 'package/lib/tsc' },
+        { targetKey: 'linux-x64', platform: 'linux', architecture: 'x64', executableSubpath: 'package/lib/tsc' },
+        { targetKey: 'linux-arm64', platform: 'linux', architecture: 'arm64', executableSubpath: 'package/lib/tsc' },
+        { targetKey: 'win32-x64', platform: 'win32', architecture: 'x64', executableSubpath: 'package/lib/tsc.exe' },
+        { targetKey: 'win32-arm64', platform: 'win32', architecture: 'arm64', executableSubpath: 'package/lib/tsc.exe' },
     ] as const;
 
-    it('publishes the bundled Antigravity pinned ACP server through the canonical installables descriptor on every host it ships', () => {
-        const contribution = readBundledAntigravityAcpServerContribution();
+    it('publishes the bundled pinned TypeScript language server through the canonical installables descriptor on every host it ships', () => {
+        const contribution = readBundledTypeScriptServerContribution();
         const declaration = PluginManagedDependencyContributionV2Schema.parse(contribution.definition);
         const pinnedSource = declaration.sources.find(source => source.kind === 'pinnedArchive');
-        if (!pinnedSource || pinnedSource.kind !== 'pinnedArchive') throw new Error('Expected the bundled pinned ACP source');
+        if (!pinnedSource || pinnedSource.kind !== 'pinnedArchive') throw new Error('Expected the bundled pinned TypeScript source');
 
         for (const host of PUBLISHED_HOSTS) {
             const registry = resolveExecutableManagedDependenciesRegistry([contribution], {
@@ -380,16 +380,16 @@ describe('pinned archive managed dependencies', () => {
             expect(registry.descriptors).toMatchObject([{
                 owner: {
                     provenance: 'bundled_first_party_plugin',
-                    pluginId: 'happier.agent.antigravity',
+                    pluginId: 'happier.language.typescript',
                 },
                 descriptor: {
-                    id: 'dep.antigravity.agy-acp-server',
-                    key: 'dep.antigravity.agy-acp-server',
-                    capabilityId: 'dep.antigravity.agy-acp-server',
-                    display: { name: 'Antigravity ACP server' },
+                    id: 'dep.typescript-native',
+                    key: 'dep.typescript-native',
+                    capabilityId: 'dep.typescript-native',
+                    display: { name: 'TypeScript language server' },
                     source: { kind: 'pinned_archive', version: pinnedSource.version },
                     binary: {
-                        commands: ['agy_acp_server'],
+                        commands: ['tsc'],
                         systemFirst: false,
                         managedFallback: true,
                     },
@@ -401,21 +401,19 @@ describe('pinned archive managed dependencies', () => {
             }]);
             const source = registry.descriptors[0]?.descriptor.source;
             expect(source?.kind === 'pinned_archive'
-                ? source.archiveExtractionLimits
-                : null).toEqual({
-                maxArchiveBytes: 1024 * 1024 * 1024,
-                maxFileBytes: 2 * 1024 * 1024 * 1024,
-                maxExpandedBytes: 2 * 1024 * 1024 * 1024,
-                timeoutMs: 10 * 60_000,
-            });
-            expect(source?.kind === 'pinned_archive'
                 ? source.assetsByPlatform[host.targetKey]?.executableSubpath
                 : null).toBe(host.executableSubpath);
         }
+        const archiveExtractionLimits = { maxArchiveBytes: 1024 * 1024 * 1024, maxFileBytes: 2 * 1024 * 1024 * 1024,
+            maxExpandedBytes: 2 * 1024 * 1024 * 1024, timeoutMs: 10 * 60_000 };
+        const limited = resolveExecutableManagedDependenciesRegistry([{ ...contribution,
+            definition: { ...declaration, sources: [{ ...pinnedSource, archiveExtractionLimits }] } }],
+        { platform: 'linux', architecture: 'x64' });
+        expect(limited.descriptors[0]?.descriptor.source).toMatchObject({ kind: 'pinned_archive', archiveExtractionLimits });
     });
 
     it('does not advertise a host the pinned source does not publish', () => {
-        const contribution = readBundledAntigravityAcpServerContribution();
+        const contribution = readBundledTypeScriptServerContribution();
 
         expect(resolveExecutableManagedDependenciesRegistry([contribution], {
             platform: 'darwin',

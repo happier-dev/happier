@@ -114,7 +114,7 @@ describe('scoped managed preflight service', () => {
       await expect.poll(() => readFile(f.pendingMarker, 'utf8')).toBe('pending');
       // The native budget initiates cancellation; the existing process owner
       // still completes its normal child-disposal lifetime before settlement.
-      await expect.poll(() => outcome, { timeout: 10_000 }).toBeNull();
+      await expect.poll(() => outcome, { timeout: 10_000 }).toMatchObject({ name: 'AgentPreflightDeadlineError' });
       expectChildClosed(f.pid());
     } finally { await f.dispose(); }
   }, 60_000);

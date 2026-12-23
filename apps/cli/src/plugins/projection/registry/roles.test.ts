@@ -64,7 +64,7 @@ describe('plugin roles through the canonical projection', () => {
         expect(PluginProjectionV2Schema.safeParse(projection).success).toBe(true);
         expect(projection.installedPackagesById['com.acme.security']?.displayName).toBe('Roles');
         expect(projection.familiesById.roles?.entriesById['com.acme.security/reviewer']).toMatchObject({
-            pluginId: 'com.acme.security', definition: role,
+            pluginId: 'com.acme.security', definition: { ...role, instructions: roleInstructionsFromTextV1(role.instructions) },
         });
         const sources = await createRoleSourceReader({ readPluginRoles: () => readPluginRoleSources(registry) })();
         const pluginEntries = sources.entries.filter((entry) => entry.roleId.startsWith('plugin:'));
@@ -78,7 +78,7 @@ describe('plugin roles through the canonical projection', () => {
         expect(resolveRoleSelectionV1({ roleId, pluginRoles: readPluginRoleSources(registry), settingsOverrides: {
             [roleId]: { roleId, instructionsOverride: roleInstructionsFromTextV1('Account review instructions.'), engine: { agentTargetKey: 'agent:claude' } },
         } })).toMatchObject({ ok: true, selection: {
-            instructions: 'Account review instructions.', engine: { agentTargetKey: 'agent:claude' },
+            instructions: roleInstructionsFromTextV1('Account review instructions.'), engine: { agentTargetKey: 'agent:claude' },
             runsAs: role.runsAs, workspaceWrites: 'deny', changedAt: 'settings',
         } });
         expect(resolveRoleSelectionV1({ roleId: 'plugin:com.acme.security/disabled', pluginRoles: readPluginRoleSources(registry) }))

@@ -75,7 +75,7 @@ describe('bundled first-party Settings projection', () => {
             for (const manifestPath of paths) {
                 const rawManifest: unknown = kind === 'bundled'
                     ? readIndexedBundledDeclarationManifest(manifestPath)
-                    : (await import(manifestPath.href)).PLUGIN_MANIFEST;
+                    : await import(manifestPath.href).then(module => module.PLUGIN_MANIFEST ?? module.manifest);
                 const manifest = normalizePluginManifestV2(rawManifest);
                 loadedPlugins.push({
                     pluginId: manifest.id,
@@ -2582,6 +2582,8 @@ describe('buildPluginProjectionV2', () => {
                     provenance: 'external',
                     source: { kind: 'path' },
                     pluginId: 'acme.ambiguous',
+                    pluginVersion: '1.0.0',
+                    sourceSpec: { kind: 'path', locator: '/plugins/fixture', trustPolicy: 'local_trusted', installPolicy: 'link' },
                     definition: invalidDefinition,
                 }],
             },
@@ -2622,6 +2624,8 @@ describe('buildPluginProjectionV2', () => {
                     provenance: 'external',
                     source: { kind: 'path' },
                     pluginId: 'acme.invalid-declaration',
+                    pluginVersion: '1.0.0',
+                    sourceSpec: { kind: 'path', locator: '/plugins/fixture', trustPolicy: 'local_trusted', installPolicy: 'link' },
                     definition: {
                         id: 'settings',
                         version: 1,
@@ -2661,6 +2665,8 @@ describe('buildPluginProjectionV2', () => {
                     provenance: 'external',
                     source: { kind: 'path' },
                     pluginId: 'acme.lossy',
+                    pluginVersion: '1.0.0',
+                    sourceSpec: { kind: 'path', locator: '/plugins/fixture', trustPolicy: 'local_trusted', installPolicy: 'link' },
                     definition: {
                         id: 'settings',
                         version: 1,
@@ -2691,6 +2697,8 @@ describe('buildPluginProjectionV2', () => {
                     provenance: 'external',
                     source: { kind: 'path' },
                     pluginId: 'acme.contradictory',
+                    pluginVersion: '1.0.0',
+                    sourceSpec: { kind: 'path', locator: '/plugins/fixture', trustPolicy: 'local_trusted', installPolicy: 'link' },
                     definition: {
                         id: 'settings',
                         version: 1,

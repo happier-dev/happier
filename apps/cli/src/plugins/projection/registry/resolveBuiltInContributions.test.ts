@@ -65,7 +65,7 @@ describe('resolveBuiltInContributions', () => {
     if (!action?.inputSchema || !action.resultSchema) throw new Error('Missing Channels binding read schemas');
     expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(action.inputSchema), { automationId: 'automation-one' })).toBe(true);
     expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(action.resultSchema), { kind: 'automationAssociation', automationId: 'automation-one', association: 'absent' })).toBe(true);
-    expect(action.surfaces).toEqual(['cli', 'ui', 'agent', 'mcp']);
+    expect(action.surfaces).toEqual(['cli', 'ui', 'agent', 'mcp', 'plugin']);
   });
   it('serializes every concrete bundled projection family through the strict current Protocol schema', () => {
     const pluginMetadata = generatedBundledPluginManifests.BUNDLED_FIRST_PARTY_PLUGIN_METADATA;
@@ -142,10 +142,10 @@ describe('resolveBuiltInContributions', () => {
       "import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '../sources/generatedBundledPlugins';",
     );
     expect(resolverSource).toContain(
-      "import { loadCurrentBundledPluginLocatorResult } from './builtIn/locators';",
+      "import { loadEnabledBundledPluginLocatorResult } from './builtIn/locators';",
     );
     expect(pluginContributionResolverSource).toContain(
-      "import { loadCurrentBundledPluginLocatorResult } from './builtIn/locators';",
+      "import { loadEnabledBundledPluginLocatorResult } from './builtIn/locators';",
     );
     expect(pluginContributionResolverSource).not.toContain(
       "import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from './sources/generatedBundledPlugins';",
@@ -1202,9 +1202,10 @@ describe('resolveBuiltInContributions', () => {
       antigravity: { binaryNames: ['agy'], hasProbe: false },
       auggie: { binaryNames: ['auggie'], hasProbe: false },
       claude: { binaryNames: ['claude'], hasProbe: true },
+      clawpatch: null,
       codebuddy: { binaryNames: ['codebuddy'], hasProbe: true },
       codex: { binaryNames: ['codex'], hasProbe: true },
-      coderabbit: { binaryNames: ['coderabbit'], hasProbe: true },
+      coderabbit: { binaryNames: ['coderabbit'], hasProbe: false },
       copilot: { binaryNames: ['copilot'], hasProbe: true },
       cursor: {
         binaryNames: ['cursor-agent', 'agent'],
@@ -1225,10 +1226,12 @@ describe('resolveBuiltInContributions', () => {
         binaryNames: ['kiro-cli'],
         hasProbe: false,
       },
+      muse: { binaryNames: ['muse'], hasProbe: true },
       ohMyPi: { binaryNames: ['omp'], hasProbe: true },
       opencode: { binaryNames: ['opencode'], hasProbe: false },
       pi: { binaryNames: ['pi'], hasProbe: true },
       qwen: { binaryNames: ['qwen'], hasProbe: false },
+      roborev: null,
     });
   });
 });

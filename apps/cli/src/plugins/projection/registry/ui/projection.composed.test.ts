@@ -1617,7 +1617,7 @@ describe('plugin UI projection family', () => {
             contributionId: 'hosted-renderer',
             artifactSelectionOwner: 'daemonProjection',
             generatedV2: true,
-            bridge: { allowedMessages: ['ready', 'hostApi'] },
+            bridge: { allowedMessages: ['ready', 'hostApi', 'heightChanged', 'accountData'] },
             entry: { routeMode: 'pathFallback', path: '/' },
             runtime: {
                 state: 'available',

@@ -1,6 +1,6 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -194,9 +194,13 @@ describe('resolved plugin Agent projection', () => {
         if (process.platform !== 'win32') {
             const executableDir = await mkdtemp(join(tmpdir(), 'happier-native-agent-cli-'));
             try {
+                // An alternative name counts only when it is the declared binary under another name.
+                const installedBinary = join(executableDir, 'installed', 'acme');
+                await mkdir(dirname(installedBinary));
+                await writeFile(installedBinary, '#!/bin/sh\nexit 0\n', 'utf8');
+                await chmod(installedBinary, 0o755);
                 const alternativeBinary = join(executableDir, 'acme-cli');
-                await writeFile(alternativeBinary, '#!/bin/sh\nexit 0\n', 'utf8');
-                await chmod(alternativeBinary, 0o755);
+                await symlink(installedBinary, alternativeBinary);
                 expect(resolveAgentCliCommandForRuntime(runtimeSpec, {
                     processEnv: { PATH: [executableDir, process.env.PATH ?? ''].join(delimiter) },
                 })).toEqual({ source: 'system', command: alternativeBinary });
