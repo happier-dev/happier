@@ -125,6 +125,7 @@ import {
 import { deriveConnectedServiceRunMaterializeToken } from './capabilityToken';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import * as runtimeRecovery from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../runtimeAuth/temporaryThrottleRetryScheduler';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
@@ -156,6 +157,13 @@ const requesterAttribution = {
   machineId: 'fixture-machine',
   installationId: 'fixture-installation',
 } satisfies RequesterWorkAttributionV1;
+const fixtureAgentIsolation = {
+  requesterIdentity: selectHostRequesterExecutionIdentity({
+    hostHomeServerIdentityId: requesterAttribution.serverId,
+    hostAccountAgent: { ...requesterAttribution, custodianAccountId: requesterAttribution.accountId },
+  }),
+  read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+} satisfies HostAgentIsolationLaunchContext;
 
 const service = {
   pluginId: 'happier.agent.codex',
@@ -166,6 +174,7 @@ const modelId = 'gpt-6.1-sol';
 const memberIds = ['first', 'second', 'third'];
 const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
 const runId = 'composed-model-run';
+const codexProcessThreadId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca7';
 const runnerPid = 4242;
 type Materialization = Extract<
   ConnectedServiceRunMaterializationHandlerResult,
@@ -184,10 +193,10 @@ async function createCodexProcessBoundary(
   const answer = (method: string, params: unknown): JsonValue => {
     rpcRequests.push({ method, params });
     onRequest?.(method);
-    if (method === 'thread/resume') return { thread: { id: 'provider-thread' } };
+    if (method === 'thread/resume') return { thread: { id: codexProcessThreadId } };
     if (method === 'thread/start') {
       if (rejectStart) throw new Error(`model '${modelId}' is not enabled in rustponsesapi`);
-      return { threadId: 'provider-thread' };
+      return { threadId: codexProcessThreadId };
     }
     if (method === 'turn/start') return { turnId: 'provider-turn' };
     if (['model/list', 'collaborationMode/list', 'experimentalFeature/list'].includes(method)) return { data: [] };
@@ -241,6 +250,7 @@ async function createCodexProcessBoundary(
   const exec = createStablePluginExecService({
     signal: controller.signal,
     isOccurrenceCurrent: () => true,
+    agentIsolation: fixtureAgentIsolation,
     resolveExecutable: async () => ({ command: process.execPath, args: executableArgs }),
     resolvePath: async () => process.cwd(),
     prepareAgentNativeLaunch,
@@ -269,12 +279,27 @@ async function createCodexProcessBoundary(
   return {
     rpcRequests,
     exec,
-    async finish(acceptedFailure: boolean) {
-      if (acceptedFailure) write({ method: 'item/agentMessage/delta', params: {
-        threadId: 'provider-thread', turnId: 'provider-turn', itemId: 'answer', delta: 'accepted work',
+    exhaustAccount() {
+      write({ method: 'turn/completed', params: {
+        threadId: codexProcessThreadId, turn: { id: 'provider-turn', status: 'failed', error: {
+          codexErrorInfo: 'usageLimitExceeded', message: "You've hit your usage limit. Try again at 5:00 PM.",
+        } },
+      } });
+    },
+    answer(text: string) {
+      write({ method: 'item/agentMessage/delta', params: {
+        threadId: codexProcessThreadId, turnId: 'provider-turn', itemId: 'answer', delta: text,
       } });
       write({ method: 'turn/completed', params: {
-        threadId: 'provider-thread', turn: {
+        threadId: codexProcessThreadId, turn: { id: 'provider-turn', status: 'completed' },
+      } });
+    },
+    async finish(acceptedFailure: boolean) {
+      if (acceptedFailure) write({ method: 'item/agentMessage/delta', params: {
+        threadId: codexProcessThreadId, turnId: 'provider-turn', itemId: 'answer', delta: 'accepted work',
+      } });
+      write({ method: 'turn/completed', params: {
+        threadId: codexProcessThreadId, turn: {
           id: 'provider-turn', status: acceptedFailure ? 'failed' : 'completed',
           ...(acceptedFailure ? { error: { message: `model '${modelId}' is not enabled in rustponsesapi` } } : {}),
         },
@@ -540,6 +565,7 @@ async function createScenario() {
       resolveExecutablePluginRuntimeRegistry({
         happyHomeDir: root,
         pluginIds: ['happier.agent.codex'],
+        agentIsolation: fixtureAgentIsolation,
         connectedAccounts: purposeOwner,
         scopedActionRuntime: {
           credentials,
@@ -1125,11 +1151,20 @@ describe('composed finite Run model recovery', () => {
         processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[];
         materializations: Materialization[];
         firstInput: Promise<void>;
+        recordInitialRollout(): Promise<void>;
       }>,
     ) => Promise<void>,
   ) {
     const processes: Awaited<ReturnType<typeof createCodexProcessBoundary>>[] = [];
     const materializations: Materialization[] = [];
+    async function recordInitialRollout() {
+      const rollout = join(materializations[0].env.CODEX_HOME!, 'sessions', '2026', '09', '07',
+        `rollout-2026-09-07T12-00-00-${codexProcessThreadId}.jsonl`);
+      await mkdir(dirname(rollout), { recursive: true });
+      await writeFile(rollout, JSON.stringify({
+        type: 'session_meta', payload: { id: codexProcessThreadId, cwd: scenario.root },
+      }) + '\n');
+    }
     let inputStarted!: () => void;
     const firstInput = new Promise<void>((resolve) => {
       inputStarted = resolve;
@@ -1181,6 +1216,8 @@ describe('composed finite Run model recovery', () => {
       },
       refreshConnectedServiceRuntimeAuthForExecutionRun:
         scenario.bridge.refreshRuntimeAuth,
+      recoverConnectedServiceRuntimeFailureForExecutionRun:
+        scenario.bridge.recoverRuntimeFailure,
       checkConnectedServicesGenerationForExecutionRun: async ({
         runId,
         runnerPid,
@@ -1278,7 +1315,7 @@ describe('composed finite Run model recovery', () => {
         startedAt: 1,
         startedWithCliVersion: '0.3.0',
       });
-      await run({ owner, action, processes, materializations, firstInput });
+      await run({ owner, action, processes, materializations, firstInput, recordInitialRollout });
     } finally {
       await owner.dispose();
       await app.close();
@@ -1314,6 +1351,38 @@ describe('composed finite Run model recovery', () => {
       },
     });
   }
+
+  it('resumes the same Codex Run with the backup login after an App Server account limit', async () => {
+    await withDetachedCodexOwner(async ({ owner, processes, recordInitialRollout, firstInput }) => {
+      const { runId } = await startDetachedCodex(owner);
+      await Promise.race([firstInput, owner.waitForTerminal(runId).then(() => {
+        throw new Error(`Codex startup failed: ${JSON.stringify(owner.get(runId)?.error)}`);
+      })]);
+      expect(processes[0].rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+        .toMatchObject({ chatgptAccountId: 'test-account-first' });
+      await recordInitialRollout();
+      processes[0].exhaustAccount();
+      await Promise.race([
+        vi.waitFor(() => expect(processes[1]?.rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(1)),
+        owner.waitForTerminal(runId).then(() => {
+          throw new Error(`Codex recovery failed: ${JSON.stringify(owner.get(runId)?.error)}`);
+        }),
+      ]);
+      const resumed = processes[1];
+      expect(resumed.rpcRequests.find(({ method }) => method === 'account/login/start')?.params)
+        .toMatchObject({ chatgptAccountId: 'test-account-second' });
+      expect(resumed.rpcRequests.filter(({ method }) => method === 'thread/resume'))
+        .toMatchObject([{ params: { threadId: codexProcessThreadId } }]);
+      expect(resumed.rpcRequests.filter(({ method }) => method === 'turn/start'))
+        .toMatchObject([{ params: { input: [expect.objectContaining({ text: 'Continue where you left off' })] } }]);
+      expect(processes[0].rpcRequests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+      resumed.answer('Answer from the backup account');
+      await vi.waitFor(() => expect(owner.get(runId)?.inputTurns?.last).toMatchObject({
+        state: 'completed', result: { kind: 'text', value: 'Answer from the backup account' },
+      }));
+      expect(scenario.commits).toEqual(['second']);
+    });
+  });
 
   it('names input-coupled recovery through the outer Ensure Actions without admitting ordinary bounded input', async () => {
     await withDetachedCodexOwner(

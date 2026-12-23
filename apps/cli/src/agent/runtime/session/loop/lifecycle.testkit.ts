@@ -44,11 +44,13 @@ export function createLifecycleQueueControls(
 }
 
 export function createLifecycleParams(overrides?: Readonly<{
+  sessionId?: string;
   policyAgentId?: string;
   checkpointToolSource?: RuntimeCheckpointToolSourceV1;
   runPermissionModePromptLoopFn?: RunPermissionModePromptLoopFn;
   hookRuntime?: SessionLoopLifecycleParams['hookRuntime'];
 }>): SessionLoopLifecycleParams {
+  const sessionId = overrides?.sessionId ?? 'session-1';
   const runtimeSubscribers = new Set<RuntimeTurnMessageHandler>();
   const runtime = {
     beginTurnLifecycle: vi.fn(),
@@ -66,10 +68,10 @@ export function createLifecycleParams(overrides?: Readonly<{
     resetOrDisposeRuntime: vi.fn(async () => undefined),
   };
   const session = {
-    ...createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createMetadata() }),
-    sessionId: 'session-1',
+    ...createMutableApiSessionClientFixture({ sessionId, metadata: createMetadata() }),
+    sessionId,
     rpcHandlerManager: {
-      sessionId: 'session-1',
+      sessionId,
       registerHandler: vi.fn(),
     },
     getMetadataSnapshot: vi.fn(() => createMetadata()),
