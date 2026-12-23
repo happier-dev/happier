@@ -9,6 +9,11 @@ describe('buildClaudePredecessorMessageMeta', () => {
         expect(buildClaudePredecessorMessageMeta({ claudeCodeIncludeInNativeHistory: 'true' })).toMatchObject({ claudeCodeIncludeInNativeHistory: false });
     });
 
+    it('defaults the predecessor to the SDK and preserves its explicit legacy choice', () => {
+        expect(buildClaudePredecessorMessageMeta({}).claudeRemoteAgentSdkEnabled).toBe(true);
+        expect(buildClaudePredecessorMessageMeta({ claudeRemoteAgentSdkEnabled: false }).claudeRemoteAgentSdkEnabled).toBe(false);
+    });
+
     it('writes the moving predecessor Claude CLI metadata shape without unrelated current-runtime settings', () => {
         const meta = buildClaudePredecessorMessageMeta({
             claudeCodeExperimentalAgentTeamsEnabled: true,
