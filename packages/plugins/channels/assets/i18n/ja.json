@@ -928,5 +928,13 @@
   "plugins.channels.actions.connection.pairing-read-v1": "会話のペアリングを確認",
   "plugins.channels.actions.session-pull-request-relations-v1": "セッションに関連するプルリクエストを確認",
   "plugins.channels.actions.session-pull-request-binding-v1": "セッションとプルリクエストの紐付けを管理",
-  "plugins.channels.actions.session-pull-request-watch-v1": "プルリクエストの監視を管理"
+  "plugins.channels.actions.session-pull-request-watch-v1": "プルリクエストの監視を管理",
+  "plugins.channels.surface.bindingApprovalProfile": "承認プロファイル",
+  "plugins.channels.surface.bindingApprovalProfileExternal": "外部 / 制限付き",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "アカウント設定",
+  "plugins.channels.surface.bindingApprovalProfileSaved": "保存済みプロファイル",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable": "承認プロファイルを利用できません。",
+  "plugins.channels.surface.bindingApprovalProfileChoose": "承認プロファイルを選択",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "会話をペアリングして有効にしました。",
+  "plugins.channels.surface.bindingCreatePairingReview": "会話を確認"
 }

@@ -928,5 +928,13 @@
   "plugins.channels.actions.connection.pairing-read-v1": "Consulta l’abbinamento della conversazione",
   "plugins.channels.actions.session-pull-request-relations-v1": "Consulta le pull request collegate a una sessione",
   "plugins.channels.actions.session-pull-request-binding-v1": "Gestisci il collegamento tra sessione e pull request",
-  "plugins.channels.actions.session-pull-request-watch-v1": "Gestisci il monitoraggio di una pull request"
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gestisci il monitoraggio di una pull request",
+  "plugins.channels.surface.bindingApprovalProfile": "Profilo di approvazione",
+  "plugins.channels.surface.bindingApprovalProfileExternal": "Esterno / Limitato",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Impostazioni dell’account",
+  "plugins.channels.surface.bindingApprovalProfileSaved": "Profilo salvato",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable": "I profili di approvazione non sono disponibili.",
+  "plugins.channels.surface.bindingApprovalProfileChoose": "Scegli un profilo di approvazione",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversazione associata e attivata.",
+  "plugins.channels.surface.bindingCreatePairingReview": "Rivedi la conversazione"
 }

@@ -18610,7 +18610,7 @@ settingsSession: {
         unknownMachine: 'unbekannter Rechner',
         unnamedMachine: "Unbenannter Rechner",
         lockedMachine: "Gesperrter Rechner",
-        thisMachineInSentence: "dieser Rechner",
+        thisMachineInSentence: "„Unbenannter Rechner“",
         removedMachine: "Entfernter Rechner",
         replacedMachine: "Ersetzter Rechner",
         unlistedMachine: "Entfernter Rechner",

@@ -928,5 +928,13 @@
   "plugins.channels.actions.connection.pairing-read-v1": "查看對話配對",
   "plugins.channels.actions.session-pull-request-relations-v1": "查看工作階段的提取要求關聯",
   "plugins.channels.actions.session-pull-request-binding-v1": "管理工作階段的提取要求綁定",
-  "plugins.channels.actions.session-pull-request-watch-v1": "管理提取要求追蹤"
+  "plugins.channels.actions.session-pull-request-watch-v1": "管理提取要求追蹤",
+  "plugins.channels.surface.bindingApprovalProfile": "核准設定檔",
+  "plugins.channels.surface.bindingApprovalProfileExternal": "外部 / 受限",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "帳號設定",
+  "plugins.channels.surface.bindingApprovalProfileSaved": "已儲存的設定檔",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable": "核准設定檔無法使用。",
+  "plugins.channels.surface.bindingApprovalProfileChoose": "選擇核准設定檔",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "對話已配對並啟用。",
+  "plugins.channels.surface.bindingCreatePairingReview": "檢查對話"
 }

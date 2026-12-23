@@ -928,5 +928,13 @@
   "plugins.channels.actions.connection.pairing-read-v1": "Consulta l'aparellament de la conversa",
   "plugins.channels.actions.session-pull-request-relations-v1": "Consulta les sol·licituds de fusió vinculades a la sessió",
   "plugins.channels.actions.session-pull-request-binding-v1": "Gestiona el vincle de la sessió amb una sol·licitud de fusió",
-  "plugins.channels.actions.session-pull-request-watch-v1": "Gestiona el seguiment de les sol·licituds de fusió"
+  "plugins.channels.actions.session-pull-request-watch-v1": "Gestiona el seguiment de les sol·licituds de fusió",
+  "plugins.channels.surface.bindingApprovalProfile": "Perfil d’aprovació",
+  "plugins.channels.surface.bindingApprovalProfileExternal": "Extern / Restringit",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Configuració del compte",
+  "plugins.channels.surface.bindingApprovalProfileSaved": "Perfil desat",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable": "Els perfils d’aprovació no estan disponibles.",
+  "plugins.channels.surface.bindingApprovalProfileChoose": "Tria un perfil d’aprovació",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversa vinculada i activada.",
+  "plugins.channels.surface.bindingCreatePairingReview": "Revisa la conversa"
 }

@@ -928,5 +928,13 @@
   "plugins.channels.actions.connection.pairing-read-v1": "Kopplung der Unterhaltung abrufen",
   "plugins.channels.actions.session-pull-request-relations-v1": "Pull-Request-Verknüpfungen der Session abrufen",
   "plugins.channels.actions.session-pull-request-binding-v1": "Pull-Request-Zuordnung der Session verwalten",
-  "plugins.channels.actions.session-pull-request-watch-v1": "Pull-Request-Beobachtung verwalten"
+  "plugins.channels.actions.session-pull-request-watch-v1": "Pull-Request-Beobachtung verwalten",
+  "plugins.channels.surface.bindingApprovalProfile": "Freigabeprofil",
+  "plugins.channels.surface.bindingApprovalProfileExternal": "Extern / Eingeschränkt",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Kontoeinstellungen",
+  "plugins.channels.surface.bindingApprovalProfileSaved": "Gespeichertes Profil",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable": "Freigabeprofile sind nicht verfügbar.",
+  "plugins.channels.surface.bindingApprovalProfileChoose": "Freigabeprofil auswählen",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Unterhaltung gekoppelt und aktiviert.",
+  "plugins.channels.surface.bindingCreatePairingReview": "Unterhaltung prüfen"
 }

@@ -928,5 +928,13 @@
   "plugins.channels.actions.connection.pairing-read-v1": "Odczytaj informacje o sparowaniu rozmowy",
   "plugins.channels.actions.session-pull-request-relations-v1": "Odczytaj powiązania sesji z pull requestami",
   "plugins.channels.actions.session-pull-request-binding-v1": "Zarządzaj powiązaniem pull requesta z sesją",
-  "plugins.channels.actions.session-pull-request-watch-v1": "Zarządzaj obserwowaniem pull requesta"
+  "plugins.channels.actions.session-pull-request-watch-v1": "Zarządzaj obserwowaniem pull requesta",
+  "plugins.channels.surface.bindingApprovalProfile": "Profil zatwierdzania",
+  "plugins.channels.surface.bindingApprovalProfileExternal": "Zewnętrzny / Ograniczony",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Ustawienia konta",
+  "plugins.channels.surface.bindingApprovalProfileSaved": "Zapisany profil",
+  "plugins.channels.surface.bindingApprovalProfileUnavailable": "Profile zatwierdzania są niedostępne.",
+  "plugins.channels.surface.bindingApprovalProfileChoose": "Wybierz profil zatwierdzania",
+  "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Rozmowa została sparowana i włączona.",
+  "plugins.channels.surface.bindingCreatePairingReview": "Sprawdź rozmowę"
 }
