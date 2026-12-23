@@ -557,7 +557,6 @@ function RegistrySourceDetail(
               editable={mutations.ready}
               onChangeText={setName}
               onBlur={commitName}
-              onSubmitEditing={commitName}
               returnKeyType="done"
               accessibilityLabel={t('capabilities.registries.detail.nameTitle')}
             />

@@ -294,7 +294,18 @@ describe('RegistrySourcesView through real registry Actions', () => {
             expect(reads).toEqual([]);
         } finally { observer.mockRestore(); }
     });
-    it('restores source enable and name through Undo after the acknowledged rows refresh', async () => {
+    it('saves a source name once on Return, and restores enable and name through Undo after the acknowledged rows refresh', async () => {
+        const savedTitles: unknown[] = [];
+        const create = actionFrontDoor.createFrontDoorActionExecute;
+        const observer = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+            const execute = create(...args);
+            return Object.assign((...invocation: Parameters<typeof execute>) => {
+                const title = (invocation[1] as { title?: unknown } | undefined)?.title;
+                if (invocation[0] === 'registries.sources.update' && title !== undefined) savedTitles.push(title);
+                return execute(...invocation);
+            }, { prepare: execute.prepare, confirmed: execute.confirmed });
+        });
+        onTestFinished(() => observer.mockRestore());
         const { home, sourceId } = await createRegistrySourcesUiHome('undo-source');
         const screen = await renderScreen(<RegistrySourcesView kind="skill" testID="registries" />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:enabled')).not.toBeNull());
@@ -308,12 +319,18 @@ describe('RegistrySourcesView through real registry Actions', () => {
         await React.act(async () => { readPresentationNotice()!.undo!.run(); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:enabled')!.props.value).toBe(true));
         await React.act(async () => { screen.findByTestId('registries:detail:name')!.props.onChangeText('Renamed skills'); });
-        await React.act(async () => { screen.findByTestId('registries:detail:name')!.props.onBlur(); });
+        // Return submits the field, then the field loses focus.
+        await React.act(async () => {
+            const field = screen.findByTestId('registries:detail:name')!.props;
+            field.onSubmitEditing?.();
+            field.onBlur();
+        });
         await waitForHomeGovernance(() => expect(home.read().record.value).toMatchObject({ sources: [expect.objectContaining({ title: 'Renamed skills' })] }));
         await waitForHomeGovernance(() => expect(readPresentationNotice()?.undo).toBeDefined());
         await React.act(async () => { readPresentationNotice()!.undo!.run(); });
         await waitForHomeGovernance(() => expect(home.read().record.value).toMatchObject({ sources: [expect.objectContaining({ title: 'Review skills' })] }));
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:name')!.props.value).toBe('Review skills'));
+        expect(savedTitles).toEqual(['Renamed skills', 'Review skills']);
     });
     it('names the receiving host before choosing a token, applies directly, and Undo restores the previous binding', async () => {
         const outcomes: Awaited<ReturnType<ReturnType<typeof actionFrontDoor.createFrontDoorActionExecute>>>[] = [];
