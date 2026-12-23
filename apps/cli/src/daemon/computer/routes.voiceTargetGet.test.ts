@@ -45,6 +45,9 @@ describe('standalone Voice computer.target.get approval-prep read across Machine
         .toMatchObject({ selectedTarget: cuaTarget, access });
       expect(await routes.dispatch('computer.capture', share, { ...voice, surface: 'ui' }))
         .toMatchObject({ ok: false, errorCode: 'computer_session_required' });
+      // An Agent without a Session is refused, whatever the person has selected.
+      expect(await routes.dispatch('computer.target.get', request, { ...voice, surface: 'agent' }))
+        .toMatchObject({ ok: false, errorCode: 'computer_session_required' });
       expect(await routes.dispatch('computer.target.get', request, voice))
         .toMatchObject({ ok: false, errorCode: 'present_user_required' });
     } finally {

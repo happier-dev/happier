@@ -1,4 +1,4 @@
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/server';
 import { vi } from 'vitest';
 
 import { native } from '@/daemon/computer/driver/nativeComputerBoundary.testkit';
