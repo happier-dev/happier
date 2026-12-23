@@ -98,8 +98,9 @@ export function createCliAgentStartContext(
       const readAppliedSelection = session.sessionId === params.sessionId
         ? params.getCurrentAppliedChildSelection ?? sessionRoleContext?.readAppliedChildSelection : session.readAppliedChildSelection;
       if (!scopeOnly && needsAppliedParent && readAppliedSelection) {
-        try { appliedChildSelection = await readAppliedSelection(); }
-        catch { appliedChildSelection = { status: 'unavailable' }; }
+        // A Session that was only just opened still has to confirm its model; its owner decides when that is settled.
+        try { appliedChildSelection = await readAppliedSelection({ waitForReady: true, ...(context.signal ? { signal: context.signal } : {}) }); }
+        catch { context.signal?.throwIfAborted(); appliedChildSelection = { status: 'unavailable' }; }
       }
       if (!scopeOnly && !session.backendTarget) return { refusalReason: 'caller_agent_unavailable' } as const;
       const appliedSelectionHasDirectCustody = appliedChildSelection?.status === 'unavailable' && appliedChildSelection.reason === 'direct_custody';

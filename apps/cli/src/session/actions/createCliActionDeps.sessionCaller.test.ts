@@ -1798,6 +1798,28 @@ describe('daemon Account Action Session caller context', () => {
     } finally { cleanup(); }
   });
 
+  it('waits for a reopened Session to confirm its model before it admits a start', async () => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const caller = new AbortController();
+    const waits: unknown[] = [];
+    try {
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+        getCurrentSessionBackendTarget: () => metadata.backendTarget,
+        getCurrentAppliedChildSelection: async options => {
+          waits.push(options?.signal);
+          return options?.waitForReady ? { status: 'applied', backendTarget: metadata.backendTarget,
+            modelId: 'applied-model', connectedServices: null } : { status: 'unavailable' };
+        },
+      }, () => ({ agentsBackendsList: async () => ({ items: [] }) }));
+      await expect(deps.resolveAgentStartContext?.({ surface: 'agent', signal: caller.signal,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 }, defaultSessionId: sessionId,
+        callerPermissionMode: 'default' })).resolves.toMatchObject({
+          baseline: { configuration: { modelSelection: { modelId: 'applied-model' } } } });
+      expect(waits).toEqual([caller.signal]);
+    } finally { cleanup(); }
+  });
+
   it('carries the parent model refusal unchanged on the delegate-start refusal', async () => {
     const { params, sessionId, metadata, cleanup } = callerSessionFixture();
     const failureCause = { phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null } as const;
