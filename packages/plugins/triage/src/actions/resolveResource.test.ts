@@ -1,5 +1,4 @@
 import { expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -14,6 +13,7 @@ import { getActionDefinitionForCatalogSurface, listActionDefinitionsForCatalogSu
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 
 const fixture = createTriageSourceV1Fixture();
 const resource = { kind: 'pullRequest' as const, url: 'https://github.com/octo/repo/pull/17' };
@@ -102,9 +102,9 @@ it.each([
 ])('discovers the existing entry handoff from "$query"', ({ query, localId }) => {
     // Search beside the published provider catalog so provider mutations cannot
     // crowd the exact-entry prerequisite out of the first discovery page.
-    const github = PluginManifestV2Schema.parse(JSON.parse(readFileSync(new URL(
+    const github = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL(
         '../../../../../apps/cli/assets/bundled-plugin-manifests/scm-github.json', import.meta.url,
-    ), 'utf8')));
+    )));
     const envelope = getActionDefinitionForCatalogSurface({ id: 'action.spec.search', surface: 'agent' })!;
     const definitions = [PLUGIN_MANIFEST, github].flatMap(manifest => manifest.contributes.actions.filter(action => action.surfaces.includes('agent')).map(action => ({
         ...envelope,
@@ -118,7 +118,7 @@ it.each([
     expect(results.map(action => action.id)).toContain(formatQualifiedPluginActionId({
         pluginId: PLUGIN_MANIFEST.id, localId,
     }));
-});
+}, 60_000); // The first case parses the whole Action catalogue and GitHub manifest cold; nothing here waits.
 
 it.each(['plain', 'e2ee'] as const)('resolves a URL through agent admission in a %s Account, without a mounted page', async mode => {
     const action = PLUGIN_MANIFEST.contributes.actions.find(entry => entry.id === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1);

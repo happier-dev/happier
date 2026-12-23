@@ -14,31 +14,7 @@ import type { TriageDataActionContext, TriageDataActionHandler } from './dataCon
 import type { TriageAdmittedSourceV1 } from './listEntries.js';
 import type { TriageResolveResourceActionInputV1, TriageResolveResourceActionResultV1 } from './resolveResourceProtocol.js';
 import { readReviewSessionRepository } from './reviewSessionRepository.js';
-
-function disconnectedSource() {
-  return {
-    kind: 'unavailable',
-    code: 'sourceUnavailable',
-    remedy: 'Connect the repository in PRs & Issues, then try the pull request again.',
-  } as const;
-}
-
-export function disconnectedSourceError(): PluginError {
-  const refused = disconnectedSource();
-  return new PluginError({
-    code: refused.code, message: refused.remedy, effectAttempted: false, details: refused,
-  });
-}
-
-export function sourceResourceReadError(failure: TriageSourceFailureV1): PluginError {
-  const remedy = failure.class === 'authentication'
-    ? 'Reconnect the source account in PRs & Issues, then try the pull request again.' : undefined;
-  return new PluginError({
-    code: failure.code, effectAttempted: false, details: failure,
-    message: [remedy, failure.detail].filter(Boolean).join(' ')
-      || 'The pull request could not be read from its connected source.',
-  });
-}
+import { disconnectedSource, disconnectedSourceError, sourceResourceReadError } from '../sourceResourceFailure.js';
 
 type SourceResource = Extract<TriageResolveResourceActionInputV1, { resource: unknown }>['resource'];
 type SourceContext = Pick<PluginInvocationContext, 'signal'> & Readonly<{
@@ -125,6 +101,17 @@ async function resourceForSession(
   };
 }
 
+/** A connection that knows the pull request but may not read it says why. Not found and foreign URLs say nothing. */
+function readSourceRefusal(
+  declined: readonly (Error | Awaited<ReturnType<typeof resolveConfiguredResource>>)[],
+): TriageSourceFailureV1 | undefined {
+  for (const result of declined) {
+    if (result instanceof Error || result.kind !== 'unavailable' || !('failure' in result)) continue;
+    if (result.failure && result.failure.class !== 'unsupportedContract' && result.failure.class !== 'unknown') return result.failure;
+  }
+  return undefined;
+}
+
 /** One finite walk of configured connections; only the source can mint entry identity. */
 export function createTriageResolveResourceActionHandler(): TriageDataActionHandler<
   TriageResolveResourceActionInputV1,
@@ -165,6 +152,8 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         } catch (error) {
           throwIfAborted(context.signal);
           if (!(error instanceof AggregateError)) throw error;
+          const refusal = readSourceRefusal(error.errors);
+          if (refusal) throw sourceResourceReadError(refusal);
         } finally {
           probeController.abort();
           context.signal.removeEventListener('abort', abortProbes);

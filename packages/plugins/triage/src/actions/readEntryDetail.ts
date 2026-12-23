@@ -13,7 +13,7 @@ import { readReviewOutcome } from '../corpus/marks/setPinned.js';
 import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { resolveTriageCallerSources } from './callerSource.js';
-import { disconnectedSourceError } from './resolveResource.js';
+import { disconnectedSourceError } from '../sourceResourceFailure.js';
 import type {
     TriageReadEntryDetailInputV1,
     TriageReadEntryDetailResultV1,
