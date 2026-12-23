@@ -4,7 +4,7 @@ import { sessionListRowTestId } from '../uiE2e/sessionListRowTestId.ts';
 import { writeFile } from 'node:fs/promises';
 import { openNewSessionPathSelection, visibleNewSessionComposer } from '../uiE2e/createSessionFromNewSessionComposer.ts';
 import { upsertEncryptedAccountSettingsV2 } from '../accountSettings.ts';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { encryptDataKeyBase64 } from '../rpcCrypto.ts';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -42,26 +42,15 @@ export async function readFolderWriteAttempts(
   }
 }
 
-export async function runSessionFoldersShipJourney({
-  page, appUrl, homeUrl, bundleUrl, serverId, recovery, machineId, machineLabel, workspace,
-  connectionId, screenshotDirectory, invokeCli, registerStartedSession,
-}: Readonly<{
-  page: Page;
-  appUrl: URL;
-  homeUrl: string;
-  bundleUrl: URL;
-  serverId: string;
-  recovery: TestAuth;
-  machineId: string;
-  machineLabel: string;
-  workspace: string;
-  connectionId: string;
-  screenshotDirectory: string;
-  invokeCli: (args: string[]) => Promise<{ ok: boolean }>;
-  registerStartedSession: (sessionId: string) => void;
-}>): Promise<void> {
+/**
+ * Writes the older Sessions and folders of an earlier computer. Run it before CLI login: login
+ * gives the Account its current key, and the Home then refuses Sessions sealed the old way.
+ */
+export async function seedSessionFoldersShipJourney({ homeUrl, serverId, recovery }: Readonly<{
+  homeUrl: string; serverId: string; recovery: TestAuth;
+}>) {
+  const machineId = randomUUID();
   const { accountSigningSeed, accountMachineKey } = recovery;
-  page.on('pageerror', error => console.log('Page error', error.message.slice(0, 250)));
   const projectA = '/tmp/pc-folders-design-b-project-a';
   const projectB = '/tmp/pc-folders-design-b-project-b';
   const scope = (rootPath: string) => ({ t: 'workspaceScope', serverId, machineId, rootPath });
@@ -74,7 +63,7 @@ export async function runSessionFoldersShipJourney({
     const sessionKey = randomBytes(32);
     return { name, ...(await createSessionWithCiphertexts({
       baseUrl: homeUrl, token: recovery.token, metadataCiphertextBase64: encryptDataKeyBase64({
-        v: 1, name, path, homeDir: '/tmp', host: 'Folders ship QA', ...(machineId ? { machineId } : {}),
+        v: 1, name, path, homeDir: '/tmp', host: 'Folders ship QA', machineId,
         version: '0.2.0', flavor: 'claude',
       }, sessionKey),
       dataEncryptionKeyBase64: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
@@ -86,6 +75,11 @@ export async function runSessionFoldersShipJourney({
   const seeded = await Promise.all([
     seedSession('Legacy reporter', projectA), seedSession('QA Move by pointer', projectA),
     seedSession('QA Move by sheet', projectA), seedSession('QA Other Project', projectB),
+    seedSession('QA Pair one', projectA), seedSession('QA Pair two', projectA),
+  ]);
+  const [directArchive, nestedArchive, hotfixCount, rootCount] = await Promise.all([
+    seedSession('QA Direct Archive', projectA), seedSession('QA Nested Archive', projectA),
+    seedSession('QA Hotfixes count witness', projectA), seedSession('QA Root Count Witness', projectA),
   ]);
   await upsertEncryptedAccountSettingsV2({
     baseUrl: homeUrl, token: recovery.token, material: { type: 'dataKey', machineKey: accountMachineKey, contentRoot: deriveAccountContentRootV2(accountSigningSeed) },
@@ -98,6 +92,29 @@ export async function runSessionFoldersShipJourney({
       ] },
     },
   });
+  return { seeded, directArchive, nestedArchive, hotfixCount, rootCount, legacyRootId, legacyNestedId, legacyProjectId };
+}
+
+export async function runSessionFoldersShipJourney({
+  page, appUrl, homeUrl, bundleUrl, serverId, recovery, machineLabel, workspace,
+  connectionId, screenshotDirectory, invokeCli, registerStartedSession, fixture,
+}: Readonly<{
+  fixture: Awaited<ReturnType<typeof seedSessionFoldersShipJourney>>;
+  page: Page;
+  appUrl: URL;
+  homeUrl: string;
+  bundleUrl: URL;
+  serverId: string;
+  recovery: TestAuth;
+  machineLabel: string;
+  workspace: string;
+  connectionId: string;
+  screenshotDirectory: string;
+  invokeCli: (args: string[]) => Promise<{ ok: boolean }>;
+  registerStartedSession: (sessionId: string) => void;
+}>): Promise<void> {
+  page.on('pageerror', error => console.log('Page error', error.message.slice(0, 250)));
+  const { seeded, directArchive, nestedArchive, hotfixCount, rootCount, legacyRootId, legacyNestedId, legacyProjectId } = fixture;
   const before = await fetchSessionOrganizationSnapshot({ baseUrl: homeUrl, token: recovery.token });
   console.log('Pre-open organization folders', before.folders.length);
   await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({
@@ -381,6 +398,25 @@ export async function runSessionFoldersShipJourney({
   await finishFolderDraft('Follow-ups');
   const child = await named('Follow-ups');
   assert.equal(child.record.parentFolderId, hotfix.record.folderId);
+  await checkpoint('a selected pair files in one drop and leaves by keyboard', async () => {
+    const pair = [seeded[4].sessionId, seeded[5].sessionId];
+    const filing = () => Promise.all(pair.map(async id => (await readAssignment(id))?.folderId ?? null));
+    for (const id of pair) await row(id).filter({ visible: true }).first().click({ modifiers: ['Shift'] });
+    const dropWrites = await readFolderWriteAttempts(page, homeUrl, async () => {
+      await drag(row(pair[0]).filter({ visible: true }).first(), hotfix.testId);
+      await expect.poll(filing, { timeout: 20_000 }).toEqual([hotfix.record.folderId, hotfix.record.folderId]);
+    });
+    assert.equal(dropWrites.length, 1);
+    const carried = row(pair[0]).filter({ visible: true }).first();
+    await carried.focus();
+    const keyWrites = await readFolderWriteAttempts(page, homeUrl, async () => {
+      for (const key of ['Space', 'ArrowLeft', 'Enter']) await page.keyboard.press(key);
+      await expect.poll(filing, { timeout: 20_000 }).toEqual([null, null]);
+    });
+    assert.equal(keyWrites.length, 1);
+    await page.keyboard.press('Escape');
+    console.log('PASS a selected pair filed with one pointer write and left with one keyboard write');
+  });
   await checkpoint('sidebar Folder reorder, move, delete and reload', async () => {
     await hotfix.node.locator('[data-testid^="session-folder-menu-trigger-"]').click();
     await page.getByText(/^(?:New|Add) folder$/).filter({ visible: true }).first().click();
@@ -405,6 +441,8 @@ export async function runSessionFoldersShipJourney({
     await page.getByText('Delete folder', { exact: true }).filter({ visible: true }).first().click();
     await page.getByRole('dialog').last().getByRole('button', { name: 'Delete folder', exact: true }).click();
     await expect(witness.node).toBeHidden();
+    // The closing dialog still covers the page; a press now would not reach the sidebar.
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     console.log('PASS sidebar reordered, moved and deleted a nested Folder with persisted reload');
   });
   await checkpoint('folder cycle refusal', async () => {
@@ -483,7 +521,8 @@ export async function runSessionFoldersShipJourney({
     await expect(chip).toHaveAttribute('aria-label', folderLabel, { timeout: 30_000 });
     const machineChip = page.getByTestId('agent-input-machine-chip').filter({ visible: true }).first();
     await expect(machineChip).toContainText(machineLabel, { timeout: 20_000 });
-    const pathInput = await openNewSessionPathSelection({ page, uiBaseUrl: appUrl.origin, popoverWaitMs: 12000 });
+    await openNewSessionPathSelection({ page, uiBaseUrl: appUrl.origin, popoverWaitMs: 12000 });
+    const pathInput = page.getByTestId('path-selection-list:header:input').filter({ visible: true }).first();
     await pathInput.fill(workspace);
     await pathInput.press('Enter');
     await expect(pathInput).toBeHidden({ timeout: 15_000 });
@@ -682,9 +721,6 @@ export async function runSessionFoldersShipJourney({
     await finishFolderDraft('Archive witness child');
     const archiveChild = await named('Archive witness child');
     assert.equal(archiveChild.record.parentFolderId, child.record.folderId);
-    const [directArchive, nestedArchive] = await Promise.all([
-      seedSession('QA Direct Archive', projectA), seedSession('QA Nested Archive', projectA),
-    ]);
     await fileCheckpointSessions([directArchive.sessionId], child.record.folderId);
     await fileCheckpointSessions([nestedArchive.sessionId], archiveChild.record.folderId);
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 180_000 });
@@ -708,7 +744,7 @@ export async function runSessionFoldersShipJourney({
   });
 
   const authoredHotfixControl = filingInstructionSessionId ?? (sentSessionId === filingTargetId ? undefined : sentSessionId);
-  const hotfixControlId = authoredHotfixControl ?? (await seedSession('QA Hotfixes count witness', projectA)).sessionId;
+  const hotfixControlId = authoredHotfixControl ?? hotfixCount.sessionId;
   const deleteFixtureMissing: string[] = authoredHotfixControl ? [] : [hotfixControlId];
   for (const { sessionId } of seeded.slice(1, 3)) {
     if ((await readAssignment(sessionId))?.folderId !== hotfix.record.folderId) deleteFixtureMissing.push(sessionId);
@@ -742,7 +778,7 @@ export async function runSessionFoldersShipJourney({
   console.log(`PASS nested delete confirmation counted ${expectedHotfixCount} direct Sessions, named Follow-ups and cancelled without moving contents`);
 
   const rootCountWitness = !filingTargetId || targetInHotfixes
-    ? await seedSession('QA Root Count Witness', projectA) : { sessionId: filingTargetId };
+    ? rootCount : { sessionId: filingTargetId };
   await fileCheckpointSessions([seeded[0].sessionId, seeded[3].sessionId, rootCountWitness.sessionId], release.record.folderId);
   const archived = await invokeCli(['session', 'archive', seeded[3].sessionId, '--json']);
   assert.equal(archived.ok, true);

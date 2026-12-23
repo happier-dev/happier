@@ -33,7 +33,7 @@ import { createTestAccountRecoveryAuth, createTestAuth, type TestAuth } from '..
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { fetchMachineIdentities } from '../machineIdentity.ts';
 import { runCliJson, type JsonEnvelope } from '../uiE2e/cliJson.ts';
-import { runSessionFoldersShipJourney } from './sessionFoldersShipJourney.ts';
+import { runSessionFoldersShipJourney, seedSessionFoldersShipJourney } from './sessionFoldersShipJourney.ts';
 
 function configuration() {
     const { values } = parseArgs({ options: {
@@ -191,6 +191,9 @@ async function replay(config: ReturnType<typeof configuration>) {
         cleanup.unshift({ label: 'Account erasure', done: () => eraseAccount(home, auth) });
         auth = await createTestAccountRecoveryAuth(home, account);
 
+        phase = 'older Sessions and folders';
+        const fixture = await seedSessionFoldersShipJourney({ homeUrl: home, serverId, recovery: auth });
+
         phase = 'signed CLI login';
         const agentEnv = { ...process.env };
         delete agentEnv.HAPPIER_OPENCODE_SERVER_URL;
@@ -228,7 +231,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         cleanup.unshift({ label: 'browser close', done: () => browser.close() });
         const page = await browser.newPage({ locale: 'en-US' });
         await runSessionFoldersShipJourney({
-            page, appUrl: app, homeUrl: home, bundleUrl: bundle, serverId, recovery: auth, machineId,
+            fixture, page, appUrl: app, homeUrl: home, bundleUrl: bundle, serverId, recovery: auth,
             machineLabel: hostname(), workspace, connectionId: provider.connectionId, screenshotDirectory: evidence,
             invokeCli: args => cli('session', args),
             registerStartedSession: sessionId => cleanup.unshift({
