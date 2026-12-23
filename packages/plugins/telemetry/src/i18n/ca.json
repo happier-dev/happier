@@ -3,7 +3,7 @@
   "plugins.telemetry.capture.endpoints": "Punts finals",
   "plugins.telemetry.capture.errorRate": "Taxa d’errors",
   "plugins.telemetry.capture.failed": "{count} han fallat",
-  "plugins.telemetry.capture.inDatabase": "A la base de dades",
+  "plugins.telemetry.capture.inDatabase": "Base de dades",
   "plugins.telemetry.capture.inDatabaseShare": "{share} a la base de dades",
   "plugins.telemetry.capture.llmCalls": "Crides a LLM",
   "plugins.telemetry.capture.logMaskingIncomplete": "El text dels registres pot contenir secrets.",

@@ -3,7 +3,7 @@
   "plugins.telemetry.capture.endpoints": "Punkty końcowe",
   "plugins.telemetry.capture.errorRate": "Odsetek błędów",
   "plugins.telemetry.capture.failed": "Nieudane: {count}",
-  "plugins.telemetry.capture.inDatabase": "W bazie danych",
+  "plugins.telemetry.capture.inDatabase": "Baza danych",
   "plugins.telemetry.capture.inDatabaseShare": "{share} w bazie danych",
   "plugins.telemetry.capture.llmCalls": "Wywołania LLM",
   "plugins.telemetry.capture.logMaskingIncomplete": "Tekst logów może zawierać sekrety.",

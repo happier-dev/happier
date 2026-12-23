@@ -3,7 +3,7 @@
   "plugins.telemetry.capture.endpoints": "エンドポイント",
   "plugins.telemetry.capture.errorRate": "エラー率",
   "plugins.telemetry.capture.failed": "{count} 件失敗",
-  "plugins.telemetry.capture.inDatabase": "データベース内の処理",
+  "plugins.telemetry.capture.inDatabase": "データベース",
   "plugins.telemetry.capture.inDatabaseShare": "データベース内の処理が {share}",
   "plugins.telemetry.capture.llmCalls": "LLM の呼び出し",
   "plugins.telemetry.capture.logMaskingIncomplete": "ログのテキストにシークレットが含まれている可能性があります。",

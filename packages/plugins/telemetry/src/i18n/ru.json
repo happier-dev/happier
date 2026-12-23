@@ -3,7 +3,7 @@
   "plugins.telemetry.capture.endpoints": "Конечные точки",
   "plugins.telemetry.capture.errorRate": "Доля ошибок",
   "plugins.telemetry.capture.failed": "Ошибок: {count}",
-  "plugins.telemetry.capture.inDatabase": "В базе данных",
+  "plugins.telemetry.capture.inDatabase": "База данных",
   "plugins.telemetry.capture.inDatabaseShare": "{share} в базе данных",
   "plugins.telemetry.capture.llmCalls": "Вызовы LLM",
   "plugins.telemetry.capture.logMaskingIncomplete": "Текст журнала может содержать секреты.",

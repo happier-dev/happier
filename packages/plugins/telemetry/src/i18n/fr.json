@@ -3,7 +3,7 @@
   "plugins.telemetry.capture.endpoints": "Points de terminaison",
   "plugins.telemetry.capture.errorRate": "Taux d’erreur",
   "plugins.telemetry.capture.failed": "Échecs : {count}",
-  "plugins.telemetry.capture.inDatabase": "Dans la base de données",
+  "plugins.telemetry.capture.inDatabase": "Base de données",
   "plugins.telemetry.capture.inDatabaseShare": "{share} dans la base de données",
   "plugins.telemetry.capture.llmCalls": "Appels aux LLM",
   "plugins.telemetry.capture.logMaskingIncomplete": "Le texte des journaux peut contenir des secrets.",
