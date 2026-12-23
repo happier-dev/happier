@@ -21,7 +21,7 @@ function readErrorCode(error: unknown): string {
 }
 
 /**
- * An encrypted Account's own Ask, opened exactly as stored, so the Machine that
+ * An encrypted Account's own Ask (built-in or plugin Action), opened exactly as stored, so the Machine that
  * runs it can open this one Ask without the Account's root material. Only an Ask
  * this Account requested is carried; anything else is sent without a key.
  */
@@ -30,10 +30,29 @@ async function openCarriedAsk(account: LazyActionAccountContext, artifactId: str
     const opened = await account.openArtifactForCarriedAsk(artifactId, signal);
     if (!opened) return null;
     const parsed = approvalArtifactBodyMatchesHeaderV1(opened.artifact.header ?? {}, opened.artifact.body);
-    if (parsed?.family !== 'target_action' || parsed.request.executionOriginV1?.accountId !== account.accountId) return null;
+    // A built-in Action's Ask (v2) and a plugin's target Action Ask both record who requested them.
+    const origin = parsed?.family === 'target_action' ? parsed.request.executionOriginV1
+        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined;
+    if (origin?.accountId !== account.accountId) return null;
     return { dataKey: encodeBase64(opened.dataKey, 'base64'), dataEncryptionKey: opened.dataEncryptionKey,
         headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion,
         bodySha256: computeOpenedTargetActionAskBodyDigestV1(opened.storedBody) };
+}
+
+/**
+ * The one carried-Ask input for deciding an Ask on another person's Machine: today's input plus the Ask's own
+ * key, or null when there is nothing of this Account's to carry. Own Machines never call it.
+ */
+export function carriedAskForeignCustodyInput(account: LazyActionAccountContext, artifactId: string, input: object) {
+    return async (signal: AbortSignal | undefined) => {
+        try {
+            const openedAsk = await openCarriedAsk(account, artifactId, signal);
+            return openedAsk ? { input: { ...input, openedAsk } } : null;
+        } catch (error) {
+            const code = signal?.aborted ? 'cancelled' : readErrorCode(error);
+            return { ok: false as const, errorCode: code, error: code };
+        }
+    };
 }
 
 /** Deliver a target decision to its canonical executor; only a retained local invocation spends local input. */
@@ -91,15 +110,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         const result = await executeOriginalAccountMachineAction({ account, machineId,
             actionId: 'approval.request.decide', requestId: context.actionRequestId ?? randomUUID(), input,
             // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
-            foreignCustodyInput: async signal => {
-                try {
-                    const openedAsk = await openCarriedAsk(account, args.artifactId, signal);
-                    return openedAsk ? { input: { ...input, openedAsk } } : null;
-                } catch (error) {
-                    const code = signal?.aborted ? 'cancelled' : readErrorCode(error);
-                    return { ok: false, errorCode: code, error: code };
-                }
-            },
+            foreignCustodyInput: carriedAskForeignCustodyInput(account, args.artifactId, input),
             ...(args.signal ? { signal: args.signal } : {}),
         });
         account.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);

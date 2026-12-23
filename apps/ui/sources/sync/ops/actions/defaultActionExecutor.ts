@@ -129,7 +129,7 @@ import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/se
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
+import { carriedAskForeignCustodyInput, createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionSessionAddress } from '@happier-dev/protocol/actions/executor/types';
@@ -4307,13 +4307,16 @@ function deferActionPort<T>(create: () => T): () => T {
         if (!requestId || (context.surface !== 'ui' && context.surface !== 'voice') || context.authority !== 'present_user') {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
+        const decideInput = { artifactId, decision: decision ?? 'approve',
+          serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId,
+          ...(triggerConsent ? { triggerConsent } : {}),
+          ...(narrowedInput === undefined ? {} : { narrowedInput }) };
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
           actionId: 'approval.request.decide', requestId, machineId,
           onTransportIssued: () => onReplayDispatched?.(),
-          input: { artifactId, decision: decision ?? 'approve',
-            serverIdentityId: replayRoute.serverIdentityId, originServerId: replayRoute.originServerId,
-            ...(triggerConsent ? { triggerConsent } : {}),
-            ...(narrowedInput === undefined ? {} : { narrowedInput }) },
+          input: decideInput,
+          // Another person's Machine cannot open this Account's Ask; own Machines read it as before.
+          foreignCustodyInput: carriedAskForeignCustodyInput(accountContext, artifactId, decideInput),
           ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('approval.request.decide').sideEffectClass);
         if (execution) return execution;
