@@ -54,7 +54,10 @@ export function HomeCertificateTest(props: Readonly<{
         const controller = new AbortController();
         attempt.current = controller;
         setState({ kind: 'testing' });
-        const outcome = await testHomeMtls({ scope: context.scope, signal: controller.signal });
+        const outcome = await testHomeMtls({ scope: context.scope, signal: controller.signal }).catch(() => ({
+            kind: 'failed',
+            failure: { kind: 'unknown', retryable: true, code: null },
+        } as const));
         if (controller.signal.aborted) return;
         setState(outcome.kind === 'succeeded'
             ? { kind: 'answered', setup, result: outcome.value }

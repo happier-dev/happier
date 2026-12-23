@@ -68,6 +68,7 @@ installSettingsViewCommonModuleMocks({
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+const { CertificateSpecimen } = await import('@/components/dev/homeSignIn/CertificateSpecimen');
 const { HomeAdministrationSignInProvidersScreen } = await import('./HomeAdministrationSignInProvidersScreen');
 const { TeamAuthenticationSettingsScreen } = await import('../../teams/identity/TeamAuthenticationSettingsScreen');
 const { TeamIdentityProviderSetupScreen } = await import('../../teams/identity/TeamIdentityProviderSetupScreen');
@@ -1042,6 +1043,11 @@ describe('Certificate on Sign-in platforms', () => {
         // A pass never reaches the state line.
         expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed');
 
+        harness.answer(serverId, '/v1/home/mtls/test', { status: 403, body: { error: 'home_governance_forbidden' } });
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.forbiddenBody'));
+        expect(screen.findByTestId(`${ROW}.test`)?.props.disabled).toBe(false);
+
         harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'not_eligible' } });
         await screen.pressByTestIdAsync(`${ROW}.test`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNotEligibleTitle'));
@@ -1050,5 +1056,15 @@ describe('Certificate on Sign-in platforms', () => {
         await screen.pressByTestIdAsync(`${ROW}.header`);
         expect(screen.findByTestId(`${ROW}.test`)).toBeNull();
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateLastTestFailed');
+    });
+
+    it('settles a certificate Test when the scoped transport cannot find the Home', async () => {
+        // The specimen reaches the real Action transport with an unsaved Home, as in the browser.
+        const screen = await renderScreen(<CertificateSpecimen viewer="edit" scene="on" />);
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.unavailableTitle'));
+        expect(screen.findByTestId(`${ROW}.test`)?.props.disabled).toBe(false);
     });
 });
