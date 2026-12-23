@@ -2049,6 +2049,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               accountEncryptionMode: transport.accountEncryptionCurrentness.mode }),
             ...(params.machineId ? { targetMachineId: params.machineId } : {}),
           });
+          // The Home names the Machine only to a guest it is shared with.
+          if (!machineId && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient') {
+            return { context, invocation: createOneShotPatInvocation(async () => ({ ...actionFailure('target_unavailable'),
+              error: 'This runs on the Session owner’s computer, which isn’t shared with you. Ask the Session owner to do it.' })) };
+          }
           const selectedTarget = context.externalActionTarget;
           if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
             ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {

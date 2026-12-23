@@ -24,6 +24,7 @@ it.each([
   { actionId: 'session.fork', caller: 'guest', grant: null },
   { actionId: 'session.rollback', caller: 'guest', grant: 'use' },
   { actionId: 'session.rollback', caller: 'guest', grant: null },
+  { actionId: 'session.permission_mode.set', caller: 'guest', grant: null },
 ] as const)(
   'routes a $caller $actionId with Machine grant $grant',
   async ({ actionId, caller, grant }) => {
@@ -140,7 +141,8 @@ it.each([
       });
       const result = await executor.execute(
         actionId,
-        actionId === 'session.fork' ? { sessionId, strategy: 'replay' } : { sessionId },
+        actionId === 'session.fork' ? { sessionId, strategy: 'replay' }
+          : actionId === 'session.permission_mode.set' ? { sessionId, permissionMode: 'default' } : { sessionId },
         { surface: 'cli' },
       );
       if (caller === 'owner') {
@@ -160,6 +162,7 @@ it.each([
         expect(result, JSON.stringify(result)).toMatchObject({
           ok: false,
           errorCode: 'target_unavailable',
+          error: expect.stringContaining('Ask the Session owner'),
         });
         expect(admission).not.toHaveBeenCalled();
       }
