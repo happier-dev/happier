@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
+import { resolveSessionAgentModeId } from '@happier-dev/agents/sessionModes';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaration.js';
 
 describe('CodeBuddy plugin', () => {
+  it('surfaces Plan as the agent mode while approvals stay in the permission control', () => {
+    const descriptor = AGENT_DEFINITION.sessionModeDescriptor;
+    expect(resolveSessionAgentModeId(descriptor, 'plan')).toBe('plan');
+    expect(resolveSessionAgentModeId(descriptor, 'acceptEdits')).toBeNull();
+    expect(resolveSessionAgentModeId(descriptor, 'bypassPermissions')).toBeNull();
+  });
+
   it('declares the native transcript reader for content search', () => {
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.surfaces?.externalSession?.sources).toEqual(
       expect.arrayContaining([expect.objectContaining({ sourceKind: 'codebuddyHome', contentSearch: true })]),
