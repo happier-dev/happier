@@ -18,6 +18,8 @@ export type SessionIsolationOutcomeInput = Readonly<{
     snapshot: MachineIsolationGetResultV1;
     outcome?: PolicyProposal;
     offline?: boolean;
+    /** Why the chosen, reachable Machine refuses a new Session, in the destination owner's words (the picker row's reason). */
+    startRefusal?: string;
     workKind?: keyof MachineIsolationPolicyV1['workKinds'];
     managedPresence?: MachineManagedPresence | null;
     placementPreset?: Readonly<{ presetId: string }> | null;
@@ -34,6 +36,7 @@ type SpokenOutcome =
     | { kind: 'agentEnvironment'; text: string }
     | { kind: 'absent'; text: string; inRemoteWorkspace?: true }
     | { kind: 'offline'; text: string; inRemoteWorkspace?: true }
+    | { kind: 'refused'; text: string }
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
@@ -69,6 +72,8 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     }
     if (placementPreset) return { speaks: true, kind: 'newMachine', presetId: placementPreset.presetId };
     if (!machineName) return QUIET;
+    // Send is off: say why before anything about how it would have run.
+    if (input.startRefusal && !input.offline) return { speaks: true, kind: 'refused', text: input.startRefusal };
     if (snapshot.status !== 'ready') return { speaks: true, kind: 'unavailable', machine: machineName, reason: snapshot.status };
     if (input.offline) return { speaks: true, kind: 'offline', text: t(offlineLabel, { machine: machineName }) };
     if (input.configuredSandbox) {

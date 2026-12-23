@@ -276,6 +276,28 @@ describe('machine launch readiness', () => {
         }
     });
 
+    it('gives the composer the refusal the picker shows for a reachable Machine, and none for one it can start on', async () => {
+        const home = await network.addHome('https://start-refusal.example.test', 'start-refusal-owner');
+        const machine = createMachineFixture({ id: 'run-only', active: true, activeAt: Date.now(), access: {
+            custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'run_only' } });
+        publishMachineActivityForTest([machine]);
+        storage.getState().applyMachines([machine], false, { sourceServerId: home.id });
+        let selected = machine;
+        const hook = await renderHook(() => useNewSessionAvailabilityState({
+            machineAgents, selectedMachineId: machine.id, selectedMachine: selected, capabilityServerId: home.id,
+            machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults, resumeSessionId: null,
+            backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
+            setBackendTarget: vi.fn(), machines: [selected], allProfiles: [],
+        }));
+        try {
+            expect(hook.getCurrent().selectedMachineOnline).toBe(true);
+            expect(hook.getCurrent().selectedMachineStartRefusal).toBe('machines.destinations.runOnly');
+            selected = { ...machine, access: { ...machine.access!, sessionStart: undefined } };
+            await hook.rerender();
+            expect(hook.getCurrent().selectedMachineStartRefusal).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps pending capability detection in the single unknown readiness state', async () => {
         const home = await network.addHome('https://pending-readiness.example.test', 'pending-readiness-owner');
         const machine = createMachineFixture({ id: 'pending-readiness', active: true, activeAt: Date.now() });

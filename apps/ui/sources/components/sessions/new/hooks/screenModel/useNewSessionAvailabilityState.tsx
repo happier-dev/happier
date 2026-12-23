@@ -40,6 +40,7 @@ import type {
 import type { PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/backendNewSessionOptionState';
+import { describeMachineDestinationEligibility, resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modules/newSessionBehaviorAgent';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
@@ -239,6 +240,13 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     const selectedMachineOnline = selectedMachineReachability === 'reachable';
     const selectedMachineManagedPresence = useMachineManagedPresence(params.capabilityServerId, params.selectedMachine);
 
+    // The picker row's own refusal, for the composer whose Send it turns off. An unreachable Machine says that instead.
+    const selectedMachineStartRefusal = React.useMemo(() => {
+        if (!params.selectedMachine || !selectedMachineOnline) return undefined;
+        const eligibility = resolveMachineDestinationPurposeEligibility('session', undefined, params.selectedMachine, scope);
+        return describeMachineDestinationEligibility(eligibility, params.selectedMachine, undefined, 'session');
+    }, [params.selectedMachine, scope, selectedMachineOnline]);
+
     const selectedMachineSpawnReadiness = React.useMemo(() => {
         const rpcAvailable = selectedMachineCapabilities.status === 'loaded' ? true
             : selectedMachineOnline ? 'unknown' : undefined;
@@ -333,6 +341,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         capabilitiesCacheKeySalt: cacheKeySalt,
         selectedMachineCapabilitiesSnapshot,
         selectedMachineSpawnReadiness,
+        selectedMachineStartRefusal,
         selectedAgentSettingsReady,
         tmuxRequested,
         showResumePicker,

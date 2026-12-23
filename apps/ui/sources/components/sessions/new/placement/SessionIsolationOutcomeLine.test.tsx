@@ -129,6 +129,16 @@ describe('session isolation outcome line', () => {
         expect(link).toBeUndefined();
     });
 
+    it('says why a reachable Machine refuses a new Session instead of how it would run', async () => {
+        const sandboxed = { snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined, onOverrideChange: vi.fn() };
+        const { text, link } = await render({ ...sandboxed, startRefusal: 'Serves its scheduled run only' });
+        expect(text).toBe('Serves its scheduled run only');
+        expect(link).toBeUndefined();
+        // Offline is the nearer cause, and the draft waits for it.
+        expect((await render({ ...sandboxed, startRefusal: 'Serves its scheduled run only', offline: true })).text)
+            .toContain('machineDetailPage.isolation.outcome.offline');
+    });
+
     it('says the offline fact for Workflow placement', async () => {
         const outcome = proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined;
         const input = { snapshot: stored, outcome, offline: true, workKind: 'automationsWorkflows' as const };

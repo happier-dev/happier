@@ -2258,6 +2258,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineReachability,
         selectedMachineManagedPresence,
         selectedMachineSpawnReadiness,
+        selectedMachineStartRefusal,
         windowsTerminalAvailable,
         onWindowsTerminalIntent,
     } = useNewSessionAvailabilityState({
@@ -5842,6 +5843,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             } : undefined,
             serverId: targetServerId ?? null, machineName: simplePanelProps.machineName ?? null,
             offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false,
+            startRefusal: selectedMachineStartRefusal,
             managedPresence: selectedMachineManagedPresence,
             override: isolationOverride, progress: managedMachineCreationProgress,
             projectFilesOverride: projectFilesPlacement.projectFilesOverride,

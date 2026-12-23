@@ -100,6 +100,8 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
         : 'machineDetailPage.projectFiles.intoNew', { name }), null);
     case 'offline':
       return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
+    case 'refused':
+      return <OutcomeRow testID={testID} glyph="warning" warning text={outcome.text} link={null} />;
     case 'directOnce':
       return <OutcomeRow testID={testID} glyph="desktop"
         text={t('machineDetailPage.isolation.outcome.directlyOnce', { machine: outcome.machine })}

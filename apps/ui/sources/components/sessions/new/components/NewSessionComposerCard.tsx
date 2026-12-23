@@ -163,7 +163,7 @@ export function NewSessionComposerCard(input: Readonly<{
     const outcome = isolation ? describeSessionIsolationOutcome({
         ...isolation, outcome: isolation.proposedOutcome, approval: props.launchApproval,
     }) : null;
-    const outcomeSaysMachineStatus = outcome?.speaks && (outcome.kind === 'absent' || outcome.kind === 'offline');
+    const outcomeSaysMachineStatus = outcome?.speaks && (outcome.kind === 'absent' || outcome.kind === 'offline' || outcome.kind === 'refused');
     const sessionConnectionStatus = outcomeSaysMachineStatus && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
     const sideChat = embeddedHost?.kind === 'sideChat';
     const isolationOutcome = isolation && outcome ? (
