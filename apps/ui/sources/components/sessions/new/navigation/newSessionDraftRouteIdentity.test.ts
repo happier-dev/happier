@@ -63,6 +63,15 @@ describe('resolveNewSessionDraftRouteScope', () => {
         })).toBeNull();
     });
 
+    it('keeps the open composer on its own Account while that Account is looked up again', () => {
+        const named = { activeScope, draftServerId: activeScope.serverId, draftAccountId: activeScope.accountId };
+        expect(resolveNewSessionDraftRouteScope({ ...named, requestedScopeResolution: { kind: 'resolving' } })).toBe(activeScope);
+        // Signed out is an answer, not a wait; another Account still has to be looked up.
+        expect(resolveNewSessionDraftRouteScope({ ...named, requestedScopeResolution: { kind: 'signed_out' } })).toBeNull();
+        expect(resolveNewSessionDraftRouteScope({ ...named, draftAccountId: 'account-b',
+            requestedScopeResolution: { kind: 'resolving' } })).toBeNull();
+    });
+
     it('keeps ordinary entry on the active Home and fails closed for an unavailable qualified Home', () => {
         expect(resolveNewSessionDraftRouteScope({
             activeScope,

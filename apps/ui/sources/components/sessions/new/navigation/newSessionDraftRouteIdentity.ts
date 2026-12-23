@@ -35,6 +35,9 @@ export function resolveNewSessionDraftRouteScope(input: Readonly<{
     const draftServerId = typeof input.draftServerId === 'string' ? input.draftServerId.trim() : '';
     const draftAccountId = typeof input.draftAccountId === 'string' ? input.draftAccountId.trim() : '';
     if (!draftServerId) return input.activeScope;
+    // Naming the Account already in use needs no lookup; waiting for one would drop the open composer mid-launch.
+    if (input.requestedScopeResolution.kind === 'resolving'
+        && input.activeScope?.serverId === draftServerId && input.activeScope.accountId === draftAccountId) return input.activeScope;
     return input.requestedScopeResolution.kind === 'bound'
         && input.requestedScopeResolution.scope.serverId === draftServerId
         && input.requestedScopeResolution.scope.accountId === draftAccountId
