@@ -100,13 +100,19 @@ describe('connected-service catalog hooks', () => {
     await expect(classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic: rateLimit }))
       .resolves.toBeNull();
 
+    const tool = { ...selection, serviceId: 'happier.scm.forge.github/github-account' } as const;
+    const toolOnly = registry.registerRunTarget({
+      runKey: 'tool-only-run', pid: 124, agentId: 'kimi',
+      connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([tool]),
+    });
+    await expect(classifyConnectedServiceRuntimeFailureForTarget({ target: toolOnly, diagnostic: usage })).resolves.toBeNull();
+
     const multiService = registry.registerRunTarget({
       runKey: 'multi-service-run', pid: 124, agentId: 'kimi',
-      connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([selection, {
-        kind: 'profile', serviceId: 'happier.agent.codex/openai-codex', profileId: 'other',
-      }]),
+      connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([selection, tool]),
     });
-    await expect(classifyConnectedServiceRuntimeFailureForTarget({ target: multiService, diagnostic: usage })).resolves.toBeNull();
+    await expect(classifyConnectedServiceRuntimeFailureForTarget({ target: multiService, diagnostic: usage }))
+      .resolves.toMatchObject({ serviceId, profileId: 'work', groupId: 'pool' });
   });
 
   it.each([

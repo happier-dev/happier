@@ -231,6 +231,7 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
 export function classifySelectedConnectedServiceRuntimeFailure(
   diagnostic: unknown,
   selections: Iterable<ConnectedServiceChildSelection>,
+  agentServiceIds: readonly ConnectedAccountServiceKey[],
 ): ConnectedServiceRuntimeFailureClassification | null {
   const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
   if (!isRecord(diagnostic) || !isRecord(diagnostic.details)
@@ -242,8 +243,12 @@ export function classifySelectedConnectedServiceRuntimeFailure(
   if (!usage.success || usage.data.limitCategory !== 'usage_limit') return declared;
 
   const limit = usage.data;
-  const serviceId = limit.connectedService?.serviceId ?? declared?.serviceId;
-  const [selection, ambiguous] = Array.from(selections).filter(selection => !serviceId || selection.serviceId === serviceId);
+  // Launch selections also contain optional system-tool accounts. Infer an
+  // unnamed service only for an Agent with a single declared model service.
+  const serviceId = limit.connectedService?.serviceId ?? declared?.serviceId
+    ?? (agentServiceIds.length === 1 ? agentServiceIds[0] : undefined);
+  if (!serviceId || !agentServiceIds.includes(serviceId)) return declared;
+  const [selection, ambiguous] = Array.from(selections).filter(selection => selection.serviceId === serviceId);
   if (!selection || ambiguous) return declared;
   // Terminal text describes the failure but cannot prove the selected member's current allowance.
   const requiresQuotaReading = limit.quotaScope === 'unknown'

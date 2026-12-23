@@ -71,6 +71,7 @@ import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolv
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { findCatalogEntry, readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
 import { createRepositoryCheckpointPromptLifecycle } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
@@ -760,9 +761,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       });
     },
     onAcceptedTurnFailure: async (event, issue) => {
+      const catalogEntry = params.agentCatalogEntry !== undefined ? params.agentCatalogEntry
+        : params.sessionAgentCatalog ? params.sessionAgentCatalog.agentDefinitionsById.get(params.policyAgentId)?.catalogEntry
+        : findCatalogEntry(params.policyAgentId);
       const parsed = classifySelectedConnectedServiceRuntimeFailure(
         event.diagnostic,
         readConnectedServiceChildSelectionsFromEnv(environment)?.values() ?? [],
+        readDeclaredCatalogConnectedAccountServiceIds(catalogEntry),
       );
       if (!parsed || parsed.connectedServiceRecovery === 'unavailable') return;
       const classification = { ...parsed, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue) };

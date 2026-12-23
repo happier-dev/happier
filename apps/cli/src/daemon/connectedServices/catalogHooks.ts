@@ -9,7 +9,7 @@ import type {
   AgentConnectedAccountSwitchTransitionV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { AGENTS } from '@/agent/catalog/registry';
+import { AGENTS, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -90,11 +90,15 @@ export async function getConnectedServiceRuntimeAuthAdapter(
 export async function classifyConnectedServiceRuntimeFailureForTarget(input: Readonly<{
   target: ConnectedServiceRuntimeTarget; diagnostic: unknown;
 }>) {
-  const failure = classifySelectedConnectedServiceRuntimeFailure(input.diagnostic, input.target.connectedServiceSelections);
-  if (failure?.kind === 'usage_limit'
-    && input.target.connectedServiceSelections.some(selection => selection.serviceId === failure.serviceId)) return failure;
   const agentId = resolveCatalogAgentId(input.target.agentId);
   if (!agentId) return null;
+  const failure = classifySelectedConnectedServiceRuntimeFailure(
+    input.diagnostic,
+    input.target.connectedServiceSelections,
+    resolveCatalogAgentConnectedAccountServiceIds(agentId),
+  );
+  if (failure?.kind === 'usage_limit'
+    && input.target.connectedServiceSelections.some(selection => selection.serviceId === failure.serviceId)) return failure;
   const adapter = await getConnectedServiceRuntimeAuthAdapter(agentId);
   if (!adapter) return null;
   for (const selection of input.target.connectedServiceSelections) {

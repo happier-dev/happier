@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -46,6 +46,7 @@ vi.mock('@/configuration', async importOriginal => {
 
 const pluginId = 'happier.agent.kimi';
 const serviceId = 'happier.agent.kimi/kimi-code';
+const githubServiceId = 'happier.scm.forge.github/github-account';
 const groupId = 'kimi-pool';
 const nativeSession = 'kimi-native-session';
 const primary = 'primary';
@@ -116,7 +117,12 @@ for await (const line of createInterface({ input: process.stdin })) {
 `;
 
 describe('Kimi pool recovery through the Session runtime', () => {
-  it('keeps the selected account on a plain 429 and resumes the same conversation after confirmed exhaustion, without resending', async () => {
+  afterAll(() => pluginReloadController.shutdown());
+
+  it.each([
+    { name: 'resumes on the backup after confirmed exhaustion, without resending', modelConnected: true },
+    { name: 'keeps native model sign-in when only a tool pool is selected', modelConnected: false },
+  ])('keeps the account on a plain 429 and $name', async ({ modelConnected }) => {
     await withTempDir('kimi-pool-session-', async directory => {
       const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: {
         contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: [pluginId],
@@ -195,7 +201,8 @@ describe('Kimi pool recovery through the Session runtime', () => {
           const environment = {
             PATH: process.env.PATH ?? '', KIMI_CODE_HOME: home, HAPPIER_KIMI_ACCESS_TOKEN: `synthetic-kimi-${account}-token`,
             [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([{
-              kind: 'group', serviceId, groupId, activeProfileId: account, fallbackProfileId: backup, generation: pool.generation,
+              kind: 'group', serviceId: modelConnected ? serviceId : githubServiceId, groupId,
+              activeProfileId: account, fallbackProfileId: backup, generation: pool.generation,
               policy: null, credentialRevision: revision,
             }])!,
           };
@@ -253,6 +260,12 @@ describe('Kimi pool recovery through the Session runtime', () => {
         expect(notify).not.toHaveBeenCalled();
 
         send('exhaust primary');
+        if (!modelConnected) {
+          await expect.poll(() => turns.mock.calls.filter(([mutation]) => mutation.action === 'fail').length).toBe(2);
+          await answer('after limit', 'primary answered after limit; previous: after 429');
+          expect(notify.mock.calls.map(([report]) => report.classification.serviceId)).toEqual([]);
+          return;
+        }
         await expect.poll(() => pool.activeProfileId).toBe(backup);
         const accepted = await switched.promise;
         await stop();
@@ -274,7 +287,7 @@ describe('Kimi pool recovery through the Session runtime', () => {
         notify.mockReset();
         outbox.path = '';
         restoreHttp();
-        try { await fixture.dispose(); } finally { await pluginReloadController.shutdown(); }
+        await fixture.dispose();
       }
     });
   });
