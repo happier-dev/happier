@@ -262,11 +262,14 @@ export function usageWorkLinksNotice(slice: UsageQueryResultSlice, pageHasDetail
     }
     return { state, title: t('usage.board.work.workUnavailableTitle'), cause: null };
   }
+  const reasons = readUsageWorkAllocationReasons(slice, source, state);
+  // Nothing is linked only where the read answered, or the usage itself says why it cannot be.
   const failed = source?.status === 'error' || source?.status === 'stale' || source?.status === 'unsupported'
-    || source?.errorCode !== undefined || source?.unreadSessions !== undefined;
+    || source?.errorCode !== undefined || source?.unreadSessions !== undefined
+    || (source?.status !== 'available' && reasons.length === 0);
   const title = state === 'partial' ? t('usage.board.work.workPartialTitle')
     : failed ? t('usage.board.page.workNotRead') : t('usage.board.work.notLinked');
-  const causes = unreadCauses.concat(readUsageWorkAllocationReasons(slice, source, state).map(usageWorkAllocationReasonLabel));
+  const causes = unreadCauses.concat(reasons.map(usageWorkAllocationReasonLabel));
   return { state, title, cause: causes.join(' · ') || null };
 }
 

@@ -1,4 +1,4 @@
-import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_STATE_LINE_METRICS, HAPPIER_STATE_SIZE_METRICS, HappierDisclosureToggle, HappierSurfaceState, HappierSurfaceStateLiveLine, resolveHappierStateFailureGlyph, resolveHappierStateLineGlyphTone, resolveHappierSurfaceStateQuiet, type HappierSceneInput, type HappierStateSize, type HappierSurfaceStateAction, type HappierSurfaceStateBindings, type HappierSurfaceStateKind, type HappierSurfaceStateLive } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_STATE_LINE_METRICS, HAPPIER_STATE_SIZE_METRICS, HappierDisclosureToggle, HappierSurfaceState, HappierSurfaceStateFit, HappierSurfaceStateLiveLine, resolveHappierStateFailureGlyph, resolveHappierStateLineGlyphTone, resolveHappierSurfaceStateQuiet, type HappierSceneInput, type HappierStateSize, type HappierSurfaceStateAction, type HappierSurfaceStateBindings, type HappierSurfaceStateKind, type HappierSurfaceStateLive } from '@happier-dev/plugin-ui/presentation';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import * as React from 'react';
 import { useReportSurfaceStateContent } from '@happier-dev/plugin-ui/advanced';
@@ -214,6 +214,7 @@ type SurfaceStateCardProps = Readonly<{
 
 export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactElement {
     const containerSize = useSurfaceStateCardSize();
+    const compactRoom = React.useContext(HappierSurfaceStateFit) === 'compact';
     // The presenter stays mounted when a provider arrives. Ineligible cards use the responsive owner's
     // disabled mode, so they do not subscribe to Dimensions just to keep their unsized presentation.
     const pageSize = usePageSurfaceStateSize(
@@ -320,7 +321,9 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
     // card draws the same failed scene as its phone step, never the offline cloud its kind glyph means (VC p303). A
     // caller's own glyph still wins on an unsized card.
     const wholeSurface = metrics !== null || (props.replacesContent === true && props.iconName === undefined && props.icon === undefined);
-    const scene = props.icon === null ? undefined : props.scene ?? emptyScene ?? (!demo && wholeSurface && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
+    // A one-row card has no room for a picture beside its way forward.
+    const pictured = props.icon !== null && !(compactRoom && props.action !== undefined);
+    const scene = !pictured ? undefined : props.scene ?? emptyScene ?? (!demo && wholeSurface && props.layout !== 'inline' && (props.kind === 'error' || props.kind === 'unavailable')
         ? HAPPIER_SURFACE_FAILURE_SCENE : undefined);
     const glyphSize = props.layout === 'inline' ? HAPPIER_STATE_LINE_METRICS.glyphPx : metrics?.glyphPx ?? 32;
     // Every kind shares the empty-state anatomy. The glyph stays calm in the secondary colour; the
@@ -332,7 +335,7 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
             color={theme.colors.text.secondary}
             animationEnabled={animationEnabled}
         />
-    ) : props.icon !== undefined ? props.icon : (
+    ) : !pictured ? null : props.icon !== undefined ? props.icon : (
         <Icon
             name={props.iconName ?? kindIconName ?? DEFAULT_ICONS[props.kind]!}
             size={glyphSize}

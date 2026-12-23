@@ -3473,6 +3473,14 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(text).not.toContain(t('usage.board.work.workUnavailableTitle'));
   });
 
+  it('says Work was not read when no Session could be asked, never that nothing is linked to a PR', async () => {
+    const unread = { ...slice, work: undefined, workSummary: undefined,
+      sources: [{ source: 'accounting', status: 'available' }, { source: 'work', status: 'unknown', asOfMs: 1000 }] } satisfies UsageQueryResultSlice;
+    const screen = await renderScreen(<UsageOutcomesWidget {...props} slice={unread} id="usage_outcomes" testID="w" />);
+    expect(screen.getTextContent()).toContain(t('usage.board.page.workNotRead'));
+    expect(screen.getTextContent()).not.toContain(t('usage.board.work.notLinked'));
+  });
+
   // VISUAL-344 WCS D6: the Session's totals were not read; that is not "Not linked to a PR".
   it('says a Session was not read when its accounting read failed, never that no PR is linked', async () => {
     const sessionQuery = normalizeUsageQuery({ ...query, session: 's1' });

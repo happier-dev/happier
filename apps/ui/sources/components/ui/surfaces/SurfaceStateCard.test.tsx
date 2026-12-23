@@ -1,3 +1,4 @@
+import { HappierSurfaceStateFit } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { Dimensions, View } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -712,6 +713,21 @@ describe('SurfaceStateCard pane-state composition', () => {
         const line = await renderScreen(<SurfaceStateCard size="line" kind="empty" iconName="globe" scene="nothingListening" title="Nothing running" />);
         expect(hasScene(line)).toBe(false);
         expect(glyph(line, 'globe')).toBe(1);
+    });
+
+    it('gives a one-row card\'s room to the way forward before the picture', async () => {
+        const failed = (action?: { label: string; onPress: () => void }) => (
+            <HappierSurfaceStateFit.Provider value="compact">
+                <SurfaceStateCard testID="row" size="pane" kind="error" replacesContent title="Couldn't read usage"
+                    reason="Your Home didn't answer." action={action} />
+            </HappierSurfaceStateFit.Provider>
+        );
+        const screen = await renderScreen(failed({ label: 'Retry', onPress: () => {} }));
+        expect(screen.findByTestId('row-action')).toBeTruthy();
+        expect(screen.findByTestId('row-scene')).toBeNull();
+        expect(screen.findAllHostsByTestId('scene-planet')).toHaveLength(0);
+        await screen.update(failed());
+        expect(screen.findByTestId('row-scene'), 'without a way forward the picture has room').toBeTruthy();
     });
 
     it('draws neither glyph nor scene where its container already draws the picture', async () => {
