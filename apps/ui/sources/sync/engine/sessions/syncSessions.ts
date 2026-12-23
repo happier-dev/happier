@@ -2,6 +2,7 @@ import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/r
 import { type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
+import { clearStoppedRuntimePresence } from '@/sync/domains/session/sessionRuntimeObservation';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
 import { readSessionPresentationAgentId, readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -579,6 +580,7 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
         currentStorageState: readExternalSessionStorageState(updateBody.currentStorageState) ?? session.currentStorageState,
         active: projectedActive,
         activeAt: projectedActiveAt,
+        ...clearStoppedRuntimePresence(session, projectedActive),
         thinking: projectedThinking,
         thinkingAt: projectedThinkingAt,
         lastViewedSessionSeq:
@@ -1121,6 +1123,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
         // Durable lifecycle facts do not replace the device's ephemeral
         // reachability observation. Retain it just as the detail projector does;
         // an unobserved runtime stays unknown until its activity arrives.
+        ...clearStoppedRuntimePresence(renderable, nextActive),
         meaningfulActivityAt:
             typeof updateBody.meaningfulActivityAt === 'number'
                 ? updateBody.meaningfulActivityAt

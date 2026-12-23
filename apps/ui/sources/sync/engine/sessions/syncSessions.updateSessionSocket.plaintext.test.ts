@@ -98,6 +98,18 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
       expect({ ...renderable, ...patch }.presence).toBe(presence);
     }
   });
+  it('drops the last seen time of the stopped runtime when the Session starts again', async () => {
+    const stopped = { encryptionMode: 'plain' as const, active: false, activeAt: 100, presence: 100 };
+    const session = createSessionFixture(stopped);
+    const renderable = createSessionListRenderableSessionFixture(stopped);
+    const update = { updateBody: { active: true, activeAt: 200 },
+      updateSeq: 2, updateCreatedAt: session.updatedAt + 1, sessionEncryption: null };
+    const detail = await buildUpdatedSessionFromSocketUpdate({ ...update, session });
+    const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ ...update, renderable });
+    expect(detail.nextSession).toMatchObject({ active: true, activeAt: 200 });
+    expect(detail.nextSession.presence).toBeUndefined();
+    expect({ ...renderable, ...patch }.presence).toBeUndefined();
+  });
 
   it.each([
     { name: 'opened owner', layout: 1, access: createSessionAccessFixture(), ownerMetadataView: { path: '/private', host: 'localhost' }, availability: 'ready' as const, retained: true },

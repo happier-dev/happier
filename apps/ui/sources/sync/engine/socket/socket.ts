@@ -3,7 +3,7 @@ import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/r
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { type SessionMessageObservationFactsV1} from '@happier-dev/protocol/sessions';
 import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { didSessionRuntimeObservationRecover, readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
+import { clearStoppedRuntimePresence, didSessionRuntimeObservationRecover, readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/readState/sessionViewer';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
@@ -904,6 +904,7 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
                 : renderable.meaningfulActivityAt,
         active: nextActive,
         activeAt: nextActiveAt,
+        ...clearStoppedRuntimePresence(renderable, nextActive),
         thinking: nextThinking,
         thinkingAt: nextThinkingAt,
         archivedAt:

@@ -156,6 +156,17 @@ export function readSessionFullPublicationUpdatedAt(input: Readonly<{
         ? Math.max(contentUpdatedAt, observedAt) : contentUpdatedAt;
 }
 
+/**
+ * A durable start proves nothing about device reachability, but the previous runtime's "last seen"
+ * time no longer describes this Session. Leave it unknown until the new runtime's activity arrives.
+ */
+export function clearStoppedRuntimePresence(
+    previous: Readonly<{ active?: boolean | null; presence?: unknown }>,
+    nextActive: boolean,
+): { presence?: undefined } {
+    return previous.active === false && nextActive && typeof previous.presence === 'number' ? { presence: undefined } : {};
+}
+
 /** Finite request-local companion to inventory's captured immutable row baseline. */
 export function captureSessionFullPublicationBaseline(serverId: string, sessionIds: readonly string[]): Readonly<Record<string, number | undefined>> {
     const out: Record<string, number | undefined> = {};
