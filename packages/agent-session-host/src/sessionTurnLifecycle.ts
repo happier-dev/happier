@@ -212,22 +212,24 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (acceptedLifecycle?.event === 'task_started') {
                 turnsWithoutAcceptedBegin.add(acceptedLifecycle.turnId);
                 if (acceptedLifecyclePublicationRetired) return;
-                try {
-                    await params.onAcceptedTurnLifecycle?.(acceptedLifecycle);
-                } catch {
-                    recordPublicationFailure(mutation, 'marker_failed');
-                    if (acceptedLifecyclePublicationRetired) return;
-                    // The marker owns local exit recovery. Home authenticates the publisher
-                    // and accepts or refuses the turn through its own mutation boundary.
-                }
+                // Home admits its own publisher. Local exit recovery observes the marker
+                // independently, but the terminal stays ordered behind both results.
+                const recordMarker = async () => {
+                    try {
+                        await params.onAcceptedTurnLifecycle?.(acceptedLifecycle);
+                    } catch {
+                        recordPublicationFailure(mutation, 'marker_failed');
+                    }
+                };
+                const marker = recordMarker();
                 try {
                     await enqueueResolvedMutation();
                     turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);
                 } catch (error) {
                     recordPublicationFailure(mutation, 'mutation_failed');
                     reportRejectedBegin(mutation, error);
-                    // The durable marker remains exact exit authority. Do not allow later rows or
-                    // terminal clear to erase that conservative evidence for this unaccepted begin.
+                } finally {
+                    await marker;
                 }
                 return;
             }

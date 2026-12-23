@@ -297,6 +297,34 @@ describe('createSessionTurnLifecycle', () => {
         }
     });
 
+    it('publishes Home begin while the daemon marker is pending and orders completion after both', async () => {
+        const sessionId = 'session-1';
+        const turnId = 'turn-1';
+        const daemonEvents: string[] = [];
+        const homeEvents: string[] = [];
+        let releaseMarker!: () => void;
+        const marker = new Promise<void>(resolve => { releaseMarker = resolve; });
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: async mutation => { homeEvents.push(mutation.action); } },
+            onAcceptedTurnLifecycle: async ({ event }) => {
+                daemonEvents.push(event);
+                if (event === 'task_started') await marker;
+            },
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, turnId, emittedAtMs: 1 }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId, turnId, emittedAtMs: 2 }));
+        try {
+            await vi.waitFor(() => expect(homeEvents).toEqual(['begin']));
+            expect(daemonEvents).toEqual(['task_started']);
+        } finally {
+            releaseMarker();
+            await lifecycle.drainAcceptedLifecycle();
+            lifecycle.dispose();
+        }
+        expect(homeEvents).toEqual(['begin', 'complete']);
+        expect(daemonEvents).toEqual(['task_started', 'assistant_message_end']);
+    });
+
     it.each(['accepted', 'unavailable'] as const)('keeps confirmed open usable when local mutation custody is %s', async custody => {
         const mutations: unknown[] = [];
         const lifecycle = createSessionTurnLifecycle({ session: { sessionId: 'confirmed-session',
@@ -597,47 +625,6 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'session-1', emittedAtMs: 100, turnId: 'turn-1' }));
         await lifecycle.drainAcceptedLifecycle();
         expect(mutations[0]).toMatchObject({ action: 'begin', initiator: 'workflow', workDepth: 3, workflowInvocation: { runId: 'run-1', invocationRecordId: 'invocation-1' } });
-    });
-
-    it('records exact begin marker custody before publishing the server begin mutation', async () => {
-        let recordMarker!: () => void;
-        const markerRecorded = new Promise<void>((resolve) => {
-            recordMarker = resolve;
-        });
-        const enqueueSessionTurnMutation = vi.fn(async () => undefined);
-        const onAcceptedTurnLifecycle = vi.fn(async () => {
-            await markerRecorded;
-        });
-        const lifecycle = createSessionTurnLifecycle({
-            session: {
-                sessionId: 'session-1',
-                enqueueSessionTurnMutation,
-            },
-            onAcceptedTurnLifecycle,
-        });
-
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-start',
-            sessionId: 'session-1',
-            emittedAtMs: 100,
-            turnId: 'turn-1',
-        }));
-        await vi.waitFor(() => expect(onAcceptedTurnLifecycle).toHaveBeenCalledOnce());
-        expect(enqueueSessionTurnMutation).not.toHaveBeenCalled();
-
-        recordMarker();
-        await lifecycle.drainAcceptedLifecycle();
-        expect(onAcceptedTurnLifecycle).toHaveBeenCalledWith({
-            event: 'task_started',
-            turnId: 'turn-1',
-        });
-        expect(enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
-            action: 'begin',
-            turnId: 'turn-1',
-        }));
-        expect(onAcceptedTurnLifecycle.mock.invocationCallOrder[0]).toBeLessThan(
-            enqueueSessionTurnMutation.mock.invocationCallOrder[0]!,
-        );
     });
 
     it('retains exact marker custody when server begin persistence rejects', async () => {
