@@ -163,11 +163,20 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
     const node = lineRef.current as unknown as HTMLElement | null;
     widthRef.current = node?.getBoundingClientRect?.().width ?? 0;
     refit();
-    // A face still loading measures in its fallback; measure again once it has arrived.
+    // A face still loading measures in its fallback; measure again once it has arrived. The headline asks for its own
+    // face: the whole set can already call itself ready before this face has begun to load.
     let live = true;
-    void document.fonts?.ready.then(() => {
-      if (live) refit();
-    });
+    const lead = leadRef.current;
+    const style = lead && getComputedStyle(lead);
+    if (style)
+      void document.fonts
+        ?.load(`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`)
+        .then(
+          () => {
+            if (live) refit();
+          },
+          () => {},
+        );
     return () => {
       live = false;
     };

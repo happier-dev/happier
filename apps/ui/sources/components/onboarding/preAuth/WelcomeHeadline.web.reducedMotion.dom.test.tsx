@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 // arrives after first paint (its metrics change), and the column's width and canvas metrics jsdom lacks.
 const fonts = vi.hoisted(() => {
   let arrive!: () => void;
-  const ready = new Promise<void>((resolve) => {
+  const face = new Promise<void>((resolve) => {
     arrive = resolve;
   });
   const state = {
@@ -20,7 +20,8 @@ const fonts = vi.hoisted(() => {
   };
   Object.defineProperty(document, 'fonts', {
     configurable: true,
-    value: { ready },
+    // Safari's engine calls the set ready before a face it has not begun to load; only the face's own load says when.
+    value: { ready: Promise.resolve(), load: () => face },
   });
   window.matchMedia = ((query: string) => ({
     media: query,
