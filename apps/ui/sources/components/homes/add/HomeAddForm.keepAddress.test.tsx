@@ -84,4 +84,31 @@ describe('Keep the entered Home address', () => {
     expect(contacted).not.toContain(new URL(ADVERTISED).origin);
     await screen.unmount();
   });
+
+  it('connects a signed-out person when the address link arrived after another Home was already showing', async () => {
+    const saved = 'https://saved.example.test';
+    const pageLocation = { protocol: 'http:', origin: 'http://app.example.test', href: 'http://app.example.test/', pathname: '/', search: '', hash: '' };
+    vi.stubGlobal('location', pageLocation);
+    vi.stubGlobal('window', { location: pageLocation, addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('fetch', network.fetch);
+    answerAsHome();
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    const profile = await profiles.upsertServerProfile({ serverUrl: saved });
+    await profiles.setActiveServerId(profile.id, { scope: 'device' });
+    const { HomeAddForm } = await import('./HomeAddForm');
+    const screen = await renderScreen(
+      <AuthProvider initialCredentials={null}>
+        <HomeAddForm layout="step" testID="welcome-connect-home" initialPath="direct" initialAddress={ENTERED}
+          onClose={() => {}} />
+      </AuthProvider>,
+    );
+    // The router writes `/?step=home&server=…` into the address bar without telling the Home store.
+    pageLocation.search = `?step=home&server=${encodeURIComponent(ENTERED)}`;
+    pageLocation.href = `http://app.example.test/${pageLocation.search}`;
+    vi.stubGlobal('document', { getElementById: () => null, createElement: () => ({}), head: { appendChild: () => {} }, addEventListener: () => {}, removeEventListener: () => {} });
+    expect(profiles.getActiveServerSnapshot().serverId).toBe('');
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).not.toBeNull());
+    await screen.unmount();
+  });
 });
