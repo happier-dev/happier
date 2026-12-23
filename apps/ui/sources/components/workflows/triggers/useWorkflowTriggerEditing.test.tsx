@@ -185,7 +185,7 @@ function installRow(id: string) {
         return { body: row };
     } });
 }
-function listRequests() { return home.requests.filter(request => request.path === '/v3/automations/query'); }
+function listRequests() { return home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query'); }
 let channels: Awaited<ReturnType<typeof import('@/dev/testkit/harness/portableAccountPlugin').installPortableAccountPluginReleaseForTest>> | undefined;
 async function seedChannels() {
     await channels?.dispose();
@@ -1174,7 +1174,7 @@ describe('workflow trigger editing lifetime', () => {
             const beforeRetiredMount = home.requests.length;
             await renderHook(() => useResourceAutomationsSection({ subject, accountLifetime: physical.accountLifetime }));
             await flushHookEffects();
-            expect(home.requests.slice(beforeRetiredMount).filter(request => request.path === '/v3/automations/query'
+            expect(home.requests.slice(beforeRetiredMount).filter(request => request.path.split('?')[0] === '/v3/automations/query'
                 || request.path === '/v1/plugins/data/query')).toEqual([]);
         } finally { physical.dispose(); }
     });
@@ -1226,7 +1226,7 @@ describe('workflow trigger editing lifetime', () => {
             await vi.waitFor(() => expect(hook.getCurrent().sets.map(value => value.automationId).sort())
                 .toEqual(['account-habit', set.automationId].sort()));
             expect(hook.getCurrent().status).toBe('ready');
-            const queries = home.requests.filter(request => request.path === '/v3/automations/query')
+            const queries = home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')
                 .map(request => request.input);
             expect(queries.filter(query => query && typeof query === 'object' && !('scopeSessionId' in query))).toHaveLength(1);
             expect(queries.filter(query => query && typeof query === 'object' && 'scopeSessionId' in query
@@ -1627,7 +1627,7 @@ describe('workflow trigger editing lifetime', () => {
                 expect(physicalSignal?.aborted).toBe(false);
             }
             await flushHookEffects();
-            const queries = () => home.requests.filter(request => request.path === '/v3/automations/query')
+            const queries = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')
                 .map(request => request.input);
             expect(queries().filter(query => query && typeof query === 'object' && !('scopeSessionId' in query))).toHaveLength(1);
             expect(queries().filter(query => query && typeof query === 'object' && 'scopeSessionId' in query

@@ -109,6 +109,31 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(JSON.stringify(first?.publication.payload)).not.toContain(child);
     });
 
+    it('freezes only the Account sets of a Workflow, never a Session-lifetime rule beside them', async () => {
+        const { freezeArtifactForStore } = await import('@/components/store/publish/freezeArtifactForStore');
+        const root = '3268c335-afd9-4ad3-985f-bff21d3c635e';
+        const created = await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+            id: root, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: 'workflow-definition.v1',
+                definitionId: root, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Bundle' } })),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
+                kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
+                    document: { text: 'Review', references: [], attachments: [] } }] }) })) }),
+        }) });
+        expect(created?.ok).toBe(true);
+        const rows = [
+            createWorkflowAutomationDetailFixture({ id: 'account-set', revision: 1, workflowDefinitionId: root,
+                triggerId: '00000000-0000-4000-8000-000000000001' }),
+            AutomationDefinitionDetailSchema.parse({ ...createWorkflowAutomationDetailFixture({ id: 'session-set', revision: 1,
+                workflowDefinitionId: root, triggerId: '00000000-0000-4000-8000-000000000002' }), scopeSessionId: 'session-a' }),
+        ];
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => ({ body: raw && typeof raw === 'object' && 'details' in raw && raw.details === true
+            ? selectWorkflowAutomationDetailsFixture(rows, raw) : selectWorkflowAutomationListFixture(rows, raw) }) });
+        const frozen = await freezeArtifactForStore({ serverId, accountId: 'account-one' }, root, new AbortController().signal);
+        expect(frozen?.publication.payload).toMatchObject({ kind: 'workflow', automations: [{ triggers: [{ kind: 'schedule' }] }] });
+        expect((frozen?.publication.payload as { automations: unknown[] }).automations).toHaveLength(1);
+    });
+
     it('lists Definitions trigger summaries without opening 79 private Automation labels', async () => {
         const definitionId = '00000000-0000-4000-8000-000000000079';
         const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
@@ -349,17 +374,17 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(hook.getCurrent().sets).toHaveLength(70);
         const details = () => home.requests.filter(request => /^\/v3\/automations\/cold-rule-/.test(request.path));
         expect(details()).toHaveLength(0);
-        expect(home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(1);
+        expect(home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toHaveLength(1);
         rows = rows.map((row, index) => index === 0 ? { ...automation(row.id, 2, false), triggers: row.triggers } : row);
         await act(async () => hook.getCurrent().retry());
         await waitForHomeGovernance(() => expect(hook.getCurrent().sets[0]).toMatchObject({ revision: 2, enabled: false }));
         expect(details()).toHaveLength(0);
-        expect(home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(2);
+        expect(home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toHaveLength(2);
     });
 
     it('reuses a covered empty Account trigger query across warm remounts', async () => {
         home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
-        const reads = () => home.requests.filter(request => request.path === '/v3/automations/query').length;
+        const reads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
         const read = () => useWorkflowTriggerSets({ scope: 'account_all' });
         const first = await renderHook(read);
         await waitForHomeGovernance(() => expect(first.getCurrent()).toMatchObject({ status: 'ready', sets: [] }));
@@ -399,7 +424,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         home.answer(serverId, 'POST /v3/automations/query', { select: () => ({
             body: { automations: rows, nextCursor: null }, ...(held ? { respondAfter: held } : {}),
         }) });
-        const reads = () => home.requests.filter(request => request.path === '/v3/automations/query').length;
+        const reads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
         const first = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }));
         await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('ready'));
         expect(first.getCurrent().sets).toHaveLength(2);
@@ -434,7 +459,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
     it('does not settle a cancelled Account query or reuse coverage after the Account lifetime retires', async () => {
         const delayed = createDeferred<void>();
         home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null }, respondAfter: delayed.promise });
-        const reads = () => home.requests.filter(request => request.path === '/v3/automations/query').length;
+        const reads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
         const read = () => useWorkflowTriggerSets({ scope: 'account_all' });
         const first = await renderHook(read);
         try {
@@ -485,7 +510,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(hook.getCurrent().status).toBe('ready');
         expect(hook.getCurrent().sets).toMatchObject([{ automationId: row.id }]);
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations/unrelated-'))).toHaveLength(0);
-        expect(home.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(1);
+        expect(home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toHaveLength(1);
         expect(home.requests.filter(request => request.path === `/v3/automations/${row.id}`)).toHaveLength(0);
         expect(home.requests.filter(request => request.path === '/v3/automations/legacy-other')).toHaveLength(0);
         const known = hook.getCurrent().sets;
@@ -506,7 +531,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         await act(async () => hook.getCurrent().retry());
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(home.requests.filter(request => request.path.startsWith('/v3/automations')
-            && request.path !== '/v3/automations/query' && request.input !== null)).toHaveLength(0);
+            && request.path.split('?')[0] !== '/v3/automations/query' && request.input !== null)).toHaveLength(0);
         await act(async () => retireActiveServerAccountScopeLifetime());
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));
         expect(hook.getCurrent().sets).toEqual([]);
@@ -702,7 +727,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
             presented || mode === 'hidden' ? { scope: 'account_all' } : null, lifetime,
             { demanded: presented || mode === 'null' },
         ), { initialProps: true });
-        const reads = () => home.requestsFor('/v3/automations/query').length;
+        const reads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(reads()).toBe(1);
         await hook.rerender(false);
@@ -838,7 +863,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected a real Account lifetime');
         const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
-        const queryReads = () => home.requestsFor('/v3/automations/query').length;
+        const queryReads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
 
         // 1) syncAutomations walks POST /v3/automations/query with includePrivateDefinitions: true.
         await fetchAndApplyAutomations({
@@ -907,7 +932,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected a real Account lifetime');
         const releaseDemand = retainAutomationDefinitionDetailsDemand(lifetime);
-        const unfilteredQueryReads = () => home.requestsFor('/v3/automations/query').filter(req => {
+        const unfilteredQueryReads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').filter(req => {
             const body = req.input && typeof req.input === 'object' ? req.input as Record<string, unknown> : {};
             return !('legacySessionLifecycleSelections' in body) && !('managedTargetUnindexed' in body) && !('scope' in body);
         }).length;
@@ -942,9 +967,9 @@ describe('Account trigger reads through real Action and Automation owners', () =
             expect(isUnfilteredAccountDetailCensusRequest({ scope: 'account_inline' })).toBe(false);
             expect(isUnfilteredAccountDetailCensusRequest({ phase: 'active' } as Parameters<typeof isUnfilteredAccountDetailCensusRequest>[0])).toBe(false);
 
-            const beforeFiltered = home.requestsFor('/v3/automations/query').length;
+            const beforeFiltered = home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
             await listWorkflowTriggerSets({ scope: 'account_inline' });
-            expect(home.requestsFor('/v3/automations/query').length).toBeGreaterThan(beforeFiltered);
+            expect(home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length).toBeGreaterThan(beforeFiltered);
         } finally {
             page1Gate.resolve();
             releaseDemand();

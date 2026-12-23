@@ -55,7 +55,9 @@ async function freezeWorkflow(account: LazyActionAccountContext, artifact: Decry
       members.push({ sourceRef: ref.artifactId, key, title: child.metadata.title, definition: child.definition });
     }
 
-    const sets = await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal });
+    // The Workflow query lists Session-lifetime sets beside the Account's; a Session's rules are not part of the published Workflow.
+    const sets = (await listWorkflowTriggerSets({ workflow: artifactId }, { accountLifetime: account.accountLifetime, signal }))
+      .filter(set => !set.scopeSessionId);
     const existing = workflow.metadata.storeCopy?.automations ?? [];
     if (sets.length === 0) {
       automations.push(...existing.map(recipe => ({ ...recipe, ...(memberKey ? { memberKey } : {}) })));
